@@ -225,20 +225,32 @@ fn a_locked_album_effect_and_back_leave_the_photos_intact() {
 }
 
 #[test]
-fn group_empty_and_uploading_albums_have_no_effect_actions() {
-    for (chat, empty, sending) in [
-        (crangram_client::ChatId::Group(16), false, false),
-        (CHAT, true, false),
-        (CHAT, false, true),
-    ] {
+fn group_and_empty_albums_have_no_effect_actions() {
+    for chat in [crangram_client::ChatId::Group(16), CHAT] {
         let mut snap = private_album();
         snap.album_composer.chat = Some(chat);
-        snap.album_composer.sending = sending;
-        if empty {
+        if chat == CHAT {
             snap.album_composer.items.clear();
         }
         let mut robot = render(snap, |_| {});
         robot.find_by_tag("album-composer-dialog").assert_exists();
         assert!(!robot.find_by_tag("album-effect").exists());
     }
+}
+
+#[test]
+fn the_upload_transition_removes_the_picker_action() {
+    let mut snap = private_album();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.find_by_tag("album-effect").assert_exists();
+    snap.album_composer.sending = true;
+    snap.album_composer.total_count = snap.album_composer.items.len();
+    updates.set(snap);
+    // The indeterminate progress indicator stays animated throughout the upload.
+    robot.wait_for_idle();
+    robot.find_by_tag("album-composer-progress").assert_exists();
+    assert!(!robot.find_by_tag("album-effect").exists());
 }
