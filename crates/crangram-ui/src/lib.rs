@@ -7,6 +7,7 @@ mod admin_log_dialog;
 mod album_composer_dialog;
 mod app;
 mod arrivals;
+mod audio_queue_sheet;
 mod auth_view;
 mod bot_extensions_ui;
 mod bot_interactions_ui;

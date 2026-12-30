@@ -6,9 +6,7 @@ mod support;
 
 use crangram_client::{ChatMessage, DeliveryState, MessageAttachment};
 use cranpose_services::{MediaCommand, publish_media_command};
-#[cfg(feature = "video")]
-use support::Robot;
-use support::{CHAT, conversation, render};
+use support::{CHAT, Robot, conversation, render};
 
 // A ready backend makes the public player deterministic without advancing an arbitrary clock.
 #[cfg(feature = "video")]
@@ -144,7 +142,10 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
     robot.wait_for_motion();
 
     assert!(robot.find_by_tag("global-audio-bar").exists());
-    assert!(robot.find_by_text("Queue (2)").exists());
+    assert!(!robot.find_by_tag("audio-queue-controls").exists());
+    assert!(robot.find_by_tag("audio-bar-queue-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Queue (2)").assert_exists();
     #[cfg(feature = "video")]
     session::check_transport(&mut robot);
 
@@ -156,13 +157,13 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
     robot.wait_for_motion();
     assert!(robot.find_by_text("Repeat: All").exists());
 
-    // Open expandable queue drawer and verify both tracks appear.
-    assert!(robot.find_by_tag("audio-bar-queue-btn").click());
-    robot.wait_for_motion();
     assert!(robot.find_by_tag("audio-queue-panel").exists());
     assert!(robot.find_by_tag("audio-queue-item-0").exists());
     assert!(robot.find_by_tag("audio-queue-item-1").exists());
 
+    assert!(robot.find_by_tag("audio-queue-close").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("audio-queue-panel").exists());
     // Lock-screen Next command advances to Second Nocturne.
     publish_media_command(MediaCommand::Next);
     robot.wait_for_motion();
@@ -179,4 +180,42 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
     publish_media_command(MediaCommand::Stop);
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("global-audio-bar").exists());
+    drop(robot);
+    check_long_queue();
+}
+
+fn check_long_queue() {
+    let mut snap = conversation();
+    snap.active_messages = (1..=12)
+        .map(|i| audio_msg(i, &format!("Recording {i}")))
+        .collect();
+    let mut robot = render(snap, |_| {});
+    robot.set_viewport(320, 480);
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Recording 12").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("audio-queue-controls").exists());
+    assert!(robot.find_by_tag("audio-bar-queue-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Queue (12)").assert_exists();
+    let list = robot
+        .find_by_tag("audio-queue-list")
+        .bounds()
+        .expect("track list");
+    let x = list.x + list.width * 0.5;
+    robot.drag(x, list.y + list.height * 0.9, x, list.y + list.height * 0.1);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("audio-queue-remove-11").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Queue (11)").assert_exists();
+    assert!(robot.find_by_tag("audio-queue-item-10").click());
+    robot.wait_for_motion();
+    #[cfg(feature = "video")]
+    session::check_track("Recording 11");
+    assert!(robot.find_by_tag("audio-queue-close").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("audio-queue-panel").exists());
+    robot.find_by_tag("global-audio-bar").assert_exists();
+    publish_media_command(MediaCommand::Stop);
+    robot.wait_for_motion();
 }
