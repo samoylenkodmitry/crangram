@@ -3,12 +3,14 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/choice.rs"]
+mod choice;
 #[path = "support/scroll.rs"]
 mod scroll;
 mod support;
-
 use std::{cell::RefCell, rc::Rc};
 
+use choice::{Check, assert_checkbox};
 use crangram_client::{ChatId, ClientCommand, FolderRule, FolderTab};
 use scroll::scroll_to;
 use support::{CHAT, conversation, render};
@@ -105,8 +107,24 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
     assert!(robot.find_by_tag("folder-title-input").click());
     assert!(robot.shell_mut().on_paste("VIP"));
     robot.wait_for_motion();
+    assert_checkbox(
+        &mut robot,
+        "folder-flag-exclude-muted",
+        Check {
+            checked: false,
+            enabled: true,
+        },
+    );
     assert!(robot.find_by_tag("folder-flag-exclude-muted").click());
     robot.wait_for_motion();
+    assert_checkbox(
+        &mut robot,
+        "folder-flag-exclude-muted",
+        Check {
+            checked: true,
+            enabled: true,
+        },
+    );
     assert!(robot.find_by_tag("folder-bucket-pinned").click());
     robot.wait_for_motion();
     assert!(

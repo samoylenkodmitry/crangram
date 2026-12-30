@@ -3,8 +3,8 @@
 use crangram_client::{ChatId, ChecklistEditDraft, ChecklistItemView};
 use cranpose::{
     prelude::{
-        Column, ColumnSpec, LinearArrangement, Modifier, Point, Row, RowSpec, Text,
-        TextWithOptions, VerticalAlignment, composable, key, rememberMutableStateOf,
+        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions,
+        VerticalAlignment, composable, key, rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -14,7 +14,7 @@ use crate::{
     icons::{IconKind, VectorIcon},
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, PillButtonEnabled, single_line_options},
+    widgets::{Callback, PillButton, single_line_options},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -137,59 +137,56 @@ pub(crate) fn ChecklistAttachment(
                 key(item_id, move || {
                     let row_label = label.clone();
                     let row_completer = completer.clone();
-                    let mut row_mod = Modifier::empty()
+                    let row_mod = Modifier::empty()
                         .fill_max_width()
+                        .height_in(44.0, f32::INFINITY)
                         .background(palette.surface)
                         .rounded_corners(10.0)
-                        .padding_symmetric(8.0, 6.0)
-                        .test_tag(format!("checklist-item-{message_id}-{item_id}"));
-                    if can_complete {
-                        row_mod = row_mod.clickable(move |_: Point| {
-                            if completed {
-                                vm.get()
-                                    .on_uncomplete_checklist_item(chat, message_id, item_id);
-                            } else {
-                                vm.get()
-                                    .on_complete_checklist_item(chat, message_id, item_id);
-                            }
-                        });
-                    }
+                        .test_tag(format!("checklist-toggle-{message_id}-{item_id}"));
+                    let row_mod = if can_complete {
+                        row_mod.toggleable(
+                            completed,
+                            Some(row_label.clone()),
+                            Some(cranpose::SemanticsWidgetRole::Checkbox),
+                            move |next| {
+                                if next {
+                                    vm.get()
+                                        .on_complete_checklist_item(chat, message_id, item_id);
+                                } else {
+                                    vm.get()
+                                        .on_uncomplete_checklist_item(chat, message_id, item_id);
+                                }
+                            },
+                        )
+                    } else {
+                        row_mod
+                            .content_description(row_label.clone())
+                            .semantics(move |config| {
+                                config.role = Some(cranpose::SemanticsWidgetRole::Checkbox);
+                                config.enabled = false;
+                                config.toggled = Some(completed.into());
+                            })
+                    };
                     Row(
-                        row_mod,
+                        row_mod.padding_symmetric(8.0, 6.0),
                         RowSpec::new()
                             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            PillButtonEnabled(
-                                if completed { "✓" } else { "○" }.to_owned(),
+                            crate::widgets::CheckMark(
+                                completed,
                                 if completed {
-                                    palette.accent
-                                } else {
-                                    palette.surface_elevated
-                                },
-                                if completed {
-                                    palette.text_on_accent
+                                    palette.accent_text
                                 } else {
                                     palette.text_secondary
-                                },
-                                can_complete,
-                                Modifier::empty()
-                                    .test_tag(format!("checklist-toggle-{message_id}-{item_id}")),
-                                move || {
-                                    if completed {
-                                        vm.get().on_uncomplete_checklist_item(
-                                            chat, message_id, item_id,
-                                        );
-                                    } else {
-                                        vm.get()
-                                            .on_complete_checklist_item(chat, message_id, item_id);
-                                    }
                                 },
                             );
                             let txt = row_label.clone();
                             let done_by = row_completer.clone();
                             Column(
-                                Modifier::empty().weight(1.0),
+                                Modifier::empty()
+                                    .weight(1.0)
+                                    .test_tag(format!("checklist-item-{message_id}-{item_id}")),
                                 ColumnSpec::new()
                                     .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
                                 move || {

@@ -4,8 +4,10 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/choice.rs"]
+mod choice;
 mod support;
-
+use choice::{Check, assert_checkbox};
 use crangram_client::{ChecklistItemView, ClientCommand, MessageAttachment};
 use support::{CHAT, conversation, render};
 
@@ -45,6 +47,22 @@ fn outgoing_checklist_card_renders_progress_toggles_appends_and_edits() {
     robot.find_by_text("1 of 2 completed").assert_exists();
     robot.find_by_text("Done by Alice").assert_exists();
 
+    assert_checkbox(
+        &mut robot,
+        "checklist-toggle-1-2",
+        Check {
+            checked: false,
+            enabled: true,
+        },
+    );
+    assert_checkbox(
+        &mut robot,
+        "checklist-toggle-1-1",
+        Check {
+            checked: true,
+            enabled: true,
+        },
+    );
     assert!(robot.find_by_tag("checklist-toggle-1-2").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
@@ -125,6 +143,14 @@ fn readonly_incoming_checklist_hides_append_edit_and_blocks_toggles() {
     assert!(!robot.find_by_tag("checklist-edit-1").exists());
     assert!(!robot.find_by_tag("checklist-append-open-1").exists());
 
+    assert_checkbox(
+        &mut robot,
+        "checklist-toggle-1-1",
+        Check {
+            checked: false,
+            enabled: false,
+        },
+    );
     let _ = robot.find_by_tag("checklist-toggle-1-1").click();
     let _ = robot.find_by_tag("checklist-item-1-1").click();
     robot.wait_for_motion();

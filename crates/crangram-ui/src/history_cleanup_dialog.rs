@@ -318,18 +318,13 @@ pub(crate) fn HistoryCleanupDialog(
 
                     if show_revoke {
                         let revoke_label = if matches!(chat, ChatId::User(_)) {
-                            format!(
-                                "{} Also delete for {peer_label}",
-                                if revoke { "✓" } else { "○" }
-                            )
+                            format!("Also delete for {peer_label}")
                         } else {
-                            format!(
-                                "{} Also delete for everyone",
-                                if revoke { "✓" } else { "○" }
-                            )
+                            "Also delete for everyone".into()
                         };
-                        PillButton(
+                        crate::widgets::CheckPill(
                             revoke_label,
+                            revoke,
                             if revoke {
                                 palette.danger_soft
                             } else {

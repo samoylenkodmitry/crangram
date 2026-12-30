@@ -6,9 +6,9 @@ use std::sync::Arc;
 use crangram_client::{ChatId, DialogSummary, FolderRule, MAX_FOLDER_TITLE_CHARS};
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
-        key, remember, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, key,
+        remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
@@ -577,27 +577,28 @@ fn FolderEditorForm(
                             palette.surface
                         })
                         .rounded_corners(10.0)
-                        .padding_symmetric(10.0, 6.0)
+                        .height_in(44.0, f32::INFINITY)
                         .test_tag(format!("folder-peer-{}", chat_id.stable_key()))
-                        .clickable(move |_: Point| {
-                            draft.update(|d| toggle_peer_in_bucket(d, chat_id, bucket));
-                        }),
+                        .toggleable(
+                            selected,
+                            Some(label.clone()),
+                            Some(cranpose::SemanticsWidgetRole::Checkbox),
+                            move |_| {
+                                draft.update(|d| toggle_peer_in_bucket(d, chat_id, bucket));
+                            },
+                        )
+                        .padding_symmetric(10.0, 6.0),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
-                        Text(
-                            if selected { "✓" } else { "○" },
-                            Modifier::empty(),
-                            text_style(
-                                13.0,
-                                FontWeight::SEMI_BOLD,
-                                if selected {
-                                    palette.accent_text
-                                } else {
-                                    palette.text_muted
-                                },
-                            ),
+                        crate::widgets::CheckMark(
+                            selected,
+                            if selected {
+                                palette.accent_text
+                            } else {
+                                palette.text_muted
+                            },
                         );
                         TextWithOptions(
                             label.clone(),
@@ -665,8 +666,9 @@ fn RuleToggleChip(
     palette: CrangramPalette,
     on_toggle: impl Fn() + 'static,
 ) {
-    PillButton(
-        format!("{} {label}", if active { "✓" } else { "○" }),
+    crate::widgets::CheckPill(
+        label.to_owned(),
+        active,
         if active {
             palette.accent
         } else {

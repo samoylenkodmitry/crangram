@@ -3,12 +3,14 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/choice.rs"]
+mod choice;
 #[path = "support/scroll.rs"]
 mod scroll;
 mod support;
-
 use std::{cell::RefCell, rc::Rc};
 
+use choice::{Check, assert_checkbox};
 use crangram_client::{
     ChatId, ChatInfoView, ClientCommand, DefaultHistoryTtlState, HistoryCleanupCapabilities,
     HistoryDeleteAudience, HistoryDeleteRequest, HistoryDeleteScope, SharedMediaTab,
@@ -91,8 +93,24 @@ fn history_cleanup_dialog_supports_date_range_revoke_and_auto_delete_on_narrow_s
     // Pick Last 7 days preset + toggle Also delete for Alice -> confirm dispatches DeleteChatHistory.
     assert!(robot.find_by_tag("history-delete-preset-7d").click());
     robot.wait_for_motion();
+    assert_checkbox(
+        &mut robot,
+        "history-delete-revoke-toggle",
+        Check {
+            checked: false,
+            enabled: true,
+        },
+    );
     assert!(robot.find_by_tag("history-delete-revoke-toggle").click());
     robot.wait_for_motion();
+    assert_checkbox(
+        &mut robot,
+        "history-delete-revoke-toggle",
+        Check {
+            checked: true,
+            enabled: true,
+        },
+    );
     assert!(robot.find_by_tag("info-clear-confirm").click());
     robot.wait_for_motion();
 
