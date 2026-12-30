@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **584 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **585 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -344,7 +344,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Reply with selected text in another chat | Later PR | The destination picker and permission checks belong to a later change. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
 | Reply to a comment in another chat | Later PR | The destination picker carries the excerpt and preserves both drafts. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
 | Change a reply target before sending | Later PR | Switching between a message and a selected excerpt keeps the draft. A tap on the reply banner opens the source without sending the draft. | [UI](crates/crangram-ui/tests/composer.rs) |
-| Navigate back after several reply jumps | Later PR | The return arrow retraces nested quotes in chats and comments. Each tap restores the previous row and its scroll offset. The arrow then resumes its normal jump to the newest message. | [UI](crates/crangram-ui/tests/discussion.rs) · [Topics](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/transfers/search_dates.rs) |
+| Navigate back after several reply jumps | Later PR | The arrow restores the previous row and scroll offset. A remote quote loads its own thread page. The return trip reloads the earlier page when needed. An unavailable target leaves the current page intact. | [UI](crates/crangram-ui/tests/discussion.rs) · [Topics](crates/crangram-ui/tests/forum_topics.rs) · [Chats](crates/crangram-client/tests/transfers/search_dates.rs) · [Comments](crates/crangram-client/tests/transfers/comments.rs) |
 
 </details>
 
@@ -1008,7 +1008,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 ### Appearance and accessibility
 
 <details>
-<summary>16 checks · X01–X04</summary>
+<summary>17 checks · X01–X04</summary>
 
 [Themes](https://core.telegram.org/api/themes) · [Wallpapers](https://core.telegram.org/api/wallpapers) · [Power saving](https://telegram.org/blog/power-saving) · [Mobile design](https://telegram.org/blog/new-design-ai-summaries) · [iOS client](https://github.com/TelegramMessenger/Telegram-iOS) · [Android client](https://github.com/TelegramMessenger/Telegram-Android) · [Desktop client](https://github.com/telegramdesktop/tdesktop)
 
@@ -1018,6 +1018,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Keep a shader background after restart | Tested | The selected background and tint survive a restart. | [UI](crates/crangram-ui/tests/backgrounds.rs) |
 | Adjust one glass surface | Tested | The editor saves per-surface changes and provides comparison and reset. | [UI](crates/crangram-ui/tests/glass_tuning.rs) |
 | Respond to a touch on glass | Tested | The touch test exercises buttons, bars and bubbles. | [UI](crates/crangram-ui/tests/glass_touch.rs) |
+| Match a highlight to a grouped message | Later PR | The message and album glass follow the smaller corners on the sender’s side. The highlight uses the same outline. | [UI](crates/crangram-ui/tests/glass_touch.rs) · [Cranpose](https://github.com/samoylenkodmitry/Cranpose/pull/4064) |
 | Scroll under translucent folder tabs | Tested | The list test checks blur behind the tabs. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Fade chat content at the upper edge | Tested | Chat rows fade under the header and composer. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Keep the discussion header legible | Tested | The refresh control retains its frosted backing. | [UI](crates/crangram-ui/tests/discussion.rs) |

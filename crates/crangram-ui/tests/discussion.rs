@@ -1044,3 +1044,90 @@ fn a_comment_album_opens_in_the_thread() {
         ClientCommand::OpenAlbumComposer { .. } | ClientCommand::ComposeAlbum { .. }
     )));
 }
+
+#[test]
+fn a_remote_reply_reloads_the_reading_position_after_the_window_changes() {
+    let mut snapshot = opening();
+    let view = thread(&mut snapshot);
+    view.messages = page(100..140);
+    view.total = 110;
+    view.status = DiscussionStatus::Ready;
+    reply_to(&mut view.messages, 102, 48);
+    let (mut robot, updates, actions) = live(&snapshot);
+    let label = "Excerpt 48";
+    let y = robot.find_by_text(label).bounds().expect("source").y;
+    assert!(robot.find_by_text(label).click());
+    robot.wait_for_motion();
+    assert!(
+        matches!(
+            actions.borrow().as_slice(),
+            [DiscussionAction::ShowReply(48)]
+        ),
+        "{:?}",
+        actions.borrow()
+    );
+
+    thread(&mut snapshot).messages = page(30..70);
+    updates.set(snapshot.clone());
+    robot.wait_for_motion();
+    robot.find_by_text("Comment 48").assert_exists();
+    assert!(robot.find_by_tag("scroll-to-newest").click());
+    robot.wait_for_motion();
+    assert!(
+        matches!(
+            actions.borrow().last(),
+            Some(DiscussionAction::ShowReply(100..=103))
+        ),
+        "{:?}",
+        actions.borrow()
+    );
+
+    let view = thread(&mut snapshot);
+    view.messages = page(100..140);
+    reply_to(&mut view.messages, 102, 48);
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    let after = robot
+        .find_by_text(label)
+        .bounds()
+        .expect("back at the quote");
+    assert!((after.y - y).abs() < 1.0, "from {y} to {after:?}");
+    assert_eq!(actions.borrow().len(), 2);
+}
+
+#[test]
+fn a_failed_remote_quote_can_be_retried_from_the_same_excerpt() {
+    let mut snapshot = opening();
+    let view = thread(&mut snapshot);
+    view.messages = page(100..140);
+    view.status = DiscussionStatus::Ready;
+    reply_to(&mut view.messages, 102, 48);
+    let (mut robot, updates, actions) = live(&snapshot);
+    assert!(robot.find_by_text("Excerpt 48").click());
+    robot.wait_for_motion();
+    thread(&mut snapshot).status = DiscussionStatus::Loading;
+    updates.set(snapshot.clone());
+    settle(&mut robot);
+    thread(&mut snapshot).status = DiscussionStatus::Failed("Unavailable".into());
+    updates.set(snapshot.clone());
+    robot.wait_for_motion();
+    assert!(matches!(
+        actions.borrow().as_slice(),
+        [DiscussionAction::ShowReply(48)]
+    ));
+    assert!(robot.find_by_text("Excerpt 48").click());
+    robot.wait_for_motion();
+    assert!(matches!(
+        actions.borrow().as_slice(),
+        [
+            DiscussionAction::ShowReply(48),
+            DiscussionAction::ShowReply(48)
+        ]
+    ));
+    let view = thread(&mut snapshot);
+    view.status = DiscussionStatus::Ready;
+    view.messages = page(30..70);
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    robot.find_by_text("Comment 48").assert_exists();
+}
