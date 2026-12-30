@@ -246,6 +246,7 @@ fn DiscussionPane(
         ComposerMode::Edit {
             message_id,
             original,
+            ..
         } => {
             if last_edit.get_non_reactive() != Some(*message_id) {
                 edit_state.set_text(original.clone());
@@ -531,6 +532,7 @@ fn DiscussionPane(
                     &target.text,
                     &target.entities,
                 ),
+                has_replaceable_media: target.can_replace_media(group_chat),
             });
         }
     });

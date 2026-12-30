@@ -490,6 +490,7 @@ pub(crate) fn MessagePane(
         ComposerMode::Edit {
             message_id,
             original,
+            ..
         } => key(*message_id, || {
             remember(|| field_with_cursor_at_end(original)).with(|s| *s)
         }),
@@ -982,6 +983,7 @@ pub(crate) fn MessagePane(
                     &target.text,
                     &target.entities,
                 ),
+                has_replaceable_media: target.can_replace_media(chat_id),
             });
         }
     });
@@ -3332,8 +3334,11 @@ pub(crate) fn MessageActionsDialog(
                                 && msg_id > 0
                                 && msg_id <= i64::from(i32::MAX);
                             let show_copy = can_copy && !source.text.is_empty();
-                            let show_edit =
-                                can_post && outgoing && !is_secret && !source.text.is_empty();
+                            let can_replace_media = can_post && source.can_replace_media(chat_id);
+                            let show_edit = can_post
+                                && outgoing
+                                && !is_secret
+                                && (!source.text.is_empty() || can_replace_media);
                             let tt_state = vm
                                 .get()
                                 .transcribe_translate()
@@ -3510,10 +3515,39 @@ pub(crate) fn MessageActionsDialog(
                                                 vm.get().on_set_composer_mode(ComposerMode::Edit {
                                                     message_id: msg_id,
                                                     original: orig.clone(),
+                                                    has_replaceable_media: can_replace_media,
                                                 });
                                                 selected_msg.set(None);
                                             },
                                         );
+                                        if can_replace_media {
+                                            let default_kind = source
+                                                .attachment
+                                                .as_ref()
+                                                .map(MessageAttachment::replacement_kind);
+                                            GlassHairline(palette, 10.0, 10.0);
+                                            Box(
+                                                Modifier::empty()
+                                                    .test_tag("msg-action-replace-media"),
+                                                BoxSpec::new(),
+                                                move || {
+                                                    ActionChip(
+                                                        IconKind::Photo,
+                                                        "Replace media",
+                                                        palette.accent_text,
+                                                        move || {
+                                                            vm.get().on_replace_message_media(
+                                                                chat_id,
+                                                                msg_id,
+                                                                None,
+                                                                default_kind,
+                                                            );
+                                                            selected_msg.set(None);
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                        }
                                         if !chat_id.is_secret() {
                                             GlassHairline(palette, 10.0, 10.0);
                                             Box(
@@ -4238,20 +4272,45 @@ pub(crate) fn ComposerArea(
             });
             let banner = match composer_mode.clone() {
                 ComposerMode::Normal => None,
-                ComposerMode::Reply { preview, .. } => Some(match preview {
-                    crate::presentation::ReplyPreview::Message(text) => ("Replying", text),
-                    crate::presentation::ReplyPreview::Quote(quote) => {
-                        ("Quoting", quote.text().to_owned())
-                    }
-                }),
-                ComposerMode::Edit { original, .. } => Some(("Editing", original)),
+                ComposerMode::Reply { preview, .. } => Some((
+                    match preview {
+                        crate::presentation::ReplyPreview::Message(text) => ("Replying", text),
+                        crate::presentation::ReplyPreview::Quote(quote) => {
+                            ("Quoting", quote.text().to_owned())
+                        }
+                    },
+                    None,
+                )),
+                ComposerMode::Edit {
+                    message_id,
+                    original,
+                    has_replaceable_media,
+                } => Some((
+                    (
+                        "Editing",
+                        if original.is_empty() && has_replaceable_media {
+                            "Media attachment".to_owned()
+                        } else {
+                            original
+                        },
+                    ),
+                    has_replaceable_media.then_some(message_id),
+                )),
             };
             let last_banner = rememberLatest(banner.clone());
             Unfolding(banner.is_some(), move || {
-                let Some((title, preview)) = last_banner.clone() else {
+                let Some(((title, preview), replace_msg_id)) = last_banner.clone() else {
                     return;
                 };
-                ModeBanner(title, preview, palette, move || {
+                let replace_action = replace_msg_id.map(|edit_id| {
+                    Callback::new(move || {
+                        let caption = composer_state.text();
+                        vm.get()
+                            .on_replace_message_media(chat_id, edit_id, Some(caption), None);
+                        vm.get().on_clear_composer_mode();
+                    })
+                });
+                ModeBanner(title, preview, replace_action, palette, move || {
                     vm.get().on_clear_composer_mode();
                 });
             });
@@ -4892,6 +4951,7 @@ fn ComposerInputOrRecordingSlot(
 fn ModeBanner(
     label: &'static str,
     preview: String,
+    replace_media: Option<Callback>,
     palette: CrangramPalette,
     on_dismiss: impl Fn() + 'static,
 ) {
@@ -4935,6 +4995,15 @@ fn ModeBanner(
                     );
                 },
             );
+            if let Some(replace) = replace_media.clone() {
+                PillButton(
+                    "Replace media".to_owned(),
+                    palette.accent_soft,
+                    palette.accent_text,
+                    Modifier::empty().test_tag("edit-banner-replace-media"),
+                    move || replace.call(),
+                );
+            }
             let close = Rc::clone(&dismiss);
             VectorIconButton(
                 IconKind::Close,

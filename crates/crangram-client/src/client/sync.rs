@@ -1179,9 +1179,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::EditMessage(u) => {
             if let enums::Message::Message(ref m) = u.message {
                 let chat = peer_to_chat_id(&m.peer_id);
-                if c.transcribe_translate
-                    .evict_translation(chat, i64::from(m.id))
-                {
+                let msg_id = i64::from(m.id);
+                invalidate_replaced_media(c, chat, msg_id, m.media.as_ref());
+                if c.transcribe_translate.evict_translation(chat, msg_id) {
                     c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
                 }
             }
@@ -1191,12 +1191,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::EditChannelMessage(u) => {
             if let enums::Message::Message(ref m) = u.message {
                 let chat = peer_to_chat_id(&m.peer_id);
+                let msg_id = i64::from(m.id);
+                invalidate_replaced_media(c, chat, msg_id, m.media.as_ref());
                 if let enums::Peer::Channel(ref ch) = m.peer_id {
                     record_channel_pts(c, ch.channel_id, u.pts);
                 }
-                if c.transcribe_translate
-                    .evict_translation(chat, i64::from(m.id))
-                {
+                if c.transcribe_translate.evict_translation(chat, msg_id) {
                     c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
                 }
             }
@@ -1744,10 +1744,9 @@ pub(crate) fn register_extracted_media(
     {
         let dl_key = match target {
             crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
-                format!(
-                    "cloud_thumb_{}_{}",
+                crate::storage::cloud_thumb_cache_key(
                     extracted.chat.stable_key(),
-                    extracted.message.id
+                    extracted.message.id,
                 )
             }
             _ => target
@@ -1784,6 +1783,75 @@ pub(crate) fn register_extracted_media(
     }
 }
 
+fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<super::MediaObjectId> {
+    match media {
+        Some(enums::MessageMedia::Photo(p)) => match p.photo.as_ref() {
+            Some(enums::Photo::Photo(photo)) => Some(super::MediaObjectId::Photo(photo.id)),
+            _ => None,
+        },
+        Some(enums::MessageMedia::Document(d)) => match d.document.as_ref() {
+            Some(enums::Document::Document(doc)) => Some(super::MediaObjectId::Document(doc.id)),
+            _ => None,
+        },
+        Some(enums::MessageMedia::WebPage(wp)) => match &wp.webpage {
+            enums::WebPage::WebPage(page) => match page.photo.as_ref() {
+                Some(enums::Photo::Photo(photo)) => {
+                    Some(super::MediaObjectId::WebPagePhoto(photo.id))
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn invalidate_replaced_media(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    msg_id: i64,
+    media: Option<&enums::MessageMedia>,
+) {
+    let key = (chat.stable_key(), msg_id);
+    let next_id = media_object_id(media);
+    let prev_id = c.message_media_ids.get(&key).copied();
+    let changed = match (prev_id, next_id) {
+        (Some(old), Some(new)) => old != new,
+        (Some(_), None) | (None, Some(_)) => true,
+        (None, None) => false,
+    };
+    if !changed {
+        return;
+    }
+    if let Some(list) = c.messages.get_mut(&chat.stable_key())
+        && let Some(existing) = list.iter_mut().find(|m| m.id == msg_id)
+    {
+        existing.attachment = None;
+    }
+    super::discussion::for_message_mut(c, chat, msg_id, |existing| {
+        existing.attachment = None;
+    });
+    c.pending_doc_downloads.remove(&key);
+    let next_doc_id = match next_id {
+        Some(super::MediaObjectId::Document(id)) => Some(id),
+        _ => None,
+    };
+    downloads::on_media_replaced(c, chat, msg_id, next_doc_id);
+    if c.voice_player
+        .state()
+        .is_some_and(|(play_chat, play_msg, _)| play_chat == chat && play_msg == msg_id)
+    {
+        c.voice_player.stop(&mut c.audio);
+    }
+    c.media.cancel_message_downloads(chat, msg_id);
+    let msg_key = crate::storage::message_media_cache_key(chat, msg_id);
+    crate::storage::remove_media(&msg_key);
+    c.cached_media_keys.remove(&media_blob_key(&msg_key));
+    let thumb_key = crate::storage::cloud_thumb_cache_key(chat.stable_key(), msg_id);
+    crate::storage::remove_media(&thumb_key);
+    c.cached_media_keys.remove(&media_blob_key(&thumb_key));
+}
+
 pub(crate) fn ingest_message(
     c: &mut TelegramClient,
     msg: &enums::Message,
@@ -1793,6 +1861,17 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    if let enums::Message::Message(m) = msg {
+        let key = (extracted.chat.stable_key(), extracted.message.id);
+        match media_object_id(m.media.as_ref()) {
+            Some(id) => {
+                c.message_media_ids.insert(key, id);
+            }
+            None => {
+                c.message_media_ids.remove(&key);
+            }
+        }
+    }
     let mut missing_custom = Vec::new();
     for rx in &mut extracted.message.reactions {
         if let Some(id) = rx.custom_emoji_id {

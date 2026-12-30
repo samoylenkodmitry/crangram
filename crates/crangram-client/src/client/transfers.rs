@@ -353,6 +353,103 @@ pub(crate) fn handle_send_attachment_with_reply(
     }
 }
 
+fn is_compressed_photo_mime(kind: crate::AttachmentKind, mime_type: &str) -> bool {
+    kind == crate::AttachmentKind::Media
+        && matches!(mime_type, "image/jpeg" | "image/png" | "image/webp")
+}
+
+fn supports_replacement_spoiler(kind: crate::AttachmentKind, mime_type: &str) -> bool {
+    is_compressed_photo_mime(kind, mime_type)
+        || (kind == crate::AttachmentKind::Media
+            && (mime_type.starts_with("video/") || mime_type == "image/gif"))
+}
+
+fn validate_replace_target(
+    c: &TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    kind: crate::AttachmentKind,
+    mime_type: &str,
+) -> Result<bool, &'static str> {
+    if chat.is_secret() {
+        return Err("Secret chat messages cannot be edited");
+    }
+    if message_id <= 0 || i32::try_from(message_id).is_err() {
+        return Err("Wait until the message finishes sending before replacing media");
+    }
+    let can_post = match chat {
+        ChatId::Channel(cid) => c.chats.get(&cid).is_none_or(|rec| rec.can_post),
+        _ => true,
+    };
+    if !can_post {
+        return Err("You do not have permission to edit messages in this channel");
+    }
+    if c.input_peer_for(chat).is_none() {
+        return Err("Unable to resolve chat for media replacement");
+    }
+    let existing = downloads::cloud_message(c, chat, message_id)
+        .ok_or("Message is no longer available to edit")?;
+    if !existing.outgoing {
+        return Err("Only your own messages can have their media replaced");
+    }
+    if !existing.can_replace_media(chat) {
+        return Err("This attachment type cannot be replaced");
+    }
+    let spoiler = existing
+        .attachment
+        .as_ref()
+        .is_some_and(MessageAttachment::has_spoiler);
+    if spoiler && !supports_replacement_spoiler(kind, mime_type) {
+        return Err("Spoiler media can only be replaced with a photo or video");
+    }
+    Ok(spoiler)
+}
+
+pub(crate) fn enqueue_replace_message_media(
+    c: &mut TelegramClient,
+    draft: crate::ReplaceMessageMediaDraft,
+) {
+    if draft.bytes.is_empty() {
+        c.status_banner = Some("Choose a non-empty replacement file".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let spoiler = match validate_replace_target(
+        c,
+        draft.chat,
+        draft.message_id,
+        draft.kind,
+        &draft.mime_type,
+    ) {
+        Ok(spoiler) => spoiler,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
+    let label = draft.file_name.clone();
+    if let Err(err) = c.media.enqueue_upload(NewUpload {
+        file_name: draft.file_name.clone(),
+        bytes: draft.bytes,
+        payload: UploadPayload::ReplaceMessageMedia(Box::new(crate::media::ReplaceMediaUpload {
+            chat: draft.chat,
+            message_id: draft.message_id,
+            caption: draft.caption,
+            kind: draft.kind,
+            file_name: draft.file_name,
+            mime_type: draft.mime_type,
+            spoiler,
+        })),
+    }) {
+        c.status_banner = Some(err.to_string());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    c.status_banner = Some(format!("Replacing media ({label})…"));
+    c.mark_dirty_slices(DirtySlices::BANNER);
+}
+
 pub(crate) fn enqueue_voice_upload(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -513,6 +610,11 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         }
         UploadPayload::AlbumItem(spec) => {
             super::album_composer::on_upload_failed(c, spec.batch_id);
+            return;
+        }
+        UploadPayload::ReplaceMessageMedia(_) => {
+            c.status_banner = Some("Failed to upload replacement media".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
             return;
         }
         UploadPayload::SecretPhoto {
@@ -879,9 +981,59 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     }
 }
 
+fn download_matches_current_media(c: &TelegramClient, target: &DownloadTarget) -> bool {
+    match *target {
+        DownloadTarget::CloudPhoto {
+            chat,
+            message_id,
+            photo_id,
+            ..
+        } => match c.message_media_ids.get(&(chat.stable_key(), message_id)) {
+            Some(&current) => {
+                current == super::MediaObjectId::Photo(photo_id)
+                    || current == super::MediaObjectId::WebPagePhoto(photo_id)
+            }
+            None => downloads::cloud_message(c, chat, message_id)
+                .is_none_or(|msg| msg.attachment.is_some()),
+        },
+        DownloadTarget::CloudDocument {
+            chat,
+            message_id,
+            doc_id,
+            ..
+        }
+        | DownloadTarget::CloudDocumentThumb {
+            chat,
+            message_id,
+            doc_id,
+            ..
+        } => match c.message_media_ids.get(&(chat.stable_key(), message_id)) {
+            Some(&current) => current == super::MediaObjectId::Document(doc_id),
+            None => downloads::cloud_message(c, chat, message_id)
+                .is_none_or(|msg| msg.attachment.is_some()),
+        },
+        _ => true,
+    }
+}
+
+fn is_message_keyed_cache_entry(target: &DownloadTarget, cache_key: &str) -> bool {
+    let Some((chat, message_id)) = target.message_key() else {
+        return false;
+    };
+    cache_key == crate::storage::message_media_cache_key(chat, message_id)
+        || cache_key == crate::storage::cloud_thumb_cache_key(chat.stable_key(), message_id)
+}
+
 pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
     let mut dirty = DirtySlices::NONE;
     while let Some(done) = c.media.pop_completed_download() {
+        if !download_matches_current_media(c, &done.target) {
+            if done.persisted && is_message_keyed_cache_entry(&done.target, &done.cache_key) {
+                crate::storage::remove_media(&done.cache_key);
+                c.cached_media_keys.remove(&media_blob_key(&done.cache_key));
+            }
+            continue;
+        }
         if !done.persisted {
             match done.target {
                 DownloadTarget::CloudPhoto {
@@ -902,7 +1054,9 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
         dirty.insert(apply_completed_download(c, done));
     }
     while let Some(failed) = c.media.pop_failed_download() {
-        dirty.insert(clear_downloading_flag(c, failed));
+        if download_matches_current_media(c, &failed) {
+            dirty.insert(clear_downloading_flag(c, failed));
+        }
     }
     if !dirty.is_empty() {
         c.mark_dirty_slices(dirty);
@@ -1330,63 +1484,23 @@ fn send_uploaded_cloud_media(
             random_id,
             ttl_seconds,
             is_round_video,
-        } => {
-            let mut attributes = vec![enums::DocumentAttribute::Filename(
-                types::DocumentAttributeFilename { file_name },
-            )];
-            if kind == crate::AttachmentKind::Media {
-                if mime_type == "image/gif" {
-                    attributes.push(enums::DocumentAttribute::Animated(
-                        types::DocumentAttributeAnimated,
-                    ));
-                } else if mime_type.starts_with("video/") {
-                    attributes.push(enums::DocumentAttribute::Video(Box::new(
-                        types::DocumentAttributeVideo {
-                            round_message: is_round_video,
-                            supports_streaming: mime_type == "video/mp4" && ttl_seconds.is_none(),
-                            nosound: false,
-                            duration: 0.0,
-                            w: 0,
-                            h: 0,
-                            preload_prefix_size: None,
-                            video_start_ts: None,
-                            video_codec: None,
-                        },
-                    )));
-                } else if mime_type.starts_with("audio/") {
-                    attributes.push(enums::DocumentAttribute::Audio(Box::new(
-                        types::DocumentAttributeAudio {
-                            voice: false,
-                            duration: 0,
-                            title: None,
-                            performer: None,
-                            waveform: None,
-                        },
-                    )));
-                }
-            }
-            (
-                chat,
-                enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
-                    nosound_video: false,
-                    force_file: kind == crate::AttachmentKind::File,
-                    spoiler: false,
-                    file: input_file,
-                    thumb: None,
-                    mime_type,
-                    attributes,
-                    stickers: None,
-                    video_cover: None,
-                    video_timestamp: None,
-                    ttl_seconds,
-                })),
-                caption,
-                random_id,
-                reply_to,
-                ttl_seconds.is_some(),
+        } => (
+            chat,
+            build_cloud_document_media(
+                input_file,
+                kind,
+                file_name,
+                mime_type,
+                ttl_seconds,
+                is_round_video,
                 false,
-            )
-        }
+            ),
+            caption,
+            random_id,
+            reply_to,
+            ttl_seconds.is_some(),
+            false,
+        ),
         UploadPayload::CloudVoice {
             chat,
             duration_secs,
@@ -1481,6 +1595,10 @@ fn send_uploaded_cloud_media(
             super::album_composer::on_file_uploaded(c, input_file, *spec);
             return;
         }
+        UploadPayload::ReplaceMessageMedia(spec) => {
+            send_replace_message_media(c, *spec, input_file);
+            return;
+        }
         _ => return,
     };
     let Some(peer) = c.input_peer_for(chat) else {
@@ -1517,6 +1635,156 @@ fn send_uploaded_cloud_media(
         suggested_post: None,
     };
     super::outgoing::submit_upload(c, chat, req);
+}
+
+fn build_cloud_document_media(
+    input_file: enums::InputFile,
+    kind: crate::AttachmentKind,
+    file_name: String,
+    mime_type: String,
+    ttl_seconds: Option<i32>,
+    is_round_video: bool,
+    spoiler: bool,
+) -> enums::InputMedia {
+    let mut attributes = vec![enums::DocumentAttribute::Filename(
+        types::DocumentAttributeFilename { file_name },
+    )];
+    if kind == crate::AttachmentKind::Media {
+        if mime_type == "image/gif" {
+            attributes.push(enums::DocumentAttribute::Animated(
+                types::DocumentAttributeAnimated,
+            ));
+        } else if mime_type.starts_with("video/") {
+            attributes.push(enums::DocumentAttribute::Video(Box::new(
+                types::DocumentAttributeVideo {
+                    round_message: is_round_video,
+                    supports_streaming: mime_type == "video/mp4" && ttl_seconds.is_none(),
+                    nosound: false,
+                    duration: 0.0,
+                    w: 0,
+                    h: 0,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                },
+            )));
+        } else if mime_type.starts_with("audio/") {
+            attributes.push(enums::DocumentAttribute::Audio(Box::new(
+                types::DocumentAttributeAudio {
+                    voice: false,
+                    duration: 0,
+                    title: None,
+                    performer: None,
+                    waveform: None,
+                },
+            )));
+        }
+    }
+    enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+        nosound_video: false,
+        force_file: kind == crate::AttachmentKind::File,
+        spoiler,
+        file: input_file,
+        thumb: None,
+        mime_type,
+        attributes,
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds,
+    }))
+}
+
+fn send_replace_message_media(
+    c: &mut TelegramClient,
+    spec: crate::media::ReplaceMediaUpload,
+    input_file: enums::InputFile,
+) {
+    let crate::media::ReplaceMediaUpload {
+        chat,
+        message_id,
+        caption,
+        kind,
+        file_name,
+        mime_type,
+        spoiler,
+    } = spec;
+    let validated_spoiler = match validate_replace_target(c, chat, message_id, kind, &mime_type) {
+        Ok(current_spoiler) => spoiler || current_spoiler,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
+    if validated_spoiler && !supports_replacement_spoiler(kind, &mime_type) {
+        c.status_banner = Some("Spoiler media can only be replaced with a photo or video".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        c.status_banner = Some("Unable to resolve chat for media replacement".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    };
+    let media = if is_compressed_photo_mime(kind, &mime_type) {
+        enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
+            spoiler: validated_spoiler,
+            live_photo: false,
+            file: input_file,
+            stickers: None,
+            ttl_seconds: None,
+            video: None,
+        }))
+    } else {
+        build_cloud_document_media(
+            input_file,
+            kind,
+            file_name,
+            mime_type,
+            None,
+            false,
+            validated_spoiler,
+        )
+    };
+    let (message, entities) = match caption {
+        Some(raw) => {
+            let parsed = messaging::prepare_edited_text(c, chat, message_id, &raw);
+            let tl_entities = crate::rich_text::encode_entities_with_users(
+                &parsed.text,
+                &parsed.entities,
+                |uid| c.input_user_for(uid),
+            );
+            (
+                Some(parsed.text),
+                (!tl_entities.is_empty()).then_some(tl_entities),
+            )
+        }
+        None => (None, None),
+    };
+    let req = functions::messages::EditMessage {
+        no_webpage: false,
+        invert_media: false,
+        peer,
+        id: message_id as i32,
+        message,
+        media: Some(media),
+        reply_markup: None,
+        entities,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        quick_reply_shortcut_id: None,
+        rich_message: None,
+    };
+    if let Err(err) = super::tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::ReplaceMessageMedia,
+    ) {
+        c.status_banner = Some(err);
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
 }
 
 fn empty_media_meta() -> crangram_secret::EncryptedMediaMeta {

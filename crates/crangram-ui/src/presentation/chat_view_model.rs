@@ -53,6 +53,7 @@ pub(crate) enum ComposerMode {
     Edit {
         message_id: i64,
         original: String,
+        has_replaceable_media: bool,
     },
 }
 
@@ -914,6 +915,37 @@ impl ChatViewModel {
         let (target, options) = self.picked_attachment(chat, kind);
         self.messages
             .send(AppEvent::PickAttachment(target, options));
+    }
+
+    pub(crate) fn on_replace_message_media(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        caption: Option<String>,
+        kind: Option<AttachmentKind>,
+    ) {
+        let resolved_kind = kind.unwrap_or_else(|| {
+            let messages = self.telegram.messages().value();
+            let attachment = (self.telegram.active_chat().value() == Some(chat))
+                .then(|| messages.active_messages.iter().find(|m| m.id == message_id))
+                .flatten()
+                .and_then(|m| m.attachment.as_ref());
+            attachment.map_or(
+                AttachmentKind::File,
+                crangram_client::MessageAttachment::replacement_kind,
+            )
+        });
+        self.messages.send(AppEvent::PickAttachment(
+            AttachmentTarget::ReplaceMessageMedia {
+                chat,
+                message_id,
+                caption,
+            },
+            crangram_client::AttachmentOptions {
+                kind: resolved_kind,
+                ..crangram_client::AttachmentOptions::default()
+            },
+        ));
     }
 
     pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {

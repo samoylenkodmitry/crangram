@@ -19,6 +19,7 @@ mod pinned_list;
 mod reactions;
 mod recurring;
 mod registration;
+mod replace_media;
 mod reporting;
 mod search_dates;
 mod search_filters;

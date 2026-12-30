@@ -302,6 +302,28 @@ pub(super) fn text_request(
     }
 }
 
+pub(crate) fn prepare_edited_text(
+    c: &TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    text: &str,
+) -> crate::RichText {
+    let mut parsed = parse_markdown(text);
+    if let Some(original) = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|items| items.iter().find(|m| m.id == message_id))
+        .or_else(|| super::discussion::find_message(c, chat, message_id))
+    {
+        parsed.preserve_quotes(&original.text, &original.entities);
+        parsed.preserve_links(&original.text, &original.entities);
+        parsed.preserve_mentions(&original.text, &original.entities);
+        parsed.preserve_dates(&original.text, &original.entities);
+        parsed.preserve_custom_emoji(&original.text, &original.entities);
+    }
+    parsed
+}
+
 pub(crate) fn handle_edit_message(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -315,19 +337,7 @@ pub(crate) fn handle_edit_message(
     let Some(peer) = c.input_peer_for(chat) else {
         return DispatchFeedback::KeepDraft;
     };
-    let mut parsed = parse_markdown(&text);
-    if let Some(original) = c
-        .messages
-        .get(&chat.stable_key())
-        .and_then(|items| items.iter().find(|m| m.id == message_id))
-        .or_else(|| super::discussion::find_message(c, chat, message_id))
-    {
-        parsed.preserve_quotes(&original.text, &original.entities);
-        parsed.preserve_links(&original.text, &original.entities);
-        parsed.preserve_mentions(&original.text, &original.entities);
-        parsed.preserve_dates(&original.text, &original.entities);
-        parsed.preserve_custom_emoji(&original.text, &original.entities);
-    }
+    let parsed = prepare_edited_text(c, chat, message_id, &text);
     let body = parsed.text;
     let preview = preview.checked(&body, &parsed.entities);
     let tl_entities =

@@ -436,7 +436,15 @@ fn AuthorizedShell(
                             bytes,
                         );
                     } else {
-                        repo.dispatch(dest.send(options, file_name, mime_type, bytes));
+                        let valid_target = !matches!(
+                            &dest,
+                            AttachmentTarget::ReplaceMessageMedia {
+                                chat, message_id, ..
+                            } if !can_replace_media_target(&repo, *chat, *message_id)
+                        );
+                        if valid_target {
+                            repo.dispatch(dest.send(options, file_name, mime_type, bytes));
+                        }
                     }
                 }
                 Err(err) => log::warn!("failed to read picked attachment: {err}"),
@@ -450,12 +458,21 @@ fn AuthorizedShell(
             }
             let kind = options.kind;
             let private_photo = matches!(destination, AttachmentTarget::Disappearing(..));
+            let replacing = matches!(destination, AttachmentTarget::ReplaceMessageMedia { .. });
             pick_target.set(Some((destination, options)));
             let picker = FilePickerOptions::default();
             attachment.launch(match kind {
                 AttachmentKind::Media if private_photo => picker
                     .with_title("Choose disappearing photo")
                     .with_filter(FileFilter::new("Photos", &["jpg", "jpeg", "png", "webp"])),
+                AttachmentKind::Media if replacing => picker
+                    .with_title("Choose replacement photo or video")
+                    .with_filter(FileFilter::new(
+                        "Photos & Videos",
+                        &[
+                            "jpg", "jpeg", "png", "webp", "gif", "bmp", "mp4", "mov", "webm",
+                        ],
+                    )),
                 AttachmentKind::Media => {
                     picker
                         .with_title("Choose photo")
@@ -464,7 +481,11 @@ fn AuthorizedShell(
                             &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
                         ))
                 }
-                AttachmentKind::File => picker.with_title("Choose file"),
+                AttachmentKind::File => picker.with_title(if replacing {
+                    "Choose replacement media"
+                } else {
+                    "Choose file"
+                }),
             });
         }
         AppEvent::PickEditedMedia(draft_target, options) => {
@@ -1108,4 +1129,30 @@ pub(crate) fn AppPage(palette: CrangramPalette, content: impl Fn() + 'static) {
             content();
         },
     );
+}
+
+fn can_replace_media_target(repo: &TelegramRepository, chat: ChatId, message_id: i64) -> bool {
+    let can_post = repo
+        .dialogs()
+        .value()
+        .find_dialog(chat)
+        .is_none_or(|d| d.can_post);
+    let messages = repo.messages().value();
+    let active_hit = (repo.active_chat().value() == Some(chat))
+        .then(|| messages.active_messages.iter().find(|m| m.id == message_id))
+        .flatten();
+    let found = active_hit.cloned().or_else(|| {
+        let disc = repo.discussion().value()?;
+        if disc.group_chat == Some(chat) {
+            disc.messages.iter().find(|m| m.id == message_id).cloned()
+        } else if disc.root_chat == Some(chat) {
+            disc.root_messages
+                .iter()
+                .find(|m| m.id == message_id)
+                .cloned()
+        } else {
+            None
+        }
+    });
+    can_post && found.is_some_and(|msg| msg.can_replace_media(chat))
 }

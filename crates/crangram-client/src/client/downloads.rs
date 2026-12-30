@@ -18,6 +18,8 @@ use crate::{
     updates::chat_protected,
 };
 
+const SAVE_UNAVAILABLE: &str = "This file can no longer be saved";
+
 enum Transfer {
     Loading(MediaDownload),
     Interrupted,
@@ -444,11 +446,37 @@ fn finish(c: &mut TelegramClient, file: FileDownload) {
             });
             c.status_banner = None;
         } else {
-            c.status_banner = Some("This file can no longer be saved".to_owned());
+            c.status_banner = Some(SAVE_UNAVAILABLE.to_owned());
         }
         c.mark_dirty_slices(DirtySlices::EXPORT.union(DirtySlices::BANNER));
     }
     c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+}
+
+/// Drops active or saved file downloads for a message whose attachment changed on edit.
+pub(super) fn on_media_replaced(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    next_doc_id: Option<i64>,
+) {
+    let keep_doc = next_doc_id.map(DocumentId);
+    let before = c.file_downloads.len();
+    let mut cancelled_save = false;
+    c.file_downloads.retain(|file| {
+        let replaced = file.is_of(chat, message_id) && Some(file.document) != keep_doc;
+        cancelled_save |= replaced && file.export_as.is_some();
+        !replaced
+    });
+    // A cancelled download never reaches finish() to dismiss its pending save notice.
+    if cancelled_save {
+        c.status_banner = Some(SAVE_UNAVAILABLE.to_owned());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+    if c.file_downloads.len() != before {
+        restore::save(c);
+        c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+    }
 }
 
 /// Tells a message that just came whether its file is here or on its way.

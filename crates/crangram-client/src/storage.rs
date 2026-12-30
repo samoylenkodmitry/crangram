@@ -1241,6 +1241,10 @@ pub(crate) fn cloud_media_cache_key(chat_key: i64, message_id: i64) -> String {
     format!("cloud_{chat_key}_{message_id}")
 }
 
+pub(crate) fn cloud_thumb_cache_key(chat_key: i64, message_id: i64) -> String {
+    format!("cloud_thumb_{chat_key}_{message_id}")
+}
+
 /// Loads cached media bytes for `(chat, message_id)` if already downloaded locally.
 #[must_use]
 pub fn load_cached_message_media(chat: ChatId, message_id: i64) -> Option<SharedBytes> {

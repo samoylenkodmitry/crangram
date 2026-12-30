@@ -173,6 +173,27 @@ pub enum DownloadTarget {
 }
 
 impl DownloadTarget {
+    /// Identifies the owning message for message-scoped download targets.
+    pub(crate) const fn message_key(&self) -> Option<(ChatId, i64)> {
+        match *self {
+            Self::CloudPhoto {
+                chat, message_id, ..
+            }
+            | Self::CloudDocument {
+                chat, message_id, ..
+            }
+            | Self::CloudDocumentThumb {
+                chat, message_id, ..
+            } => Some((chat, message_id)),
+            Self::SecretFile {
+                chat_id,
+                message_id,
+                ..
+            } => Some((ChatId::Secret(chat_id), message_id)),
+            Self::EffectSticker { .. } | Self::PeerAvatar { .. } => None,
+        }
+    }
+
     /// Identifies the actual Telegram photo variant, including replacements on edits.
     #[must_use]
     pub fn photo_cache_key(&self) -> Option<String> {
@@ -320,6 +341,25 @@ pub struct CompletedDownload {
     pub persisted: bool,
 }
 
+/// Upload metadata carried until a replacement attachment finishes uploading (`messages.editMessage`).
+#[derive(Clone, Debug)]
+pub struct ReplaceMediaUpload {
+    /// Target cloud chat.
+    pub chat: ChatId,
+    /// Server message ID being edited.
+    pub message_id: i64,
+    /// Optional replacement caption (`None` preserves the existing caption).
+    pub caption: Option<String>,
+    /// Whether to send an image as a photo or preserve as an uncompressed file.
+    pub kind: crate::AttachmentKind,
+    /// Replacement filename.
+    pub file_name: String,
+    /// Replacement MIME type.
+    pub mime_type: String,
+    /// Whether the original attachment carried a spoiler veil that must be preserved.
+    pub spoiler: bool,
+}
+
 /// Semantic send operation queued once an upload finishes all parts.
 #[derive(Clone, Debug)]
 pub enum UploadPayload {
@@ -392,6 +432,8 @@ pub enum UploadPayload {
     StoryMedia(Box<crate::StoryPublishUpload>),
     /// One photo or video item inside an outgoing multi-media album (`M01`).
     AlbumItem(Box<crate::AlbumUploadSpec>),
+    /// Replacement media for an existing sent cloud message (`messages.editMessage`).
+    ReplaceMessageMedia(Box<ReplaceMediaUpload>),
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -762,6 +804,30 @@ impl MediaQueue {
                 true
             }
         });
+    }
+
+    /// Cancels every queued, in-flight, completed, or failed download belonging to `(chat, message_id)`.
+    pub fn cancel_message_downloads(&mut self, chat: ChatId, message_id: i64) {
+        let target_key = Some((chat, message_id));
+        let mut idx = 0;
+        while idx < self.downloads.len() {
+            if self.downloads[idx].target.message_key() == target_key {
+                let mut job = self.downloads.remove(idx);
+                job.data.zeroize();
+            } else {
+                idx += 1;
+            }
+        }
+        self.completed_downloads.retain_mut(|done| {
+            if done.target.message_key() == target_key {
+                done.bytes.zeroize();
+                false
+            } else {
+                true
+            }
+        });
+        self.failed_downloads
+            .retain(|target| target.message_key() != target_key);
     }
 
     /// Brings the parts of `media` from the document `target`. These parts have their own share of
@@ -1383,7 +1449,8 @@ impl MediaQueue {
             | UploadPayload::HistoryImport { .. }
             | UploadPayload::Ringtone { .. }
             | UploadPayload::EditedMedia { .. }
-            | UploadPayload::RoundVideo { .. } => {
+            | UploadPayload::RoundVideo { .. }
+            | UploadPayload::ReplaceMessageMedia(_) => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,

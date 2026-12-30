@@ -34,6 +34,11 @@ pub(crate) enum AttachmentTarget {
     Album(ChatId),
     MediaEditor(DraftTarget),
     RoundVideo(DraftTarget),
+    ReplaceMessageMedia {
+        chat: ChatId,
+        message_id: i64,
+        caption: Option<String>,
+    },
 }
 
 impl AttachmentTarget {
@@ -130,6 +135,21 @@ impl AttachmentTarget {
                     delivery: options.delivery,
                 }),
             },
+            Self::ReplaceMessageMedia {
+                chat,
+                message_id,
+                caption,
+            } => ClientCommand::ReplaceMessageMedia(Box::new(
+                crangram_client::ReplaceMessageMediaDraft {
+                    chat,
+                    message_id,
+                    caption,
+                    kind: options.kind,
+                    file_name,
+                    mime_type,
+                    bytes,
+                },
+            )),
         }
     }
 }

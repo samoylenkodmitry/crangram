@@ -713,6 +713,7 @@ pub(crate) enum PendingRpc {
         text: String,
         entities: Vec<TextSpan>,
     },
+    ReplaceMessageMedia,
     DeleteMessages {
         chat: ChatId,
         message_ids: Vec<i64>,
@@ -1309,6 +1310,13 @@ pub(crate) struct ActiveCall {
     pub(crate) last_ui_state: Option<CallUiState>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaObjectId {
+    Photo(i64),
+    Document(i64),
+    WebPagePhoto(i64),
+}
+
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
 pub struct TelegramClient {
     app_lock: crate::AppLock,
@@ -1431,6 +1439,7 @@ pub struct TelegramClient {
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
+    pub(crate) message_media_ids: HashMap<(i64, i64), MediaObjectId>,
     pub(crate) cached_media_keys: HashSet<String>,
     pub(crate) queued_avatars: HashSet<String>,
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
@@ -1846,6 +1855,7 @@ impl TelegramClient {
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
+            message_media_ids: HashMap::new(),
             cached_media_keys: list_media_keys(),
             queued_avatars: HashSet::new(),
             avatar_cache: HashMap::new(),
@@ -2148,6 +2158,9 @@ impl TelegramClient {
                 text,
                 preview,
             } => return messaging::handle_edit_message(self, chat, message_id, text, preview),
+            ClientCommand::ReplaceMessageMedia(draft) => {
+                transfers::enqueue_replace_message_media(self, *draft);
+            }
             ClientCommand::DeleteMessage { chat, message_id } => {
                 messaging::handle_delete_message(self, chat, message_id);
             }
@@ -4631,6 +4644,11 @@ impl TelegramClient {
             } => {
                 messaging::on_edited_message(self, chat, message_id, text, entities);
                 sync::handle_updates_bytes(self, body, now_ms);
+            }
+            PendingRpc::ReplaceMessageMedia => {
+                self.status_banner = None;
+                sync::handle_updates_bytes(self, body, now_ms);
+                self.mark_dirty_slices(DirtySlices::BANNER.union(DirtySlices::MESSAGES));
             }
             PendingRpc::DeleteMessages { chat, message_ids } => {
                 messaging::remove_cloud_messages(self, chat, &message_ids);

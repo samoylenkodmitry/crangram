@@ -1,6 +1,6 @@
 //! A file of a chat loads to the disk and goes to the Save dialog.
 
-use std::fs;
+use std::{fs, sync::Arc};
 
 use crangram_client::{
     TelegramClient,
@@ -161,8 +161,16 @@ fn a_file_over_64_mebibytes_goes_to_the_save_dialog() {
     assert_each_part_once(&asked, size);
 }
 
-// Asks for the file of the film and sends `change` to the client while the file loads.
-fn save_while_the_message_changes(change: enums::Update, changed: impl Fn(&[ChatMessage]) -> bool) {
+enum TransferAfterEdit {
+    FinishLocally,
+    Cancel,
+}
+
+fn save_while_the_message_changes(
+    change: enums::Update,
+    expected: TransferAfterEdit,
+    changed: impl Fn(&[ChatMessage]) -> bool,
+) {
     let size = (16 << 20) + 5;
     let (asked, film_answer) = cinema(size, |_| None);
     let update = types::UpdateShort {
@@ -172,17 +180,26 @@ fn save_while_the_message_changes(change: enums::Update, changed: impl Fn(&[Chat
     let mut app = SignedIn::new(film_answer);
     wait_for_film(&mut app);
 
-    app.client.dispatch(ClientCommand::RequestExportMedia {
-        chat: CHAT,
-        message_id: i64::from(FILM),
-    });
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|_| !lock(&asked).is_empty()));
+    assert_eq!(app.client.snapshot_ref().downloads.len(), 1);
     app.deliver(update.to_bytes());
     assert!(app.tick_until(|client| changed(&client.snapshot_ref().active_messages)));
-    let state = app.client.snapshot_ref();
-    assert_eq!(state.downloads.len(), 1, "the file still loads");
-
-    assert!(app.tick_until(|client| client.snapshot_ref().downloads.is_empty()));
-    assert_each_part_once(&asked, size);
+    match expected {
+        TransferAfterEdit::FinishLocally => {
+            assert_eq!(app.client.snapshot_ref().downloads.len(), 1);
+            assert!(app.tick_until(|client| client.snapshot_ref().downloads.is_empty()));
+            assert_each_part_once(&asked, size);
+        }
+        TransferAfterEdit::Cancel => {
+            assert!(app.client.snapshot_ref().downloads.is_empty());
+            settle(&mut app);
+            assert!(
+                lock(&asked).len() < size.div_ceil(PART),
+                "the old file must stop"
+            );
+        }
+    }
     let state = app.client.snapshot_ref();
     assert!(state.pending_export.is_none());
     for message in &state.active_messages {
@@ -212,7 +229,11 @@ fn a_file_of_a_message_that_is_deleted_meanwhile_stays_in_the_app() {
         pts: 1,
         pts_count: 1,
     });
-    save_while_the_message_changes(change, <[ChatMessage]>::is_empty);
+    save_while_the_message_changes(
+        change,
+        TransferAfterEdit::FinishLocally,
+        <[ChatMessage]>::is_empty,
+    );
 }
 
 #[test]
@@ -222,26 +243,30 @@ fn a_file_of_a_message_that_is_protected_meanwhile_stays_in_the_app() {
         pts: 1,
         pts_count: 1,
     });
-    save_while_the_message_changes(change, |messages| {
+    save_while_the_message_changes(change, TransferAfterEdit::FinishLocally, |messages| {
         messages.iter().any(|message| message.protected)
     });
 }
 
-#[test]
-fn replacing_a_file_with_another_of_the_same_size_during_save_keeps_the_old_file_private() {
-    let bytes = history(&[(FILM, film_message_of(FILM + 1, (16 << 20) + 5))]);
+fn film_edit(document: i32, size: usize) -> enums::Update {
+    let bytes = history(&[(FILM, film_message_of(document, size))]);
     let mut page = types::messages::Messages::from_bytes(&bytes).expect("history");
     let mut message = page.messages.pop().expect("replacement");
     if let enums::Message::Message(film) = &mut message {
         film.message = "Replacement".into();
         film.edit_date = Some(film.date + 1);
     }
-    let change = enums::Update::EditMessage(types::UpdateEditMessage {
+    enums::Update::EditMessage(types::UpdateEditMessage {
         message,
         pts: 1,
         pts_count: 1,
-    });
-    save_while_the_message_changes(change, |messages| {
+    })
+}
+
+#[test]
+fn replacing_a_file_with_another_of_the_same_size_during_save_keeps_the_old_file_private() {
+    let change = film_edit(FILM + 1, (16 << 20) + 5);
+    save_while_the_message_changes(change, TransferAfterEdit::Cancel, |messages| {
         messages.iter().any(|message| message.text == "Replacement")
     });
 }
@@ -692,8 +717,6 @@ fn a_forward_in_another_conversation_moves_a_single_document_into_shared_files()
 
 #[test]
 fn batch_pause_and_resume_leave_later_transfers_and_cancelled_rows_alone() {
-    use std::sync::Arc;
-
     use crangram_client::model::DownloadBatch;
     let size = PART * 8;
     let mut app = SignedIn::new(move |query| {
@@ -821,6 +844,26 @@ fn restart_requires_an_explicit_resume_and_never_replays_a_save_dialog() {
     );
     app.client = TelegramClient::new();
     assert!(app.client.snapshot_ref().downloads.is_empty());
+}
+
+#[test]
+fn caption_edit_before_opening_the_chat_keeps_the_interrupted_download() {
+    let size = (8 << 20) + 5;
+    let (mut app, asked) = interrupted_save(size, film_message(size));
+    let before = lock(&asked).len();
+    let queue = Arc::clone(&app.client.snapshot_ref().downloads);
+    app.deliver(
+        types::UpdateShort {
+            update: film_edit(FILM, size),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert_eq!(*app.client.snapshot_ref().downloads, *queue);
+    app.client = TelegramClient::new();
+    assert_eq!(*app.client.snapshot_ref().downloads, *queue);
+    assert_eq!(before, lock(&asked).len());
+    assert!(app.client.snapshot_ref().pending_export.is_none());
 }
 
 #[test]
