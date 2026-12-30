@@ -8,6 +8,9 @@ use crangram_client::{ChatMessage, DeliveryState, MessageAttachment};
 use cranpose_services::{MediaCommand, publish_media_command};
 use support::{CHAT, Robot, conversation, render};
 
+// Cranpose publishes one system media session per process.
+static MEDIA_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // A ready backend makes the public player deterministic without advancing an arbitrary clock.
 #[cfg(feature = "video")]
 mod session {
@@ -125,6 +128,7 @@ fn audio_msg(id: i64, title: &str) -> ChatMessage {
 
 #[test]
 fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_screen_commands() {
+    let _session = MEDIA_SESSION.lock().expect("system media session");
     #[cfg(feature = "video")]
     session::install();
     let mut snap = conversation();
@@ -222,6 +226,7 @@ fn check_long_queue() {
 
 #[test]
 fn a_protection_change_revokes_both_save_buttons_without_stopping_playback() {
+    let _session = MEDIA_SESSION.lock().expect("system media session");
     #[cfg(feature = "video")]
     session::install();
     let mut snap = conversation();
@@ -255,4 +260,9 @@ fn a_protection_change_revokes_both_save_buttons_without_stopping_playback() {
     updates.set(snap);
     robot.wait_for_motion();
     robot.find_by_tag("audio-save-17").assert_exists();
+    #[cfg(feature = "video")]
+    session::check_track("Harbor");
+    publish_media_command(MediaCommand::Stop);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("global-audio-bar").exists());
 }
