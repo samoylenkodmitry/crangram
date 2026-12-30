@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **570 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **573 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -372,7 +372,7 @@ This audit compares **570 individual behaviors** in [Telegram’s official apps]
 ### Drafts and delivery recovery
 
 <details>
-<summary>14 checks · M04 A12</summary>
+<summary>17 checks · M04 A12</summary>
 
 [Drafts](https://core.telegram.org/api/drafts) · [Updates](https://core.telegram.org/api/updates) · [Errors](https://core.telegram.org/api/errors)
 
@@ -385,6 +385,9 @@ This audit compares **570 individual behaviors** in [Telegram’s official apps]
 | Keep drafts separate by forum topic | Tested | Switching topics flushes the old field and leaves sibling drafts intact. | [UI](crates/crangram-ui/tests/composer.rs) · [Client](crates/crangram-client/tests/drafts.rs) |
 | Keep secret drafts off cloud storage | Tested | Secret chat targets produce no cloud draft request. | [Client](crates/crangram-client/tests/drafts.rs) |
 | Restore formatted drafts and previews | Partial | The request carries entities and preview flags. Check conflicts after changes on two devices. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
+| Hide or reposition a link preview without typing again | Later PR | The composer sends changes to the draft for the current chat or topic. Message edits leave the draft alone. | [UI](crates/crangram-ui/tests/link_previews.rs) · [Topic](crates/crangram-ui/tests/composer.rs) |
+| Receive a preview change for unchanged text | Later PR | The open composer reflects a remote change without a second save or a typing notification. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [UI](crates/crangram-ui/tests/link_previews.rs) |
+| Remove the last link in a draft | Later PR | A new link uses automatic placement after the saved draft loses its last link. | [Client](crates/crangram-client/tests/transfers/drafts.rs) |
 | Sync a quoted reply draft | Gap | The request supplies a thread root without the quoted message or selected text. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
 | Restore a pending effect in a cloud draft | Gap | The current draft request sends no effect. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
 | Retry an offline text send | Tested | The client keeps the draft until a retry and reuses the original request identity. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |

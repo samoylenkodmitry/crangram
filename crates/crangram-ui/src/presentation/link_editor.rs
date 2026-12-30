@@ -6,7 +6,12 @@ use std::{
 };
 
 use coroflow::{MutableStateFlow, StateFlow};
-use crangram_client::{LinkPreview, PreviewLayout, PreviewSize, client::DraftTarget};
+use crangram_client::{
+    ClientCommand, DraftPreviewPreference, LinkPreview, PreviewLayout, PreviewSize,
+    client::DraftTarget,
+};
+
+use crate::data::TelegramRepository;
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) struct PreviewOptions {
@@ -32,15 +37,44 @@ pub(crate) struct ComposerTarget {
     pub(crate) edit: Option<i64>,
 }
 
+struct DraftChoice {
+    observed: DraftPreviewPreference,
+    choice: LinkPreview,
+}
+
+fn preference(choice: &LinkPreview) -> DraftPreviewPreference {
+    match choice {
+        LinkPreview::Hidden => DraftPreviewPreference::Disabled,
+        LinkPreview::Selected { layout, .. } if layout.above => DraftPreviewPreference::MediaAbove,
+        _ => DraftPreviewPreference::Automatic,
+    }
+}
+
+fn restored(preview: DraftPreviewPreference, links: &[String]) -> LinkPreview {
+    match (preview, links.first()) {
+        (DraftPreviewPreference::Disabled, Some(_)) => LinkPreview::Hidden,
+        (DraftPreviewPreference::MediaAbove, Some(url)) => LinkPreview::Selected {
+            url: url.clone(),
+            layout: PreviewLayout {
+                above: true,
+                ..PreviewLayout::default()
+            },
+        },
+        _ => LinkPreview::Automatic,
+    }
+}
+
 pub(crate) struct LinkEditor {
     current: MutableStateFlow<PreviewOptions>,
     target: Cell<Option<ComposerTarget>>,
-    choices: RefCell<HashMap<ComposerTarget, LinkPreview>>,
+    choices: RefCell<HashMap<ComposerTarget, DraftChoice>>,
+    drafts: Option<TelegramRepository>,
 }
 
 impl LinkEditor {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(drafts: Option<TelegramRepository>) -> Self {
         Self {
+            drafts,
             current: MutableStateFlow::new(PreviewOptions::default()),
             target: Cell::new(None),
             choices: RefCell::default(),
@@ -56,19 +90,32 @@ impl LinkEditor {
         target: ComposerTarget,
         links: Vec<String>,
         initial: LinkPreview,
+        saved: DraftPreviewPreference,
     ) {
         self.target.set(Some(target));
-        let choice = self
-            .choices
-            .borrow()
-            .get(&target)
-            .cloned()
-            .unwrap_or(initial)
-            .for_links(&links);
-        if links.is_empty() {
-            self.choices.borrow_mut().remove(&target);
-        } else if choice != LinkPreview::Automatic || self.choices.borrow().contains_key(&target) {
-            self.choices.borrow_mut().insert(target, choice.clone());
+        let observed = if self.draft_repository(target).is_some() {
+            saved
+        } else {
+            DraftPreviewPreference::Automatic
+        };
+        let previous = self.choices.borrow_mut().remove(&target);
+        let choice = match previous {
+            // An acknowledgement must keep the local URL and size.
+            Some(entry) if entry.observed == observed || preference(&entry.choice) == observed => {
+                entry.choice
+            }
+            _ if target.edit.is_some() => initial,
+            _ => restored(observed, &links),
+        }
+        .for_links(&links);
+        if !links.is_empty() {
+            self.choices.borrow_mut().insert(
+                target,
+                DraftChoice {
+                    observed,
+                    choice: choice.clone(),
+                },
+            );
         }
         self.current.set(PreviewOptions { links, choice });
     }
@@ -77,8 +124,13 @@ impl LinkEditor {
         self.choices
             .borrow()
             .get(&target)
-            .cloned()
-            .unwrap_or_default()
+            .map_or(LinkPreview::Automatic, |entry| entry.choice.clone())
+    }
+
+    fn draft_repository(&self, target: ComposerTarget) -> Option<&TelegramRepository> {
+        self.drafts
+            .as_ref()
+            .filter(|_| target.edit.is_none() && !target.draft.chat.is_secret())
     }
 
     pub(crate) fn cancel_edit(&self) {
@@ -132,9 +184,27 @@ impl LinkEditor {
         let Some(target) = self.target.get() else {
             return;
         };
-        let links = self.current.value().links;
+        let PreviewOptions {
+            links,
+            choice: before,
+        } = self.current.value();
         let choice = choice.for_links(&links);
-        self.choices.borrow_mut().insert(target, choice.clone());
+        {
+            let mut choices = self.choices.borrow_mut();
+            let Some(entry) = choices.get_mut(&target) else {
+                return;
+            };
+            entry.choice.clone_from(&choice);
+        }
+        let next = preference(&choice);
         self.current.set(PreviewOptions { links, choice });
+        if next != preference(&before)
+            && let Some(telegram) = self.draft_repository(target)
+        {
+            telegram.dispatch(ClientCommand::SetDraftPreviewPreference {
+                target: target.draft,
+                preference: next,
+            });
+        }
     }
 }

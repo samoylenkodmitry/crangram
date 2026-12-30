@@ -52,6 +52,10 @@ fn deliver_draft(app: &mut SignedIn, update: types::UpdateDraftMessage) {
 }
 
 fn open(save: Option<bool>) -> SignedIn {
+    open_with_draft(save, None)
+}
+
+fn open_with_draft(save: Option<bool>, initial: Option<enums::DraftMessage>) -> SignedIn {
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = messages::GetDialogs::from_bytes(query)
             && req.folder_id != Some(1)
@@ -59,6 +63,7 @@ fn open(save: Option<bool>) -> SignedIn {
             let mut dialogs = forum_dialogs();
             if let enums::Dialog::Dialog(chat) = &mut dialogs.dialogs[0] {
                 chat.folder_id = None;
+                chat.draft.clone_from(&initial);
             }
             return Reply::Result(dialogs.to_bytes());
         }
@@ -120,6 +125,82 @@ fn another_device_can_replace_a_confirmed_save_but_cannot_erase_a_rejected_edit(
         app.client.tick();
         deliver_draft(&mut app, incoming(6, Some("newer"), None));
         assert_eq!(draft(&app), Some(if accepted { "newer" } else { "local" }));
+    }
+}
+
+#[test]
+fn a_dialog_page_restores_the_preview_before_live_updates_arrive() {
+    let mut update = incoming(1, Some("https://example.org/guide"), None);
+    let enums::DraftMessage::DraftMessage(body) = &mut update.draft else {
+        panic!("expected text draft")
+    };
+    body.invert_media = true;
+    let mut app = open_with_draft(None, Some(update.draft));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    assert_eq!(draft(&app), Some("https://example.org/guide"));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().active_draft_preview,
+        crangram_client::DraftPreviewPreference::MediaAbove
+    );
+}
+
+#[test]
+fn the_active_chat_publishes_preview_only_updates_without_resaving_them() {
+    use crangram_client::DraftPreviewPreference as Preference;
+
+    let mut app = open(None);
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    let mut update = incoming(1, Some("https://example.org/guide"), None);
+    deliver_draft(&mut app, update.clone());
+    assert_eq!(
+        app.client.snapshot_ref().active_draft_preview,
+        Preference::Automatic
+    );
+    let enums::DraftMessage::DraftMessage(body) = &mut update.draft else {
+        panic!("expected text draft")
+    };
+    body.date += 1;
+    body.no_webpage = true;
+    deliver_draft(&mut app, update);
+    assert_eq!(
+        app.client.snapshot_ref().active_draft_preview,
+        Preference::Disabled
+    );
+    deliver_draft(&mut app, incoming(3, None, None));
+    assert_eq!(
+        app.client.snapshot_ref().active_draft_preview,
+        Preference::Automatic
+    );
+}
+
+#[test]
+fn losing_the_last_link_forgets_the_preview_choice() {
+    use crangram_client::{DraftPreviewPreference, client::DraftTarget};
+
+    let mut app = open(Some(true));
+    let target = DraftTarget {
+        chat: CHAT,
+        topic_id: None,
+    };
+    for replacement in ["Text alone", ""] {
+        app.client
+            .dispatch(target.command("[guide](https://example.org/guide)".into()));
+        app.client
+            .dispatch(ClientCommand::SetDraftPreviewPreference {
+                target,
+                preference: DraftPreviewPreference::Disabled,
+            });
+        assert_eq!(
+            app.client.draft_preview_preference(target),
+            DraftPreviewPreference::Disabled
+        );
+        app.client.dispatch(target.command(replacement.into()));
+        assert_eq!(
+            app.client.draft_preview_preference(target),
+            DraftPreviewPreference::Automatic
+        );
     }
 }
 

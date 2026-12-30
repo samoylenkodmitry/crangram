@@ -1816,6 +1816,8 @@ pub struct AppSnapshot {
     pub active_chat: Option<ChatId>,
     /// Messages in the active chat (oldest to newest).
     pub active_messages: Vec<ChatMessage>,
+    /// Link preview choice of the active chat or forum topic draft.
+    pub active_draft_preview: crate::DraftPreviewPreference,
     /// Info for the active secret chat, if one is open.
     pub active_secret_info: Option<SecretChatInfo>,
     /// Active or incoming VoIP call, if any.
