@@ -177,7 +177,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Show secret chat typing and read indicators | Partial | The earlier audit found support for updates. Verify per-message read states on both devices. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Open a secret attachment | Device | Verify encrypted photos and files on the receiving device and expiry of temporary copies. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) |
 | Recover disappearing messages after restart | Tested | Client tests cover expiry across a restart and offline periods. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) |
-| Check screenshot alerts in a secret chat | Partial | Incoming notices decode. Outgoing alerts and capture restrictions remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Check screenshot alerts in a secret chat | Tested | Secret chats hold Cranpose screen-capture protection (`ProtectScreenCapture`), report OS screenshot events via encrypted `DecryptedMessageAction::ScreenshotMessages`, and decode incoming screenshot alerts into service notices. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) · [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) |
 
 </details>
 

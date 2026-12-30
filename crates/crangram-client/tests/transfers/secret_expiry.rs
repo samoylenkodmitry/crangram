@@ -3,7 +3,7 @@
 //! requests, duplicate replay tolerance, and remote device-change discard (`A14`).
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -326,4 +326,100 @@ fn secret_ttl_expires_across_restart_and_cleans_media_and_handles_out_of_order_a
         .expect("discarded secret dialog retained");
     assert_eq!(dialog.secret_status.as_deref(), Some("Discarded"));
     assert!(!dialog.can_post);
+}
+
+#[test]
+fn secret_chat_screenshot_reports_outgoing_and_decodes_incoming_notices() {
+    let sent_service = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let sent_slot = Arc::clone(&sent_service);
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = functions::messages::SendEncryptedService::from_bytes(data) {
+            sent_slot.lock().expect("lock").push(req.data);
+            return Reply::Result(
+                enums::messages::SentEncryptedMessage::SentEncryptedMessage(
+                    types::messages::SentEncryptedMessage {
+                        date: unix_time_secs() as i32,
+                    },
+                )
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    let (local_chat, mut peer_chat) = active_pair();
+    save_secrets(&[local_chat]).expect("persist active secret chat");
+    let mut msg = secret_photo_msg(55_001, "Confidential", 0);
+    msg.outgoing = true;
+    save_secret_messages(
+        SECRET_CHAT_ID,
+        &[StoredSecretMessage {
+            message: msg,
+            expires_at_ms: None,
+        }],
+    )
+    .expect("persist secret message");
+
+    app.client = TelegramClient::new();
+    app.client
+        .dispatch(ClientCommand::OpenChat(Some(ChatId::Secret(
+            SECRET_CHAT_ID,
+        ))));
+    app.client.tick();
+
+    // 1. Outgoing screenshot alert encrypts ScreenshotMessages and appends local service notice.
+    let prior_service = sent_service.lock().expect("lock").len();
+    app.client.dispatch(ClientCommand::ReportScreenshot {
+        chat: ChatId::Secret(SECRET_CHAT_ID),
+    });
+    assert!(
+        app.tick_until(|_| sent_service.lock().expect("lock").len() > prior_service),
+        "ReportScreenshot must send messages.sendEncryptedService"
+    );
+    let mut all_events = Vec::new();
+    for blob in sent_service.lock().expect("lock").drain(..) {
+        all_events.extend(
+            peer_chat
+                .decrypt_payload(&blob, unix_time_secs() as i32)
+                .expect("peer decrypts outgoing secret service payload"),
+        );
+    }
+    let has_screenshot_action = all_events.iter().any(|ev| {
+        matches!(
+            ev,
+            crangram_secret::IncomingSecretEvent::Screenshot(ids) if ids.contains(&55_001)
+        )
+    });
+    assert!(
+        has_screenshot_action,
+        "peer must decrypt Screenshot action referencing visible secret message, got {all_events:?}"
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.is_service && m.text.contains("took a screenshot")),
+        "local timeline must record outgoing screenshot notice"
+    );
+
+    // 2. Incoming encrypted ScreenshotMessages notice from peer decodes into a service notice.
+    let peer_action = crangram_tl::secret::enums::DecryptedMessageAction::ScreenshotMessages(
+        crangram_tl::secret::types::DecryptedMessageActionScreenshotMessages {
+            random_ids: vec![55_001],
+        },
+    );
+    let incoming_blob = peer_chat
+        .encrypt_action(peer_action, 88_001, &[0x77u8; 64], unix_time_secs() as i32)
+        .expect("peer encrypts screenshot notice");
+    app.deliver(encrypted_update(88_001, incoming_blob, 1));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.is_service && m.text.to_lowercase().contains("screenshot")),
+        "incoming ScreenshotMessages must display a service notice"
+    );
 }
