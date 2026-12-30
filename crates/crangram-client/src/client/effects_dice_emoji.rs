@@ -117,7 +117,7 @@ pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
-fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static str> {
+pub(super) fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static str> {
     let item = c
         .effects_dice_emoji
         .state

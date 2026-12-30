@@ -82,6 +82,7 @@ fn album_uploads_reordered_photo_and_video_with_per_item_captions_and_options() 
             };
         }
         if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
+            assert_eq!(req.effect, None);
             let items = req
                 .multi_media
                 .into_iter()
@@ -236,4 +237,134 @@ fn album_rejects_secret_chat_unsupported_mime_and_item_limit() {
             .as_deref()
             .is_some_and(|e| e.contains("10"))
     );
+}
+
+fn album_catalog() -> Reply {
+    Reply::Result(
+        types::messages::AvailableEffects {
+            hash: 8,
+            effects: [(31, "🎉", false), (46, "🔥", false), (77, "👏", true)]
+                .map(|(id, emoji, premium_required)| types::AvailableEffect {
+                    id,
+                    emoticon: emoji.into(),
+                    premium_required,
+                    static_icon_id: None,
+                    effect_sticker_id: id + 100,
+                    effect_animation_id: None,
+                })
+                .into(),
+            documents: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+fn load_album(app: &mut SignedIn) {
+    app.client.dispatch(ClientCommand::LoadMessageEffects);
+    assert!(app.tick_until(|c| c.snapshot_ref().effects_dice_emoji.available_effects.len() == 3));
+    app.client
+        .dispatch(ClientCommand::OpenAlbumComposer { chat: CHAT });
+    for name in ["one.jpg", "two.jpg"] {
+        app.client.dispatch(ClientCommand::AddAlbumItem {
+            chat: CHAT,
+            file_name: name.into(),
+            mime_type: "image/jpeg".into(),
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            caption: String::new(),
+            spoiler: AlbumSpoilerMode::Visible,
+        });
+    }
+    app.client.tick();
+}
+
+#[test]
+fn a_private_album_keeps_its_own_effect_across_upload_failure_and_retry() {
+    let mut attempt = 0;
+    let mut photo_id = 0;
+    let mut app = SignedIn::new(move |data| {
+        if functions::messages::GetAvailableEffects::from_bytes(data).is_ok() {
+            return album_catalog();
+        }
+        if functions::upload::SaveFilePart::from_bytes(data).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if functions::messages::UploadMedia::from_bytes(data).is_ok() {
+            photo_id += 1;
+            return Reply::Result(crate::support::photo(photo_id, 4).to_bytes());
+        }
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
+            assert_eq!(req.effect, Some(46));
+            assert_eq!(req.multi_media.len(), 2);
+            assert!(!req.clear_draft);
+            attempt += 1;
+            if attempt == 1 {
+                return Reply::Error(400, "MEDIA_INVALID".into());
+            }
+            return Reply::Result(types::UpdatesTooLong.to_bytes());
+        }
+        Reply::Silence
+    });
+    load_album(&mut app);
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(Some(31)));
+    app.client.dispatch(ClientCommand::SetAlbumEffect {
+        chat: CHAT,
+        effect_id: Some(46),
+    });
+    app.client.dispatch(ClientCommand::SendAlbum);
+    app.client.dispatch(ClientCommand::SetAlbumEffect {
+        chat: CHAT,
+        effect_id: None,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.error.is_some()));
+    let snap = app.client.snapshot_ref();
+    assert_eq!(snap.album_composer.effect_id, Some(46));
+    assert_eq!(snap.effects_dice_emoji.selected_effect_id, Some(31));
+    assert_eq!(snap.album_composer.items.len(), 2);
+    app.client.dispatch(ClientCommand::SendAlbum);
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
+    let snap = app.client.snapshot_ref();
+    assert!(snap.album_composer.effect_id.is_none());
+    assert_eq!(snap.effects_dice_emoji.selected_effect_id, Some(31));
+}
+
+#[test]
+fn album_effects_reject_locked_unknown_and_stale_choices_and_clear_on_close() {
+    let mut app = SignedIn::new(|data| {
+        if functions::messages::GetAvailableEffects::from_bytes(data).is_ok() {
+            return album_catalog();
+        }
+        Reply::Silence
+    });
+    load_album(&mut app);
+    let choose = |chat, effect_id| ClientCommand::SetAlbumEffect { chat, effect_id };
+    app.client.dispatch(choose(CHAT, Some(46)));
+    for (id, reason) in [(77, "Premium"), (99, "no longer available")] {
+        app.client.dispatch(choose(CHAT, Some(id)));
+        app.client.tick();
+        let album = &app.client.snapshot_ref().album_composer;
+        assert_eq!(album.effect_id, Some(46));
+        assert!(
+            album
+                .error
+                .as_deref()
+                .is_some_and(|err| err.contains(reason))
+        );
+    }
+    app.client.dispatch(choose(CHAT, None));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().album_composer.effect_id.is_none());
+    assert!(app.client.snapshot_ref().album_composer.error.is_none());
+    app.client.dispatch(choose(CHAT, Some(31)));
+    app.client.dispatch(ClientCommand::CloseAlbumComposer);
+    for chat in [ChatId::User(21), ChatId::Group(42), ChatId::Channel(68)] {
+        app.client
+            .dispatch(ClientCommand::OpenAlbumComposer { chat });
+        app.client.dispatch(choose(CHAT, Some(31)));
+        if !matches!(chat, ChatId::User(_)) {
+            app.client.dispatch(choose(chat, Some(46)));
+        }
+        app.client.tick();
+        assert!(app.client.snapshot_ref().album_composer.effect_id.is_none());
+    }
 }

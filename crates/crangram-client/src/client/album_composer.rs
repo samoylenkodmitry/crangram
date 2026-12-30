@@ -28,6 +28,7 @@ struct InFlightAlbum {
     media_by_item: HashMap<u64, enums::InputMedia>,
     caption_position: AlbumCaptionPosition,
     silence: AlbumSendSilence,
+    effect_id: Option<i64>,
 }
 
 #[derive(Default)]
@@ -222,6 +223,21 @@ pub(super) fn set_silence(c: &mut TelegramClient, silence: AlbumSendSilence) {
     }
 }
 
+pub(super) fn set_effect(c: &mut TelegramClient, chat: ChatId, effect_id: Option<i64>) {
+    if c.album_store.state.sending
+        || c.album_store.state.chat != Some(chat)
+        || !matches!(chat, ChatId::User(_))
+    {
+        return;
+    }
+    let error = effect_id.and_then(|id| super::effects_dice_emoji::allowed_effect(c, id).err());
+    if error.is_none() {
+        c.album_store.state.effect_id = effect_id;
+    }
+    c.album_store.state.error = error.map(str::to_owned);
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
 pub(super) fn send_album(c: &mut TelegramClient) {
     if c.album_store.state.sending {
         return;
@@ -243,6 +259,14 @@ pub(super) fn send_album(c: &mut TelegramClient) {
     }
     if !c.link.is_ready() {
         c.album_store.state.error = Some("Connect to Telegram before sending an album.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    let effect_id = c.album_store.state.effect_id;
+    if let Some(id) = effect_id
+        && let Err(reason) = super::effects_dice_emoji::allowed_effect(c, id)
+    {
+        c.album_store.state.error = Some(reason.to_owned());
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
@@ -274,6 +298,7 @@ pub(super) fn send_album(c: &mut TelegramClient) {
         media_by_item: HashMap::with_capacity(items.len()),
         caption_position: c.album_store.state.caption_position,
         silence: c.album_store.state.silence,
+        effect_id,
     });
     c.album_store.state.sending = true;
     c.album_store.state.uploaded_count = 0;
@@ -492,6 +517,12 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         );
         return;
     };
+    if let Some(id) = in_flight.effect_id
+        && let Err(reason) = super::effects_dice_emoji::allowed_effect(c, id)
+    {
+        fail_batch(c, batch_id, reason.to_owned());
+        return;
+    }
     let mut multi_media = Vec::with_capacity(in_flight.ordered_item_ids.len());
     for &item_id in &in_flight.ordered_item_ids {
         let Some(media) = in_flight.media_by_item.get(&item_id).cloned() else {
@@ -527,7 +558,7 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         schedule_date: None,
         send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
-        effect: None,
+        effect: in_flight.effect_id,
         allow_paid_stars: None,
     };
     c.send_rpc_tracked(&req, PendingRpc::SendAlbum { batch_id });

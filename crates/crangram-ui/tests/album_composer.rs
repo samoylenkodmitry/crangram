@@ -12,8 +12,7 @@ use crangram_client::{
 };
 use support::{CHAT, conversation, render};
 
-#[test]
-fn album_composer_dialog_reorders_toggles_options_and_sends() {
+fn album() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.album_composer = AlbumComposerState {
         chat: Some(CHAT),
@@ -42,6 +41,12 @@ fn album_composer_dialog_reorders_toggles_options_and_sends() {
         ..AlbumComposerState::default()
     };
 
+    snap
+}
+
+#[test]
+fn album_composer_dialog_reorders_toggles_options_and_sends() {
+    let snap = album();
     let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
@@ -97,4 +102,155 @@ fn album_composer_dialog_reorders_toggles_options_and_sends() {
         ClientCommand::SetAlbumSendSilence(AlbumSendSilence::Silent)
     )));
     assert!(cmds.iter().any(|c| matches!(c, ClientCommand::SendAlbum)));
+}
+
+fn private_album() -> crangram_client::AppSnapshot {
+    let mut snap = album();
+    snap.effects_dice_emoji
+        .available_effects
+        .push(crangram_client::MessageEffectItem {
+            id: 71,
+            emoticon: "🍀".to_owned(),
+            static_icon_id: None,
+            effect_sticker_id: 41,
+            effect_animation_id: None,
+            premium_required: false,
+        });
+    snap.effects_dice_emoji.selected_effect_id = Some(71);
+    snap
+}
+
+#[test]
+fn holding_album_send_opens_a_separate_picker_without_sending() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&commands);
+    let mut robot = render(private_album(), move |cmd| record.borrow_mut().push(cmd));
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+    assert!(robot.find_by_tag("album-composer-send").long_press());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendAlbum))
+    );
+    robot.find_by_tag("message-effect-grid").assert_exists();
+    assert!(!robot.find_by_tag("c08-effect-clear").exists());
+    assert!(robot.find_by_tag("c08-effect-71").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("message-effect-grid").exists());
+    robot.find_by_tag("album-composer-dialog").assert_exists();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SelectMessageEffect(_) | ClientCommand::SendAlbum
+    )));
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(|cmd| matches!(cmd, ClientCommand::LoadMessageEffects))
+            .count(),
+        1
+    );
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetAlbumEffect {
+            chat: CHAT,
+            effect_id: Some(71)
+        }
+    )));
+    assert!(robot.find_by_tag("album-composer-send").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(|cmd| matches!(cmd, ClientCommand::SendAlbum))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_album_choice_can_be_removed_without_clearing_text_or_closing_the_album() {
+    let mut snap = private_album();
+    snap.album_composer.effect_id = Some(71);
+    snap.effects_dice_emoji.selected_effect_id = None;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+    robot.find_by_text("🍀 Message effect").assert_exists();
+    assert!(robot.find_by_tag("album-effect").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Selected").assert_exists();
+    assert!(robot.find_by_tag("c08-effect-clear").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("album-composer-dialog").assert_exists();
+    assert!(!robot.find_by_tag("media-effect-picker").exists());
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetAlbumEffect {
+            chat: CHAT,
+            effect_id: None
+        }
+    )));
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SelectMessageEffect(_) | ClientCommand::SendAlbum
+    )));
+}
+
+#[test]
+fn a_locked_album_effect_and_back_leave_the_photos_intact() {
+    let mut snap = private_album();
+    snap.effects_dice_emoji.available_effects[0].premium_required = true;
+    let mut robot = render(snap, |cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::SetAlbumEffect { .. }
+                | ClientCommand::SendAlbum
+                | ClientCommand::CloseAlbumComposer
+        ));
+    });
+    assert!(robot.find_by_tag("album-effect").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("c08-effect-71").click();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-effect-back").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("album-item-remove-22").assert_exists();
+    robot.find_by_tag("album-item-remove-11").assert_exists();
+}
+
+#[test]
+fn group_and_empty_albums_have_no_effect_actions() {
+    for chat in [crangram_client::ChatId::Group(16), CHAT] {
+        let mut snap = private_album();
+        snap.album_composer.chat = Some(chat);
+        if chat == CHAT {
+            snap.album_composer.items.clear();
+        }
+        let mut robot = render(snap, |_| {});
+        robot.find_by_tag("album-composer-dialog").assert_exists();
+        assert!(!robot.find_by_tag("album-effect").exists());
+    }
+}
+
+#[test]
+fn the_upload_transition_removes_the_picker_action() {
+    let mut snap = private_album();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.find_by_tag("album-effect").assert_exists();
+    snap.album_composer.sending = true;
+    snap.album_composer.total_count = snap.album_composer.items.len();
+    updates.set(snap);
+    // The indeterminate progress indicator stays animated throughout the upload.
+    robot.wait_for_idle();
+    robot.find_by_tag("album-composer-progress").assert_exists();
+    assert!(!robot.find_by_tag("album-effect").exists());
 }
