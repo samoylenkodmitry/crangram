@@ -920,7 +920,7 @@ pub(crate) fn InlineGifSurface(
                 MediaItem::from_bytes(bytes.to_arc(), mime),
                 MediaPlayback::Loop,
             );
-            let failed = rememberPlayerError(&player).value().is_some();
+            let error = rememberPlayerError(&player);
             ContentFrame(
                 player.clone(),
                 Modifier::empty().fill_max_size(),
@@ -933,7 +933,7 @@ pub(crate) fn InlineGifSurface(
                         file_name.clone(),
                         ContentScale::Crop,
                     );
-                    if failed {
+                    if error.read(Option::is_some) {
                         let retry = player.clone();
                         PillButton(
                             "Retry GIF".to_owned(),

@@ -423,7 +423,7 @@ mod players {
     struct Clip {
         bytes: Arc<[u8]>,
         role: AudioRole,
-        sink: PlayerSink,
+        sink: Arc<PlayerSink>,
     }
     static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
     static STREAMS: Mutex<Vec<(u64, PlayerSink)>> = Mutex::new(Vec::new());
@@ -432,7 +432,7 @@ mod players {
 
     struct Players;
 
-    struct Screen(PlayerSink, AudioRole);
+    struct Screen(Arc<PlayerSink>, AudioRole);
 
     impl PlayerBackendFactory for Players {
         fn create(
@@ -441,7 +441,7 @@ mod players {
             _: LoadControl,
             role: AudioRole,
         ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
-            Ok(Arc::new(Screen(sink, role)))
+            Ok(Arc::new(Screen(Arc::new(sink), role)))
         }
     }
 
@@ -451,7 +451,7 @@ mod players {
                 CLIPS.lock().expect("clips").push(Clip {
                     bytes: Arc::clone(bytes),
                     role: self.1,
-                    sink: self.0.clone(),
+                    sink: Arc::clone(&self.0),
                 });
             }
             if let Some(source) = &item.source {
@@ -460,7 +460,7 @@ mod players {
                     .expect("open calls")
                     .push((source.size(), position));
                 let mut streams = STREAMS.lock().expect("streams");
-                streams.push((source.size(), self.0.clone()));
+                streams.push((source.size(), (*self.0).clone()));
             }
             self.0.set_playback_state(PlayerState::Buffering);
         }
@@ -471,7 +471,13 @@ mod players {
         fn set_volume(&self, _: f32) {}
         fn set_playback_parameters(&self, _: PlaybackParameters) {}
         fn set_track_selection(&self, _: &TrackSelectionParameters) {}
-        fn release(&self) {}
+        fn release(&self) {
+            // A lazy list can dispose a measured item before its visible player opens.
+            CLIPS
+                .lock()
+                .expect("clips")
+                .retain(|item| !Arc::ptr_eq(&item.sink, &self.0));
+        }
     }
 
     fn install_players() {
@@ -857,11 +863,13 @@ mod players {
             "a looping GIF must not own lock-screen controls"
         );
         robot.find_by_text("Opening GIF…").assert_exists();
+        assert!(take_clip().is_none(), "the same animation opened twice");
         opened
             .sink
             .report_error(PlayerError::Decoder("failed to decode".into()));
         robot.wait_for_idle();
-        assert!(robot.find_by_text("Retry GIF").click());
+        robot.find_by_text("Retry GIF").assert_exists();
+        assert!(robot.find_by_tag(&format!("gif-retry-{GIF}")).click());
         robot.wait_for_idle();
         let retried = take_clip().expect("retry reopens the downloaded clip");
         retried.sink.set_playback_state(PlayerState::Ready);
