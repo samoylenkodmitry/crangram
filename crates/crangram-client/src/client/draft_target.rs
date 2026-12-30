@@ -156,7 +156,7 @@ impl DraftTarget {
         messaging::reply_header(reply.and_then(|id| i32::try_from(id).ok()), root)
     }
 
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         self.topic_id
             .is_none_or(|id| id > 0 && matches!(self.chat, ChatId::Channel(_)))
     }

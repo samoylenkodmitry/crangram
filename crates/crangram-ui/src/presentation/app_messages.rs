@@ -145,6 +145,7 @@ pub(crate) enum AppEvent {
     SearchQuery(String),
     PopoutChat {
         chat: ChatId,
+        topic_id: Option<i32>,
         title: String,
     },
 }

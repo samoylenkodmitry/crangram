@@ -2084,6 +2084,21 @@ impl TelegramClient {
                     preview,
                 );
             }
+            ClientCommand::SendPopoutText {
+                chat,
+                topic_id,
+                text,
+            } => {
+                let parsed = crate::parse_markdown(&text);
+                return messaging::handle_send_text(
+                    self,
+                    chat,
+                    parsed,
+                    messaging::TextReply::Popout { topic_id },
+                    crate::SendDeliveryMode::Normal,
+                    crate::LinkPreview::Automatic,
+                );
+            }
             ClientCommand::RecoverMessage {
                 chat,
                 random_id,

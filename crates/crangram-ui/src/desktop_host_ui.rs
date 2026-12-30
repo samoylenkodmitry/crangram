@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crangram_client::{ChatId, ChatMessage, ClientCommand, LinkPreview, SendDeliveryMode};
+use crangram_client::{ChatId, ChatMessage, ClientCommand, client::DispatchFeedback};
 use cranpose::{
     KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec, WindowConfig,
     WindowModifierExt,
@@ -34,7 +34,16 @@ const TRAY_ICON_SIZE: u32 = 32;
 #[derive(Clone, PartialEq, Eq)]
 struct PopoutChat {
     chat: ChatId,
+    topic_id: Option<i32>,
     title: String,
+}
+
+impl PopoutChat {
+    fn window_key(&self) -> u64 {
+        let chat_bits = self.chat.stable_key() as u64;
+        let topic_bits = self.topic_id.map_or(0u64, |id| (id as u64) ^ 0x9e37_79b9);
+        chat_bits.rotate_left(17) ^ topic_bits
+    }
 }
 
 #[composable]
@@ -46,15 +55,27 @@ pub(crate) fn DesktopHostSlot(
     let popout_chats = rememberMutableStateOf(Vec::<PopoutChat>::new);
 
     CollectFlow((), messages.get().events(), move |event| {
-        if let AppEvent::PopoutChat { chat, title } = event {
+        if let AppEvent::PopoutChat {
+            chat,
+            topic_id,
+            title,
+        } = event
+        {
             let mut next = popout_chats.get_non_reactive();
-            if let Some(existing) = next.iter_mut().find(|entry| entry.chat == chat) {
+            if let Some(existing) = next
+                .iter_mut()
+                .find(|entry| entry.chat == chat && entry.topic_id == topic_id)
+            {
                 existing.title = title;
             } else {
                 if next.len() >= MAX_POPOUT_WINDOWS {
                     next.remove(0);
                 }
-                next.push(PopoutChat { chat, title });
+                next.push(PopoutChat {
+                    chat,
+                    topic_id,
+                    title,
+                });
             }
             popout_chats.set(next);
         }
@@ -65,17 +86,19 @@ pub(crate) fn DesktopHostSlot(
     let open_popouts = popout_chats.get();
     for entry in open_popouts {
         let target_chat = entry.chat;
+        let target_topic = entry.topic_id;
+        let win_key = entry.window_key();
         let title = entry.title;
-        key(target_chat.stable_key(), move || {
+        key(win_key, move || {
             let window_title = format!("{title} — CranGram");
             let close_for_os = move || {
                 let mut next = popout_chats.get_non_reactive();
-                next.retain(|item| item.chat != target_chat);
+                next.retain(|item| !(item.chat == target_chat && item.topic_id == target_topic));
                 popout_chats.set(next);
             };
             let close_for_btn = move || {
                 let mut next = popout_chats.get_non_reactive();
-                next.retain(|item| item.chat != target_chat);
+                next.retain(|item| !(item.chat == target_chat && item.topic_id == target_topic));
                 popout_chats.set(next);
             };
             let surface_title = title.clone();
@@ -92,6 +115,7 @@ pub(crate) fn DesktopHostSlot(
                 move || {
                     PopoutChatSurface(
                         target_chat,
+                        target_topic,
                         surface_title.clone(),
                         services,
                         palette,
@@ -117,6 +141,17 @@ fn DesktopTrayAndMenus(services: Handle<AppServices>, messages: Handle<AppMessag
         .active_chat()
         .collectAsStateWithLifecycle()
         .get();
+    let messages_slice = services
+        .get()
+        .telegram
+        .messages()
+        .collectAsStateWithLifecycle()
+        .get();
+    let active_topic_id = if messages_slice.source == active_chat {
+        messages_slice.active_forum_topic_id
+    } else {
+        None
+    };
     let profile = services
         .get()
         .telegram
@@ -179,6 +214,7 @@ fn DesktopTrayAndMenus(services: Handle<AppServices>, messages: Handle<AppMessag
             move || {
                 messages.get().send(AppEvent::PopoutChat {
                     chat,
+                    topic_id: active_topic_id,
                     title: title.clone(),
                 });
             },
@@ -229,6 +265,7 @@ fn DesktopTrayAndMenus(services: Handle<AppServices>, messages: Handle<AppMessag
                 if let Some(chat) = active_chat {
                     messages.get().send(AppEvent::PopoutChat {
                         chat,
+                        topic_id: active_topic_id,
                         title: popout_title.clone(),
                     });
                 }
@@ -251,6 +288,7 @@ fn DesktopTrayAndMenus(services: Handle<AppServices>, messages: Handle<AppMessag
 #[composable]
 fn PopoutChatSurface(
     chat: ChatId,
+    topic_id: Option<i32>,
     title: String,
     services: Handle<AppServices>,
     palette: CrangramPalette,
@@ -268,13 +306,14 @@ fn PopoutChatSurface(
         .messages()
         .collectAsStateWithLifecycle()
         .get();
+    let is_matching_view = active_chat == Some(chat)
+        && messages_slice.source == Some(chat)
+        && messages_slice.active_forum_topic_id == topic_id;
     let cached_messages = rememberMutableStateOf(|| Arc::<[ChatMessage]>::from([]));
-    if active_chat == Some(chat)
-        && cached_messages.get_non_reactive() != messages_slice.active_messages
-    {
+    if is_matching_view && cached_messages.get_non_reactive() != messages_slice.active_messages {
         cached_messages.set(Arc::clone(&messages_slice.active_messages));
     }
-    let display_messages = if active_chat == Some(chat) {
+    let display_messages = if is_matching_view {
         messages_slice.active_messages
     } else {
         cached_messages.get()
@@ -288,16 +327,18 @@ fn PopoutChatSurface(
         if text.is_empty() {
             return;
         }
-        composer.set_text("");
-        services.get().telegram.dispatch(ClientCommand::SendText {
-            chat,
-            text,
-            entities: Vec::new(),
-            reply_to_id: None,
-            quote: None,
-            preview: LinkPreview::Automatic,
-            delivery_mode: SendDeliveryMode::Normal,
-        });
+        let feedback =
+            services
+                .get()
+                .telegram
+                .dispatch_with_feedback(ClientCommand::SendPopoutText {
+                    chat,
+                    topic_id,
+                    text,
+                });
+        if feedback == DispatchFeedback::Handled {
+            composer.set_text("");
+        }
     };
 
     let chat_key = chat.stable_key();
@@ -361,10 +402,14 @@ fn PopoutChatSurface(
                                 palette.accent_text,
                                 Modifier::empty().test_tag(format!("popout-focus-{chat_key}")),
                                 move || {
-                                    services
-                                        .get()
-                                        .telegram
-                                        .dispatch(ClientCommand::OpenChat(Some(chat)));
+                                    let tg = &services.get().telegram;
+                                    tg.dispatch(ClientCommand::OpenChat(Some(chat)));
+                                    if topic_id.is_some() {
+                                        tg.dispatch(ClientCommand::SelectForumTopic {
+                                            chat,
+                                            topic_id,
+                                        });
+                                    }
                                 },
                             );
                             VectorIconButton(

@@ -3,15 +3,22 @@
 
 #![cfg(feature = "preview")]
 
+#[expect(
+    dead_code,
+    reason = "shared preview test helpers used across integration test binaries"
+)]
 mod support;
 
 use std::{cell::RefCell, rc::Rc, sync::Mutex};
 
 use coroflow::MutableStateFlow;
-use crangram_client::{ActiveMiniAppSession, ClientCommand, MiniAppCloseGuard, MiniAppsState};
+use crangram_client::{
+    ActiveMiniAppSession, ChatId, ClientCommand, ForumTopicSummary, MiniAppCloseGuard,
+    MiniAppsState, client::DispatchFeedback,
+};
 use crangram_ui::PreviewCommands;
 use cranpose::menu_host;
-use support::{CHAT, SENT, conversation, render, render_commands};
+use support::{CHAT, SENT, conversation, render_commands};
 
 static MENU_HOST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -76,12 +83,64 @@ fn desktop_tray_menu_bar_and_popout_chat_window_work_end_to_end() {
 
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&commands);
+    let reject_popout = Rc::new(RefCell::new(true));
+    let reject_check = Rc::clone(&reject_popout);
 
     let mut snap = conversation();
-    snap.dialogs[0].title = "Alice".into();
+    let forum = ChatId::Channel(700);
+    snap.active_chat = Some(forum);
+    snap.dialogs[0].id = forum;
+    snap.dialogs[0].title = "Forum".into();
     snap.dialogs[0].unread_count = 5;
+    snap.active_forum_topic_id = Some(42);
+    snap.forum_topics = vec![
+        ForumTopicSummary {
+            id: 42,
+            title: "Topic A".into(),
+            top_message: 10,
+            unread_count: 0,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
+            muted: false,
+            mute_override: false,
+            pinned: false,
+            closed: false,
+            read_max_id: 10,
+            colour: 0x6F_B9_F0,
+            draft: None,
+            preview: String::new(),
+            time_label: "12:00".into(),
+        },
+        ForumTopicSummary {
+            id: 99,
+            title: "Topic B".into(),
+            top_message: 11,
+            unread_count: 0,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
+            muted: false,
+            mute_override: false,
+            pinned: false,
+            closed: false,
+            read_max_id: 11,
+            colour: 0x6F_B9_F0,
+            draft: None,
+            preview: String::new(),
+            time_label: "12:01".into(),
+        },
+    ];
 
-    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    let snapshots = MutableStateFlow::new(snap.clone());
+    let observer = PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(snapshots.as_state_flow())
+        .with_feedback(move |cmd| {
+            if matches!(cmd, ClientCommand::SendPopoutText { .. }) && *reject_check.borrow() {
+                DispatchFeedback::KeepDraft
+            } else {
+                DispatchFeedback::Handled
+            }
+        });
+    let mut robot = render_commands(snap.clone(), observer, None);
 
     // 1. Cranpose Tray registers with the live unread tooltip and MenuBar registers File + Chat.
     let trays = menu_host::trays();
@@ -98,13 +157,13 @@ fn desktop_tray_menu_bar_and_popout_chat_window_work_end_to_end() {
         "expected native MenuBar with File and Chat menus"
     );
 
-    // 2. Opening the chat menu and clicking "Open in new window" spawns a popout chat surface.
+    // 2. Opening the chat menu while viewing Topic 42 spawns a popout chat pinned to Topic 42.
     assert!(robot.find_by_tag("chat-menu-btn").click());
     robot.wait_for_motion();
     assert!(robot.find_by_text("Open in new window").click());
     robot.wait_for_motion();
 
-    let key = CHAT.stable_key();
+    let key = forum.stable_key();
     let window_tag = format!("popout-chat-window-{key}");
     let input_tag = format!("popout-input-{key}");
     let send_tag = format!("popout-send-{key}");
@@ -113,20 +172,59 @@ fn desktop_tray_menu_bar_and_popout_chat_window_work_end_to_end() {
     robot.find_by_tag(&window_tag).assert_exists();
     robot.find_by_text(SENT).assert_exists();
 
-    // 3. Typing and sending inside the popout window dispatches SendText for that chat.
+    // Switch the main pane to Topic 99 after opening the popout; the popout must stay on Topic 42.
+    let mut switched = snap;
+    switched.active_forum_topic_id = Some(99);
+    snapshots.set(switched);
+    robot.wait_for_motion();
+
+    // 3. A rejected send preserves the popout composer text so retrying dispatches the exact text.
     assert!(robot.find_by_tag(&input_tag).click());
     assert!(robot.shell_mut().on_paste("Hello from popout"));
     robot.wait_for_motion();
     assert!(robot.find_by_tag(&send_tag).click());
     robot.wait_for_motion();
 
+    // Allow the retry to succeed without retyping: the popout composer must have preserved the text.
+    *reject_popout.borrow_mut() = false;
+    assert!(robot.find_by_tag(&send_tag).click());
+    robot.wait_for_motion();
+
+    let popout_sends: Vec<(ChatId, Option<i32>, String)> = commands
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SendPopoutText {
+                chat,
+                topic_id,
+                text,
+            } => Some((*chat, *topic_id, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        popout_sends.len(),
+        2,
+        "rejected popout send must keep composer text so retry sends again; got: {popout_sends:?}"
+    );
     assert!(
-        commands.borrow().iter().any(|cmd| matches!(
-            cmd,
-            ClientCommand::SendText { chat, text, .. }
-                if *chat == CHAT && text == "Hello from popout"
-        )),
-        "expected ClientCommand::SendText from popout chat window"
+        popout_sends.iter().all(|(chat, tid, text)| *chat == forum
+            && *tid == Some(42)
+            && text == "Hello from popout"),
+        "popout must keep captured topic 42 even after main pane switched to 99; got: {popout_sends:?}"
+    );
+
+    // After the accepted send cleared the composer, clicking Send again must not dispatch a 3rd time.
+    assert!(robot.find_by_tag(&send_tag).click());
+    robot.wait_for_motion();
+    let count_after_clear = commands
+        .borrow()
+        .iter()
+        .filter(|cmd| matches!(cmd, ClientCommand::SendPopoutText { .. }))
+        .count();
+    assert_eq!(
+        count_after_clear, 2,
+        "accepted popout send must clear the popout composer"
     );
 
     // 4. Closing the popout window removes it cleanly.
