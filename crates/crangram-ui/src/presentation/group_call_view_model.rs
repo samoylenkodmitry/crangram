@@ -53,7 +53,7 @@ impl GroupCallViewModel {
         });
     }
 
-    pub(crate) fn on_reload_room(&self, chat: ChatId, call_ref: GroupCallRef) {
+    pub(crate) fn on_reload_room(&self, chat: Option<ChatId>, call_ref: GroupCallRef) {
         self.telegram
             .dispatch(ClientCommand::LoadGroupCall { chat, call_ref });
     }

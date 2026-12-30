@@ -5,14 +5,17 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use crangram_client::{
-    AccountProfile, ActiveGroupCall, ChatId, ClientCommand, GroupCallInviteScope,
-    GroupCallJoinMode, GroupCallKind, GroupCallParticipantAction, GroupCallParticipantView,
-    GroupCallRecordAction, GroupCallRef, GroupCallScreenShareAction, GroupCallState,
-    GroupCallStreamChannelView, ScheduledReminderAction,
+    AccountProfile, ActiveGroupCall, ChatId, ClientCommand, DeepLinkPreview, DeepLinkPreviewState,
+    GroupCallInviteScope, GroupCallJoinMode, GroupCallKind, GroupCallParticipantAction,
+    GroupCallParticipantView, GroupCallRecordAction, GroupCallRef, GroupCallScreenShareAction,
+    GroupCallState, GroupCallStreamChannelView, ScheduledReminderAction,
 };
+use scroll::scroll_to;
 use support::{conversation, render};
 
 fn with_profile(mut snap: crangram_client::AppSnapshot) -> crangram_client::AppSnapshot {
@@ -72,7 +75,7 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
         open: true,
         target_chat: Some(ChatId::Channel(9_200)),
         room: Some(ActiveGroupCall {
-            chat: ChatId::Channel(9_200),
+            chat: Some(ChatId::Channel(9_200)),
             chat_title: "Rust Live".into(),
             call_ref: GroupCallRef {
                 id: 808_001,
@@ -182,5 +185,153 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
             peer: ChatId::User(55),
             action: GroupCallParticipantAction::AllowSelfUnmute,
         }
+    )));
+}
+
+#[test]
+fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_link() {
+    // 1. Call History dialog creates a new conference link and opens a pasted t.me/call/ slug.
+    let mut history_snap = with_profile(conversation());
+    history_snap.active_chat = None;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(history_snap, move |cmd| {
+        sink.borrow_mut().push(cmd);
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-call-history", 700.0);
+    assert!(robot.find_by_tag("settings-call-history").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("call-history-dialog").assert_exists();
+    assert!(robot.find_by_tag("call-history-new-conference").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::CreateConferenceCall))
+    );
+
+    scroll_to(&mut robot, "settings-call-history", 700.0);
+    assert!(robot.find_by_tag("settings-call-history").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("call-history-dialog").assert_exists();
+    assert!(robot.find_by_tag("call-history-conference-input").click());
+    assert!(robot.shell_mut().on_paste("https://t.me/call/standAlone99"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("call-history-open-conference").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::OpenConferenceCallLink(link) if link == "https://t.me/call/standAlone99"
+    )));
+    drop(robot);
+
+    // 2. Active standalone conference sheet renders Encrypted Conference badge, note, Copy Link, and End Conference (no placeholder Join button).
+    let mut conf_snap = with_profile(conversation());
+    conf_snap.group_call = GroupCallState {
+        open: true,
+        target_chat: None,
+        room: Some(ActiveGroupCall {
+            chat: None,
+            chat_title: "Encrypted Conference".into(),
+            call_ref: GroupCallRef {
+                id: 990_011,
+                access_hash: 770_022,
+            },
+            kind: GroupCallKind::Conference,
+            title: "Encrypted Conference".into(),
+            participants_count: 1,
+            joined: false,
+            join_mode: GroupCallJoinMode::Speaker,
+            self_source: 0,
+            self_muted: false,
+            self_hand_raised: false,
+            screen_sharing_active: false,
+            join_muted: false,
+            can_manage: true,
+            messages_enabled: true,
+            schedule_date: None,
+            schedule_subscribed: false,
+            record_start_date: None,
+            record_video_active: false,
+            rtmp_stream: false,
+            listeners_hidden: false,
+            invite_link: Some("https://t.me/call/standAlone99".into()),
+            participants: vec![],
+            participants_next_offset: String::new(),
+            stream_channels: vec![],
+            replay_timestamp_ms: None,
+            version: 1,
+        }),
+        ..GroupCallState::default()
+    };
+    let conf_cmds = Rc::new(RefCell::new(Vec::new()));
+    let conf_sink = Rc::clone(&conf_cmds);
+    let mut conf_robot = render(conf_snap, move |cmd| conf_sink.borrow_mut().push(cmd));
+    conf_robot
+        .find_by_text("Encrypted Conference")
+        .assert_exists();
+    conf_robot
+        .find_by_tag("group-call-conference-note")
+        .assert_exists();
+    assert!(!conf_robot.find_by_tag("group-call-join-speaker").exists());
+    assert!(!conf_robot.find_by_tag("group-call-join-viewer").exists());
+    assert!(!conf_robot.find_by_tag("group-call-record-toggle").exists());
+    assert!(conf_robot.find_by_tag("group-call-copy-invite").click());
+    conf_robot.wait_for_motion();
+    conf_robot.find_by_text("Copied").assert_exists();
+    assert!(conf_robot.find_by_tag("group-call-discard").click());
+    conf_robot.wait_for_motion();
+    assert!(
+        conf_cmds
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::DiscardGroupCall))
+    );
+    drop(conf_robot);
+
+    // 3. Failed conference lookup state renders only the error with no stale room actions.
+    let mut failed_snap = with_profile(conversation());
+    failed_snap.group_call = GroupCallState {
+        open: true,
+        target_chat: None,
+        room: None,
+        error: Some("INVITE_SLUG_EXPIRED".into()),
+        ..GroupCallState::default()
+    };
+    let mut failed_robot = render(failed_snap, |_| {});
+    failed_robot.find_by_tag("group-call-error").assert_exists();
+    assert!(!failed_robot.find_by_tag("group-call-copy-invite").exists());
+    assert!(!failed_robot.find_by_tag("group-call-discard").exists());
+    assert!(!failed_robot.find_by_tag("group-call-refresh").exists());
+    assert!(!failed_robot.find_by_tag("group-call-create-form").exists());
+    drop(failed_robot);
+
+    // 4. Standalone t.me/call/<slug> deep link sheet opens the conference by slug.
+    let mut link_snap = with_profile(conversation());
+    link_snap.deep_link_preview = DeepLinkPreviewState {
+        raw_link: Some("https://t.me/call/standAlone99".into()),
+        preview: Some(DeepLinkPreview::Call {
+            username: None,
+            slug: Some("standAlone99".into()),
+            video: false,
+            resolved_chat: None,
+        }),
+        ..DeepLinkPreviewState::default()
+    };
+    let link_cmds = Rc::new(RefCell::new(Vec::new()));
+    let link_sink = Rc::clone(&link_cmds);
+    let mut link_robot = render(link_snap, move |cmd| link_sink.borrow_mut().push(cmd));
+    assert!(
+        link_robot
+            .find_by_tag("deep-link-call-open-conference")
+            .click()
+    );
+    link_robot.wait_for_motion();
+    assert!(link_cmds.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::OpenConferenceCallLink(slug) if slug == "standAlone99"
     )));
 }

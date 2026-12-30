@@ -1105,9 +1105,12 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         kind: crate::GroupCallKind,
     },
+    CreateConferenceCall {
+        seq: u64,
+    },
     GetGroupCall {
         seq: u64,
-        chat: ChatId,
+        chat: Option<ChatId>,
     },
     JoinGroupCall {
         call_id: i64,
@@ -1119,7 +1122,7 @@ pub(crate) enum PendingRpc {
         call_id: i64,
     },
     DiscardGroupCall {
-        chat: ChatId,
+        chat: Option<ChatId>,
         call_id: i64,
     },
     GetGroupCallParticipants {
@@ -2609,6 +2612,10 @@ impl TelegramClient {
                 schedule_date,
                 kind,
             } => group_calls::handle_create_room(self, chat, title, schedule_date, kind),
+            ClientCommand::CreateConferenceCall => group_calls::handle_create_conference(self),
+            ClientCommand::OpenConferenceCallLink(link) => {
+                group_calls::handle_open_conference_link(self, link);
+            }
             ClientCommand::LoadGroupCall { chat, call_ref } => {
                 group_calls::handle_load_room(self, chat, call_ref);
             }
@@ -5130,6 +5137,9 @@ impl TelegramClient {
             PendingRpc::CreateGroupCall { chat, kind } => {
                 group_calls::on_create_room_result(self, chat, kind, body, now_ms);
             }
+            PendingRpc::CreateConferenceCall { seq } => {
+                group_calls::on_create_conference_result(self, seq, body, now_ms);
+            }
             PendingRpc::GetGroupCall { seq, chat } => {
                 group_calls::on_load_room_result(self, seq, chat, body);
             }
@@ -5912,8 +5922,11 @@ impl TelegramClient {
                 call_history::on_save_call_debug_error(self, call_id, &error);
                 return;
             }
+            PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {
+                group_calls::on_sequenced_group_call_error(self, seq, &error);
+                return;
+            }
             PendingRpc::CreateGroupCall { .. }
-            | PendingRpc::GetGroupCall { .. }
             | PendingRpc::JoinGroupCall { .. }
             | PendingRpc::LeaveGroupCall { .. }
             | PendingRpc::DiscardGroupCall { .. }

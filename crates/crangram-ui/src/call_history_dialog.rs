@@ -43,6 +43,7 @@ pub(crate) fn CallHistoryDialog(
     });
     let state = vm.get().call_history().collectAsStateWithLifecycle().get();
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let conference_link_field = remember(|| TextFieldState::new("")).with(|s| *s);
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let state = state.clone();
@@ -143,6 +144,101 @@ pub(crate) fn CallHistoryDialog(
                                                 ),
                                                 Modifier::empty().test_tag("call-history-close"),
                                                 move || close_click.call(),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+
+                            let close_conf = close_col.clone();
+                            let close_join = close_col.clone();
+                            let link_val = conference_link_field.text();
+                            let can_open_link = !link_val.trim().is_empty();
+                            Column(
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .background(palette.surface)
+                                    .rounded_corners(14.0)
+                                    .padding(10.0)
+                                    .test_tag("call-history-conference-section"),
+                                ColumnSpec::new()
+                                    .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                                move || {
+                                    let close_new = close_conf.clone();
+                                    Row(
+                                        Modifier::empty().fill_max_width(),
+                                        RowSpec::new()
+                                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                            .vertical_alignment(
+                                                VerticalAlignment::CenterVertically,
+                                            ),
+                                        move || {
+                                            Text(
+                                                "Encrypted Conference",
+                                                Modifier::empty(),
+                                                text_style(
+                                                    13.0,
+                                                    FontWeight::SEMI_BOLD,
+                                                    palette.text_primary,
+                                                ),
+                                            );
+                                            let c_new = close_new.clone();
+                                            PillButton(
+                                                "New Conference Link".to_owned(),
+                                                palette.accent,
+                                                palette.text_on_accent,
+                                                Modifier::empty()
+                                                    .test_tag("call-history-new-conference"),
+                                                move || {
+                                                    vm.get().on_create_conference();
+                                                    c_new.call();
+                                                },
+                                            );
+                                        },
+                                    );
+                                    let close_open = close_join.clone();
+                                    Row(
+                                        Modifier::empty().fill_max_width(),
+                                        RowSpec::new()
+                                            .horizontal_arrangement(LinearArrangement::SpacedBy(
+                                                6.0,
+                                            ))
+                                            .vertical_alignment(
+                                                VerticalAlignment::CenterVertically,
+                                            ),
+                                        move || {
+                                            Box(
+                                                Modifier::empty().weight(1.0),
+                                                BoxSpec::new(),
+                                                move || {
+                                                    StyledTextField(
+                                                        conference_link_field,
+                                                        InputFieldSpec::single_line(
+                                                            "t.me/call/… link or slug",
+                                                        ),
+                                                        Modifier::empty()
+                                                            .fill_max_width()
+                                                            .test_tag(
+                                                                "call-history-conference-input",
+                                                            ),
+                                                        palette,
+                                                    );
+                                                },
+                                            );
+                                            let c_open = close_open.clone();
+                                            PillButtonEnabled(
+                                                "Open".to_owned(),
+                                                palette.surface_elevated,
+                                                palette.accent_text,
+                                                can_open_link,
+                                                Modifier::empty()
+                                                    .test_tag("call-history-open-conference"),
+                                                move || {
+                                                    let raw = conference_link_field.text();
+                                                    vm.get().on_open_conference_link(raw);
+                                                    conference_link_field.set_text("");
+                                                    c_open.call();
+                                                },
                                             );
                                         },
                                     );

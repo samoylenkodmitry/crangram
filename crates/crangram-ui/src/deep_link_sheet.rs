@@ -453,6 +453,16 @@ fn PreviewContent(
                                 .test_tag("deep-link-call-open-chat"),
                             move || vm.get().on_open_chat(chat),
                         );
+                    } else if let Some(room_slug) = slug.clone() {
+                        PillButton(
+                            "Open Conference".to_owned(),
+                            palette.accent,
+                            palette.text_on_accent,
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("deep-link-call-open-conference"),
+                            move || vm.get().on_open_conference_link(room_slug.clone()),
+                        );
                     }
                 },
             );
