@@ -268,6 +268,50 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
     app.client.tick();
     assert_eq!(lock(&saved_rules).len(), 1);
     assert!(app.client.snapshot_ref().privacy_settings.error.is_some());
+
+    for kind in PrivacySettingKind::ALL {
+        if kind == PrivacySettingKind::PhoneNumber {
+            continue;
+        }
+        let original = app
+            .client
+            .snapshot_ref()
+            .privacy_settings
+            .rule(kind)
+            .expect("loaded rule");
+        app.client
+            .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
+                original: Arc::new(original.clone()),
+                kind,
+                audience: PrivacyAudience::MyContacts,
+                always_allow_users: vec![901],
+                never_allow_users: vec![],
+                always_allow_chats: vec![],
+                never_allow_chats: vec![555],
+            }));
+        app.client.tick();
+        assert!(app.tick_until(|c| !c.snapshot_ref().privacy_settings.saving));
+        let submitted = lock(&saved_rules);
+        let (sent_kind, rules) = submitted.last().expect("saved category");
+        assert_eq!(*sent_kind, kind);
+        assert_eq!(
+            rules,
+            &[
+                "allow_users:[99901]",
+                "disallow_chats:[555]",
+                "allow_contacts"
+            ]
+        );
+        let updated = app
+            .client
+            .snapshot_ref()
+            .privacy_settings
+            .rule(kind)
+            .expect("updated rule");
+        assert_eq!(updated.always_allow_users[0].id, 901);
+        assert_eq!(updated.never_allow_chats[0].id, 555);
+    }
+    assert_eq!(lock(&saved_rules).len(), PrivacySettingKind::ALL.len());
 }
 
 #[test]

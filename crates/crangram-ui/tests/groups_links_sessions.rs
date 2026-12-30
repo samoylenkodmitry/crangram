@@ -853,3 +853,70 @@ fn download_batches_target_only_running_or_paused_files_in_the_displayed_queue()
     assert!(robot.find_by_text("Resume all").bounds().is_none());
     robot.find_by_text("Retry").assert_exists();
 }
+
+#[test]
+fn storage_clear_confirms_one_chat_and_remeasures_after_dispatch() {
+    use std::sync::Arc;
+
+    use coroflow::{MutableStateFlow, TestScheduler};
+    use crangram_client::{
+        ChatId,
+        client::storage_usage::{ChatStorage, StorageUsage},
+    };
+    let chat = ChatId::Group(7);
+    let usage = MutableStateFlow::new(Arc::new(StorageUsage {
+        chats: vec![ChatStorage {
+            chat,
+            title: "Study group".into(),
+            bytes: 3072,
+        }],
+        ..StorageUsage::default()
+    }));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sent = Rc::clone(&events);
+    let updates = usage.clone();
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::ClearChatCache(target) => {
+            sent.borrow_mut().push(target);
+            updates.set(Arc::new(StorageUsage::default()));
+        }
+        ClientCommand::ClearCache => panic!("global cache"),
+        _ => {}
+    })
+    .with_storage_usage(usage.as_state_flow());
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = support::render_commands(account_settings(), commands, Some(Rc::clone(&time)));
+    robot.set_viewport(320, 568);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-storage");
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(
+        robot
+            .find_by_tag(&format!("storage-chat-{}", chat.stable_key()))
+            .click()
+    );
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("chat-cache-confirmation").assert_exists();
+    assert!(robot.find_by_tag("chat-cache-cancel").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(events.borrow().is_empty());
+    assert!(
+        robot
+            .find_by_tag(&format!("storage-chat-{}", chat.stable_key()))
+            .click()
+    );
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("chat-cache-remove").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(events.borrow().as_slice(), &[chat]);
+    robot.find_by_tag("storage-empty").assert_exists();
+}

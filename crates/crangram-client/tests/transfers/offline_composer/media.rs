@@ -141,6 +141,8 @@ fn media_lost_receipt_a_rejected_part_cannot_leave_the_clock_running() {
     let row = &app.client.snapshot_ref().active_messages[0];
     assert_eq!(row.delivery, DeliveryState::Failed);
     let id = row.id;
+    app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    assert!(load_cached_message_media(CHAT, id).is_some());
     app.client.dispatch(ClientCommand::ClearCache);
     assert!(load_cached_message_media(CHAT, id).is_some());
     let usage = app.client.storage_scan().measure();

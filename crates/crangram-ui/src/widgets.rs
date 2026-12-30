@@ -1,9 +1,11 @@
 // Shared composable primitives and formatting utilities for CranGram screens.
 
 mod center_active_tab;
+mod check_pill;
 use std::{rc::Rc, time::Duration};
 
 pub(crate) use center_active_tab::CenterActiveTab;
+pub(crate) use check_pill::{CheckMark, CheckPill};
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
     AsyncImage, MutableState,

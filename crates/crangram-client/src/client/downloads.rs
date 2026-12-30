@@ -587,6 +587,10 @@ impl DocumentId {
         }
     }
 
+    pub(super) fn queued(self, c: &TelegramClient) -> bool {
+        c.file_downloads.iter().any(|file| file.document == self)
+    }
+
     pub(super) fn uri(self) -> String {
         format!("tg-document:{}", self.0)
     }

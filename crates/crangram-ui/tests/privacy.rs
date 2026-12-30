@@ -4,6 +4,8 @@
 
 #[path = "support/scroll.rs"]
 mod scroll;
+#[path = "support/settings.rs"]
+mod settings;
 mod support;
 
 use std::{cell::RefCell, rc::Rc};
@@ -17,6 +19,12 @@ use support::{conversation, render};
 
 #[test]
 fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contacts() {
+    for selected in PrivacySettingKind::ALL {
+        save_exceptions(selected);
+    }
+}
+
+fn save_exceptions(selected: PrivacySettingKind) {
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&commands);
 
@@ -66,7 +74,9 @@ fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contac
         );
     }
 
-    assert!(robot.find_by_tag("privacy-kind-phone-number").click());
+    let category = format!("privacy-kind-{}", selected.slug());
+    scroll_to(&mut robot, &category, 700.0);
+    assert!(robot.find_by_tag(&category).click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("privacy-audience-nobody").click());
     robot.wait_for_motion();
@@ -89,7 +99,7 @@ fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contac
         commands.borrow().iter().any(|cmd| matches!(
             cmd,
             ClientCommand::SetPrivacySetting(update)
-                if update.kind == PrivacySettingKind::PhoneNumber
+                if update.kind == selected
                     && update.audience == PrivacyAudience::Nobody
                     && update.always_allow_users == vec![25]
                     && update.always_allow_chats == vec![700]
@@ -171,4 +181,43 @@ fn the_editor_waits_for_server_exceptions_and_follows_remote_changes() {
                 if edit.audience == PrivacyAudience::Nobody && edit.never_allow_users == [42] && edit.always_allow_users.is_empty()
         )
     }));
+}
+
+#[test]
+fn narrow_privacy_editor_returns_to_the_selected_category() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    for (_, rule) in &mut snap.privacy_settings.entries {
+        rule.loaded = true;
+    }
+    let safe = cranpose::prelude::EdgeInsets::from_components(0.0, 47.0, 0.0, 34.0);
+    let mut robot =
+        support::render_with_insets(snap, crangram_ui::PreviewCommands::new(|_| {}), None, safe);
+    robot.set_viewport(320, 400);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    settings::tap_setting(&mut robot, "settings-privacy");
+    let sheet = robot.find_by_tag("privacy-sheet").bounds().expect("sheet");
+    let category = "privacy-kind-voice-messages";
+    let bottom = sheet.y + sheet.height - safe.bottom;
+    let start = robot.find_by_tag(category).center().expect("last category");
+    assert!(start.y > bottom, "category {start:?}, sheet {sheet:?}");
+    scroll_to(&mut robot, category, bottom);
+    let at = robot
+        .find_by_tag(category)
+        .center()
+        .expect("voice messages");
+    assert!(robot.find_by_tag(category).click());
+    robot.wait_for_motion();
+    robot.find_by_tag("privacy-editor").assert_exists();
+    let back = robot.find_by_tag("privacy-back").bounds().expect("back");
+    assert!(back.y >= safe.top, "back action clipped: {back:?}");
+    assert!(robot.find_by_tag("privacy-back").click());
+    robot.wait_for_motion();
+    let returned = robot
+        .find_by_tag(category)
+        .center()
+        .expect("voice messages");
+    assert_eq!(returned, at);
 }
