@@ -1,8 +1,6 @@
 //! A scheduled send has no optimistic bubble. Only a matching server update confirms it.
 
-use crangram_tl::{TlDeserialize, api::enums};
-
-use super::{DraftTarget, PendingRpc, TelegramClient, sync, text_request::TextRequest};
+use super::{DraftTarget, PendingRpc, TelegramClient, text_request::TextRequest};
 use crate::{ChatId, DirtySlices, ScheduledSend};
 
 pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
@@ -58,19 +56,7 @@ pub(super) fn on_result(
     body: &[u8],
     now_ms: u64,
 ) {
-    let chat = target.chat;
-    let receipt = enums::Updates::from_bytes(body).ok().and_then(|updates| {
-        let receipt = crate::scheduled::receipt_for(chat, target.topic_id, &updates);
-        if let enums::Updates::UpdateShortSentMessage(short) = updates {
-            // The short reply lacks a message body. This send has no optimistic bubble.
-            c.sync.apply_pts(short.pts);
-            c.persist_sync();
-            sync::fetch_history(c, chat, 0);
-        } else {
-            sync::process_updates(c, updates, now_ms);
-        }
-        receipt
-    });
+    let receipt = super::scheduled::process_receipt(c, target, body, now_ms);
     let Some(receipt) = receipt else {
         fail_for(
             c,

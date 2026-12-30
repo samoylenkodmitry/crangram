@@ -242,8 +242,13 @@ fn push_optimistic_ephemeral(
         fact_check: None,
     };
     c.messages.entry(key).or_default().push(msg);
-    c.pending_random_ids
-        .insert(random_id, super::outgoing::PendingOutgoing::uploading(chat));
+    c.pending_random_ids.insert(
+        random_id,
+        super::outgoing::PendingOutgoing::uploading(
+            super::DraftTarget::active(c, chat),
+            crate::SendDeliveryMode::Normal,
+        ),
+    );
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DIALOGS));
 }
 

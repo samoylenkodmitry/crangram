@@ -345,6 +345,7 @@ pub(crate) fn handle_send_round_video(
         width
     };
     let options = AttachmentOptions {
+        delivery: crate::SendDeliveryMode::Normal,
         kind: AttachmentKind::Media,
         reply: video.reply,
     };

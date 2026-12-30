@@ -3954,10 +3954,11 @@ pub(crate) fn ComposerArea(
         .collectAsStateWithLifecycle()
         .get()
         == crangram_client::ScheduledSend::Pending;
-    let can_schedule = schedule_enabled
+    let scheduling_available = schedule_enabled
         && !chat_id.is_secret()
-        && !pending
         && !matches!(composer_mode, ComposerMode::Edit { .. });
+    let can_schedule = scheduling_available && !pending;
+    let scheduled_attachment = scheduling_available && delivery_mode.schedule_date().is_some();
     let when_online = vm
         .get()
         .can_send_when_online()
@@ -4282,7 +4283,11 @@ pub(crate) fn ComposerArea(
                                 }
                                 ActionChip(
                                     IconKind::Photo,
-                                    "Photo",
+                                    if scheduled_attachment {
+                                        "Schedule photo"
+                                    } else {
+                                        "Photo"
+                                    },
                                     palette.text_primary,
                                     move || {
                                         show_attach.set(false);
@@ -4323,7 +4328,11 @@ pub(crate) fn ComposerArea(
                                 );
                                 ActionChip(
                                     IconKind::Document,
-                                    "File",
+                                    if scheduled_attachment {
+                                        "Schedule file"
+                                    } else {
+                                        "File"
+                                    },
                                     palette.text_primary,
                                     move || {
                                         show_attach.set(false);

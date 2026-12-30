@@ -139,3 +139,38 @@ fn opening_an_album_captures_the_selected_quote_and_leaves_the_text_draft_intact
     assert_eq!(quote.offset(), 3);
     assert_eq!(editor_text(&mut robot), DRAFT);
 }
+
+#[test]
+fn scheduled_pickers_show_the_delivery_choice_and_keep_the_text_draft() {
+    set_platform_file_picker(Rc::new(JpegPicker));
+    let _scope = PickerScope;
+    for (label, kind) in [
+        ("Schedule photo", AttachmentKind::Media),
+        ("Schedule file", AttachmentKind::File),
+    ] {
+        let choices = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&choices);
+        let mut robot = conversation_screen(move |cmd| {
+            if let ClientCommand::SendAttachment { options, .. } = cmd {
+                sink.borrow_mut().push(options);
+            }
+        });
+        for tag in [
+            "composer-attach-btn",
+            "composer-schedule-1h",
+            "composer-attach-btn",
+        ] {
+            assert!(robot.find_by_tag(tag).click(), "{tag}");
+            robot.wait_for_motion();
+        }
+        assert!(robot.find_by_text(label).click(), "{label}");
+        robot.wait_for_motion();
+        let sent = choices.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].kind, kind);
+        assert!(
+            matches!(sent[0].delivery, crangram_client::SendDeliveryMode::Scheduled(at) if i64::from(at) > crangram_client::schedule_now())
+        );
+        assert_eq!(editor_text(&mut robot), DRAFT);
+    }
+}

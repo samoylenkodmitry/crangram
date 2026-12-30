@@ -708,6 +708,8 @@ pub struct AttachmentOptions {
     pub kind: AttachmentKind,
     /// Optional original message or excerpt.
     pub reply: Option<AttachmentReply>,
+    /// Delivery choice captured before the picker opens.
+    pub delivery: SendDeliveryMode,
 }
 
 /// Media attachment displayed inside a message bubble.
@@ -1447,7 +1449,7 @@ pub enum ChannelMembershipAction {
     Leave,
 }
 
-/// Delivery notification behavior for outgoing text messages.
+/// Delivery choice for outgoing text and individual attachments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SendDeliveryMode {
     /// Standard delivery with notification sound.
@@ -1457,7 +1459,7 @@ pub enum SendDeliveryMode {
     Silent,
     /// Scheduled delivery at the specified UNIX timestamp (seconds).
     Scheduled(i32),
-    /// Schedule a text for the next time an eligible user comes online.
+    /// Deliver when an eligible user next comes online.
     WhenOnline,
 }
 
