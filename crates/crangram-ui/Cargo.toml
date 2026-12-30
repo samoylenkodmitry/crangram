@@ -25,7 +25,7 @@ crangram-mtproto.workspace = true
 crangram-secret.workspace = true
 crangram-tl.workspace = true
 crangram-voip.workspace = true
-cranpose = { workspace = true, features = ["image-loading"] }
+cranpose = { workspace = true, features = ["image-loading", "lottie"] }
 cranpose-animation.workspace = true
 cranpose-coroflow.workspace = true
 cranpose-navigation.workspace = true

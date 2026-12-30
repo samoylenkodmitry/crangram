@@ -4,16 +4,17 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    ChatId, CustomEmojiPackSummary, EffectsDiceEmojiState, INTERACTIVE_DICE_EMOTICONS,
-    decode_dice_outcome,
+    ChatId, CustomEmojiPackSummary, EffectPreview, EffectsDiceEmojiState,
+    INTERACTIVE_DICE_EMOTICONS, MessageEffectItem, decode_dice_outcome,
 };
 use cranpose::{
-    SemanticsWidgetRole,
+    LottieAnimation, LottiePlaybackConfig, SemanticsWidgetRole,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, GridCells, HorizontalAlignment, LazyItems,
-        LazyListScope, LazyVerticalGrid, LazyVerticalGridSpec, LinearArrangement, Modifier, Point,
-        RoundedCornerShape, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, rememberLazyGridState, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, GridCells, HorizontalAlignment,
+        LaunchedEffect, LazyItems, LazyListScope, LazyVerticalGrid, LazyVerticalGridSpec,
+        LinearArrangement, Modifier, Point, RoundedCornerShape, Row, RowSpec, Text, TextFieldState,
+        TextWithOptions, VerticalAlignment, composable, rememberLazyGridState,
+        rememberLottieComposition, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -483,10 +484,9 @@ fn EffectsPickerTab(
                         move |index| {
                             let item = &entries.available_effects[index];
                             EffectTile(
-                                item.id,
-                                item.emoticon.clone(),
+                                item.clone(),
+                                entries.previews.get(&item.effect_sticker_id).cloned(),
                                 selected == Some(item.id),
-                                item.premium_required,
                                 entries.premium_effects_available,
                                 palette,
                                 vm,
@@ -501,14 +501,20 @@ fn EffectsPickerTab(
 
 #[composable]
 fn EffectTile(
-    id: i64,
-    emoji: String,
+    item: MessageEffectItem,
+    preview: Option<EffectPreview>,
     selected: bool,
-    premium: bool,
     premium_available: bool,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let MessageEffectItem {
+        id,
+        emoticon: emoji,
+        premium_required: premium,
+        effect_sticker_id: sticker,
+        ..
+    } = item;
     let label = if selected {
         "Selected"
     } else if premium {
@@ -549,11 +555,7 @@ fn EffectTile(
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally)
             .vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
-            Text(
-                emoji.clone(),
-                Modifier::empty(),
-                text_style(30.0, FontWeight::NORMAL, palette.text_primary),
-            );
+            EffectSticker(sticker, emoji.clone(), preview.clone(), palette, vm);
             Text(
                 label,
                 Modifier::empty(),
@@ -566,6 +568,52 @@ fn EffectTile(
                         palette.text_secondary
                     },
                 ),
+            );
+        },
+    );
+}
+
+#[composable]
+fn EffectSticker(
+    id: i64,
+    emoji: String,
+    preview: Option<EffectPreview>,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let animation = if crate::motion::is_motion_reduced() {
+        None
+    } else {
+        match preview {
+            Some(EffectPreview::Available) => {
+                LaunchedEffect(id, async move |_| vm.get().on_effect_visible(id));
+                None
+            }
+            Some(EffectPreview::Ready(bytes)) => rememberLottieComposition(bytes.as_slice()).ok(),
+            None => None,
+        }
+    };
+    Box(
+        Modifier::empty().size_points(42.0, 42.0),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            let mut icon = Modifier::empty();
+            let mut size = 30.0;
+            if let Some(composition) = &animation {
+                LottieAnimation(
+                    composition.clone(),
+                    Modifier::empty()
+                        .fill_max_size()
+                        .test_tag(format!("effect-animation-{id}")),
+                    LottiePlaybackConfig::once(),
+                );
+                icon = icon.align(Alignment::BOTTOM_END);
+                size = 14.0;
+            }
+            Text(
+                emoji.clone(),
+                icon,
+                text_style(size, FontWeight::NORMAL, palette.text_primary),
             );
         },
     );

@@ -133,6 +133,19 @@ pub enum DownloadTarget {
         /// Whether the decrypted blob is a voice note.
         is_voice: bool,
     },
+    /// Animated sticker for a message effect in the catalog.
+    EffectSticker {
+        /// Telegram sticker document ID.
+        doc_id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Current Telegram document reference.
+        file_reference: Vec<u8>,
+        /// Storage data center.
+        dc_id: i16,
+        /// Compressed size declared by the catalog.
+        size: usize,
+    },
     /// Small dialog/profile avatar (`InputPeerPhotoFileLocation`).
     PeerAvatar {
         /// Owning chat.
@@ -172,6 +185,7 @@ impl DownloadTarget {
         match self {
             Self::CloudPhoto { dc_id, .. }
             | Self::CloudDocument { dc_id, .. }
+            | Self::EffectSticker { dc_id, .. }
             | Self::CloudDocumentThumb { dc_id, .. }
             | Self::SecretFile { dc_id, .. }
             | Self::PeerAvatar { dc_id, .. } => *dc_id,
@@ -185,6 +199,17 @@ impl DownloadTarget {
             (Self::CloudDocument { doc_id: one, .. }, Self::CloudDocument { doc_id: two, .. })
                 if one == two
         )
+    }
+
+    fn byte_limit(&self) -> usize {
+        match self {
+            Self::EffectSticker { size, .. } => (*size).min(MAX_FILE_BYTES),
+            _ => MAX_FILE_BYTES,
+        }
+    }
+
+    fn complete_size(&self, len: usize) -> bool {
+        !matches!(self, Self::EffectSticker { size, .. } if len != *size)
     }
 
     pub(crate) fn to_location(&self) -> enums::InputFileLocation {
@@ -203,7 +228,13 @@ impl DownloadTarget {
                     thumb_size: thumb_size.clone(),
                 },
             )),
-            Self::CloudDocument {
+            Self::EffectSticker {
+                doc_id,
+                access_hash,
+                file_reference,
+                ..
+            }
+            | Self::CloudDocument {
                 doc_id,
                 access_hash,
                 file_reference,
@@ -662,6 +693,7 @@ impl MediaQueue {
         }
         if cache_lookup == CacheLookup::CheckDisk
             && let Ok(Some(bytes)) = load_media(&cache_key)
+            && target.complete_size(bytes.len())
         {
             self.completed_downloads.push_back(CompletedDownload {
                 target,
@@ -977,7 +1009,7 @@ impl MediaQueue {
                 let job = &mut self.downloads[pos];
                 job.in_flight = false;
                 let chunk_len = chunk.bytes.len();
-                if job.data.len().saturating_add(chunk_len) > MAX_FILE_BYTES {
+                if job.data.len().saturating_add(chunk_len) > job.target.byte_limit() {
                     self.fail_download_at(pos);
                     return;
                 }
@@ -1052,7 +1084,7 @@ impl MediaQueue {
                     .len()
                     .saturating_add(cdn.unverified_buf.len())
                     .saturating_add(chunk_len);
-                if total_len > MAX_FILE_BYTES {
+                if total_len > job.target.byte_limit() {
                     self.fail_download_at(pos);
                     return;
                 }
@@ -1198,6 +1230,10 @@ impl MediaQueue {
 
     fn finish_download(&mut self, pos: usize) {
         let finished = self.downloads.remove(pos);
+        if !finished.target.complete_size(finished.data.len()) {
+            self.failed_downloads.push_back(finished.target);
+            return;
+        }
         let final_bytes = match &finished.target {
             DownloadTarget::SecretFile { meta, .. } => {
                 match decrypt_secret_file(&finished.data, meta) {
@@ -1215,6 +1251,7 @@ impl MediaQueue {
             DownloadTarget::CloudPhoto { .. }
             | DownloadTarget::CloudDocument { .. }
             | DownloadTarget::CloudDocumentThumb { .. }
+            | DownloadTarget::EffectSticker { .. }
             | DownloadTarget::PeerAvatar { .. } => finished.data,
         };
         if finished.persist_to_disk

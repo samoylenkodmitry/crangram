@@ -245,6 +245,156 @@ fn custom_emoji_doc(id: i64, alt: &str) -> enums::Document {
 }
 
 #[test]
+fn effect_preview_rejects_short_and_long_responses_before_a_successful_retry() {
+    use crangram_client::media::{CacheLookup, DownloadTarget, MediaQueue};
+
+    let mut queue = MediaQueue::new();
+    let sample = b"sample preview";
+    for size in [sample.len() - 1, sample.len() + 1, sample.len()] {
+        queue.enqueue_download_with_cache(
+            "effect_sticker_21".into(),
+            DownloadTarget::EffectSticker {
+                doc_id: 21,
+                access_hash: 31,
+                file_reference: vec![1, 2],
+                dc_id: 2,
+                size: sample.len(),
+            },
+            CacheLookup::MemoryOnly,
+        );
+        let part = queue.next_download_part().expect("new or retried transfer");
+        let file = types::upload::File {
+            r#type: enums::storage::FileType::FileUnknown(types::storage::FileUnknown {}),
+            mtime: 0,
+            bytes: vec![1; size],
+        };
+        queue.on_download_result(part.job_id, enums::upload::File::File(file));
+        if size == sample.len() {
+            let done = queue.pop_completed_download().expect("complete preview");
+            assert_eq!(done.bytes.len(), sample.len());
+            assert!(queue.pop_failed_download().is_none());
+        } else {
+            assert!(queue.pop_completed_download().is_none());
+            assert!(matches!(
+                queue.pop_failed_download(),
+                Some(DownloadTarget::EffectSticker { doc_id: 21, .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn the_picker_fetches_only_the_visible_preview_document_and_reuses_it() {
+    use crangram_client::EffectPreview;
+    use crangram_tl::api::functions::upload::GetFile;
+
+    const DATA: &[u8] = b"sample preview";
+    let downloads = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::clone(&downloads);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            return dialogs_reply();
+        }
+        if let Ok(request) = GetAvailableEffects::from_bytes(query) {
+            if request.hash == 1 {
+                return Reply::Result(types::messages::AvailableEffectsNotModified.to_bytes());
+            }
+            let documents = [21, 22, 23, 24]
+                .into_iter()
+                .map(|id| {
+                    let mut doc = custom_emoji_doc(id, "🔥");
+                    let enums::Document::Document(sticker) = &mut doc else {
+                        panic!("sticker")
+                    };
+                    sticker.mime_type = if id == 23 {
+                        "video/webm"
+                    } else {
+                        "application/x-tgsticker"
+                    }
+                    .into();
+                    sticker.size = if id == 24 {
+                        64 * 1024 + 1
+                    } else {
+                        DATA.len() as i64
+                    };
+                    doc
+                })
+                .collect();
+            return Reply::Result(
+                types::messages::AvailableEffects {
+                    hash: 1,
+                    effects: [21, 23, 24]
+                        .into_iter()
+                        .map(|id| types::AvailableEffect {
+                            id: FREE_EFFECT_ID + id,
+                            emoticon: "🔥".into(),
+                            premium_required: false,
+                            static_icon_id: None,
+                            effect_sticker_id: id,
+                            effect_animation_id: Some(22),
+                        })
+                        .collect(),
+                    documents,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(request) = GetFile::from_bytes(query) {
+            let enums::InputFileLocation::InputDocumentFileLocation(location) = request.location
+            else {
+                return Reply::Silence;
+            };
+            lock(&requests).push(location.id);
+            assert!(location.thumb_size.is_empty());
+            assert_eq!(location.file_reference, [1, 2]);
+            return super::support::file(DATA.to_vec());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    app.client.dispatch(ClientCommand::LoadMessageEffects);
+    assert!(app.tick_until(|c| {
+        !c.snapshot_ref()
+            .effects_dice_emoji
+            .available_effects
+            .is_empty()
+    }));
+    assert!(lock(&downloads).is_empty());
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .previews
+            .get(&21),
+        Some(&EffectPreview::Available)
+    );
+    assert_eq!(
+        app.client.snapshot_ref().effects_dice_emoji.previews.len(),
+        1
+    );
+    for id in [22, 23, 24, 21, 21] {
+        app.client.dispatch(ClientCommand::LoadEffectPreview(id));
+    }
+    assert!(app.tick_until(|c| matches!(
+        c.snapshot_ref().effects_dice_emoji.previews.get(&21),
+        Some(EffectPreview::Ready(bytes)) if bytes.as_slice() == DATA
+    )));
+    app.client.dispatch(ClientCommand::LoadMessageEffects);
+    app.client.dispatch(ClientCommand::LoadEffectPreview(21));
+    app.client.tick();
+    assert_eq!(*lock(&downloads), [21]);
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        None
+    );
+}
+
+#[test]
 fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts() {
     let sent_dice_emoticons = Arc::new(Mutex::new(Vec::<String>::new()));
     let sent_text_effects = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
