@@ -1108,6 +1108,7 @@ pub fn extract_account_profile(
                 .and_then(expand_stripped_jpeg)
         });
         AccountProfile {
+            premium: user.premium,
             user_id: user.id,
             first_name: user.first_name.clone(),
             last_name: user.last_name.clone(),

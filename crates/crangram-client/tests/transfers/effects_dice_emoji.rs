@@ -19,69 +19,16 @@ use crangram_tl::{
     },
 };
 
-use super::support::{Reply, SignedIn, blobs::lock};
+use super::support::{
+    Reply, SignedIn,
+    blobs::lock,
+    user::{UserRole, user_peer},
+};
 
 const PEER_USER_ID: i64 = 5_100_200;
 const PEER_ACCESS_HASH: i64 = 77_333;
 const FREE_EFFECT_ID: i64 = 5159385139981059251;
 const PREMIUM_EFFECT_ID: i64 = 5159385139981059999;
-
-fn user_peer(id: i64, access_hash: i64, is_self: bool, premium: bool) -> enums::User {
-    enums::User::User(Box::new(types::User {
-        self_: is_self,
-        contact: !is_self,
-        mutual_contact: !is_self,
-        deleted: false,
-        bot: false,
-        bot_chat_history: false,
-        bot_nochats: false,
-        verified: false,
-        restricted: false,
-        min: false,
-        bot_inline_geo: false,
-        support: false,
-        scam: false,
-        apply_min_photo: false,
-        fake: false,
-        bot_attach_menu: false,
-        premium,
-        attach_menu_enabled: false,
-        bot_can_edit: false,
-        close_friend: false,
-        stories_hidden: false,
-        stories_unavailable: false,
-        contact_require_premium: false,
-        bot_business: false,
-        bot_has_main_app: false,
-        bot_forum_view: false,
-        bot_forum_can_manage_topics: false,
-        bot_can_manage_bots: false,
-        bot_guestchat: false,
-        bot_guard: false,
-        bot_forum_sidebar: false,
-        id,
-        access_hash: Some(access_hash),
-        first_name: Some(if is_self { "Me".into() } else { "Bob".into() }),
-        last_name: None,
-        username: Some(if is_self { "me".into() } else { "bob".into() }),
-        phone: None,
-        photo: None,
-        status: None,
-        bot_info_version: None,
-        restriction_reason: None,
-        bot_inline_placeholder: None,
-        lang_code: None,
-        emoji_status: None,
-        usernames: None,
-        stories_max_id: None,
-        color: None,
-        profile_color: None,
-        bot_active_users: None,
-        bot_verification_icon: None,
-        send_paid_messages_stars: None,
-        linked_community_id: None,
-    }))
-}
 
 fn empty_notify_settings() -> types::PeerNotifySettings {
     types::PeerNotifySettings {
@@ -126,8 +73,8 @@ fn dialogs_reply() -> Reply {
             messages: vec![],
             chats: vec![],
             users: vec![
-                user_peer(1, 111, true, false),
-                user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false),
+                user_peer(1, 111, UserRole::FreeAccount),
+                user_peer(PEER_USER_ID, PEER_ACCESS_HASH, UserRole::Contact),
             ],
             topics: None,
         }))
@@ -433,7 +380,7 @@ fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts
                     )],
                     topics: vec![],
                     chats: vec![],
-                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false)],
+                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, UserRole::Contact)],
                 }))
                 .to_bytes(),
             );
@@ -1004,7 +951,7 @@ fn replay_requests_the_animation_or_premium_thumb_and_ignores_obsolete_completio
                     ],
                     topics: vec![],
                     chats: vec![],
-                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false)],
+                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, UserRole::Contact)],
                 }
                 .to_bytes(),
             );

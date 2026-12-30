@@ -84,6 +84,7 @@ fn settings_devices() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 7,
         first_name: "Dmitry".into(),
         last_name: String::new(),
@@ -342,6 +343,7 @@ fn account_settings() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 7,
         first_name: "Demo".into(),
         ..AccountProfile::default()

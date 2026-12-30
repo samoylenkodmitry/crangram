@@ -8,6 +8,7 @@ use support::{conversation, render};
 fn saved() -> AppSnapshot {
     let mut s = conversation();
     s.profile = Some(AccountProfile {
+        premium: false,
         user_id: 1,
         ..Default::default()
     });

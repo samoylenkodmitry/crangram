@@ -151,10 +151,10 @@ impl UploadReplyOptions {
         chat: ChatId,
         random_id: i64,
     ) -> Option<UploadVisibility> {
-        let Some(date) = self.delivery.schedule_date() else {
+        if self.delivery.schedule_date().is_none() {
             return Some(UploadVisibility::Live);
-        };
-        if let Err(reason) = super::scheduled::validate_delivery(c, chat, date) {
+        }
+        if let Err(reason) = super::scheduled::validate_single(c, chat, self.delivery) {
             c.status_banner = Some(reason.into());
             c.mark_dirty_slices(DirtySlices::BANNER);
             return None;

@@ -1146,6 +1146,8 @@ pub struct VoipCallView {
 /// Logged-in account profile summary.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccountProfile {
+    /// Whether the signed-in user has an active Telegram Premium subscription.
+    pub premium: bool,
     /// Telegram user ID.
     pub user_id: i64,
     /// First name.
@@ -1461,16 +1463,41 @@ pub enum SendDeliveryMode {
     Silent,
     /// Scheduled delivery at the specified UNIX timestamp (seconds).
     Scheduled(i32),
+    /// Telegram repeats a single message after the first scheduled delivery.
+    Recurring {
+        /// First delivery in UTC Unix seconds.
+        at: i32,
+        /// Fixed server interval after each delivery.
+        every: crate::ScheduleRepeat,
+    },
     /// Deliver when an eligible user next comes online.
     WhenOnline,
 }
 
 impl SendDeliveryMode {
+    /// Schedule a single message at a fixed instant, optionally with server repeats.
+    #[must_use]
+    pub const fn scheduled(at: i32, every: Option<crate::ScheduleRepeat>) -> Self {
+        match every {
+            Some(every) => Self::Recurring { at, every },
+            None => Self::Scheduled(at),
+        }
+    }
+
+    /// The server interval for this message. Presence delivery never repeats.
+    #[must_use]
+    pub const fn repeat(self) -> Option<crate::ScheduleRepeat> {
+        match self {
+            Self::Recurring { every, .. } => Some(every),
+            _ => None,
+        }
+    }
+
     /// The queue condition, if this mode requires server scheduling.
     #[must_use]
     pub const fn schedule_date(self) -> Option<crate::ScheduleDate> {
         match self {
-            Self::Scheduled(at) => Some(crate::ScheduleDate::At(at)),
+            Self::Scheduled(at) | Self::Recurring { at, .. } => Some(crate::ScheduleDate::At(at)),
             Self::WhenOnline => Some(crate::ScheduleDate::WhenOnline),
             Self::Normal | Self::Silent => None,
         }

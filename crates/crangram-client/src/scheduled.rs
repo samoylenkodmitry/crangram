@@ -19,6 +19,46 @@ const WHEN_ONLINE: i32 = 0x7fff_fffe;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScheduledId(pub i32);
 
+/// Production intervals for [repeating scheduled messages](https://core.telegram.org/api/scheduled-messages#repeating-scheduled-messages).
+/// Telegram measures these in days, even across calendar and time zone changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ScheduleRepeat {
+    /// One day.
+    Daily = 1,
+    /// Seven days.
+    Weekly = 7,
+    /// Fourteen days.
+    Fortnightly = 14,
+    /// Thirty days.
+    Monthly = 30,
+    /// Ninety-one days.
+    Quarterly = 91,
+    /// One hundred and eighty-two days.
+    HalfYearly = 182,
+    /// Three hundred and sixty-five days.
+    Yearly = 365,
+}
+
+impl ScheduleRepeat {
+    /// All supported periods in ascending order.
+    pub const ALL: [Self; 7] = [
+        Self::Daily,
+        Self::Weekly,
+        Self::Fortnightly,
+        Self::Monthly,
+        Self::Quarterly,
+        Self::HalfYearly,
+        Self::Yearly,
+    ];
+
+    /// Telegram's schedule_repeat_period field in seconds.
+    #[must_use]
+    pub const fn seconds(self) -> i32 {
+        self as i32 * 24 * 60 * 60
+    }
+}
+
 /// The time or presence condition reported by Telegram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScheduleDate {
@@ -325,14 +365,25 @@ fn in_topic(topic_id: Option<i32>, message: &enums::Message) -> bool {
 
 /// Identifies the delivery result in the response to a scheduled text RPC.
 pub fn schedule_receipt(chat: ChatId, updates: &enums::Updates) -> Option<ScheduleReceipt> {
-    receipt_for(chat, None, updates)
+    receipt_for(chat, None, updates, None)
 }
 
 pub(crate) fn receipt_for(
     chat: ChatId,
     topic_id: Option<i32>,
     updates: &enums::Updates,
+    expected: Option<crate::SendDeliveryMode>,
 ) -> Option<ScheduleReceipt> {
+    if let Some(crate::SendDeliveryMode::Recurring { at, every }) = expected {
+        // A one-time queue entry or an immediate send does not confirm a recurring schedule.
+        return deliveries(chat, updates).find_map(|(msg, receipt)| {
+            (receipt == ScheduleReceipt::Queued
+                && in_topic(topic_id, msg)
+                && matches!(msg, enums::Message::Message(m)
+                    if m.date == at && m.schedule_repeat_period == Some(every.seconds())))
+            .then_some(receipt)
+        });
+    }
     if matches!(updates, enums::Updates::UpdateShortSentMessage(_)) {
         return Some(ScheduleReceipt::Sent);
     }

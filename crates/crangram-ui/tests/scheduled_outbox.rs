@@ -347,3 +347,100 @@ fn queue_with_status(
     Arc::make_mut(next.outbox.as_mut().expect("queue")).status = status;
     next
 }
+
+#[test]
+fn repeats_are_only_for_premium_fixed_time_schedules() {
+    let (mut robot, _) = record(conversation());
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-schedule-1h");
+    robot
+        .find_by_tag("composer-scheduled-banner")
+        .assert_exists();
+    assert!(!robot.find_by_tag("composer-repeat").exists());
+    drop(robot);
+    let mut snap = conversation();
+    snap.profile = Some(crangram_client::AccountProfile {
+        user_id: 12,
+        premium: true,
+        ..Default::default()
+    });
+    snap.can_send_when_online = true;
+    let (mut robot, _) = record(snap);
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-when-online");
+    robot.find_by_text("Send when online").assert_exists();
+    assert!(!robot.find_by_tag("composer-repeat").exists());
+}
+
+#[test]
+fn weekly_delivery_survives_a_new_time_and_once_removes_only_the_interval() {
+    use crangram_client::ScheduleRepeat;
+    for once in [false, true] {
+        let mut snap = conversation();
+        snap.profile = Some(crangram_client::AccountProfile {
+            user_id: 12,
+            premium: true,
+            ..Default::default()
+        });
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sent);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::SendText { delivery_mode, .. } = cmd {
+                sink.borrow_mut().push(delivery_mode);
+            }
+        });
+        tap(&mut robot, "composer-attach-btn");
+        tap(&mut robot, "composer-schedule-1h");
+        tap(&mut robot, "composer-repeat");
+        robot.find_by_text("Monthly (30 days)").assert_exists();
+        assert!(robot.find_by_text("Weekly").click());
+        robot.wait_for_motion();
+        tap(&mut robot, "composer-attach-btn");
+        tap(&mut robot, "composer-pick-date");
+        tap(&mut robot, "schedule-next");
+        tap(&mut robot, "schedule-apply");
+        if once {
+            tap(&mut robot, "composer-repeat");
+            assert!(robot.find_by_text("Once").click());
+            robot.wait_for_motion();
+        }
+        assert!(sent.borrow().is_empty());
+        tap(&mut robot, "composer");
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        let sent = sent.borrow();
+        assert_eq!(sent.len(), 1);
+        let Some(ScheduleDate::At(at)) = sent[0].schedule_date() else {
+            panic!("lost schedule")
+        };
+        assert!(i64::from(at) > schedule_now());
+        assert_eq!(sent[0].repeat(), (!once).then_some(ScheduleRepeat::Weekly));
+    }
+}
+
+#[test]
+fn a_short_screen_can_cancel_the_repeat_picker_without_changing_delivery() {
+    let mut snap = conversation();
+    snap.profile = Some(crangram_client::AccountProfile {
+        user_id: 12,
+        premium: true,
+        ..Default::default()
+    });
+    let (mut robot, actions) = record(snap);
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-schedule-1h");
+    robot.set_viewport(320, 480);
+    robot.wait_for_motion();
+    tap(&mut robot, "composer-repeat");
+    let cancel = robot.find_by_tag("repeat-cancel").bounds().expect("Cancel");
+    assert!(
+        cancel.y >= 0.0 && cancel.y + cancel.height <= 480.0,
+        "{cancel:?}"
+    );
+    tap(&mut robot, "repeat-cancel");
+    assert!(!robot.find_by_tag("schedule-repeat").exists());
+    robot
+        .find_by_tag("composer-scheduled-banner")
+        .assert_exists();
+    assert!(actions.borrow().is_empty());
+}

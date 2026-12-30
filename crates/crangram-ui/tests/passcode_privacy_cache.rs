@@ -158,6 +158,7 @@ fn settings_hide_read_time_toggle_dispatches_global_privacy_patch() {
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 7,
         first_name: "Alice".into(),
         last_name: String::new(),

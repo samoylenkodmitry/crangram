@@ -301,10 +301,27 @@ impl ChatViewModel {
         self.delivery_mode.as_state_flow()
     }
 
+    pub(crate) fn account(&self) -> StateFlow<Option<crangram_client::AccountProfile>> {
+        self.telegram.profile()
+    }
+
+    pub(crate) fn on_repeat(&self, every: Option<crangram_client::ScheduleRepeat>) {
+        if every.is_some() && !self.account().value().is_some_and(|user| user.premium) {
+            return;
+        }
+        if let Some(crangram_client::ScheduleDate::At(at)) =
+            self.delivery_mode.value().schedule_date()
+            && self.scheduled_send().value() != ScheduledSend::Pending
+        {
+            self.on_set_delivery_mode(SendDeliveryMode::scheduled(at, every));
+        }
+    }
+
     pub(crate) fn on_toggle_silent_send(&self) {
         let next = match self.delivery_mode.value() {
             SendDeliveryMode::Silent => SendDeliveryMode::Normal,
             SendDeliveryMode::Normal
+            | SendDeliveryMode::Recurring { .. }
             | SendDeliveryMode::Scheduled(_)
             | SendDeliveryMode::WhenOnline => SendDeliveryMode::Silent,
         };
@@ -514,8 +531,15 @@ impl ChatViewModel {
 
     pub(crate) fn on_schedule_at(&self, seconds: i64) {
         if let Some(at) = scheduled_timestamp(seconds, schedule_now()) {
-            self.on_set_delivery_mode(SendDeliveryMode::Scheduled(at));
+            self.on_delivery_time(at);
         }
+    }
+
+    pub(crate) fn on_delivery_time(&self, at: i32) {
+        self.on_set_delivery_mode(SendDeliveryMode::scheduled(
+            at,
+            self.delivery_mode.value().repeat(),
+        ));
     }
 
     pub(crate) fn on_schedule_result(

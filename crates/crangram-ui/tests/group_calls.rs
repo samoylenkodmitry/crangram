@@ -17,6 +17,7 @@ use support::{conversation, render};
 
 fn with_profile(mut snap: crangram_client::AppSnapshot) -> crangram_client::AppSnapshot {
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 5,
         first_name: "Dmitry".into(),
         last_name: String::new(),

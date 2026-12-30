@@ -197,8 +197,9 @@ pub(crate) enum PendingRpc {
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
     ScheduledChange,
-    ScheduleAttachment(DraftTarget),
+    ScheduleAttachment(DraftTarget, crate::SendDeliveryMode),
     ScheduleText {
+        delivery: crate::SendDeliveryMode,
         target: DraftTarget,
         text: String,
     },
@@ -4092,11 +4093,15 @@ impl TelegramClient {
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
             PendingRpc::ScheduledChange => scheduled::on_change(self, req_msg_id, body, now_ms),
-            PendingRpc::ScheduleAttachment(target) => {
-                scheduled::on_attachment_result(self, target, body, now_ms);
+            PendingRpc::ScheduleAttachment(target, delivery) => {
+                scheduled::on_attachment_result(self, target, delivery, body, now_ms);
             }
-            PendingRpc::ScheduleText { target, text } => {
-                scheduled_text::on_result(self, target, &text, body, now_ms);
+            PendingRpc::ScheduleText {
+                target,
+                text,
+                delivery,
+            } => {
+                scheduled_text::on_result(self, target, delivery, &text, body, now_ms);
             }
             PendingRpc::DiscussionSearch(request) => {
                 discussion::search::receive(self, request, body);
@@ -5317,7 +5322,7 @@ impl TelegramClient {
                 scheduled::fail(self, req_msg_id, format_rpc_error(&error));
                 return;
             }
-            PendingRpc::ScheduleAttachment(_) => {
+            PendingRpc::ScheduleAttachment(..) => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
@@ -6428,6 +6433,13 @@ impl TelegramClient {
             self.history_error = Some((offset, format_rpc_error(error)));
             self.mark_dirty_slices(DirtySlices::MESSAGES);
         }
+    }
+
+    fn is_premium(&self) -> bool {
+        self.session
+            .user_id
+            .and_then(|uid| self.users.get(&uid))
+            .is_some_and(|user| user.premium)
     }
 
     pub(crate) fn input_peer_for(&self, chat: ChatId) -> Option<enums::InputPeer> {
