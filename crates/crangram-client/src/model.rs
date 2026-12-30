@@ -2016,6 +2016,8 @@ pub struct AppSnapshot {
     pub channel_direct_messages: crate::ChannelDirectMessagesState,
     /// Group welcome messages, temporary ephemeral posts, and interactive ephemeral buttons (`G12`).
     pub group_ephemeral: crate::GroupEphemeralState,
+    /// Nearby places lookup state for the location picker (`M11`).
+    pub venue_search: crate::VenueSearchState,
     /// Multi-account registry and add-account onboarding state (`A05`).
     pub accounts: crate::AccountsState,
 }
@@ -2947,6 +2949,21 @@ pub enum ClientCommand {
     ClosePollVoters,
     /// Sends a contact card attachment (`InputMediaContact`) (`M11`).
     SendContact(crate::ContactShareDraft),
+    /// Searches nearby places around `(lat, lon)` via Telegram's configured venue bot (`M11`).
+    SearchNearbyVenues {
+        /// Chat where the location picker is open.
+        chat: ChatId,
+        /// Latitude in degrees.
+        lat: f64,
+        /// Longitude in degrees.
+        lon: f64,
+        /// Optional place search query (empty lists nearby places).
+        query: String,
+    },
+    /// Clears cached nearby-place search results when the location picker closes (`M11`).
+    ClearVenueSearch,
+    /// Sends a named venue pin (`InputMediaVenue`) to a cloud chat (`M11`).
+    SendVenue(crate::VenueShareDraft),
     /// Sends a static pin (`InputMediaGeoPoint`) or live location (`InputMediaGeoLive`) (`M11`).
     SendLocation(crate::LocationShareDraft),
     /// Updates coordinates on or stops an active outgoing live-location message (`messages.editMessage`) (`M11`).

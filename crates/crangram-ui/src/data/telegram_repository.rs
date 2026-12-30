@@ -254,6 +254,7 @@ struct TelegramRepositoryInner {
     album_composer: MutableStateFlow<Arc<crangram_client::AlbumComposerState>>,
     channel_direct_messages: MutableStateFlow<Arc<crangram_client::ChannelDirectMessagesState>>,
     group_ephemeral: MutableStateFlow<Arc<crangram_client::GroupEphemeralState>>,
+    venue_search: MutableStateFlow<Arc<crangram_client::VenueSearchState>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
     bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
@@ -333,6 +334,7 @@ impl TelegramRepository {
         let channel_direct_messages =
             Arc::new(client.snapshot_ref().channel_direct_messages.clone());
         let group_ephemeral = Arc::new(client.snapshot_ref().group_ephemeral.clone());
+        let venue_search = Arc::new(client.snapshot_ref().venue_search.clone());
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
         let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
@@ -399,6 +401,7 @@ impl TelegramRepository {
                 album_composer: MutableStateFlow::new(album_composer),
                 channel_direct_messages: MutableStateFlow::new(channel_direct_messages),
                 group_ephemeral: MutableStateFlow::new(group_ephemeral),
+                venue_search: MutableStateFlow::new(venue_search),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 bot_chat: MutableStateFlow::new(bot_chat),
                 bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
@@ -485,6 +488,7 @@ impl TelegramRepository {
                     initial.channel_direct_messages.clone(),
                 )),
                 group_ephemeral: MutableStateFlow::new(Arc::new(initial.group_ephemeral.clone())),
+                venue_search: MutableStateFlow::new(Arc::new(initial.venue_search.clone())),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -652,6 +656,9 @@ impl TelegramRepository {
             self.inner
                 .group_ephemeral
                 .set(Arc::new(snap.group_ephemeral.clone()));
+            self.inner
+                .venue_search
+                .set(Arc::new(snap.venue_search.clone()));
         }
         if dirty.intersects(
             DirtySlices::REACTIONS
@@ -827,6 +834,10 @@ impl TelegramRepository {
 
     pub(crate) fn dialogs(&self) -> StateFlow<DialogsSlice> {
         self.inner.dialogs.as_state_flow()
+    }
+
+    pub(crate) fn venue_search(&self) -> StateFlow<Arc<crangram_client::VenueSearchState>> {
+        self.inner.venue_search.as_state_flow()
     }
 
     pub(crate) fn contacts_sync(&self) -> StateFlow<crangram_client::ContactsSyncState> {

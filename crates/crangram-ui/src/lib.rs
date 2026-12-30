@@ -63,6 +63,7 @@ mod invite_links_dialog;
 mod list_actions;
 mod live_glass;
 mod location_contact_dialog;
+mod location_map_picker;
 mod look_picker;
 mod media_album;
 mod media_cards;

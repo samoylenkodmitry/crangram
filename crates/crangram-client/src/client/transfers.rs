@@ -119,6 +119,10 @@ pub(crate) fn on_config(c: &mut TelegramClient, body: &[u8]) {
         endpoints.insert(dc_id, addrs);
     }
     c.cdn_dc_endpoints = endpoints;
+    c.venue_search_username = config
+        .venue_search_username
+        .map(|s| s.trim().trim_start_matches('@').to_owned())
+        .filter(|s| !s.is_empty());
     c.config_loaded = true;
     c.config_failed = false;
 }

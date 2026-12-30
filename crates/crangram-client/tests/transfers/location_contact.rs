@@ -5,13 +5,16 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     ChatId, ClientCommand, ContactShareDraft, LiveLocationAction, LocationShareDraft,
-    LocationShareMode, MessageAttachment,
+    LocationShareMode, MessageAttachment, VenueShareDraft,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
     api::{
         enums,
-        functions::messages::{EditMessage, GetHistory, SendMedia},
+        functions::{
+            contacts::ResolveUsername,
+            messages::{EditMessage, GetHistory, GetInlineBotResults, SendMedia},
+        },
         types,
     },
 };
@@ -375,4 +378,205 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
         app.client.tick();
     }
     assert_eq!(lock(&edit_calls).len(), 3);
+}
+
+#[test]
+fn venue_search_resolves_bot_queries_inline_geo_and_sends_venue() {
+    let resolved_names = Arc::new(Mutex::new(Vec::<String>::new()));
+    let inline_queries = Arc::new(Mutex::new(Vec::<(String, Option<(f64, f64)>)>::new()));
+    let sent_venues = Arc::new(Mutex::new(Vec::<types::InputMediaVenue>::new()));
+
+    let resolved_dc = Arc::clone(&resolved_names);
+    let inline_dc = Arc::clone(&inline_queries);
+    let venues_dc = Arc::clone(&sent_venues);
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = ResolveUsername::from_bytes(data) {
+            lock(&resolved_dc).push(req.username);
+            let resp = types::contacts::ResolvedPeer {
+                peer: enums::Peer::User(types::PeerUser { user_id: 777 }),
+                chats: vec![],
+                users: vec![enums::User::User(Box::new(types::User {
+                    self_: false,
+                    contact: false,
+                    mutual_contact: false,
+                    deleted: false,
+                    bot: true,
+                    bot_chat_history: false,
+                    bot_nochats: false,
+                    verified: true,
+                    restricted: false,
+                    min: false,
+                    bot_inline_geo: true,
+                    support: false,
+                    scam: false,
+                    apply_min_photo: false,
+                    fake: false,
+                    bot_attach_menu: false,
+                    premium: false,
+                    attach_menu_enabled: false,
+                    bot_can_edit: false,
+                    close_friend: false,
+                    stories_hidden: false,
+                    stories_unavailable: false,
+                    contact_require_premium: false,
+                    bot_business: false,
+                    bot_has_main_app: false,
+                    bot_forum_view: false,
+                    bot_forum_can_manage_topics: false,
+                    bot_can_manage_bots: false,
+                    bot_guestchat: false,
+                    bot_guard: false,
+                    bot_forum_sidebar: false,
+                    id: 777,
+                    access_hash: Some(7_770),
+                    first_name: Some("Foursquare".into()),
+                    last_name: None,
+                    username: Some("foursquare".into()),
+                    phone: None,
+                    photo: None,
+                    status: None,
+                    bot_info_version: Some(1),
+                    restriction_reason: None,
+                    bot_inline_placeholder: None,
+                    lang_code: None,
+                    emoji_status: None,
+                    usernames: None,
+                    stories_max_id: None,
+                    color: None,
+                    profile_color: None,
+                    bot_active_users: None,
+                    bot_verification_icon: None,
+                    send_paid_messages_stars: None,
+                    linked_community_id: None,
+                }))],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+        if let Ok(req) = GetInlineBotResults::from_bytes(data) {
+            let coords = match req.geo_point {
+                Some(enums::InputGeoPoint::InputGeoPoint(g)) => Some((g.lat, g.long)),
+                _ => None,
+            };
+            lock(&inline_dc).push((req.query, coords));
+            let resp = types::messages::BotResults {
+                gallery: false,
+                query_id: 909,
+                next_offset: None,
+                switch_pm: None,
+                switch_webview: None,
+                results: vec![enums::BotInlineResult::BotInlineResult(Box::new(
+                    types::BotInlineResult {
+                        id: "v-1".into(),
+                        r#type: "venue".into(),
+                        title: Some("Cafe de Flore".into()),
+                        description: Some("172 Bd Saint-Germain".into()),
+                        url: None,
+                        thumb: None,
+                        content: None,
+                        send_message: enums::BotInlineMessage::MediaVenue(Box::new(
+                            types::BotInlineMessageMediaVenue {
+                                geo: enums::GeoPoint::GeoPoint(Box::new(types::GeoPoint {
+                                    long: 2.3325,
+                                    lat: 48.854,
+                                    access_hash: 1,
+                                    accuracy_radius: None,
+                                })),
+                                title: "Cafe de Flore".into(),
+                                address: "172 Bd Saint-Germain".into(),
+                                provider: "foursquare".into(),
+                                venue_id: "flore-1".into(),
+                                venue_type: "food/cafe".into(),
+                                reply_markup: None,
+                            },
+                        )),
+                    },
+                ))],
+                cache_time: 60,
+                users: vec![],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+        if let Ok(req) = SendMedia::from_bytes(data)
+            && let enums::InputMedia::Venue(venue) = req.media
+        {
+            lock(&venues_dc).push(*venue);
+            return Reply::Result(
+                enums::Updates::UpdateShortSentMessage(Box::new(types::UpdateShortSentMessage {
+                    out: true,
+                    id: 701,
+                    pts: 701,
+                    pts_count: 1,
+                    date: 1_700_000_701,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    let chat = ChatId::User(42);
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    app.client.tick();
+
+    app.client.dispatch(ClientCommand::SearchNearbyVenues {
+        chat,
+        lat: 48.8566,
+        lon: 2.3522,
+        query: "coffee".into(),
+    });
+    assert!(
+        app.tick_until(|c| {
+            let vs = &c.snapshot_ref().venue_search;
+            !vs.loading && (!vs.results.is_empty() || vs.error.is_some())
+        }),
+        "timed out waiting for venue search: state={:?}, resolved={:?}, inline={:?}",
+        app.client.snapshot_ref().venue_search,
+        *lock(&resolved_names),
+        *lock(&inline_queries)
+    );
+    assert_eq!(
+        app.client.snapshot_ref().venue_search.error,
+        None,
+        "unexpected venue search error; resolved={:?}, inline={:?}",
+        *lock(&resolved_names),
+        *lock(&inline_queries)
+    );
+    assert_eq!(app.client.snapshot_ref().venue_search.results.len(), 1);
+    assert_eq!(*lock(&resolved_names), ["foursquare"]);
+    let queries = lock(&inline_queries).clone();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].0, "coffee");
+    let (qlat, qlon) = queries[0].1.expect("geo_point forwarded");
+    assert!((qlat - 48.8566).abs() < 1e-4 && (qlon - 2.3522).abs() < 1e-4);
+
+    let first = app.client.snapshot_ref().venue_search.results[0].clone();
+    assert_eq!(first.title, "Cafe de Flore");
+    assert_eq!(first.venue_id, "flore-1");
+
+    app.client
+        .dispatch(ClientCommand::SendVenue(VenueShareDraft {
+            chat,
+            lat: first.lat,
+            lon: first.lon,
+            title: first.title,
+            address: first.address,
+            provider: first.provider,
+            venue_id: first.venue_id,
+            venue_type: first.venue_type,
+            reply_to_id: None,
+            topic_id: None,
+        }));
+    assert!(app.tick_until(|_| lock(&sent_venues).len() == 1));
+    let sent = &lock(&sent_venues)[0];
+    assert_eq!(sent.title, "Cafe de Flore");
+    assert_eq!(sent.venue_id, "flore-1");
+    assert_eq!(sent.provider, "foursquare");
+
+    app.client.dispatch(ClientCommand::ClearVenueSearch);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().venue_search.results.is_empty());
 }

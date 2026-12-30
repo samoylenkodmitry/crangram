@@ -8,6 +8,7 @@ mod support;
 
 use crangram_client::{
     ClientCommand, ContactSummary, LiveLocationAction, LocationShareMode, MessageAttachment,
+    VenueSearchResult,
 };
 use cranpose_services::unix_time_secs;
 use support::{CHAT, conversation, render};
@@ -208,5 +209,68 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
             message_id: 801,
             action: LiveLocationAction::Stop,
         } if *chat == CHAT
+    )));
+}
+
+#[test]
+fn interactive_map_canvas_places_pin_zooms_and_searches_and_sends_nearby_venue() {
+    let mut snap = conversation();
+    snap.dialogs[0].draft = None;
+    snap.venue_search.lat = Some(48.8566);
+    snap.venue_search.lon = Some(2.3522);
+    snap.venue_search.results = vec![VenueSearchResult {
+        title: "Cafe de Flore".into(),
+        address: "172 Bd Saint-Germain".into(),
+        lat: 48.854,
+        lon: 2.3325,
+        provider: "foursquare".into(),
+        venue_id: "flore-1".into(),
+        venue_type: "food/cafe".into(),
+    }];
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-location").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("location-map-canvas").assert_exists();
+
+    // Tapping on the map drops a movable pin and populates coordinates for submit & venue search.
+    let map = robot
+        .find_by_tag("location-map-canvas")
+        .bounds()
+        .expect("map bounds");
+    robot.click_at(map.x + map.width * 0.25, map.y + map.height * 0.25);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("location-map-zoom-in").click());
+    robot.wait_for_motion();
+    robot.find_by_text("z11").assert_exists();
+
+    // Search nearby places around the dropped pin.
+    assert!(robot.find_by_tag("location-venue-search-input").click());
+    assert!(robot.shell_mut().on_paste("coffee"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("location-venue-search-btn").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SearchNearbyVenues { chat, query, .. }
+            if *chat == CHAT && query == "coffee"
+    )));
+
+    // Clicking a returned nearby venue dispatches SendVenue and closes the dialog.
+    assert!(robot.find_by_tag("location-venue-row-0").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("location-picker-dialog").exists());
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SendVenue(draft)
+            if draft.chat == CHAT
+                && draft.title == "Cafe de Flore"
+                && draft.venue_id == "flore-1"
+                && draft.provider == "foursquare"
     )));
 }
