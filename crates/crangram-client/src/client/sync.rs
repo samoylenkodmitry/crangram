@@ -956,13 +956,69 @@ pub(crate) fn handle_archive_dialog(c: &mut TelegramClient, chat: ChatId, state:
     c.mark_dirty();
 }
 
-pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
-    if c.history_loading == Some((chat, None)) {
-        c.history_loading = None;
-    }
-    let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
-        c.mark_dirty();
+pub(super) fn fetch_peek_history(c: &mut TelegramClient, chat: ChatId) {
+    c.peek_chat = Some(chat);
+    c.peek_error = None;
+    if chat.is_secret() {
+        c.peek_loading = false;
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        c.peek_loading = false;
+        c.peek_error = Some("Unable to resolve chat preview".to_owned());
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return;
+    };
+    c.peek_loading = true;
+    let req = functions::messages::GetHistory {
+        peer,
+        offset_id: 0,
+        offset_date: 0,
+        add_offset: 0,
+        limit: 30,
+        max_id: 0,
+        min_id: 0,
+        hash: 0,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::PeekHistory { chat });
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+pub(crate) fn clear_peek(c: &mut TelegramClient) {
+    if c.peek_chat.is_some() || c.peek_loading || c.peek_error.is_some() {
+        c.peek_chat = None;
+        c.peek_loading = false;
+        c.peek_error = None;
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    }
+}
+
+pub(crate) fn on_peek_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
+    if c.peek_chat == Some(chat) {
+        c.peek_loading = false;
+        c.peek_error = None;
+    }
+    if ingest_history_body(c, chat, body) && c.active_chat == Some(chat) {
+        compute_first_unread_id(c, chat);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+    if c.peek_chat == Some(chat) {
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    }
+}
+
+pub(crate) fn on_peek_history_error(c: &mut TelegramClient, chat: ChatId, reason: String) {
+    if c.peek_chat == Some(chat) {
+        c.peek_loading = false;
+        c.peek_error = Some(reason);
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    }
+}
+
+fn ingest_history_body(c: &mut TelegramClient, chat: ChatId, body: &[u8]) -> bool {
+    let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
+        return false;
     };
     let extent = if matches!(resp, enums::messages::Messages::Messages(_)) {
         crate::HistoryExtent::Complete
@@ -978,10 +1034,7 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             }
             (m.messages, m.chats, m.users)
         }
-        enums::messages::Messages::NotModified(_) => {
-            c.mark_dirty();
-            return;
-        }
+        enums::messages::Messages::NotModified(_) => return false,
     };
     c.history_pages
         .entry(chat.stable_key())
@@ -991,6 +1044,17 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     let now_secs = unix_time_secs() as i32;
     for msg in &messages {
         ingest_message(c, msg, now_secs, MessageOrigin::History);
+    }
+    true
+}
+
+pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
+    if c.history_loading == Some((chat, None)) {
+        c.history_loading = None;
+    }
+    if !ingest_history_body(c, chat, body) {
+        c.mark_dirty();
+        return;
     }
     if c.active_chat == Some(chat) {
         compute_first_unread_id(c, chat);

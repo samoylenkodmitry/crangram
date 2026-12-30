@@ -217,6 +217,7 @@ struct TelegramRepositoryInner {
     contacts_sync: MutableStateFlow<crangram_client::ContactsSyncState>,
     top_peers: MutableStateFlow<crangram_client::TopPeersState>,
     active_chat: MutableStateFlow<Option<ChatId>>,
+    chat_peek: MutableStateFlow<Option<Arc<crangram_client::ChatPeekState>>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
     outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
     poll_voters: MutableStateFlow<Option<crangram_client::PollVotersState>>,
@@ -297,6 +298,7 @@ impl TelegramRepository {
         let contacts_sync = client.snapshot_ref().contacts_sync.clone();
         let top_peers = client.snapshot_ref().top_peers.clone();
         let active_chat = client.snapshot_ref().active_chat;
+        let chat_peek = client.snapshot_ref().chat_peek.clone().map(Arc::new);
         let outbox = client.snapshot_ref().outbox.clone();
         let poll_voters = client.snapshot_ref().poll_voters.clone();
         let send_as = client.snapshot_ref().send_as.clone();
@@ -362,6 +364,7 @@ impl TelegramRepository {
                 contacts_sync: MutableStateFlow::new(contacts_sync),
                 top_peers: MutableStateFlow::new(top_peers),
                 active_chat: MutableStateFlow::new(active_chat),
+                chat_peek: MutableStateFlow::new(chat_peek),
                 discussion: MutableStateFlow::new(discussion),
                 outbox: MutableStateFlow::new(outbox),
                 poll_voters: MutableStateFlow::new(poll_voters),
@@ -444,6 +447,7 @@ impl TelegramRepository {
                 contacts_sync: MutableStateFlow::new(initial.contacts_sync.clone()),
                 top_peers: MutableStateFlow::new(initial.top_peers.clone()),
                 active_chat: MutableStateFlow::new(initial.active_chat),
+                chat_peek: MutableStateFlow::new(initial.chat_peek.clone().map(Arc::new)),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
                 outbox: MutableStateFlow::new(initial.outbox.clone()),
                 poll_voters: MutableStateFlow::new(initial.poll_voters.clone()),
@@ -632,6 +636,9 @@ impl TelegramRepository {
             self.inner.dialogs.set(dialogs_slice_from(snap));
             self.inner.contacts_sync.set(snap.contacts_sync.clone());
             self.inner.top_peers.set(snap.top_peers.clone());
+            self.inner
+                .chat_peek
+                .set(snap.chat_peek.clone().map(Arc::new));
         }
         if dirty.intersects(DirtySlices::ACTIVE_CHAT) {
             self.inner.active_chat.set(snap.active_chat);
@@ -829,6 +836,10 @@ impl TelegramRepository {
 
     pub(crate) fn dialogs(&self) -> StateFlow<DialogsSlice> {
         self.inner.dialogs.as_state_flow()
+    }
+
+    pub(crate) fn chat_peek(&self) -> StateFlow<Option<Arc<crangram_client::ChatPeekState>>> {
+        self.inner.chat_peek.as_state_flow()
     }
 
     pub(crate) fn contacts_sync(&self) -> StateFlow<crangram_client::ContactsSyncState> {

@@ -1829,6 +1829,19 @@ pub struct FileProgress {
     pub percent: u8,
 }
 
+/// Read-only preview of a conversation's recent messages opened without marking it read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatPeekState {
+    /// Conversation currently being previewed.
+    pub chat: ChatId,
+    /// Recent messages loaded for the preview, oldest to newest.
+    pub messages: Vec<ChatMessage>,
+    /// Whether the latest history slice is still loading from Telegram.
+    pub loading: bool,
+    /// Error message if loading the preview history failed.
+    pub error: Option<String>,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -2068,6 +2081,8 @@ pub struct AppSnapshot {
     pub channel_direct_messages: crate::ChannelDirectMessagesState,
     /// Group welcome messages, temporary ephemeral posts, and interactive ephemeral buttons (`G12`).
     pub group_ephemeral: crate::GroupEphemeralState,
+    /// Read-only conversation preview opened from the chat list without marking messages read.
+    pub chat_peek: Option<ChatPeekState>,
     /// Multi-account registry and add-account onboarding state (`A05`).
     pub accounts: crate::AccountsState,
 }
@@ -2865,6 +2880,9 @@ pub enum ClientCommand {
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.
     TerminateOtherSessions,
+    /// Approves another Telegram session from a scanned `tg://login?token=…` QR code
+    /// (`auth.acceptLoginToken`).
+    AcceptLoginToken(String),
     /// Read the inactivity period from Telegram.
     LoadInactivity,
     /// Apply the change confirmed against a known account setting.
@@ -3208,6 +3226,8 @@ pub enum ClientCommand {
         /// `true` hides pre-join history for new members.
         hidden: bool,
     },
+    /// Opens or closes a read-only conversation preview without marking the chat read.
+    PeekChat(Option<ChatId>),
     /// Toggles author signatures and profile links on broadcast channel posts (`channels.toggleSignatures`).
     SetChannelSignatures {
         /// Target broadcast channel.

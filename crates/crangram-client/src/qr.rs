@@ -3,6 +3,71 @@
 //! Sized for Telegram login tokens (`tg://login?token=<base64url>` ~ 60 bytes, version 4) and
 //! invite links without adding an external dependency.
 
+/// Parses a Telegram QR login deep link (`tg://login?token=<base64url>`) into the raw token bytes
+/// expected by `auth.acceptLoginToken`.
+///
+/// Returns `None` for any non-login URI, malformed base64url encoding, or token outside `4..=256`
+/// bytes.
+#[must_use]
+pub fn parse_login_qr_token(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("tg") {
+        return None;
+    }
+    let (host, query) = rest.split_once('?')?;
+    if !host.trim_end_matches('/').eq_ignore_ascii_case("login") {
+        return None;
+    }
+    let mut token_param = None;
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=')
+            && key.eq_ignore_ascii_case("token")
+        {
+            if token_param.is_some() {
+                return None;
+            }
+            token_param = Some(value);
+        }
+    }
+    let bytes = decode_base64url(token_param?)?;
+    (4..=256).contains(&bytes.len()).then_some(bytes)
+}
+
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let stripped = input
+        .strip_suffix("==")
+        .or_else(|| input.strip_suffix('='))
+        .unwrap_or(input);
+    let pad = input.len() - stripped.len();
+    if stripped.is_empty() || stripped.len() % 4 == 1 {
+        return None;
+    }
+    if pad > 0 && (!input.len().is_multiple_of(4) || stripped.len() + pad != input.len()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity((stripped.len() * 3) / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in stripped.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// A rendered square QR symbol matrix (`true` = dark module).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QrMatrix {

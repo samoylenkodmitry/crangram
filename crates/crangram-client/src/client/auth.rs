@@ -447,6 +447,9 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     super::channel_direct_messages::clear_state(c);
     super::group_ephemeral::clear_state(c);
     c.active_chat = None;
+    c.peek_chat = None;
+    c.peek_loading = false;
+    c.peek_error = None;
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
