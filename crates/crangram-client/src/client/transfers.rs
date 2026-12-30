@@ -132,11 +132,41 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
 // An upload does not consume the independent text editor. Leave its cloud draft alone.
 pub(crate) struct UploadReplyOptions {
     kind: crate::AttachmentKind,
-    parent: Option<i64>,
+    delivery: crate::SendDeliveryMode,
+    pub(super) parent: Option<i64>,
     pub(crate) header: Option<enums::InputReplyTo>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UploadVisibility {
+    Live,
+    Scheduled,
+}
+
 impl UploadReplyOptions {
+    // Scheduled queue IDs and live history IDs belong to separate namespaces.
+    pub(super) fn stage(
+        &self,
+        c: &mut TelegramClient,
+        chat: ChatId,
+        random_id: i64,
+    ) -> Option<UploadVisibility> {
+        if self.delivery.schedule_date().is_none() {
+            return Some(UploadVisibility::Live);
+        }
+        if let Err(reason) = super::scheduled::validate_single(c, chat, self.delivery) {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return None;
+        }
+        let target = super::DraftTarget::active(c, chat);
+        c.pending_random_ids.insert(
+            random_id,
+            super::outgoing::PendingOutgoing::uploading(target, self.delivery),
+        );
+        Some(UploadVisibility::Scheduled)
+    }
+
     pub(crate) fn new(
         c: &TelegramClient,
         options: crate::AttachmentOptions,
@@ -153,6 +183,7 @@ impl UploadReplyOptions {
         }
         Self {
             kind: options.kind,
+            delivery: options.delivery,
             parent,
             header,
         }
@@ -165,7 +196,7 @@ impl UploadReplyOptions {
         })
     }
 
-    fn preview(&self) -> Option<String> {
+    pub(super) fn preview(&self) -> Option<String> {
         match self.header.as_ref()? {
             enums::InputReplyTo::Message(reply) => reply.quote_text.clone(),
             _ => None,
@@ -211,14 +242,21 @@ pub(crate) fn handle_send_attachment_with_reply(
     let is_video = as_media && mime_type.starts_with("video/");
     let is_audio = as_media && mime_type.starts_with("audio/");
     let random_id = random_i64();
-    let local_attachment = if is_image {
+    let Some(visibility) = reply.stage(c, chat, random_id) else {
+        return;
+    };
+    let preview = if visibility == UploadVisibility::Scheduled {
+        None
+    } else if is_image {
         MessageAttachment::Photo {
             bytes: Some(SharedBytes::from(bytes.clone())),
             width: 0,
             height: 0,
             caption: caption.clone(),
             downloading: false,
+            spoiler: false,
         }
+        .into()
     } else if is_video || is_gif {
         MessageAttachment::Video {
             file_name: file_name.clone(),
@@ -232,7 +270,9 @@ pub(crate) fn handle_send_attachment_with_reply(
             thumb_bytes: None,
             downloaded: true,
             downloading: false,
+            spoiler: false,
         }
+        .into()
     } else if is_audio {
         let track = crate::track_metadata::TrackMetadata::new(None, &file_name, &mime_type);
         MessageAttachment::Audio {
@@ -244,6 +284,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             downloaded: true,
             downloading: false,
         }
+        .into()
     } else {
         MessageAttachment::Document {
             file_name: file_name.clone(),
@@ -252,16 +293,19 @@ pub(crate) fn handle_send_attachment_with_reply(
             downloaded: true,
             downloading: false,
         }
+        .into()
     };
-    push_optimistic_media(
-        c,
-        chat,
-        random_id,
-        local_attachment,
-        caption.clone(),
-        &bytes,
-        &reply,
-    );
+    if let Some(local_attachment) = preview {
+        push_optimistic_media(
+            c,
+            chat,
+            random_id,
+            local_attachment,
+            caption.clone(),
+            &bytes,
+            &reply,
+        );
+    }
 
     let payload = match chat {
         ChatId::Secret(chat_id) if is_image => UploadPayload::SecretPhoto {
@@ -314,55 +358,76 @@ fn is_compressed_photo_mime(kind: crate::AttachmentKind, mime_type: &str) -> boo
         && matches!(mime_type, "image/jpeg" | "image/png" | "image/webp")
 }
 
+fn supports_replacement_spoiler(kind: crate::AttachmentKind, mime_type: &str) -> bool {
+    is_compressed_photo_mime(kind, mime_type)
+        || (kind == crate::AttachmentKind::Media
+            && (mime_type.starts_with("video/") || mime_type == "image/gif"))
+}
+
+fn validate_replace_target(
+    c: &TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    kind: crate::AttachmentKind,
+    mime_type: &str,
+) -> Result<bool, &'static str> {
+    if chat.is_secret() {
+        return Err("Secret chat messages cannot be edited");
+    }
+    if message_id <= 0 || i32::try_from(message_id).is_err() {
+        return Err("Wait until the message finishes sending before replacing media");
+    }
+    let can_post = match chat {
+        ChatId::Channel(cid) => c.chats.get(&cid).is_none_or(|rec| rec.can_post),
+        _ => true,
+    };
+    if !can_post {
+        return Err("You do not have permission to edit messages in this channel");
+    }
+    if c.input_peer_for(chat).is_none() {
+        return Err("Unable to resolve chat for media replacement");
+    }
+    let existing = downloads::cloud_message(c, chat, message_id)
+        .ok_or("Message is no longer available to edit")?;
+    if !existing.outgoing {
+        return Err("Only your own messages can have their media replaced");
+    }
+    if !existing.can_replace_media(chat) {
+        return Err("This attachment type cannot be replaced");
+    }
+    let spoiler = existing
+        .attachment
+        .as_ref()
+        .is_some_and(MessageAttachment::has_spoiler);
+    if spoiler && !supports_replacement_spoiler(kind, mime_type) {
+        return Err("Spoiler media can only be replaced with a photo or video");
+    }
+    Ok(spoiler)
+}
+
 pub(crate) fn enqueue_replace_message_media(
     c: &mut TelegramClient,
     draft: crate::ReplaceMessageMediaDraft,
 ) {
-    if draft.chat.is_secret() {
-        c.status_banner = Some("Secret chat messages cannot be edited".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
-    }
-    if draft.message_id <= 0 {
-        c.status_banner =
-            Some("Wait until the message finishes sending before replacing media".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
-    }
     if draft.bytes.is_empty() {
         c.status_banner = Some("Choose a non-empty replacement file".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    if let ChatId::Channel(cid) = draft.chat
-        && let Some(rec) = c.chats.get(&cid)
-        && !rec.can_post
-    {
-        c.status_banner =
-            Some("You do not have permission to edit messages in this channel".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
-    }
-    if c.input_peer_for(draft.chat).is_none() {
-        c.status_banner = Some("Unable to resolve chat for media replacement".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
-    }
-    if let Some(existing) = c
-        .messages
-        .get(&draft.chat.stable_key())
-        .and_then(|list| list.iter().find(|m| m.id == draft.message_id))
-        .or_else(|| super::discussion::find_message(c, draft.chat, draft.message_id))
-        && (existing.ttl_seconds > 0
-            || !existing
-                .attachment
-                .as_ref()
-                .is_some_and(MessageAttachment::is_replaceable))
-    {
-        c.status_banner = Some("This attachment type cannot be replaced".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
-    }
+    let spoiler = match validate_replace_target(
+        c,
+        draft.chat,
+        draft.message_id,
+        draft.kind,
+        &draft.mime_type,
+    ) {
+        Ok(spoiler) => spoiler,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
     let label = draft.file_name.clone();
     if let Err(err) = c.media.enqueue_upload(NewUpload {
         file_name: draft.file_name.clone(),
@@ -374,6 +439,7 @@ pub(crate) fn enqueue_replace_message_media(
             kind: draft.kind,
             file_name: draft.file_name,
             mime_type: draft.mime_type,
+            spoiler,
         })),
     }) {
         c.status_banner = Some(err.to_string());
@@ -507,7 +573,10 @@ pub(super) fn push_optimistic_media(
         other => {
             c.pending_random_ids.insert(
                 random_id,
-                super::outgoing::PendingOutgoing::uploading(other),
+                super::outgoing::PendingOutgoing::uploading(
+                    super::DraftTarget::active(c, other),
+                    reply.delivery,
+                ),
             );
             messaging::append_message(c, other, msg, MessageOrigin::Live);
         }
@@ -583,7 +652,15 @@ pub(super) fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id
             secret::on_secret_send_error(c, sid, random_id);
         }
         other => {
-            c.pending_random_ids.remove(&random_id);
+            if c.pending_random_ids
+                .remove(&random_id)
+                .is_some_and(|pending| pending.is_scheduled_upload())
+            {
+                c.status_banner =
+                    Some("The upload failed. The attachment was not scheduled.".into());
+                c.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
             if let Some(list) = c.messages.get_mut(&other.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == random_id)
             {
@@ -904,9 +981,59 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     }
 }
 
+fn download_matches_current_media(c: &TelegramClient, target: &DownloadTarget) -> bool {
+    match *target {
+        DownloadTarget::CloudPhoto {
+            chat,
+            message_id,
+            photo_id,
+            ..
+        } => match c.message_media_ids.get(&(chat.stable_key(), message_id)) {
+            Some(&current) => {
+                current == super::MediaObjectId::Photo(photo_id)
+                    || current == super::MediaObjectId::WebPagePhoto(photo_id)
+            }
+            None => downloads::cloud_message(c, chat, message_id)
+                .is_none_or(|msg| msg.attachment.is_some()),
+        },
+        DownloadTarget::CloudDocument {
+            chat,
+            message_id,
+            doc_id,
+            ..
+        }
+        | DownloadTarget::CloudDocumentThumb {
+            chat,
+            message_id,
+            doc_id,
+            ..
+        } => match c.message_media_ids.get(&(chat.stable_key(), message_id)) {
+            Some(&current) => current == super::MediaObjectId::Document(doc_id),
+            None => downloads::cloud_message(c, chat, message_id)
+                .is_none_or(|msg| msg.attachment.is_some()),
+        },
+        _ => true,
+    }
+}
+
+fn is_message_keyed_cache_entry(target: &DownloadTarget, cache_key: &str) -> bool {
+    let Some((chat, message_id)) = target.message_key() else {
+        return false;
+    };
+    cache_key == crate::storage::message_media_cache_key(chat, message_id)
+        || cache_key == crate::storage::cloud_thumb_cache_key(chat.stable_key(), message_id)
+}
+
 pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
     let mut dirty = DirtySlices::NONE;
     while let Some(done) = c.media.pop_completed_download() {
+        if !download_matches_current_media(c, &done.target) {
+            if done.persisted && is_message_keyed_cache_entry(&done.target, &done.cache_key) {
+                crate::storage::remove_media(&done.cache_key);
+                c.cached_media_keys.remove(&media_blob_key(&done.cache_key));
+            }
+            continue;
+        }
         if !done.persisted {
             match done.target {
                 DownloadTarget::CloudPhoto {
@@ -927,7 +1054,9 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
         dirty.insert(apply_completed_download(c, done));
     }
     while let Some(failed) = c.media.pop_failed_download() {
-        dirty.insert(clear_downloading_flag(c, failed));
+        if download_matches_current_media(c, &failed) {
+            dirty.insert(clear_downloading_flag(c, failed));
+        }
     }
     if !dirty.is_empty() {
         c.mark_dirty_slices(dirty);
@@ -1364,6 +1493,7 @@ fn send_uploaded_cloud_media(
                 mime_type,
                 ttl_seconds,
                 is_round_video,
+                false,
             ),
             caption,
             random_id,
@@ -1514,6 +1644,7 @@ fn build_cloud_document_media(
     mime_type: String,
     ttl_seconds: Option<i32>,
     is_round_video: bool,
+    spoiler: bool,
 ) -> enums::InputMedia {
     let mut attributes = vec![enums::DocumentAttribute::Filename(
         types::DocumentAttributeFilename { file_name },
@@ -1552,7 +1683,7 @@ fn build_cloud_document_media(
     enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
         nosound_video: false,
         force_file: kind == crate::AttachmentKind::File,
-        spoiler: false,
+        spoiler,
         file: input_file,
         thumb: None,
         mime_type,
@@ -1576,7 +1707,21 @@ fn send_replace_message_media(
         kind,
         file_name,
         mime_type,
+        spoiler,
     } = spec;
+    let validated_spoiler = match validate_replace_target(c, chat, message_id, kind, &mime_type) {
+        Ok(current_spoiler) => spoiler || current_spoiler,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
+    if validated_spoiler && !supports_replacement_spoiler(kind, &mime_type) {
+        c.status_banner = Some("Spoiler media can only be replaced with a photo or video".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
     let Some(peer) = c.input_peer_for(chat) else {
         c.status_banner = Some("Unable to resolve chat for media replacement".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
@@ -1584,7 +1729,7 @@ fn send_replace_message_media(
     };
     let media = if is_compressed_photo_mime(kind, &mime_type) {
         enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
-            spoiler: false,
+            spoiler: validated_spoiler,
             live_photo: false,
             file: input_file,
             stickers: None,
@@ -1592,7 +1737,15 @@ fn send_replace_message_media(
             video: None,
         }))
     } else {
-        build_cloud_document_media(input_file, kind, file_name, mime_type, None, false)
+        build_cloud_document_media(
+            input_file,
+            kind,
+            file_name,
+            mime_type,
+            None,
+            false,
+            validated_spoiler,
+        )
     };
     let (message, entities) = match caption {
         Some(raw) => {

@@ -183,6 +183,7 @@ pub(super) fn open_chat(
             c.mark_dirty();
             return;
         }
+        super::effects_dice_emoji::ensure_draft_catalog(c, chat_id);
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
         super::pinned::ensure_loaded(c, chat_id, None);
@@ -609,7 +610,7 @@ fn ingest_dialog_entries(
                     chat: chat_id,
                     topic_id: None,
                 }
-                .seed_preview(c, raw.draft.as_ref());
+                .seed_options(c, raw.draft.as_ref());
             }
             if summary.last_date > 0
                 && let Some(peer) = c.input_peer_for(chat_id)
@@ -1132,11 +1133,19 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 matches!(chat, ChatId::User(_) | ChatId::Group(_))
                     && u.messages.contains(&(id as i32))
             });
+            let mut touched_chats = Vec::new();
             for (&chat_key, list) in &mut c.messages {
                 // A channel has its own message IDs and its own deletion update.
                 if chat_key > -ChatId::CHANNEL_OFFSET {
+                    let before = list.len();
                     list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                    if list.len() != before {
+                        touched_chats.push(chat_key);
+                    }
                 }
+            }
+            for chat_key in touched_chats {
+                super::history_cleanup::refresh_cloud_dialog_preview(c, chat_key);
             }
             for &mid in &u.messages {
                 if let Some(active) = c.active_chat
@@ -1159,8 +1168,14 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             record_channel_pts(c, u.channel_id, u.pts);
             let chat = ChatId::Channel(u.channel_id);
             let key = chat.stable_key();
+            let mut shrank = false;
             if let Some(list) = c.messages.get_mut(&key) {
+                let before = list.len();
                 list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                shrank = list.len() != before;
+            }
+            if shrank {
+                super::history_cleanup::refresh_cloud_dialog_preview(c, key);
             }
             let mut evicted = false;
             for &mid in &u.messages {
@@ -1649,10 +1664,9 @@ pub(crate) fn register_extracted_media(
     if let Some(target) = extracted.auto_download.take() {
         let dl_key = match target {
             crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
-                format!(
-                    "cloud_thumb_{}_{}",
+                crate::storage::cloud_thumb_cache_key(
                     extracted.chat.stable_key(),
-                    extracted.message.id
+                    extracted.message.id,
                 )
             }
             _ => target
@@ -1695,14 +1709,23 @@ pub(crate) fn register_extracted_media(
     }
 }
 
-fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<i64> {
+fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<super::MediaObjectId> {
     match media {
         Some(enums::MessageMedia::Photo(p)) => match p.photo.as_ref() {
-            Some(enums::Photo::Photo(photo)) => Some(photo.id),
+            Some(enums::Photo::Photo(photo)) => Some(super::MediaObjectId::Photo(photo.id)),
             _ => None,
         },
         Some(enums::MessageMedia::Document(d)) => match d.document.as_ref() {
-            Some(enums::Document::Document(doc)) => Some(doc.id),
+            Some(enums::Document::Document(doc)) => Some(super::MediaObjectId::Document(doc.id)),
+            _ => None,
+        },
+        Some(enums::MessageMedia::WebPage(wp)) => match &wp.webpage {
+            enums::WebPage::WebPage(page) => match page.photo.as_ref() {
+                Some(enums::Photo::Photo(photo)) => {
+                    Some(super::MediaObjectId::WebPagePhoto(photo.id))
+                }
+                _ => None,
+            },
             _ => None,
         },
         _ => None,
@@ -1720,8 +1743,7 @@ fn invalidate_replaced_media(
     let prev_id = c.message_media_ids.get(&key).copied();
     let changed = match (prev_id, next_id) {
         (Some(old), Some(new)) => old != new,
-        (Some(_), None) => true,
-        (None, Some(_)) => true,
+        (Some(_), None) | (None, Some(_)) => true,
         (None, None) => false,
     };
     if !changed {
@@ -1732,8 +1754,28 @@ fn invalidate_replaced_media(
     {
         existing.attachment = None;
     }
+    super::discussion::for_message_mut(c, chat, msg_id, |existing| {
+        existing.attachment = None;
+    });
     c.pending_doc_downloads.remove(&key);
-    downloads::restore::forget(c, |ch, id| ch == chat && id == msg_id);
+    let next_doc_id = match next_id {
+        Some(super::MediaObjectId::Document(id)) => Some(id),
+        _ => None,
+    };
+    downloads::on_media_replaced(c, chat, msg_id, next_doc_id);
+    if c.voice_player
+        .state()
+        .is_some_and(|(play_chat, play_msg, _)| play_chat == chat && play_msg == msg_id)
+    {
+        c.voice_player.stop(&mut c.audio);
+    }
+    c.media.cancel_message_downloads(chat, msg_id);
+    let msg_key = crate::storage::message_media_cache_key(chat, msg_id);
+    crate::storage::remove_media(&msg_key);
+    c.cached_media_keys.remove(&media_blob_key(&msg_key));
+    let thumb_key = crate::storage::cloud_thumb_cache_key(chat.stable_key(), msg_id);
+    crate::storage::remove_media(&thumb_key);
+    c.cached_media_keys.remove(&media_blob_key(&thumb_key));
 }
 
 pub(crate) fn ingest_message(
@@ -1825,6 +1867,12 @@ pub(crate) fn ingest_message(
         super::expressions::observe_topic_message(c, msg, extracted.chat, &extracted.message);
     }
     let origin = match extracted.chat {
+        chat if origin == MessageOrigin::Live
+            && chat.is_saved_messages(c.session.user_id)
+            && matches!(msg, enums::Message::Message(m) if m.from_scheduled) =>
+        {
+            MessageOrigin::Reminder
+        }
         ChatId::Channel(cid)
             if origin == MessageOrigin::Live
                 && c.chats.get(&cid).is_some_and(|record| record.is_forum) =>

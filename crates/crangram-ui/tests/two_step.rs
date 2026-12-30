@@ -28,6 +28,7 @@ fn settings_snapshot(two_step: TwoStepState) -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 5,
         first_name: "Dmitry".into(),
         last_name: String::new(),

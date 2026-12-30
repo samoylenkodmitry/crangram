@@ -17,6 +17,7 @@ mod outbox_edits;
 mod photos;
 mod pinned_list;
 mod reactions;
+mod recurring;
 mod registration;
 mod replace_media;
 mod reporting;

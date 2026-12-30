@@ -532,11 +532,7 @@ fn DiscussionPane(
                     &target.text,
                     &target.entities,
                 ),
-                has_replaceable_media: target.ttl_seconds == 0
-                    && target
-                        .attachment
-                        .as_ref()
-                        .is_some_and(crangram_client::MessageAttachment::is_replaceable),
+                has_replaceable_media: target.can_replace_media(group_chat),
             });
         }
     });
@@ -768,6 +764,8 @@ fn DiscussionPane(
                                                         voice_speed,
                                                         selected_msg,
                                                         selected_ids,
+                                                        on_reply: None,
+                                                        on_quick_react: None,
                                                     },
                                                     revealed_spoilers,
                                                     lightbox_photo,
@@ -975,6 +973,8 @@ fn DiscussionPane(
                                                         voice_speed,
                                                         selected_msg,
                                                         selected_ids,
+                                                        on_reply: None,
+                                                        on_quick_react: None,
                                                     },
                                                     revealed_spoilers,
                                                     lightbox_photo,
@@ -1075,6 +1075,12 @@ fn DiscussionPane(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::BOTTOM_CENTER)
+                .padding_each(
+                    0.0,
+                    if show_attach.get() { top_chrome_h } else { 0.0 },
+                    0.0,
+                    0.0,
+                )
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {

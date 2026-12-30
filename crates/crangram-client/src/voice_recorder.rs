@@ -61,6 +61,8 @@ impl VoiceRecorderSnapshot {
 /// Circular round video note payload dispatched to Telegram (`M14`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoundVideoUpload {
+    /// Delivery choice captured by the composer before opening the picker.
+    pub delivery: crate::SendDeliveryMode,
     /// Original or generated filename (e.g. `"video_note.mp4"`).
     pub file_name: String,
     /// MIME type (`"video/mp4"` or `"video/quicktime"`).

@@ -618,6 +618,13 @@ fn MediaEditorFooter(
     palette: CrangramPalette,
 ) {
     let can_send = session.error.is_none();
+    let action = match session.options.delivery {
+        crangram_client::SendDeliveryMode::Silent => "Send silently",
+        crangram_client::SendDeliveryMode::Normal => "Send Media",
+        crangram_client::SendDeliveryMode::WhenOnline => "When online",
+        crangram_client::SendDeliveryMode::Recurring { .. }
+        | crangram_client::SendDeliveryMode::Scheduled(_) => "Schedule",
+    };
     Column(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
@@ -655,7 +662,7 @@ fn MediaEditorFooter(
                                 move || editor_vm.get().on_close(),
                             );
                             PillButtonEnabled(
-                                "Send Media".to_owned(),
+                                action.to_owned(),
                                 palette.accent,
                                 palette.text_on_accent,
                                 can_send,

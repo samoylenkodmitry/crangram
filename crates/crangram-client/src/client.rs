@@ -197,7 +197,9 @@ pub(crate) enum PendingRpc {
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
     ScheduledChange,
+    ScheduleAttachment(DraftTarget, crate::SendDeliveryMode),
     ScheduleText {
+        delivery: crate::SendDeliveryMode,
         target: DraftTarget,
         text: String,
     },
@@ -1299,6 +1301,13 @@ pub(crate) struct ActiveCall {
     pub(crate) last_ui_state: Option<CallUiState>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaObjectId {
+    Photo(i64),
+    Document(i64),
+    WebPagePhoto(i64),
+}
+
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
 pub struct TelegramClient {
     app_lock: crate::AppLock,
@@ -1421,7 +1430,7 @@ pub struct TelegramClient {
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
-    pub(crate) message_media_ids: HashMap<(i64, i64), i64>,
+    pub(crate) message_media_ids: HashMap<(i64, i64), MediaObjectId>,
     pub(crate) cached_media_keys: HashSet<String>,
     pub(crate) queued_avatars: HashSet<String>,
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
@@ -2089,6 +2098,21 @@ impl TelegramClient {
                     preview,
                 );
             }
+            ClientCommand::SendPopoutText {
+                chat,
+                topic_id,
+                text,
+            } => {
+                let parsed = crate::parse_markdown(&text);
+                return messaging::handle_send_text(
+                    self,
+                    chat,
+                    parsed,
+                    messaging::TextReply::Popout { topic_id },
+                    crate::SendDeliveryMode::Normal,
+                    crate::LinkPreview::Automatic,
+                );
+            }
             ClientCommand::RecoverMessage {
                 chat,
                 random_id,
@@ -2508,6 +2532,11 @@ impl TelegramClient {
             }
             ClientCommand::DiscardSecretChat { chat_id } => {
                 secret::handle_discard_secret_chat(self, chat_id);
+            }
+            ClientCommand::ReportScreenshot { chat } => {
+                if let ChatId::Secret(secret_id) = chat {
+                    secret::handle_report_screenshot(self, secret_id);
+                }
             }
             ClientCommand::StartCall {
                 user_id,
@@ -3614,6 +3643,11 @@ impl TelegramClient {
             } => {
                 effects_dice_emoji::handle_send_dice(self, chat, emoticon, reply_to_id);
             }
+            ClientCommand::LoadInlineEmoji { chat, documents } => {
+                if !chat.is_secret() {
+                    reactions::request_missing_custom_emojis(self, documents);
+                }
+            }
             ClientCommand::LoadCustomEmojiPacks => {
                 effects_dice_emoji::handle_load_custom_emoji_packs(self);
             }
@@ -3745,7 +3779,10 @@ impl TelegramClient {
                 rich_documents::edit_rich_document(self, chat, message_id, draft);
             }
             ClientCommand::OpenAlbumComposer { chat } => {
-                album_composer::open_composer(self, chat);
+                album_composer::open_composer(self, DraftTarget::active(self, chat), None);
+            }
+            ClientCommand::ComposeAlbum { target, reply } => {
+                album_composer::open_composer(self, target, reply);
             }
             ClientCommand::CloseAlbumComposer => {
                 album_composer::close_composer(self);
@@ -3777,6 +3814,12 @@ impl TelegramClient {
             }
             ClientCommand::SetAlbumSendSilence(silence) => {
                 album_composer::set_silence(self, silence);
+            }
+            ClientCommand::SetAlbumSchedule { chat, date } => {
+                album_composer::set_schedule(self, chat, date);
+            }
+            ClientCommand::SetAlbumEffect { chat, effect_id } => {
+                album_composer::set_effect(self, chat, effect_id);
             }
             ClientCommand::SendAlbum => {
                 album_composer::send_album(self);
@@ -4063,8 +4106,15 @@ impl TelegramClient {
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
             PendingRpc::ScheduledChange => scheduled::on_change(self, req_msg_id, body, now_ms),
-            PendingRpc::ScheduleText { target, text } => {
-                scheduled_text::on_result(self, target, &text, body, now_ms);
+            PendingRpc::ScheduleAttachment(target, delivery) => {
+                scheduled::on_attachment_result(self, target, delivery, body, now_ms);
+            }
+            PendingRpc::ScheduleText {
+                target,
+                text,
+                delivery,
+            } => {
+                scheduled_text::on_result(self, target, delivery, &text, body, now_ms);
             }
             PendingRpc::DiscussionSearch(request) => {
                 discussion::search::receive(self, request, body);
@@ -5290,6 +5340,11 @@ impl TelegramClient {
                 scheduled::fail(self, req_msg_id, format_rpc_error(&error));
                 return;
             }
+            PendingRpc::ScheduleAttachment(..) => {
+                self.status_banner = Some(format_rpc_error(&error));
+                self.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
             PendingRpc::ScheduleText { target, .. } => {
                 scheduled_text::fail_for(self, target, format_rpc_error(&error));
                 return;
@@ -6396,6 +6451,13 @@ impl TelegramClient {
             self.history_error = Some((offset, format_rpc_error(error)));
             self.mark_dirty_slices(DirtySlices::MESSAGES);
         }
+    }
+
+    fn is_premium(&self) -> bool {
+        self.session
+            .user_id
+            .and_then(|uid| self.users.get(&uid))
+            .is_some_and(|user| user.premium)
     }
 
     pub(crate) fn input_peer_for(&self, chat: ChatId) -> Option<enums::InputPeer> {

@@ -2,7 +2,13 @@
 
 #![cfg(feature = "preview")]
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    task::{Context, Poll, Waker},
+};
 
 mod support;
 
@@ -30,6 +36,74 @@ impl FilePicker for FixedFilePicker {
         info.mime_type = Some(self.mime.clone());
         let bytes = self.bytes.clone();
         Box::pin(async move { Ok(Some(BytesContent::new(info, bytes).handle())) })
+    }
+
+    fn pick_folder(
+        &self,
+        _: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentFolderRef>, FilePickerError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+struct DeferredGate {
+    ready: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+}
+
+impl DeferredGate {
+    fn new() -> Rc<Self> {
+        Rc::new(Self {
+            ready: Cell::new(false),
+            waker: RefCell::new(None),
+        })
+    }
+
+    fn release(&self) {
+        self.ready.set(true);
+        if let Some(waker) = self.waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+}
+
+struct DeferredPickFuture {
+    gate: Rc<DeferredGate>,
+    handle: Option<ContentHandle>,
+}
+
+impl Future for DeferredPickFuture {
+    type Output = Result<Option<ContentHandle>, FilePickerError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.gate.ready.get() {
+            Poll::Ready(Ok(self.handle.take()))
+        } else {
+            *self.gate.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+struct DeferredFilePicker {
+    gate: Rc<DeferredGate>,
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
+}
+
+impl FilePicker for DeferredFilePicker {
+    fn pick_file(
+        &self,
+        _: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+        let mut info = ContentMetadata::named(self.name.clone());
+        info.mime_type = Some(self.mime.clone());
+        let handle = BytesContent::new(info, self.bytes.clone()).handle();
+        Box::pin(DeferredPickFuture {
+            gate: Rc::clone(&self.gate),
+            handle: Some(handle),
+        })
     }
 
     fn pick_folder(
@@ -99,6 +173,7 @@ fn sent_media_shows_replace_in_action_menu_and_edit_banner_while_poll_hides_it()
                 height: 480,
                 caption: "My photo caption".into(),
                 downloading: false,
+                spoiler: false,
             }),
         ),
         msg(
@@ -119,6 +194,19 @@ fn sent_media_shows_replace_in_action_menu_and_edit_banner_while_poll_hides_it()
                 poll_hash: 0,
                 solution: None,
                 solution_entities: vec![],
+            }),
+        ),
+        msg(
+            203,
+            false,
+            "Incoming photo",
+            Some(MessageAttachment::Photo {
+                bytes: None,
+                width: 640,
+                height: 480,
+                caption: "Incoming photo".into(),
+                downloading: false,
+                spoiler: false,
             }),
         ),
     ];
@@ -167,11 +255,74 @@ fn sent_media_shows_replace_in_action_menu_and_edit_banner_while_poll_hides_it()
             if draft.chat == CHAT
                 && draft.message_id == 201
                 && draft.caption.as_deref() == Some("My photo caption")
+                && draft.kind == AttachmentKind::Media
                 && draft.file_name == "updated.png"
     )));
 
-    // 3. Non-replaceable poll attachment hides Replace media from its action menu.
+    // 3. Non-replaceable poll and incoming photo hide Replace media from their action menus.
     assert!(robot.find_by_text("Favorite OS?").long_press());
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("msg-action-replace-media").exists());
+    assert!(robot.find_by_text("Incoming photo").long_press());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("msg-action-replace-media").exists());
+}
+
+#[test]
+fn replace_media_picker_skips_dispatch_when_target_disappears_while_picking() {
+    use coroflow::MutableStateFlow;
+    use crangram_ui::PreviewCommands;
+
+    let gate = DeferredGate::new();
+    set_platform_file_picker(Rc::new(DeferredFilePicker {
+        gate: Rc::clone(&gate),
+        name: "late.png".into(),
+        mime: "image/png".into(),
+        bytes: vec![0x89, b'P', b'N', b'G', 1, 2],
+    }));
+    let _guard = PickerGuard;
+
+    let mut initial = conversation();
+    initial.active_messages = vec![msg(
+        201,
+        true,
+        "Will vanish",
+        Some(MessageAttachment::Photo {
+            bytes: None,
+            width: 320,
+            height: 240,
+            caption: "Will vanish".into(),
+            downloading: false,
+            spoiler: false,
+        }),
+    )];
+    let snapshots = MutableStateFlow::new(initial.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let preview_commands = PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(snapshots.as_state_flow());
+    let mut robot = support::render_commands(initial.clone(), preview_commands, None);
+
+    // Open Replace media picker while 201 is outgoing & valid.
+    assert!(robot.find_by_text("Will vanish").long_press());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("msg-action-replace-media").click());
+    robot.wait_for_motion();
+
+    // Target message is deleted before the OS file picker resolves.
+    let mut cleared = initial;
+    cleared.active_messages.clear();
+    snapshots.set(cleared);
+    robot.wait_for_motion();
+
+    // Now the picker resolves — post-picker validation must skip dispatching ReplaceMessageMedia.
+    gate.release();
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ReplaceMessageMedia(_))),
+        "deleted target must not dispatch ReplaceMessageMedia after picker resolves"
+    );
 }

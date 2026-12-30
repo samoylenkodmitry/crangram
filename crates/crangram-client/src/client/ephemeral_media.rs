@@ -28,9 +28,16 @@ pub(crate) fn cache_key(chat: ChatId, message_id: i64) -> String {
     format!("ephemeral_{}_{message_id}", chat.stable_key())
 }
 
+fn can_receive(c: &TelegramClient, chat: ChatId) -> bool {
+    let is_bot =
+        matches!(chat, ChatId::User(id) if c.users.get(&id).is_some_and(|user| user.is_bot));
+    chat.is_other_user(c.session.user_id) && !is_bot
+}
+
 pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend) {
     let EphemeralMediaSend {
         chat,
+        reply,
         file_name,
         mime_type,
         bytes,
@@ -43,7 +50,7 @@ pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    if !matches!(chat, ChatId::User(_)) {
+    if !can_receive(c, chat) {
         c.status_banner = Some("View-once media is only available in private chats".to_owned());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
@@ -72,7 +79,15 @@ pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend
 
     let effective_mode = mode.normalized_for(kind);
     let ttl_seconds = effective_mode.to_ttl_seconds();
-    let reply = transfers::UploadReplyOptions::active(c, chat);
+    let target = super::DraftTarget::active(c, chat);
+    let reply = transfers::UploadReplyOptions::new(
+        c,
+        crate::AttachmentOptions {
+            reply,
+            ..crate::AttachmentOptions::default()
+        },
+        |id| target.upload_reply_ids(id),
+    );
     let random_id = random_i64();
     let summary = EphemeralMediaSummary {
         kind,
@@ -84,7 +99,7 @@ pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend
         opened_by_recipient: false,
         caption: caption.clone(),
     };
-    push_optimistic_ephemeral(c, chat, random_id, summary, caption.clone());
+    push_optimistic_ephemeral(c, chat, random_id, summary, caption.clone(), &reply);
 
     let payload = match kind {
         EphemeralMediaKind::Photo => UploadPayload::CloudPhoto {
@@ -130,20 +145,20 @@ pub(crate) fn handle_stop_and_send_voice(
     chat: ChatId,
     mode: EphemeralMediaMode,
 ) {
-    let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
-        return;
-    };
     if !mode.is_ephemeral() {
         c.status_banner = Some("Select view-once mode for one-time voice messages".to_owned());
         c.mark_dirty();
         return;
     }
-    if !matches!(chat, ChatId::User(_)) {
+    if !can_receive(c, chat) {
         c.status_banner =
             Some("One-time voice messages are only available in private chats".to_owned());
         c.mark_dirty();
         return;
     }
+    let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
+        return;
+    };
     if pcm.is_empty() {
         c.mark_dirty();
         return;
@@ -178,7 +193,7 @@ fn enqueue_ephemeral_voice_upload(
         opened_by_recipient: false,
         caption: String::new(),
     };
-    push_optimistic_ephemeral(c, chat, random_id, summary, String::new());
+    push_optimistic_ephemeral(c, chat, random_id, summary, String::new(), &reply);
 
     let payload = UploadPayload::CloudVoice {
         chat,
@@ -205,6 +220,7 @@ fn push_optimistic_ephemeral(
     random_id: i64,
     summary: EphemeralMediaSummary,
     text: String,
+    reply: &transfers::UploadReplyOptions,
 ) {
     #[expect(
         clippy::cast_possible_truncation,
@@ -228,8 +244,8 @@ fn push_optimistic_ephemeral(
         pinned: false,
         forwarded_from: None,
         forwarded_from_chat: None,
-        reply_to_id: None,
-        reply_preview: None,
+        reply_to_id: reply.parent,
+        reply_preview: reply.preview().map(Into::into),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(MessageAttachment::EphemeralMedia(summary)),
@@ -242,8 +258,13 @@ fn push_optimistic_ephemeral(
         fact_check: None,
     };
     c.messages.entry(key).or_default().push(msg);
-    c.pending_random_ids
-        .insert(random_id, super::outgoing::PendingOutgoing::uploading(chat));
+    c.pending_random_ids.insert(
+        random_id,
+        super::outgoing::PendingOutgoing::uploading(
+            super::DraftTarget::active(c, chat),
+            crate::SendDeliveryMode::Normal,
+        ),
+    );
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DIALOGS));
 }
 

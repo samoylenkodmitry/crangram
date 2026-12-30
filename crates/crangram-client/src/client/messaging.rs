@@ -38,7 +38,9 @@ pub(crate) const TYPING_EXPIRY_MS: u64 = 6_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MessageOrigin {
     Live,
+    Reminder,
     ForumTopic(i32),
+    Popout(Option<i32>),
     History,
 }
 
@@ -48,6 +50,9 @@ pub(super) enum TextReply {
         quote: Option<crate::MessageQuote>,
     },
     External(crate::SelectedQuote),
+    Popout {
+        topic_id: Option<i32>,
+    },
 }
 
 pub(super) fn handle_send_text(
@@ -86,10 +91,29 @@ pub(super) fn handle_send_text(
         super::scheduled_text::failed(c, chat, "Scheduled messages require a cloud chat.".into());
         return DispatchFeedback::KeepDraft;
     }
-    let target = super::DraftTarget::active(c, chat);
-    let (reply_to_id, quote, external) = match reply {
-        TextReply::Local { reply_to_id, quote } => (reply_to_id, quote, None),
-        TextReply::External(selection) => (None, None, Some(selection)),
+    let from_composer = matches!(reply, TextReply::Local { .. });
+    let (target, reply_to_id, quote, external, origin) = match reply {
+        TextReply::Local { reply_to_id, quote } => (
+            super::DraftTarget::active(c, chat),
+            reply_to_id,
+            quote,
+            None,
+            MessageOrigin::Live,
+        ),
+        TextReply::External(selection) => (
+            super::DraftTarget::active(c, chat),
+            None,
+            None,
+            Some(selection),
+            MessageOrigin::Live,
+        ),
+        TextReply::Popout { topic_id } => {
+            let captured = super::DraftTarget { chat, topic_id };
+            if !captured.valid() {
+                return DispatchFeedback::rejected(c, "Invalid forum topic for this chat.".into());
+            }
+            (captured, None, None, None, MessageOrigin::Popout(topic_id))
+        }
     };
     if let ChatId::Secret(secret_id) = chat {
         if external.is_some() {
@@ -101,7 +125,9 @@ pub(super) fn handle_send_text(
         return match secret::send_secret_text(c, secret_id, body, reply_to_id, random_id, now_secs)
         {
             Ok(()) => {
-                target.clear(c);
+                if from_composer {
+                    target.clear(c);
+                }
                 DispatchFeedback::Handled
             }
             Err(reason) => DispatchFeedback::rejected(c, reason),
@@ -138,8 +164,7 @@ pub(super) fn handle_send_text(
     };
     let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     req.send_as = super::send_as::input_peer_for(c, chat);
-    // The recipient picker owns its editor. Neither chat's composer was submitted.
-    let from_composer = external.is_none();
+    // Only the main composer owns the saved draft and armed message effect.
     req.clear_draft = from_composer;
     let armed_effect = if from_composer {
         super::effects_dice_emoji::armed_effect_for_chat(c, chat)
@@ -149,8 +174,8 @@ pub(super) fn handle_send_text(
     req.effect = armed_effect;
     let layout = preview.layout();
     let req = super::text_request::TextRequest::new(req, preview);
-    if let Some(date) = schedule {
-        super::scheduled_text::send(c, chat, date, req);
+    if schedule.is_some() {
+        super::scheduled_text::send(c, chat, delivery_mode, req);
         return if c.scheduled_send == crate::ScheduledSend::Pending {
             super::effects_dice_emoji::consume_selected_effect(
                 c,
@@ -206,7 +231,7 @@ pub(super) fn handle_send_text(
         grouped_id: None,
         fact_check: None,
     };
-    append_message(c, chat, local_msg, MessageOrigin::Live);
+    append_message(c, chat, local_msg, origin);
     DispatchFeedback::Handled
 }
 
@@ -267,7 +292,7 @@ pub(super) fn text_request(
         schedule_date: delivery_mode
             .schedule_date()
             .map(crate::ScheduleDate::wire_date),
-        schedule_repeat_period: None,
+        schedule_repeat_period: delivery_mode.repeat().map(crate::ScheduleRepeat::seconds),
         send_as: None,
         quick_reply_shortcut: None,
         effect: None,
@@ -294,6 +319,7 @@ pub(crate) fn prepare_edited_text(
         parsed.preserve_links(&original.text, &original.entities);
         parsed.preserve_mentions(&original.text, &original.entities);
         parsed.preserve_dates(&original.text, &original.entities);
+        parsed.preserve_custom_emoji(&original.text, &original.entities);
     }
     parsed
 }
@@ -1099,23 +1125,31 @@ pub(crate) fn append_message(
     {
         msg.reply_preview = resolve_reply_preview(c, chat, reply_id).map(Into::into);
     }
-    if msg.outgoing
-        && msg.delivery == DeliveryState::Pending
-        && let Some(topic) = &mut c.active_topic
-        && topic.chat == chat
-    {
-        topic.include(msg.id);
-    }
-    let preview = message_preview(&msg);
-    let date = msg.date;
-    let time_label = msg.time_label.clone();
     let topic = match origin {
         MessageOrigin::ForumTopic(id) => Some(id),
-        MessageOrigin::Live | MessageOrigin::History => None,
+        MessageOrigin::Popout(id) => id,
+        MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => None,
     };
+    if msg.outgoing
+        && msg.delivery == DeliveryState::Pending
+        && let Some(active) = &mut c.active_topic
+        && active.chat == chat
+        && match origin {
+            MessageOrigin::Popout(id) => id == Some(active.topic_id),
+            MessageOrigin::ForumTopic(id) => id == active.topic_id,
+            MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => true,
+        }
+    {
+        active.include(msg.id);
+    }
+    let preview = message_preview(&msg);
+    let preview_thumb_bytes = crate::updates::message_preview_thumb(&msg);
+    let date = msg.date;
+    let time_label = msg.time_label.clone();
     let viewing = c.viewing_message(chat, topic, msg.id);
     let now = unix_time_secs() as i32;
-    let unread = !msg.outgoing && origin != MessageOrigin::History && !viewing;
+    let reminder = origin == MessageOrigin::Reminder;
+    let unread = !msg.outgoing && !reminder && origin != MessageOrigin::History && !viewing;
     let existing = c
         .messages
         .get_mut(&key)
@@ -1126,8 +1160,16 @@ pub(crate) fn append_message(
         *existing = msg;
         false
     } else {
-        if unread && !super::notify_settings::effective_muted(c, chat, topic, now) {
-            super::notifications::message(c, chat, msg.id, topic, &msg.sender_name, &preview);
+        // Saved reminders are outgoing messages. They use the normal privacy and deduplication gates.
+        if (unread || (reminder && !viewing))
+            && !super::notify_settings::effective_muted(c, chat, topic, now)
+        {
+            let title = if reminder {
+                "Reminder"
+            } else {
+                &msg.sender_name
+            };
+            super::notifications::message(c, chat, msg.id, topic, title, &preview);
         }
         let list = c.messages.entry(key).or_default();
         list.push(msg);
@@ -1139,6 +1181,7 @@ pub(crate) fn append_message(
         dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
+            dialog.preview_thumb_bytes = preview_thumb_bytes;
             dialog.last_date = date;
             dialog.time_label = time_label;
         }
@@ -1156,6 +1199,7 @@ pub(crate) fn append_message(
                 title,
                 username: None,
                 preview,
+                preview_thumb_bytes,
                 time_label,
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
@@ -1223,8 +1267,16 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
     }
     super::effect_playback::forget(c, chat, message_ids);
     super::discussion::on_local_delete(c, chat, message_ids);
-    if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
+    let key = chat.stable_key();
+    let removed = if let Some(list) = c.messages.get_mut(&key) {
+        let before = list.len();
         list.retain(|m| !message_ids.contains(&m.id));
+        list.len() != before
+    } else {
+        false
+    };
+    if removed {
+        super::history_cleanup::refresh_cloud_dialog_preview(c, key);
         c.mark_dirty();
     }
 }

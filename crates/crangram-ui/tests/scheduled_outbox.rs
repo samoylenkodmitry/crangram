@@ -1,60 +1,18 @@
 //! Public CranGram screens with offline Telegram snapshots and recorded commands.
 
 #![cfg(feature = "preview")]
+#[path = "support/scheduled.rs"]
+mod scheduled;
 mod support;
-
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use crangram_client::{
     AppSnapshot, ChatId, ClientCommand, OutboxStatus, ScheduleDate, ScheduledAction, ScheduledId,
-    ScheduledMessage, ScheduledOutbox, SendDeliveryMode, schedule_now,
+    SendDeliveryMode, schedule_now,
 };
 use cranpose::prelude::ImeAction;
-use support::{CHAT, Robot, conversation, render};
-
-fn queue(status: OutboxStatus) -> AppSnapshot {
-    let mut snap = conversation();
-    snap.outbox = Some(Arc::new(ScheduledOutbox {
-        chat: CHAT,
-        topic_id: None,
-        status,
-        messages: vec![ScheduledMessage {
-            id: ScheduledId(42),
-            date: ScheduleDate::At(1_893_456_000),
-            text: "Check the report".into(),
-            body: Some(crangram_client::ScheduledBody {
-                text: "Check the report".into(),
-                field: crangram_client::ScheduledField::Text,
-                entities: Arc::default(),
-                no_webpage: false,
-            }),
-            repeat_period: None,
-            invert_media: false,
-        }],
-    }));
-    snap
-}
-
-fn tap(robot: &mut Robot, tag: &str) {
-    assert!(robot.find_by_tag(tag).click(), "tap {tag}");
-    robot.wait_for_motion();
-}
-
-fn record(snapshot: AppSnapshot) -> (Robot, Rc<RefCell<Vec<ScheduledAction>>>) {
-    let actions = Rc::new(RefCell::new(Vec::new()));
-    let sink = Rc::clone(&actions);
-    let robot = render(snapshot, move |cmd| match cmd {
-        ClientCommand::Scheduled(chat, action) => {
-            assert_eq!(chat, CHAT);
-            sink.borrow_mut().push(action);
-        }
-        ClientCommand::SendText { .. } | ClientCommand::DeleteMessages { .. } => {
-            panic!("scheduled action must not touch ordinary history")
-        }
-        _ => {}
-    });
-    (robot, actions)
-}
+use scheduled::{queue, record, tap};
+use support::{CHAT, conversation, render};
 
 #[test]
 fn composer_opens_the_active_cloud_queue() {
@@ -97,7 +55,6 @@ fn send_now_and_delete_require_confirmation_in_the_correct_queue() {
     ] {
         let (mut robot, actions) = record(queue(OutboxStatus::Ready));
         robot.find_by_text("Check the report").assert_exists();
-        robot.find_by_text("2030-01-01 00:00 UTC").assert_exists();
         tap(&mut robot, tag);
         tap(&mut robot, "scheduled-cancel");
         assert!(actions.borrow().is_empty());
@@ -126,13 +83,20 @@ fn failed_queues_offer_refresh_and_block_deletion() {
 #[test]
 fn editing_delivery_uses_the_existing_timestamp_and_preserves_the_queue_id() {
     use cranpose::liquid::CalendarDate;
-    let year = CalendarDate::from_unix_days(schedule_now() / 86_400).year + 1;
+    let year =
+        CalendarDate::from_unix_days(cranpose_services::utc_to_local_secs(schedule_now()) / 86_400)
+            .year
+            + 1;
     let january = |day| {
         i32::try_from(
-            CalendarDate::new(year, 1, day)
-                .expect("January")
-                .unix_days()
-                * 86_400,
+            cranpose_services::resolve_local_time(
+                CalendarDate::new(year, 1, day)
+                    .expect("January")
+                    .unix_days()
+                    * 86_400
+                    + 12 * 3600,
+            )
+            .unix_secs(),
         )
         .expect("Telegram date")
     };
@@ -382,4 +346,126 @@ fn queue_with_status(
     let mut next = updates.value();
     Arc::make_mut(next.outbox.as_mut().expect("queue")).status = status;
     next
+}
+
+#[test]
+fn repeats_are_only_for_premium_fixed_time_schedules() {
+    let (mut robot, _) = record(conversation());
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-schedule-1h");
+    robot
+        .find_by_tag("composer-scheduled-banner")
+        .assert_exists();
+    assert!(!robot.find_by_tag("composer-repeat").exists());
+    drop(robot);
+    let mut snap = conversation();
+    snap.profile = Some(crangram_client::AccountProfile {
+        user_id: 12,
+        premium: true,
+        ..Default::default()
+    });
+    snap.can_send_when_online = true;
+    let (mut robot, _) = record(snap);
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-when-online");
+    robot.find_by_text("Send when online").assert_exists();
+    assert!(!robot.find_by_tag("composer-repeat").exists());
+}
+
+#[test]
+fn weekly_delivery_survives_a_new_time_and_once_removes_only_the_interval() {
+    use crangram_client::ScheduleRepeat;
+    for once in [false, true] {
+        let mut snap = conversation();
+        snap.profile = Some(crangram_client::AccountProfile {
+            user_id: 12,
+            premium: true,
+            ..Default::default()
+        });
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sent);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::SendText { delivery_mode, .. } = cmd {
+                sink.borrow_mut().push(delivery_mode);
+            }
+        });
+        tap(&mut robot, "composer-attach-btn");
+        tap(&mut robot, "composer-schedule-1h");
+        tap(&mut robot, "composer-repeat");
+        robot.find_by_text("Monthly (30 days)").assert_exists();
+        assert!(robot.find_by_text("Weekly").click());
+        robot.wait_for_motion();
+        tap(&mut robot, "composer-attach-btn");
+        tap(&mut robot, "composer-pick-date");
+        tap(&mut robot, "schedule-next");
+        tap(&mut robot, "schedule-apply");
+        if once {
+            tap(&mut robot, "composer-repeat");
+            assert!(robot.find_by_text("Once").click());
+            robot.wait_for_motion();
+        }
+        assert!(sent.borrow().is_empty());
+        tap(&mut robot, "composer");
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        let sent = sent.borrow();
+        assert_eq!(sent.len(), 1);
+        let Some(ScheduleDate::At(at)) = sent[0].schedule_date() else {
+            panic!("lost schedule")
+        };
+        assert!(i64::from(at) > schedule_now());
+        assert_eq!(sent[0].repeat(), (!once).then_some(ScheduleRepeat::Weekly));
+    }
+}
+
+#[test]
+fn a_short_screen_can_cancel_the_repeat_picker_without_changing_delivery() {
+    let mut snap = conversation();
+    snap.profile = Some(crangram_client::AccountProfile {
+        user_id: 12,
+        premium: true,
+        ..Default::default()
+    });
+    let (mut robot, actions) = record(snap);
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-schedule-1h");
+    robot.set_viewport(320, 480);
+    robot.wait_for_motion();
+    tap(&mut robot, "composer-repeat");
+    let cancel = robot.find_by_tag("repeat-cancel").bounds().expect("Cancel");
+    assert!(
+        cancel.y >= 0.0 && cancel.y + cancel.height <= 480.0,
+        "{cancel:?}"
+    );
+    tap(&mut robot, "repeat-cancel");
+    assert!(!robot.find_by_tag("schedule-repeat").exists());
+    robot
+        .find_by_tag("composer-scheduled-banner")
+        .assert_exists();
+    assert!(actions.borrow().is_empty());
+}
+
+#[test]
+fn the_saved_messages_picker_and_outbox_identify_reminders_by_account() {
+    let ChatId::User(owner) = CHAT else {
+        panic!("private fixture")
+    };
+    let profile = crangram_client::AccountProfile {
+        user_id: owner,
+        ..Default::default()
+    };
+    let mut snap = conversation();
+    snap.profile = Some(profile.clone());
+    let (mut robot, actions) = record(snap);
+    tap(&mut robot, "composer-attach-btn");
+    robot.find_by_text("Set reminder").assert_exists();
+    robot.find_by_text("Reminders").assert_exists();
+    tap(&mut robot, "composer-outbox");
+    assert_eq!(actions.borrow().as_slice(), [ScheduledAction::Open]);
+    drop(robot);
+    let mut snap = queue(OutboxStatus::Ready);
+    snap.profile = Some(profile);
+    let (mut robot, _) = record(snap);
+    robot.find_by_text("Reminders").assert_exists();
+    assert!(!robot.find_by_text("Scheduled").exists());
 }

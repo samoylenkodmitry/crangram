@@ -42,7 +42,7 @@ impl EffectsDiceEmojiStore {
     pub(crate) fn snapshot(&self, c: &TelegramClient) -> EffectsDiceEmojiState {
         let active_chat = c.active_chat;
         let mut out = self.state.clone();
-        out.premium_effects_available = self_user_is_premium(c);
+        out.premium_effects_available = c.is_premium();
         out.selected_effect_id = active_chat.and_then(|chat| armed_effect_for_chat(c, chat));
         out.active_chat_message_effects = active_chat
             .and_then(|chat| self.message_effects_by_chat.get(&chat.stable_key()))
@@ -117,7 +117,7 @@ pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
-fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static str> {
+pub(super) fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static str> {
     let item = c
         .effects_dice_emoji
         .state
@@ -125,7 +125,7 @@ fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static str> {
         .iter()
         .find(|effect| effect.id == id)
         .ok_or("This effect is no longer available")?;
-    if item.premium_required && !self_user_is_premium(c) {
+    if item.premium_required && !c.is_premium() {
         return Err("This message effect requires Telegram Premium");
     }
     Ok(())
@@ -135,32 +135,53 @@ pub(crate) fn handle_select_effect(c: &mut TelegramClient, effect_id: Option<i64
     let Some(chat @ ChatId::User(_)) = c.active_chat else {
         return;
     };
-    let error = match effect_id {
-        None => {
-            c.effects_dice_emoji
-                .selected_by_chat
-                .remove(&chat.stable_key());
-            None
-        }
-        Some(id) => match allowed_effect(c, id) {
-            Ok(()) => {
-                c.effects_dice_emoji
-                    .selected_by_chat
-                    .insert(chat.stable_key(), id);
-                None
-            }
-            Err(reason) => Some(reason.to_owned()),
-        },
-    };
-    c.effects_dice_emoji.state.error = error;
+    let error = effect_id.and_then(|id| allowed_effect(c, id).err());
+    if error.is_none() && set_draft_effect(c, chat, effect_id) {
+        super::DraftTarget::active(c, chat).sync_options(c);
+    }
+    c.effects_dice_emoji.state.error = error.map(str::to_owned);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
-pub(crate) fn armed_effect_for_chat(c: &TelegramClient, chat: ChatId) -> Option<i64> {
-    let id = *c
-        .effects_dice_emoji
+pub(super) fn draft_effect(c: &TelegramClient, chat: ChatId) -> Option<i64> {
+    c.effects_dice_emoji
         .selected_by_chat
-        .get(&chat.stable_key())?;
+        .get(&chat.stable_key())
+        .copied()
+}
+
+pub(super) fn set_draft_effect(c: &mut TelegramClient, chat: ChatId, effect: Option<i64>) -> bool {
+    if !matches!(chat, ChatId::User(_)) || draft_effect(c, chat) == effect {
+        return false;
+    }
+    let selected = &mut c.effects_dice_emoji.selected_by_chat;
+    if let Some(id) = effect {
+        selected.insert(chat.stable_key(), id);
+    } else {
+        selected.remove(&chat.stable_key());
+    }
+    if c.active_chat == Some(chat) {
+        ensure_draft_catalog(c, chat);
+        c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
+    }
+    true
+}
+
+pub(super) fn ensure_draft_catalog(c: &mut TelegramClient, chat: ChatId) {
+    if let Some(id) = draft_effect(c, chat)
+        && !c
+            .effects_dice_emoji
+            .state
+            .available_effects
+            .iter()
+            .any(|effect| effect.id == id)
+    {
+        handle_load_effects(c);
+    }
+}
+
+pub(crate) fn armed_effect_for_chat(c: &TelegramClient, chat: ChatId) -> Option<i64> {
+    let id = draft_effect(c, chat)?;
     allowed_effect(c, id).ok()?;
     Some(id)
 }
@@ -668,6 +689,7 @@ pub(crate) fn on_resolved_searched_custom_emojis(c: &mut TelegramClient, seq: u6
             })
             .unwrap_or_default();
         if !alt.is_empty() {
+            super::reactions::keep_custom_thumbnail(c, &d);
             c.custom_emoji_alts.insert(d.id, alt);
         }
     }
@@ -774,13 +796,6 @@ pub(crate) fn on_rpc_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     c.effects_dice_emoji.state.error = Some(msg.clone());
     c.status_banner = Some(msg);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI.union(DirtySlices::BANNER));
-}
-
-fn self_user_is_premium(c: &TelegramClient) -> bool {
-    c.session
-        .user_id
-        .and_then(|uid| c.users.get(&uid))
-        .is_some_and(|u| u.premium)
 }
 
 fn installed_pack_ids(c: &TelegramClient) -> HashSet<i64> {

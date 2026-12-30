@@ -105,6 +105,7 @@ fn secret_photo_msg(id: i64, text: &str, ttl: i32) -> ChatMessage {
             height: 240,
             caption: text.into(),
             downloading: false,
+            spoiler: false,
         }),
         ttl_seconds: ttl,
         ttl_remaining_secs: Some(ttl as u32),

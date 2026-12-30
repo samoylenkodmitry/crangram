@@ -579,11 +579,13 @@ impl TelegramRepository {
                 #[cfg(feature = "preview")]
                 {
                     drop(guard);
-                    self.observer.record(cmd);
+                    let result = self.observer.record(cmd);
                     if let Some(snapshots) = &self.observer.snapshots {
                         let _ = self.publish_dirty_slices(&snapshots.value(), DirtySlices::ALL);
                     }
+                    return result;
                 }
+                #[cfg(not(feature = "preview"))]
                 return DispatchFeedback::Handled;
             };
             feedback = client.dispatch_with_feedback(cmd);

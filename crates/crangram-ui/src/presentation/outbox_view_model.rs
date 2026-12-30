@@ -40,6 +40,10 @@ impl OutboxViewModel {
         }
     }
 
+    pub(crate) fn account(&self) -> StateFlow<Option<crangram_client::AccountProfile>> {
+        self.telegram.profile()
+    }
+
     pub(crate) fn selection(&self) -> StateFlow<Option<Selection>> {
         self.selection.as_state_flow()
     }
@@ -110,21 +114,22 @@ impl OutboxViewModel {
     }
 }
 
-/// Telegram encodes recurring schedules as fixed intervals in seconds.
-/// See <https://core.telegram.org/api/scheduled-messages#repeating-scheduled-messages>.
 pub(crate) fn repeat_label(seconds: i32) -> &'static str {
-    const DAY: i32 = 24 * 60 * 60;
-    if seconds % DAY != 0 {
-        return "Repeats";
-    }
-    match seconds / DAY {
-        1 => "Daily",
-        7 => "Weekly",
-        14 => "Every two weeks",
-        30 => "Monthly",
-        91 => "Every three months",
-        182 => "Twice a year",
-        365 => "Yearly",
-        _ => "Repeats",
+    crangram_client::ScheduleRepeat::ALL
+        .into_iter()
+        .find(|period| period.seconds() == seconds)
+        .map_or("Repeats", period_label)
+}
+
+pub(crate) fn period_label(period: crangram_client::ScheduleRepeat) -> &'static str {
+    use crangram_client::ScheduleRepeat;
+    match period {
+        ScheduleRepeat::Daily => "Daily",
+        ScheduleRepeat::Weekly => "Weekly",
+        ScheduleRepeat::Fortnightly => "Every two weeks",
+        ScheduleRepeat::Monthly => "Monthly",
+        ScheduleRepeat::Quarterly => "Every three months",
+        ScheduleRepeat::HalfYearly => "Twice a year",
+        ScheduleRepeat::Yearly => "Yearly",
     }
 }

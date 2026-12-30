@@ -34,6 +34,7 @@ fn account(uid: i64, name: &str, username: &str, active: bool) -> AccountSummary
 
 fn alice_profile() -> AccountProfile {
     AccountProfile {
+        premium: false,
         user_id: 101,
         first_name: "Alice".into(),
         last_name: String::new(),

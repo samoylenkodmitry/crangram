@@ -378,6 +378,24 @@ fn finish(c: &mut TelegramClient, file: FileDownload) {
     c.mark_dirty_slices(DirtySlices::DOWNLOADS);
 }
 
+/// Drops active or saved file downloads for a message whose attachment changed on edit.
+pub(super) fn on_media_replaced(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    next_doc_id: Option<i64>,
+) {
+    let keep_doc = next_doc_id.map(DocumentId);
+    let before = c.file_downloads.len();
+    c.file_downloads
+        .retain(|file| !file.is_of(chat, message_id) || Some(file.document) == keep_doc);
+    if c.file_downloads.len() != before {
+        restore::save(c);
+        c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+    }
+    restore::forget(c, |ch, id| ch == chat && id == message_id);
+}
+
 /// Tells a message that just came whether its file is here or on its way.
 pub(super) fn mark_known(
     c: &TelegramClient,

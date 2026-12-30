@@ -22,6 +22,7 @@ mod data_usage_view_model;
 mod deep_link_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
+mod effect_picker_view_model;
 mod extended_profile_view_model;
 mod forward_view_model;
 mod glass_view_model;
@@ -86,6 +87,7 @@ pub(crate) use dialog_list_view_model::{
     ChatList, DialogListUiState, DialogListViewModel, ListPlace,
 };
 pub(crate) use discussion_view_model::DiscussionViewModel;
+pub(crate) use effect_picker_view_model::{EffectPickerViewModel, EffectTarget};
 pub(crate) use extended_profile_view_model::ExtendedProfileViewModel;
 pub(crate) use forward_view_model::{ForwardViewModel, Recipient};
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
@@ -106,7 +108,7 @@ pub(crate) use member_actions_view_model::MemberActionsViewModel;
 pub(crate) use mini_apps_view_model::MiniAppsViewModel;
 pub(crate) use new_chat_view_model::NewChatViewModel;
 pub(crate) use notify_settings_view_model::NotifySettingsViewModel;
-pub(crate) use outbox_view_model::{OutboxViewModel, Selection, repeat_label};
+pub(crate) use outbox_view_model::{OutboxViewModel, Selection, period_label, repeat_label};
 pub(crate) use passkeys_view_model::PasskeysViewModel;
 pub(crate) use profile_media_view_model::ProfileMediaViewModel;
 pub(crate) use proxy_diagnostics_view_model::ProxyDiagnosticsViewModel;

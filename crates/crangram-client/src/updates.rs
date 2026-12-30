@@ -1108,6 +1108,7 @@ pub fn extract_account_profile(
                 .and_then(expand_stripped_jpeg)
         });
         AccountProfile {
+            premium: user.premium,
             user_id: user.id,
             first_name: user.first_name.clone(),
             last_name: user.last_name.clone(),
@@ -1365,6 +1366,13 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
                     },
                 },
             ),
+            enums::MessageEntity::CustomEmoji(e) => (
+                e.offset,
+                e.length,
+                TextStyleKind::CustomEmoji {
+                    document_id: e.document_id,
+                },
+            ),
             _ => continue,
         };
         let start = map_offset(offset);
@@ -1536,9 +1544,9 @@ pub fn extract_dialog_summary(
             },
         ),
     };
-    let (preview, last_date) = top_message.map_or_else(
-        || (String::new(), 0),
-        |msg| (message_preview(msg), msg.date),
+    let (preview, preview_thumb_bytes, last_date) = top_message.map_or_else(
+        || (String::new(), None, 0),
+        |msg| (message_preview(msg), message_preview_thumb(msg), msg.date),
     );
     let time_label = format_time_label(last_date, now_secs);
     let avatar_color = (id.stable_key().unsigned_abs() % 8) as u8;
@@ -1553,6 +1561,7 @@ pub fn extract_dialog_summary(
         title,
         username,
         preview,
+        preview_thumb_bytes,
         time_label,
         last_date,
         unread_count: u32::try_from(d.unread_count.max(0)).unwrap_or(0),
@@ -1716,6 +1725,7 @@ pub fn extract_chat_message(
                             height,
                             caption: String::new(),
                             downloading: download.is_some(),
+                            spoiler: false,
                         });
                         auto_download = download;
                     } else if let Some(doc) = rich
@@ -2005,6 +2015,28 @@ pub fn message_preview(msg: &ChatMessage) -> String {
         return format!("Forwarded from {fwd}");
     }
     String::new()
+}
+
+/// Extracts a compact inline preview thumbnail for a chat list row when the latest message carries
+/// unmasked, non-protected visual media.
+#[must_use]
+pub fn message_preview_thumb(msg: &ChatMessage) -> Option<SharedBytes> {
+    if msg.protected || msg.ttl_seconds > 0 {
+        return None;
+    }
+    match msg.attachment.as_ref()? {
+        MessageAttachment::Photo { bytes, spoiler, .. } => {
+            (!*spoiler).then(|| bytes.clone()).flatten()
+        }
+        MessageAttachment::Sticker { bytes, .. } => bytes.clone(),
+        MessageAttachment::Video {
+            thumb_bytes,
+            spoiler,
+            ..
+        } => (!*spoiler).then(|| thumb_bytes.clone()).flatten(),
+        MessageAttachment::WebPage { photo_bytes, .. } => photo_bytes.clone(),
+        _ => None,
+    }
 }
 
 pub(crate) fn preview_line(line: &str) -> String {
@@ -2517,6 +2549,7 @@ pub(crate) fn extract_media(
                 height,
                 caption: String::new(),
                 downloading: download.is_some(),
+                spoiler: p.spoiler,
             };
             (Some(attachment), download, None)
         }
@@ -2995,11 +3028,11 @@ fn extract_document_media(
         return (Some(attachment), download, None);
     }
     if let Some(alt) = sticker_alt {
-        let is_animated_sticker =
-            animated || doc.mime_type == "application/x-tgsticker" || doc.mime_type == "video/webm";
+        let is_tgs = doc.mime_type == "application/x-tgsticker";
+        let is_animated_sticker = animated || is_tgs || doc.mime_type == "video/webm";
         let is_static_image =
             !is_animated_sticker && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
-        let auto_dl = if is_static_image && doc.size <= 512 * 1024 {
+        let auto_dl = if (is_static_image || is_tgs) && doc.size <= 512 * 1024 {
             Some(DownloadTarget::CloudDocument {
                 chat,
                 message_id,
@@ -3009,7 +3042,11 @@ fn extract_document_media(
                 dc_id: doc.dc_id as i16,
                 kind: CloudDocKind::Sticker,
                 file_name: if file_name.is_empty() {
-                    "sticker.webp".to_owned()
+                    if is_tgs {
+                        "sticker.tgs".to_owned()
+                    } else {
+                        "sticker.webp".to_owned()
+                    }
                 } else {
                     file_name
                 },
@@ -3052,6 +3089,7 @@ fn extract_document_media(
             thumb_bytes,
             downloaded: false,
             downloading: false,
+            spoiler: media.spoiler,
         };
         let deferred = Some(DownloadTarget::CloudDocument {
             chat,

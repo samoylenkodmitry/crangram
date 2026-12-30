@@ -354,6 +354,7 @@ fn settings_saved_messages_opens_self_chat() {
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 4242,
         first_name: "Dmitry".into(),
         last_name: String::new(),

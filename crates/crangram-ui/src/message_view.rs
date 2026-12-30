@@ -26,14 +26,16 @@ use cranpose::{
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
-        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HorizontalAlignment,
-        ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LazyListState, LinearArrangement, Modifier, PaddingValues, Point, PointerEventKind, Rect,
-        RoundedCornerShape, Row, RowSpec, Size, Text, TextFieldState, TextWithOptions,
-        UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
-        local_focus_manager, remember, rememberClipboardPastes, rememberDragAndDropHover,
-        rememberLazyListState, rememberMutableStateOf, rich_clipboard_supported, scale_in,
-        scale_out, slide_in_vertically, slide_out_vertically, unix_time_secs, window_insets,
+        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HapticFeedback,
+        HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems,
+        LazyListScope, LazyListState, LinearArrangement, Modifier, PaddingValues, Point,
+        PointerEventKind, Rect, RoundedCornerShape, Row, RowSpec, Size, SwipeDismissDirection,
+        SwipeDismissSide, SwipeToDismiss, SwipeToDismissSpec, Text, TextFieldState,
+        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
+        local_focus_manager, local_haptics, remember, rememberClipboardPastes,
+        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
+        rich_clipboard_supported, scale_in, scale_out, slide_in_vertically, slide_out_vertically,
+        unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec, DialogWithFadingScrim, FlowRow, FlowSpec},
@@ -56,6 +58,7 @@ use crate::{
         DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
         send_dropped_items,
     },
+    effects_dice_emoji_ui::EffectPickerSource,
     expression_picker::ExpressionPickerPanel,
     forum_topics::{CoveredEdges, ForumTopicsModel, ForumTopicsPage},
     icons::{
@@ -980,11 +983,7 @@ pub(crate) fn MessagePane(
                     &target.text,
                     &target.entities,
                 ),
-                has_replaceable_media: target.ttl_seconds == 0
-                    && target
-                        .attachment
-                        .as_ref()
-                        .is_some_and(MessageAttachment::is_replaceable),
+                has_replaceable_media: target.can_replace_media(chat_id),
             });
         }
     });
@@ -1306,6 +1305,43 @@ pub(crate) fn MessagePane(
                                             selected_ids.get().contains(chat_id, msg.id);
                                         let jump_msg = jump_inner.clone();
                                         let arrives = rememberEntrance(&arrivals_body, &msg);
+                                        let on_reply = (can_post
+                                            && !msg.is_service
+                                            && msg.delivery != DeliveryState::Unconfirmed)
+                                            .then(|| {
+                                                let reply_id = msg.id;
+                                                let preview_reply: String = if msg.text.is_empty() {
+                                                    "Attachment".to_owned()
+                                                } else {
+                                                    msg.text.chars().take(48).collect()
+                                                };
+                                                Callback::new(move || {
+                                                    vm.get().on_set_composer_mode(
+                                                        ComposerMode::Reply {
+                                                            message_id: reply_id,
+                                                            preview: preview_reply.clone().into(),
+                                                        },
+                                                    );
+                                                })
+                                            });
+                                        let on_quick_react = (!is_secret
+                                            && !msg.is_service
+                                            && msg.delivery != DeliveryState::Unconfirmed
+                                            && msg.id > 0
+                                            && msg.id <= i64::from(i32::MAX))
+                                        .then(|| {
+                                            let react_id = msg.id;
+                                            Callback::new(move || {
+                                                let reactions = vm.get().reactions().value();
+                                                if reactions.active_chat_reactions.is_disabled() {
+                                                    return;
+                                                }
+                                                let reaction = reactions.catalog.default_reaction;
+                                                vm.get().on_toggle_reaction(
+                                                    chat_id, react_id, reaction,
+                                                );
+                                            })
+                                        });
                                         Box(
                                             arriving(Modifier::empty(), arrives)
                                                 .fill_max_width()
@@ -1327,6 +1363,8 @@ pub(crate) fn MessagePane(
                                                         voice_speed,
                                                         selected_msg,
                                                         selected_ids,
+                                                        on_reply: on_reply.clone(),
+                                                        on_quick_react: on_quick_react.clone(),
                                                     },
                                                     revealed_spoilers,
                                                     lightbox_photo,
@@ -1520,6 +1558,12 @@ pub(crate) fn MessagePane(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::BOTTOM_CENTER)
+                .padding_each(
+                    0.0,
+                    if show_attach.get() { top_chrome_h } else { 0.0 },
+                    0.0,
+                    0.0,
+                )
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
@@ -2374,6 +2418,8 @@ pub(crate) struct MessageRowData {
     pub(crate) voice_speed: f32,
     pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
     pub(crate) selected_ids: MutableState<SelectedIds>,
+    pub(crate) on_reply: Option<Callback>,
+    pub(crate) on_quick_react: Option<Callback>,
 }
 
 #[composable]
@@ -2385,12 +2431,85 @@ pub(crate) fn MessageItemRow(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let selected_msg = data.selected_msg;
-    let selected_ids = data.selected_ids;
     if data.msg.is_service {
         CenteredPillDivider(data.msg.text, palette.sidebar_bg, palette.text_secondary);
         return;
     }
+    let unconfirmed = data.msg.outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
+    let selecting = !data.selected_ids.get().ids.is_empty();
+    let Some(on_reply) = data.on_reply.clone().filter(|_| !unconfirmed && !selecting) else {
+        MessageItemRowContent(
+            data,
+            revealed_spoilers,
+            lightbox_photo,
+            on_jump_to_reply,
+            palette,
+            vm,
+        );
+        return;
+    };
+    let haptics = local_haptics().current();
+    let spec = SwipeToDismissSpec::new()
+        .with_direction(SwipeDismissDirection::EndToStart)
+        .with_threshold_fraction(0.18)
+        .with_max_offset_fraction(0.24)
+        .with_confirm_dismiss(move |side| {
+            if side == SwipeDismissSide::End {
+                haptics.perform(HapticFeedback::ImpactLight);
+                on_reply.call();
+            }
+            false
+        })
+        .with_background(move |_side| {
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(0.0, 0.0, 12.0, 0.0),
+                BoxSpec::new().content_alignment(Alignment::CENTER_END),
+                move || {
+                    Box(
+                        Modifier::empty()
+                            .size_points(34.0, 34.0)
+                            .background(palette.accent_soft)
+                            .rounded_corners(17.0),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            VectorIcon(IconKind::Reply, palette.accent_text, 16.0);
+                        },
+                    );
+                },
+            );
+        });
+    SwipeToDismiss(
+        Modifier::empty().fill_max_width(),
+        spec,
+        || {},
+        move || {
+            MessageItemRowContent(
+                data.clone(),
+                revealed_spoilers,
+                lightbox_photo,
+                on_jump_to_reply.clone(),
+                palette,
+                vm,
+            );
+        },
+    );
+}
+
+#[composable]
+fn MessageItemRowContent(
+    data: MessageRowData,
+    revealed_spoilers: MutableState<BTreeSet<i64>>,
+    lightbox_photo: MutableState<Option<LightboxPhoto>>,
+    on_jump_to_reply: IdCallback,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let selected_msg = data.selected_msg;
+    let selected_ids = data.selected_ids;
+    let quick_react = data.on_quick_react.clone();
+    let haptics = local_haptics().current();
 
     let outgoing = data.msg.outgoing;
     let unconfirmed = outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
@@ -2513,6 +2632,8 @@ pub(crate) fn MessageItemRow(
             }
 
             let first_column = Rc::clone(&first_reactions);
+            let quick_react_col = quick_react.clone();
+            let haptics_col = Arc::clone(&haptics);
             Column(
                 Modifier::empty().width_in(64.0, effective_max_w),
                 ColumnSpec::new()
@@ -2533,21 +2654,32 @@ pub(crate) fn MessageItemRow(
                         bubble_mod = bubble_mod.border(2.0, Brush::solid(ring), bubble_shape);
                     }
                     let bubble_focus = local_focus_manager().current();
+                    let on_single_click = move |_: Point| {
+                        if unconfirmed {
+                            return;
+                        }
+                        let _ = bubble_focus.clear_focus();
+                        if !selected_ids.get_non_reactive().ids.is_empty() {
+                            toggle_selected_id(selected_ids, chat_id, msg_id);
+                        } else {
+                            selected_msg.set(Some(MessageSelection::Actions(chat_id, msg_id)));
+                        }
+                    };
+                    let selecting = !selected_ids.get().ids.is_empty();
+                    let bubble_mod = if !unconfirmed
+                        && !selecting
+                        && let Some(on_react) = quick_react_col.clone()
+                    {
+                        let haptics_tap = Arc::clone(&haptics_col);
+                        bubble_mod.combined_clickable(on_single_click, move |_: Point| {
+                            haptics_tap.perform(HapticFeedback::ImpactLight);
+                            on_react.call();
+                        })
+                    } else {
+                        bubble_mod.clickable(on_single_click)
+                    };
                     Column(
-                        bubble_mod
-                            .clickable(move |_: Point| {
-                                if unconfirmed {
-                                    return;
-                                }
-                                let _ = bubble_focus.clear_focus();
-                                if !selected_ids.get_non_reactive().ids.is_empty() {
-                                    toggle_selected_id(selected_ids, chat_id, msg_id);
-                                } else {
-                                    selected_msg
-                                        .set(Some(MessageSelection::Actions(chat_id, msg_id)));
-                                }
-                            })
-                            .padding_symmetric(12.0, 7.0),
+                        bubble_mod.padding_symmetric(12.0, 7.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
                         move || {
                             let meta = VoiceMeta {
@@ -3192,15 +3324,7 @@ pub(crate) fn MessageActionsDialog(
                                 && msg_id > 0
                                 && msg_id <= i64::from(i32::MAX);
                             let show_copy = can_copy && !source.text.is_empty();
-                            let can_replace_media = can_post
-                                && outgoing
-                                && !is_secret
-                                && msg_id > 0
-                                && source.ttl_seconds == 0
-                                && source
-                                    .attachment
-                                    .as_ref()
-                                    .is_some_and(MessageAttachment::is_replaceable);
+                            let can_replace_media = can_post && source.can_replace_media(chat_id);
                             let show_edit = can_post
                                 && outgoing
                                 && !is_secret
@@ -3387,14 +3511,10 @@ pub(crate) fn MessageActionsDialog(
                                             },
                                         );
                                         if can_replace_media {
-                                            let default_kind = if matches!(
-                                                source.attachment,
-                                                Some(MessageAttachment::Photo { .. })
-                                            ) {
-                                                AttachmentKind::Media
-                                            } else {
-                                                AttachmentKind::File
-                                            };
+                                            let default_kind = source
+                                                .attachment
+                                                .as_ref()
+                                                .map(MessageAttachment::replacement_kind);
                                             GlassHairline(palette, 10.0, 10.0);
                                             Box(
                                                 Modifier::empty()
@@ -3472,6 +3592,11 @@ pub(crate) fn MessageActionsDialog(
                                         );
                                     }
                                     if can_check_read_by {
+                                        let read_label = if matches!(chat_id, ChatId::User(_)) {
+                                            "Read time"
+                                        } else {
+                                            "Seen by"
+                                        };
                                         GlassHairline(palette, 10.0, 10.0);
                                         Box(
                                             Modifier::empty().test_tag("msg-action-seen-by"),
@@ -3479,7 +3604,7 @@ pub(crate) fn MessageActionsDialog(
                                             move || {
                                                 ActionChip(
                                                     IconKind::DoubleCheck,
-                                                    "Seen by",
+                                                    read_label,
                                                     palette.accent_text,
                                                     move || {
                                                         vm.get().on_load_message_read_by(
@@ -3575,8 +3700,13 @@ pub(crate) fn MessageActionsDialog(
                                                 ),
                                             );
                                         } else {
+                                            let header = if matches!(chat_id, ChatId::User(_)) {
+                                                "Read time".to_owned()
+                                            } else {
+                                                format!("Seen by ({})", rb.readers.len())
+                                            };
                                             Text(
-                                                format!("Seen by ({})", rb.readers.len()),
+                                                header,
                                                 Modifier::empty(),
                                                 text_style(
                                                     12.0,
@@ -3742,9 +3872,13 @@ fn ActionPreview(message: Rc<ChatMessage>, palette: CrangramPalette) {
 
 fn outgoing_group_read_by_supported(chat_id: ChatId, msg: &ChatMessage) -> bool {
     msg.outgoing
-        && matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_))
         && msg.id > 0
         && msg.id <= i64::from(i32::MAX)
+        && match chat_id {
+            ChatId::Group(_) | ChatId::Channel(_) => true,
+            ChatId::User(_) => msg.delivery == DeliveryState::Read,
+            ChatId::Secret(_) => false,
+        }
 }
 
 /// One emoji of the quick strip. It hops in after the one before it and grows under the finger.
@@ -3794,6 +3928,48 @@ pub(crate) fn rememberEntrance(
             })
     })
     .with(|entrance| *entrance)
+}
+
+// Measure the input and delivery controls first. The tray can scroll in the remaining space.
+#[composable]
+fn AttachmentTray(visible: bool, content: impl Fn() + Clone + 'static) {
+    Box(
+        Modifier::empty().weight_with_fill(1.0, false),
+        BoxSpec::new(),
+        move || {
+            Unfolding(visible, content.clone());
+        },
+    );
+}
+
+#[composable]
+fn AttachmentAction(
+    icon: IconKind,
+    label: &'static str,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
+    let touch = rememberTouch();
+    let capsule = crate::glass::pill(
+        Modifier::empty().height_in(44.0, f32::INFINITY),
+        palette.surface,
+    );
+    Row(
+        touch
+            .clickable(capsule, move |_: Point| on_click())
+            .padding_symmetric(12.0, 8.0),
+        RowSpec::new()
+            .vertical_alignment(VerticalAlignment::CenterVertically)
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            VectorIcon(icon, palette.accent_text, 16.0);
+            Text(
+                label,
+                Modifier::empty(),
+                text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+        },
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3860,10 +4036,17 @@ pub(crate) fn ComposerArea(
         .collectAsStateWithLifecycle()
         .get()
         == crangram_client::ScheduledSend::Pending;
-    let can_schedule = schedule_enabled
+    let scheduling_available = schedule_enabled
         && !chat_id.is_secret()
-        && !pending
         && !matches!(composer_mode, ComposerMode::Edit { .. });
+    let can_schedule = scheduling_available && !pending;
+    let owner = vm
+        .get()
+        .account()
+        .collectAsStateWithLifecycle()
+        .read(|me| me.as_ref().map(|p| p.user_id));
+    let reminders = chat_id.is_saved_messages(owner);
+    let scheduled_attachment = scheduling_available && delivery_mode.schedule_date().is_some();
     let when_online = vm
         .get()
         .can_send_when_online()
@@ -3886,7 +4069,9 @@ pub(crate) fn ComposerArea(
     }
     if pick_schedule.get() && can_schedule {
         let initial = match delivery_mode {
-            SendDeliveryMode::Scheduled(ts) => Some(ts),
+            SendDeliveryMode::Scheduled(ts) | SendDeliveryMode::Recurring { at: ts, .. } => {
+                Some(ts)
+            }
             _ => None,
         };
         crate::schedule_picker::SchedulePicker(
@@ -3894,8 +4079,7 @@ pub(crate) fn ComposerArea(
             palette,
             move || pick_schedule.set(false),
             move |ts| {
-                vm.get()
-                    .on_set_delivery_mode(SendDeliveryMode::Scheduled(ts));
+                vm.get().on_delivery_time(ts);
                 pick_schedule.set(false);
             },
         );
@@ -3904,7 +4088,10 @@ pub(crate) fn ComposerArea(
     let show_location_picker = rememberMutableStateOf(|| false);
     let show_contact_picker = rememberMutableStateOf(|| false);
     let show_checklist_composer = rememberMutableStateOf(|| false);
-    let show_effects_dice_picker = rememberMutableStateOf(|| false);
+    let effect_picker = rememberMutableStateOf(|| None::<EffectPickerSource>);
+    let can_pick_effect = matches!(chat_id, ChatId::User(_))
+        && send_override.is_none()
+        && !matches!(composer_mode, ComposerMode::Edit { .. });
     let can_create_poll = schedule_enabled && !chat_id.is_secret();
     let active_topic_id = vm
         .get()
@@ -3926,7 +4113,9 @@ pub(crate) fn ComposerArea(
             Callback::new(move || show_poll_composer.set(false)),
         );
     }
-    if show_effects_dice_picker.get() && !chat_id.is_secret() {
+    if let Some(source) = effect_picker.get()
+        && !chat_id.is_secret()
+    {
         let c08_state = vm
             .get()
             .effects_dice_emoji()
@@ -3934,10 +4123,11 @@ pub(crate) fn ComposerArea(
             .get();
         crate::effects_dice_emoji_ui::EffectsDiceEmojiSheet(
             chat_id,
+            source,
             c08_state,
             palette,
             vm,
-            Callback::new(move || show_effects_dice_picker.set(false)),
+            Callback::new(move || effect_picker.set(None)),
         );
     }
     if show_location_picker.get() && can_create_poll {
@@ -3977,6 +4167,7 @@ pub(crate) fn ComposerArea(
         .collectAsStateWithLifecycle()
         .get();
     let bot_chat = vm.get().bot_chat().collectAsStateWithLifecycle().get();
+    let can_expire = chat_id.is_other_user(owner) && !bot_chat.is_bot_chat;
     let has_messages = !vm
         .get()
         .ui_state()
@@ -4104,12 +4295,8 @@ pub(crate) fn ComposerArea(
                 let replace_action = replace_msg_id.map(|edit_id| {
                     Callback::new(move || {
                         let caption = composer_state.text();
-                        vm.get().on_replace_message_media(
-                            chat_id,
-                            edit_id,
-                            Some(caption),
-                            AttachmentKind::File,
-                        );
+                        vm.get()
+                            .on_replace_message_media(chat_id, edit_id, Some(caption), None);
                         vm.get().on_clear_composer_mode();
                     })
                 });
@@ -4118,8 +4305,9 @@ pub(crate) fn ComposerArea(
                 });
             });
             let tray_focus = composer_focus.clone();
-            Unfolding(show_attach.get(), move || {
+            AttachmentTray(show_attach.get(), move || {
                 let tray_focus = tray_focus.clone();
+                let scroll = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
                 Column(
                     crate::glass::panel(
                         Modifier::empty()
@@ -4128,21 +4316,40 @@ pub(crate) fn ComposerArea(
                         22.0,
                         palette.surface,
                     )
-                    .padding_vertical(6.0),
+                    .padding_vertical(6.0)
+                    .clip_to_bounds()
+                    .test_tag("composer-attachment-viewport")
+                    .vertical_scroll(scroll, false),
                     ColumnSpec::new(),
                     move || {
-                        ComposerFormatStrip(
-                            composer_state,
-                            delivery_mode,
-                            can_schedule.then(|| {
-                                IdCallback::new(move |ts| {
-                                    vm.get().on_schedule_at(ts);
-                                    show_attach.set(false);
-                                })
-                            }),
-                            Callback::new(move || vm.get().on_toggle_silent_send()),
-                            palette,
-                        );
+                        let expiry = vm
+                            .get()
+                            .ephemeral_mode()
+                            .collectAsStateWithLifecycle()
+                            .get();
+                        let private_chat = schedule_enabled && can_expire;
+                        let disappearing = private_chat && expiry.is_ephemeral();
+                        if !disappearing {
+                            ComposerFormatStrip(
+                                composer_state,
+                                delivery_mode,
+                                can_schedule.then(|| {
+                                    IdCallback::new(move |ts| {
+                                        vm.get().on_schedule_at(ts);
+                                        show_attach.set(false);
+                                    })
+                                }),
+                                (!reminders).then(|| {
+                                    Callback::new(move || vm.get().on_toggle_silent_send())
+                                }),
+                                palette,
+                            );
+                        }
+                        if disappearing
+                            && let crangram_client::EphemeralMediaMode::TimedSecs(seconds) = expiry
+                        {
+                            crate::ephemeral_media_view::PhotoExpirySlider(vm, seconds);
+                        }
                         let paste_menu_ctx = PasteContext {
                             chat_id,
                             scope,
@@ -4158,9 +4365,14 @@ pub(crate) fn ComposerArea(
                                 .main_axis_spacing(8.0)
                                 .cross_axis_spacing(8.0),
                             move || {
-                                if can_schedule {
+                                if !disappearing && can_schedule {
                                     PillButton(
-                                        "Pick date".into(),
+                                        if reminders {
+                                            "Set reminder"
+                                        } else {
+                                            "Pick date"
+                                        }
+                                        .into(),
                                         palette.accent_soft,
                                         palette.accent_text,
                                         Modifier::empty().test_tag("composer-pick-date"),
@@ -4170,7 +4382,7 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
-                                if can_schedule && when_online {
+                                if !disappearing && can_schedule && when_online {
                                     PillButton(
                                         "When online".into(),
                                         palette.accent_soft,
@@ -4183,9 +4395,9 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
-                                if schedule_enabled && !chat_id.is_secret() {
+                                if !disappearing && schedule_enabled && !chat_id.is_secret() {
                                     PillButton(
-                                        "Scheduled".into(),
+                                        if reminders { "Reminders" } else { "Scheduled" }.into(),
                                         palette.accent_soft,
                                         palette.accent_text,
                                         Modifier::empty().test_tag("composer-outbox"),
@@ -4195,38 +4407,42 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
-                                if matches!(chat_id, ChatId::User(_)) {
-                                    let eph_mode = vm
-                                        .get()
-                                        .ephemeral_mode()
-                                        .collectAsStateWithLifecycle()
-                                        .get();
-                                    crate::ephemeral_media_view::EphemeralComposerChip(
-                                        eph_mode,
-                                        palette,
-                                        Callback::new(move || {
-                                            vm.get().on_cycle_ephemeral_mode();
-                                        }),
+                                if private_chat
+                                    && (delivery_mode == SendDeliveryMode::Normal || disappearing)
+                                {
+                                    crate::ephemeral_media_view::PhotoExpiryChoices(
+                                        vm, expiry, palette,
                                     );
                                 }
-                                ActionChip(
+                                if disappearing && delivery_mode != SendDeliveryMode::Normal {
+                                    return;
+                                }
+                                AttachmentAction(
                                     IconKind::Photo,
-                                    "Photo",
-                                    palette.text_primary,
+                                    if scheduled_attachment {
+                                        "Schedule photo"
+                                    } else {
+                                        "Photo"
+                                    },
+                                    palette,
                                     move || {
                                         show_attach.set(false);
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::Media);
                                     },
                                 );
+                                // No file, editor or album route may silently drop expiry.
+                                if disappearing {
+                                    return;
+                                }
                                 if !chat_id.is_secret() {
                                     Box(
                                         Modifier::empty().test_tag("composer-attach-album"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Photo,
                                                 "Album",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     vm.get().on_open_album_composer(chat_id);
@@ -4239,10 +4455,10 @@ pub(crate) fn ComposerArea(
                                     Modifier::empty().test_tag("composer-attach-edit-media"),
                                     BoxSpec::new(),
                                     move || {
-                                        ActionChip(
+                                        AttachmentAction(
                                             IconKind::Edit,
                                             "Edit Photo",
-                                            palette.text_primary,
+                                            palette,
                                             move || {
                                                 show_attach.set(false);
                                                 vm.get().on_pick_edited_media(chat_id);
@@ -4250,10 +4466,14 @@ pub(crate) fn ComposerArea(
                                         );
                                     },
                                 );
-                                ActionChip(
+                                AttachmentAction(
                                     IconKind::Document,
-                                    "File",
-                                    palette.text_primary,
+                                    if scheduled_attachment {
+                                        "Schedule file"
+                                    } else {
+                                        "File"
+                                    },
+                                    palette,
                                     move || {
                                         show_attach.set(false);
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
@@ -4263,10 +4483,14 @@ pub(crate) fn ComposerArea(
                                     Modifier::empty().test_tag("composer-attach-round-video"),
                                     BoxSpec::new(),
                                     move || {
-                                        ActionChip(
+                                        AttachmentAction(
                                             IconKind::Video,
-                                            "Video Note",
-                                            palette.text_primary,
+                                            if scheduled_attachment {
+                                                "Schedule video note"
+                                            } else {
+                                                "Video Note"
+                                            },
+                                            palette,
                                             move || {
                                                 show_attach.set(false);
                                                 vm.get().on_pick_round_video(chat_id);
@@ -4279,10 +4503,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-rich-doc"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Document,
                                                 "Rich Document",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     vm.get().on_open_rich_composer(chat_id, None);
@@ -4294,13 +4518,14 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-effects-dice-btn"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Emoji,
                                                 "Dice & Effects",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
-                                                    show_effects_dice_picker.set(true);
+                                                    effect_picker
+                                                        .set(Some(EffectPickerSource::Attachment));
                                                 },
                                             );
                                         },
@@ -4311,10 +4536,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-poll"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Stats,
                                                 "Poll",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_poll_composer.set(true);
@@ -4326,10 +4551,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-location"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Location,
                                                 "Location",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_location_picker.set(true);
@@ -4341,10 +4566,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-contact"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Phone,
                                                 "Contact",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_contact_picker.set(true);
@@ -4356,10 +4581,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-checklist"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Check,
                                                 "Checklist",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_checklist_composer.set(true);
@@ -4370,15 +4595,10 @@ pub(crate) fn ComposerArea(
                                 }
                                 if rich_clipboard_supported() {
                                     let paste_click = paste_menu_ctx.clone();
-                                    ActionChip(
-                                        IconKind::Copy,
-                                        "Paste",
-                                        palette.text_primary,
-                                        move || {
-                                            show_attach.set(false);
-                                            trigger_menu_paste(&paste_click);
-                                        },
-                                    );
+                                    AttachmentAction(IconKind::Copy, "Paste", palette, move || {
+                                        show_attach.set(false);
+                                        trigger_menu_paste(&paste_click);
+                                    });
                                 }
                             },
                         );
@@ -4408,6 +4628,14 @@ pub(crate) fn ComposerArea(
                     on_up_empty: on_up_empty.clone(),
                     send_cb: send_cb.clone(),
                     can_submit: !offline && !pending,
+                    choose_effect: can_pick_effect.then(|| {
+                        Callback::new(move || {
+                            show_attach.set(false);
+                            show_emojis.set(false);
+                            vm.get().on_load_message_effects();
+                            effect_picker.set(Some(EffectPickerSource::Send));
+                        })
+                    }),
                     show_emojis,
                     show_attach,
                     send_as: send_as_for_slot,
@@ -4439,7 +4667,7 @@ fn ComposerNotice<A>(
         crate::glass::panel(
             modifier.fill_max_width().padding_symmetric(8.0, 3.0),
             18.0,
-            palette.accent_soft,
+            palette.surface,
         )
         .padding_symmetric(12.0, 5.0),
         RowSpec::new()
@@ -4452,7 +4680,7 @@ fn ComposerNotice<A>(
             Text(
                 label.clone(),
                 Modifier::empty().weight(1.0),
-                text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
             action();
         },
@@ -4505,11 +4733,20 @@ fn DeliveryBanner(
     let (icon, label) = match mode {
         SendDeliveryMode::WhenOnline if pending => (IconKind::Clock, WAITING.to_owned()),
         SendDeliveryMode::WhenOnline => (IconKind::Clock, "Send when online".to_owned()),
-        SendDeliveryMode::Scheduled(_) if pending => (IconKind::Clock, WAITING.to_owned()),
-        SendDeliveryMode::Scheduled(at) => (
+        SendDeliveryMode::Scheduled(_) | SendDeliveryMode::Recurring { .. } if pending => {
+            (IconKind::Clock, WAITING.to_owned())
+        }
+        SendDeliveryMode::Recurring { at, every } => (
             IconKind::Clock,
-            format!("Text · {}", crate::schedule_picker::delivery_label(at)),
+            format!(
+                "{} · {}",
+                crate::presentation::period_label(every),
+                crate::schedule_picker::delivery_label(at)
+            ),
         ),
+        SendDeliveryMode::Scheduled(at) => {
+            (IconKind::Clock, crate::schedule_picker::delivery_label(at))
+        }
         _ => (
             IconKind::Muted,
             "Sending silently (no notification sound)".to_owned(),
@@ -4522,6 +4759,12 @@ fn DeliveryBanner(
         palette,
         move || {
             if !pending {
+                if matches!(
+                    mode.schedule_date(),
+                    Some(crangram_client::ScheduleDate::At(_))
+                ) {
+                    crate::schedule_picker::RepeatChoice(vm, mode.repeat(), palette);
+                }
                 PillButton(
                     "Clear".into(),
                     palette.surface,
@@ -4542,6 +4785,7 @@ struct ComposerInputSlot {
     on_up_empty: Callback,
     send_cb: Callback,
     can_submit: bool,
+    choose_effect: Option<Callback>,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
     send_as: Option<crangram_client::SendAsState>,
@@ -4671,23 +4915,24 @@ fn ComposerInputOrRecordingSlot(
             } else {
                 IconButtonSpec::round(palette.surface, palette.text_muted, 42.0)
             };
-            crate::icons::AccentIconButtonEnabled(
-                kind,
-                spec,
-                Modifier::empty().test_tag(if has_text {
-                    "composer-send-btn"
+            let mut button = Modifier::empty().test_tag(if has_text {
+                "composer-send-btn"
+            } else {
+                "composer-mic-btn"
+            });
+            if enabled
+                && has_text
+                && let Some(choose) = slot.choose_effect.clone()
+            {
+                button = button.on_long_press("Choose a message effect", move || choose.call());
+            }
+            crate::icons::AccentIconButtonEnabled(kind, spec, button, enabled, move || {
+                if has_text {
+                    send.call();
                 } else {
-                    "composer-mic-btn"
-                }),
-                enabled,
-                move || {
-                    if has_text {
-                        send.call();
-                    } else {
-                        vm.get().on_start_voice_recording();
-                    }
-                },
-            );
+                    vm.get().on_start_voice_recording();
+                }
+            });
         },
     );
 }
@@ -4770,6 +5015,16 @@ fn RecordingBar(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let owner = vm
+        .get()
+        .account()
+        .collectAsStateWithLifecycle()
+        .read(|me| me.as_ref().map(|p| p.user_id));
+    let is_bot = vm
+        .get()
+        .bot_chat()
+        .collectAsStateWithLifecycle()
+        .read(|state| state.is_bot_chat);
     let vr = recording.voice_recorder;
     let phase = vr.phase;
     let locked = vr.locked;
@@ -4934,12 +5189,8 @@ fn RecordingBar(
                             move || vm.get().on_toggle_voice_recording_preview(),
                         );
                     }
-                    if matches!(chat_id, ChatId::User(_)) {
-                        let eph_mode = vm
-                            .get()
-                            .ephemeral_mode()
-                            .collectAsStateWithLifecycle()
-                            .get();
+                    if chat_id.is_other_user(owner) && !is_bot {
+                        let eph_mode = vm.get().voice_expiry().collectAsStateWithLifecycle().get();
                         crate::ephemeral_media_view::EphemeralVoiceTogglePill(
                             eph_mode,
                             palette,

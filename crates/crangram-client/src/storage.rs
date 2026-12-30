@@ -1241,6 +1241,10 @@ pub(crate) fn cloud_media_cache_key(chat_key: i64, message_id: i64) -> String {
     format!("cloud_{chat_key}_{message_id}")
 }
 
+pub(crate) fn cloud_thumb_cache_key(chat_key: i64, message_id: i64) -> String {
+    format!("cloud_thumb_{chat_key}_{message_id}")
+}
+
 /// Loads cached media bytes for `(chat, message_id)` if already downloaded locally.
 #[must_use]
 pub fn load_cached_message_media(chat: ChatId, message_id: i64) -> Option<SharedBytes> {
@@ -1963,6 +1967,10 @@ fn write_entities(out: &mut Vec<u8>, entities: &[TextSpan]) {
                 out.extend_from_slice(&date.to_le_bytes());
                 out.push(format.to_mask());
             }
+            TextStyleKind::CustomEmoji { document_id } => {
+                out.push(15);
+                out.extend_from_slice(&document_id.to_le_bytes());
+            }
         }
     }
 }
@@ -1995,6 +2003,9 @@ fn read_entities(r: &mut SliceReader<'_>) -> Result<Vec<TextSpan>, ClientError> 
             14 => TextStyleKind::FormattedDate {
                 date: r.i32()?,
                 format: crate::model::FormattedDateFormat::from_mask(r.u8()?),
+            },
+            15 => TextStyleKind::CustomEmoji {
+                document_id: r.i64()?,
             },
             _ => return Err(ClientError::InvalidState("invalid text style kind")),
         };
@@ -2151,6 +2162,7 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
             height: r.i32()?,
             caption: r.string()?,
             downloading: false,
+            spoiler: false,
         })),
         2 => {
             let duration_secs = r.i32()?;

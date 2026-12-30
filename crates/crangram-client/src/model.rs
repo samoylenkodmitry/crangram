@@ -299,6 +299,18 @@ impl ChatId {
         matches!(self, Self::Secret(_))
     }
 
+    /// Whether this private conversation belongs to the current account.
+    #[must_use]
+    pub fn is_saved_messages(self, owner: Option<i64>) -> bool {
+        matches!(self, Self::User(id) if owner == Some(id))
+    }
+
+    /// Whether this peer is a user other than the current account.
+    #[must_use]
+    pub fn is_other_user(self, owner: Option<i64>) -> bool {
+        matches!(self, Self::User(_)) && !self.is_saved_messages(owner)
+    }
+
     /// Stable numeric key for UI list keys and maps.
     pub const fn stable_key(self) -> i64 {
         match self {
@@ -466,6 +478,8 @@ pub struct DialogSummary {
     pub username: Option<String>,
     /// Short preview of the latest message.
     pub preview: String,
+    /// Small inline media thumbnail preview for the latest photo, video, GIF, or sticker.
+    pub preview_thumb_bytes: Option<SharedBytes>,
     /// Formatted timestamp string (e.g. `14:32` or `Mon`).
     pub time_label: String,
     /// Unix timestamp of the last message for sorting.
@@ -579,6 +593,11 @@ pub enum TextStyleKind {
         date: i32,
         /// Display format flags.
         format: FormattedDateFormat,
+    },
+    /// Telegram inline custom emoji entity (`messageEntityCustomEmoji`).
+    CustomEmoji {
+        /// Telegram custom emoji sticker document ID.
+        document_id: i64,
     },
 }
 
@@ -703,6 +722,8 @@ pub struct AttachmentOptions {
     pub kind: AttachmentKind,
     /// Optional original message or excerpt.
     pub reply: Option<AttachmentReply>,
+    /// Delivery choice captured before the picker opens.
+    pub delivery: SendDeliveryMode,
 }
 
 /// Media attachment displayed inside a message bubble.
@@ -720,6 +741,8 @@ pub enum MessageAttachment {
         caption: String,
         /// Whether the full image is currently downloading.
         downloading: bool,
+        /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
+        spoiler: bool,
     },
     /// Video clip, round video note, or looping GIF animation preview.
     Video {
@@ -745,6 +768,8 @@ pub enum MessageAttachment {
         downloaded: bool,
         /// Whether the full video file is currently downloading.
         downloading: bool,
+        /// Whether Telegram marked this video/GIF with a tap-to-reveal spoiler veil.
+        spoiler: bool,
     },
     /// Music or audio file attachment (distinct from voice notes).
     Audio {
@@ -929,6 +954,24 @@ impl MessageAttachment {
                 | Self::Audio { .. }
         )
     }
+
+    /// Returns whether this attachment currently carries a media spoiler veil.
+    #[must_use]
+    pub const fn has_spoiler(&self) -> bool {
+        matches!(
+            self,
+            Self::Photo { spoiler: true, .. } | Self::Video { spoiler: true, .. }
+        )
+    }
+
+    /// Default upload kind when replacing this attachment from the UI.
+    #[must_use]
+    pub const fn replacement_kind(&self) -> AttachmentKind {
+        match self {
+            Self::Photo { .. } | Self::Video { .. } => AttachmentKind::Media,
+            _ => AttachmentKind::File,
+        }
+    }
 }
 
 /// Parameters for replacing the attachment on an existing outgoing cloud media message
@@ -1058,6 +1101,23 @@ impl ChatMessage {
         }
         i32::try_from(self.id).ok().filter(|id| *id > 0)
     }
+
+    /// Returns whether this message's attachment can be replaced in place via
+    /// `messages.editMessage` (`media`).
+    #[must_use]
+    pub fn can_replace_media(&self, chat: ChatId) -> bool {
+        self.outgoing
+            && !chat.is_secret()
+            && self.id > 0
+            && i32::try_from(self.id).is_ok()
+            && !self.is_service
+            && self.ttl_seconds == 0
+            && matches!(self.delivery, DeliveryState::Sent | DeliveryState::Read)
+            && self
+                .attachment
+                .as_ref()
+                .is_some_and(MessageAttachment::is_replaceable)
+    }
 }
 
 /// Metadata shown in the Secret Chat verification & controls sheet.
@@ -1173,6 +1233,8 @@ pub struct VoipCallView {
 /// Logged-in account profile summary.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccountProfile {
+    /// Whether the signed-in user has an active Telegram Premium subscription.
+    pub premium: bool,
     /// Telegram user ID.
     pub user_id: i64,
     /// First name.
@@ -1478,7 +1540,7 @@ pub enum ChannelMembershipAction {
     Leave,
 }
 
-/// Delivery notification behavior for outgoing text messages.
+/// Delivery choice for outgoing text and individual attachments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SendDeliveryMode {
     /// Standard delivery with notification sound.
@@ -1488,16 +1550,41 @@ pub enum SendDeliveryMode {
     Silent,
     /// Scheduled delivery at the specified UNIX timestamp (seconds).
     Scheduled(i32),
-    /// Schedule a text for the next time an eligible user comes online.
+    /// Telegram repeats a single message after the first scheduled delivery.
+    Recurring {
+        /// First delivery in UTC Unix seconds.
+        at: i32,
+        /// Fixed server interval after each delivery.
+        every: crate::ScheduleRepeat,
+    },
+    /// Deliver when an eligible user next comes online.
     WhenOnline,
 }
 
 impl SendDeliveryMode {
+    /// Schedule a single message at a fixed instant, optionally with server repeats.
+    #[must_use]
+    pub const fn scheduled(at: i32, every: Option<crate::ScheduleRepeat>) -> Self {
+        match every {
+            Some(every) => Self::Recurring { at, every },
+            None => Self::Scheduled(at),
+        }
+    }
+
+    /// The server interval for this message. Presence delivery never repeats.
+    #[must_use]
+    pub const fn repeat(self) -> Option<crate::ScheduleRepeat> {
+        match self {
+            Self::Recurring { every, .. } => Some(every),
+            _ => None,
+        }
+    }
+
     /// The queue condition, if this mode requires server scheduling.
     #[must_use]
     pub const fn schedule_date(self) -> Option<crate::ScheduleDate> {
         match self {
-            Self::Scheduled(at) => Some(crate::ScheduleDate::At(at)),
+            Self::Scheduled(at) | Self::Recurring { at, .. } => Some(crate::ScheduleDate::At(at)),
             Self::WhenOnline => Some(crate::ScheduleDate::WhenOnline),
             Self::Normal | Self::Silent => None,
         }
@@ -2197,6 +2284,16 @@ pub enum ClientCommand {
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
+    /// Sends a text message from a detached popout window to a captured chat or forum topic
+    /// without clearing the main composer's draft or consuming its armed message effect.
+    SendPopoutText {
+        /// Target chat captured when the popout window opened.
+        chat: ChatId,
+        /// Forum topic root captured when the popout window opened, if any.
+        topic_id: Option<i32>,
+        /// Plain or Markdown-formatted message body from the popout composer.
+        text: String,
+    },
     /// Resolves an unconfirmed local message after a lost receipt.
     RecoverMessage {
         /// Action selected by the author.
@@ -2381,6 +2478,11 @@ pub enum ClientCommand {
     DiscardSecretChat {
         /// Secret chat ID.
         chat_id: i32,
+    },
+    /// Reports a platform screenshot captured while viewing `chat` (e.g. secret chat).
+    ReportScreenshot {
+        /// Active chat visible when the screenshot occurred.
+        chat: ChatId,
     },
     /// Places a 1:1 VoIP call.
     StartCall {
@@ -4069,6 +4171,13 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Resolve the custom emoji in a visible cloud message.
+    LoadInlineEmoji {
+        /// Chat that contains the message.
+        chat: ChatId,
+        /// Telegram document IDs from visible emoji spans.
+        documents: Vec<i64>,
+    },
     /// Loads installed and featured custom emoji packs (`C08`).
     LoadCustomEmojiPacks,
     /// Searches custom emoji packs by query (`messages.searchEmojiStickerSets`, `C08`).
@@ -4301,6 +4410,13 @@ pub enum ClientCommand {
         /// Destination cloud chat.
         chat: ChatId,
     },
+    /// Opens an album for the exact chat or topic shown in the composer.
+    ComposeAlbum {
+        /// Chat and optional topic at the time of the action.
+        target: crate::client::DraftTarget,
+        /// Original message or selected excerpt, independent of the text draft.
+        reply: Option<AttachmentReply>,
+    },
     /// Closes the album composer and discards queued items.
     CloseAlbumComposer,
     /// Adds one photo or video item to the album composer (at most 10 items).
@@ -4348,6 +4464,20 @@ pub enum ClientCommand {
     SetAlbumCaptionPosition(crate::AlbumCaptionPosition),
     /// Sets normal or silent album delivery (`silent`).
     SetAlbumSendSilence(crate::AlbumSendSilence),
+    /// Changes delivery for the open album without starting an upload.
+    SetAlbumSchedule {
+        /// Destination that opened the picker.
+        chat: ChatId,
+        /// A date or presence condition. None restores immediate delivery.
+        date: Option<crate::ScheduleDate>,
+    },
+    /// Selects or removes the effect on the current private album.
+    SetAlbumEffect {
+        /// Original picker destination. A late choice cannot change another chat.
+        chat: ChatId,
+        /// Catalog ID, or None for a plain album.
+        effect_id: Option<i64>,
+    },
     /// Uploads all queued items via `messages.uploadMedia` and sends them as one album (`messages.sendMultiMedia`).
     SendAlbum,
     /// Opens a broadcast channel's direct-messages monoforum inbox and loads its threads (`G09`).

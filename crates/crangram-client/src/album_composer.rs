@@ -129,10 +129,16 @@ pub struct AlbumComposerState {
     pub chat: Option<ChatId>,
     /// Ordered album items (at most [`MAX_ALBUM_ITEMS`]).
     pub items: Vec<AlbumComposerItem>,
+    /// Original message or excerpt for this album.
+    pub reply: Option<crate::AttachmentReply>,
     /// Caption placement (`invert_media`).
     pub caption_position: AlbumCaptionPosition,
     /// Normal or silent delivery (`silent`).
     pub silence: AlbumSendSilence,
+    /// Optional delivery condition for this album alone. A retry keeps this choice.
+    pub schedule: Option<crate::ScheduleDate>,
+    /// Optional effect for this private album, independent of the chat draft.
+    pub effect_id: Option<i64>,
     /// Whether uploads / `messages.uploadMedia` / `messages.sendMultiMedia` are in flight.
     pub sending: bool,
     /// Number of items that have finished `messages.uploadMedia` in the active send batch.

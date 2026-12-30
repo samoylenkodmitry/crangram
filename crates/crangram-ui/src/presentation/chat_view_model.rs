@@ -10,8 +10,8 @@ use std::{
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
     ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, EffectsDiceEmojiState,
-    EphemeralMediaMode, EphemeralMediaSend, EphemeralMediaViewer, EphemeralVideoShape, Posting,
-    RichText, ScheduledAction, ScheduledSend, SearchFilters,
+    EphemeralMediaMode, EphemeralMediaViewer, Posting, RichText, ScheduledAction, ScheduledSend,
+    SearchFilters,
     client::{DispatchFeedback, DraftTarget},
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
@@ -149,6 +149,7 @@ pub(crate) struct ChatViewModel {
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
     pasted_rich: RefCell<Option<RichText>>,
     ephemeral_mode: MutableStateFlow<EphemeralMediaMode>,
+    voice_expiry: MutableStateFlow<EphemeralMediaMode>,
     _scope: MainScope,
 }
 
@@ -276,6 +277,7 @@ impl ChatViewModel {
             last_typing_sent: RefCell::new(None),
             pasted_rich: RefCell::new(None),
             ephemeral_mode: MutableStateFlow::new(EphemeralMediaMode::Standard),
+            voice_expiry: MutableStateFlow::new(EphemeralMediaMode::Standard),
             _scope: scope,
         }
     }
@@ -300,10 +302,27 @@ impl ChatViewModel {
         self.delivery_mode.as_state_flow()
     }
 
+    pub(crate) fn account(&self) -> StateFlow<Option<crangram_client::AccountProfile>> {
+        self.telegram.profile()
+    }
+
+    pub(crate) fn on_repeat(&self, every: Option<crangram_client::ScheduleRepeat>) {
+        if every.is_some() && !self.account().value().is_some_and(|user| user.premium) {
+            return;
+        }
+        if let Some(crangram_client::ScheduleDate::At(at)) =
+            self.delivery_mode.value().schedule_date()
+            && self.scheduled_send().value() != ScheduledSend::Pending
+        {
+            self.on_set_delivery_mode(SendDeliveryMode::scheduled(at, every));
+        }
+    }
+
     pub(crate) fn on_toggle_silent_send(&self) {
         let next = match self.delivery_mode.value() {
             SendDeliveryMode::Silent => SendDeliveryMode::Normal,
             SendDeliveryMode::Normal
+            | SendDeliveryMode::Recurring { .. }
             | SendDeliveryMode::Scheduled(_)
             | SendDeliveryMode::WhenOnline => SendDeliveryMode::Silent,
         };
@@ -513,8 +532,15 @@ impl ChatViewModel {
 
     pub(crate) fn on_schedule_at(&self, seconds: i64) {
         if let Some(at) = scheduled_timestamp(seconds, schedule_now()) {
-            self.on_set_delivery_mode(SendDeliveryMode::Scheduled(at));
+            self.on_delivery_time(at);
         }
+    }
+
+    pub(crate) fn on_delivery_time(&self, at: i32) {
+        self.on_set_delivery_mode(SendDeliveryMode::scheduled(
+            at,
+            self.delivery_mode.value().repeat(),
+        ));
     }
 
     pub(crate) fn on_schedule_result(
@@ -798,6 +824,37 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
     }
 
+    pub(crate) fn on_popout_chat(&self, chat: ChatId) {
+        let base_title = self
+            .telegram
+            .dialogs()
+            .value()
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.id == chat)
+            .map_or_else(|| "Chat".to_owned(), |dialog| dialog.title.clone());
+        let topic_id = self.ui_state.value().draft_target(chat).topic_id;
+        let title = match topic_id {
+            Some(tid) => self
+                .telegram
+                .messages()
+                .value()
+                .forum_topics
+                .iter()
+                .find(|topic| topic.id == tid)
+                .map_or_else(
+                    || base_title.clone(),
+                    |topic| format!("{base_title} · {}", topic.title),
+                ),
+            None => base_title,
+        };
+        self.messages.send(AppEvent::PopoutChat {
+            chat,
+            topic_id,
+            title,
+        });
+    }
+
     fn attachment(
         &self,
         chat: ChatId,
@@ -820,11 +877,42 @@ impl ChatViewModel {
             }
             _ => None,
         };
-        (target, crangram_client::AttachmentOptions { kind, reply })
+        let delivery = if chat.is_secret()
+            || matches!(self.composer_mode.value(), ComposerMode::Edit { .. })
+        {
+            SendDeliveryMode::Normal
+        } else {
+            self.delivery_mode.value()
+        };
+        (
+            target,
+            crangram_client::AttachmentOptions {
+                kind,
+                reply,
+                delivery,
+            },
+        )
+    }
+
+    fn picked_attachment(
+        &self,
+        chat: ChatId,
+        kind: AttachmentKind,
+    ) -> (AttachmentTarget, crangram_client::AttachmentOptions) {
+        let (target, options) = self.attachment(chat, kind);
+        let mode = self.ephemeral_mode.value();
+        if mode.is_ephemeral()
+            && matches!(target, AttachmentTarget::Chat(_))
+            && matches!(chat, ChatId::User(_))
+        {
+            return (AttachmentTarget::Disappearing(chat, mode), options);
+        }
+        (target, options)
     }
 
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
-        let (target, options) = self.attachment(chat, kind);
+        // The launcher can outlive this pane. Capture expiry before it suspends.
+        let (target, options) = self.picked_attachment(chat, kind);
         self.messages
             .send(AppEvent::PickAttachment(target, options));
     }
@@ -834,15 +922,29 @@ impl ChatViewModel {
         chat: ChatId,
         message_id: i64,
         caption: Option<String>,
-        kind: AttachmentKind,
+        kind: Option<AttachmentKind>,
     ) {
+        let resolved_kind = kind.unwrap_or_else(|| {
+            let messages = self.telegram.messages().value();
+            let attachment = (self.telegram.active_chat().value() == Some(chat))
+                .then(|| messages.active_messages.iter().find(|m| m.id == message_id))
+                .flatten()
+                .and_then(|m| m.attachment.as_ref());
+            attachment.map_or(
+                AttachmentKind::File,
+                crangram_client::MessageAttachment::replacement_kind,
+            )
+        });
         self.messages.send(AppEvent::PickAttachment(
             AttachmentTarget::ReplaceMessageMedia {
                 chat,
                 message_id,
                 caption,
             },
-            crangram_client::AttachmentOptions { kind, reply: None },
+            crangram_client::AttachmentOptions {
+                kind: resolved_kind,
+                ..crangram_client::AttachmentOptions::default()
+            },
         ));
     }
 
@@ -853,7 +955,7 @@ impl ChatViewModel {
             _ => self.ui_state.value().draft_target(chat),
         };
         self.messages
-            .send(AppEvent::PickEditedMedia(draft_target, options.reply));
+            .send(AppEvent::PickEditedMedia(draft_target, options));
     }
 
     pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
@@ -863,7 +965,7 @@ impl ChatViewModel {
             _ => self.ui_state.value().draft_target(chat),
         };
         self.messages
-            .send(AppEvent::PickRoundVideo(draft_target, options.reply));
+            .send(AppEvent::PickRoundVideo(draft_target, options));
     }
 
     pub(crate) fn on_send_attachment(
@@ -873,25 +975,10 @@ impl ChatViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
-        let mode = self.ephemeral_mode.value();
-        if self.discussion_target.is_none()
-            && mode.is_ephemeral()
-            && matches!(chat, ChatId::User(_))
-        {
+        let (target, options) = self.picked_attachment(chat, AttachmentKind::Media);
+        if matches!(target, AttachmentTarget::Disappearing(..)) {
             self.ephemeral_mode.set(EphemeralMediaMode::Standard);
-            self.telegram
-                .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
-                    chat,
-                    file_name,
-                    mime_type,
-                    bytes,
-                    caption: String::new(),
-                    mode,
-                    video_shape: EphemeralVideoShape::Standard,
-                }));
-            return;
         }
-        let (target, options) = self.attachment(chat, AttachmentKind::Media);
         self.telegram
             .dispatch(target.send(options, file_name, mime_type, bytes));
     }
@@ -1245,8 +1332,16 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_open_album_composer(&self, chat: ChatId) {
-        self.telegram
-            .dispatch(ClientCommand::OpenAlbumComposer { chat });
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        let reply = options.reply;
+        let command = match target {
+            AttachmentTarget::Chat(target) => ClientCommand::ComposeAlbum { target, reply },
+            AttachmentTarget::Discussion(thread) => {
+                ClientCommand::Discussion(thread, DiscussionAction::OpenAlbum { reply })
+            }
+            _ => return,
+        };
+        self.telegram.dispatch(command);
     }
 
     pub(crate) fn on_start_bot(
@@ -1695,6 +1790,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_cancel_voice_recording(&self) {
+        self.voice_expiry.set(EphemeralMediaMode::Standard);
         self.telegram.dispatch(ClientCommand::CancelVoiceRecording);
     }
 
@@ -1735,9 +1831,9 @@ impl ChatViewModel {
             ));
             return;
         }
-        let mode = self.ephemeral_mode.value();
+        let mode = self.voice_expiry.value();
         if mode.is_ephemeral() && matches!(chat, ChatId::User(_)) {
-            self.ephemeral_mode.set(EphemeralMediaMode::Standard);
+            self.voice_expiry.set(EphemeralMediaMode::Standard);
             self.telegram
                 .dispatch(ClientCommand::StopAndSendEphemeralVoiceRecording { chat, mode });
             return;
@@ -2020,22 +2116,21 @@ impl ChatViewModel {
         self.ephemeral_mode.as_state_flow()
     }
 
-    pub(crate) fn on_cycle_ephemeral_mode(&self) {
-        let next = match self.ephemeral_mode.value() {
-            EphemeralMediaMode::Standard => EphemeralMediaMode::ViewOnce,
-            EphemeralMediaMode::ViewOnce => EphemeralMediaMode::TimedSecs(10),
-            EphemeralMediaMode::TimedSecs(_) => EphemeralMediaMode::Standard,
-        };
-        self.ephemeral_mode.set(next);
+    pub(crate) fn on_set_photo_expiry(&self, mode: EphemeralMediaMode) {
+        self.ephemeral_mode.set(mode);
+    }
+
+    pub(crate) fn voice_expiry(&self) -> StateFlow<EphemeralMediaMode> {
+        self.voice_expiry.as_state_flow()
     }
 
     pub(crate) fn on_toggle_ephemeral_voice_mode(&self) {
-        let next = if self.ephemeral_mode.value().is_ephemeral() {
+        let next = if self.voice_expiry.value().is_ephemeral() {
             EphemeralMediaMode::Standard
         } else {
             EphemeralMediaMode::ViewOnce
         };
-        self.ephemeral_mode.set(next);
+        self.voice_expiry.set(next);
     }
 
     pub(crate) fn on_open_ephemeral_media(&self, chat: ChatId, message_id: i64) {
@@ -2060,9 +2155,16 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::LoadMessageEffects);
     }
 
-    pub(crate) fn on_effect_visible(&self, sticker_id: i64) {
-        self.telegram
-            .dispatch(ClientCommand::LoadEffectPreview(sticker_id));
+    pub(crate) fn effect_picker(
+        &self,
+        scope: MainScope,
+        chat: ChatId,
+    ) -> super::EffectPickerViewModel {
+        super::EffectPickerViewModel::new(
+            scope,
+            self.telegram.clone(),
+            super::EffectTarget::Text(chat),
+        )
     }
 
     pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {
@@ -2102,6 +2204,11 @@ impl ChatViewModel {
             emoticon,
             reply_to_id,
         });
+    }
+
+    pub(crate) fn on_inline_emoji_visible(&self, chat: ChatId, documents: Vec<i64>) {
+        self.telegram
+            .dispatch(ClientCommand::LoadInlineEmoji { chat, documents });
     }
 
     pub(crate) fn on_load_custom_emoji_packs(&self) {

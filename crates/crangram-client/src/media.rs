@@ -173,6 +173,27 @@ pub enum DownloadTarget {
 }
 
 impl DownloadTarget {
+    /// Identifies the owning message for message-scoped download targets.
+    pub(crate) const fn message_key(&self) -> Option<(ChatId, i64)> {
+        match *self {
+            Self::CloudPhoto {
+                chat, message_id, ..
+            }
+            | Self::CloudDocument {
+                chat, message_id, ..
+            }
+            | Self::CloudDocumentThumb {
+                chat, message_id, ..
+            } => Some((chat, message_id)),
+            Self::SecretFile {
+                chat_id,
+                message_id,
+                ..
+            } => Some((ChatId::Secret(chat_id), message_id)),
+            Self::EffectSticker { .. } | Self::PeerAvatar { .. } => None,
+        }
+    }
+
     /// Identifies the actual Telegram photo variant, including replacements on edits.
     #[must_use]
     pub fn photo_cache_key(&self) -> Option<String> {
@@ -335,6 +356,8 @@ pub struct ReplaceMediaUpload {
     pub file_name: String,
     /// Replacement MIME type.
     pub mime_type: String,
+    /// Whether the original attachment carried a spoiler veil that must be preserved.
+    pub spoiler: bool,
 }
 
 /// Semantic send operation queued once an upload finishes all parts.
@@ -781,6 +804,30 @@ impl MediaQueue {
                 true
             }
         });
+    }
+
+    /// Cancels every queued, in-flight, completed, or failed download belonging to `(chat, message_id)`.
+    pub fn cancel_message_downloads(&mut self, chat: ChatId, message_id: i64) {
+        let target_key = Some((chat, message_id));
+        let mut idx = 0;
+        while idx < self.downloads.len() {
+            if self.downloads[idx].target.message_key() == target_key {
+                let mut job = self.downloads.remove(idx);
+                job.data.zeroize();
+            } else {
+                idx += 1;
+            }
+        }
+        self.completed_downloads.retain_mut(|done| {
+            if done.target.message_key() == target_key {
+                done.bytes.zeroize();
+                false
+            } else {
+                true
+            }
+        });
+        self.failed_downloads
+            .retain(|target| target.message_key() != target_key);
     }
 
     /// Brings the parts of `media` from the document `target`. These parts have their own share of

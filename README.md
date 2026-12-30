@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **573 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **581 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -389,7 +389,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Receive a preview change for unchanged text | Later PR | The open composer reflects a remote change without a second save or a typing notification. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [UI](crates/crangram-ui/tests/link_previews.rs) |
 | Remove the last link in a draft | Later PR | A new link uses automatic placement after the saved draft loses its last link. | [Client](crates/crangram-client/tests/transfers/drafts.rs) |
 | Sync a quoted reply draft | Gap | The request supplies a thread root without the quoted message or selected text. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
-| Restore a pending effect in a cloud draft | Gap | The current draft request sends no effect. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
+| Restore a pending effect in a cloud draft | Later PR | Private drafts keep the effect when the text changes. The composer follows a newer effect choice from another device. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) · [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
 | Retry an offline text send | Tested | The client keeps the draft until a retry and reuses the original request identity. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Accept a late acknowledgement | Tested | A delayed server update can resolve an unconfirmed send. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Distinguish rejection from a lost receipt | Tested | An explicit refusal cannot become a retryable lost response. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
@@ -401,7 +401,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 ### Scheduled messages and reminders
 
 <details>
-<summary>13 checks · M09 G02</summary>
+<summary>16 checks · M09 G02</summary>
 
 [Scheduled messages](https://core.telegram.org/api/scheduled-messages) · [Recurring messages](https://telegram.org/blog/live-stories-gift-auctions)
 
@@ -409,17 +409,20 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | --- | --- | --- | --- |
 | Stage a delivery time | Tested | The calendar waits for Send before submission. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Send when a contact returns online | Tested | The option requires a private human chat with visible presence. | [Client](crates/crangram-client/tests/scheduled.rs) |
-| Wait for server confirmation | Tested | Only a matching scheduled update confirms queuing. | [Client](crates/crangram-client/tests/scheduled.rs) |
+| Wait for server confirmation | Tested | A matching queue update confirms scheduled text. A response for another chat or an ordinary send cannot confirm queuing. | [Client](crates/crangram-client/tests/scheduled.rs) |
 | Keep scheduled messages out of live history | Tested | The client separates scheduled link previews from live posts. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
 | Reschedule a message | Tested | Editing starts at the existing timestamp and preserves the queue ID. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Edit queued text or captions | Tested | The editor keeps rejected text and blocks a repeated submission. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Send now or delete | Tested | Both actions require confirmation in the correct queue. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Recover a failed scheduled queue | Tested | The queue offers refresh and blocks destructive actions until ready. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
-| Create a repeating schedule | Partial | Existing repeat data can survive edits. Creation still needs controls. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
-| Schedule new attachments | Partial | Text and queued captions have coverage. Check new document and album sends. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
-| Pick a delivery time in the local time zone | Gap | The current scheduler uses UTC. The user needs local time and an unambiguous date. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Schedule across a time zone change | Device | Verify local time conversion across daylight saving changes. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
-| Set a reminder in Saved Messages | Unverified | Check reminder labels and delivery to the current account. | — |
+| Create a repeating schedule | Partial | Premium users can choose any of the seven server intervals for text or one attachment. The client checks the interval in the reply. Live renewals and changing an existing interval still need checks. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) [Client](crates/crangram-client/tests/transfers/recurring.rs) |
+| Schedule a photo or video album | Later PR | The picker stages a UTC date. Only Schedule Album submits it. Clear restores immediate delivery. | [Telegram](https://core.telegram.org/method/messages.sendMultiMedia) · [UI](crates/crangram-ui/tests/album_composer.rs) |
+| Queue an album for a contact’s return | Later PR | Eligible private chats offer When online. The client checks eligibility again after upload. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Retry an unconfirmed album | Later PR | The client keeps the photos and date until Telegram confirms each item in the original thread. Check the queue before retrying. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Schedule a new single attachment | Partial | Photos, files, edited images and video notes keep their delivery time through upload. Telegram confirmations and device delivery still need a live check. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) [Editor](crates/crangram-ui/tests/media_editor.rs) [Video note](crates/crangram-ui/tests/voice_recorder.rs) [Upload](crates/crangram-client/tests/transfers/offline_composer/media.rs) |
+| Pick a delivery time in the local time zone | Tested | The picker and outbox show the UTC offset at delivery. The client sends the corresponding Unix timestamp. | [UI](crates/crangram-ui/tests/schedule_local.rs) |
+| Schedule across a time zone change | Device | Offline tests cover skipped times and both occurrences of a repeated hour. Real devices still need a time zone change during scheduling. | [UI](crates/crangram-ui/tests/schedule_local.rs) |
+| Set a reminder in Saved Messages | Partial | The picker and queue identify reminders by account. A live delivery can alert once without increasing the unread count. Background delivery still needs a device check. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) [Alerts](crates/crangram-client/tests/transfers/notifications.rs) [Telegram](https://telegram.org/blog/scheduled-reminders-themes) |
 
 </details>
 
@@ -474,7 +477,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 ### Reactions and effects
 
 <details>
-<summary>12 checks · M06 C08</summary>
+<summary>14 checks · M06 C08</summary>
 
 [Reactions](https://core.telegram.org/api/reactions) · [Effects](https://core.telegram.org/api/effects) · [Animated emojis](https://core.telegram.org/api/animated-emojis) · [Dice](https://core.telegram.org/api/dice) · [Free and Premium effects](https://telegram.org/blog/message-effects-and-more)
 
@@ -486,7 +489,9 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Double tap a bubble for a quick reaction | Gap | The existing path uses the menu and reaction buttons. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Animate the reaction above a bubble | Partial | A transient badge displays an emoji. The full animation is missing. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L214) |
 | Attach an eligible effect to a private message | Tested | The picker arms a selection. The client checks the free or Premium flag. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
-| Choose effects by holding Send | Unverified | Check the shortcut with a typed message and an attachment. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L406) |
+| Choose effects by holding Send | Later PR | A long press opens Effects for a private text draft. A choice returns to the composer. The user taps Send separately. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Telegram](https://telegram.org/blog/message-effects-and-more) |
+| Send a photo or video with a message effect | Gap | The private media editor sends the caption without an effect. The upload must retain its own selection through completion. | [Telegram](https://core.telegram.org/method/messages.sendMedia) · [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/transfers.rs#L1450) |
+| Send a private album with a message effect | Later PR | Hold Send Album or tap Add message effect. The album keeps its own choice on retry. The text draft retains its effect. | [Telegram](https://core.telegram.org/method/messages.sendMultiMedia) · [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Watch an effect when opening a chat | Later PR | The first read of new private messages plays the newest incoming effect. Old history stays quiet. The sender sees the effect on immediate send. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Replay a received effect | Later PR | The icon beside the time replays the Telegram animation. Reduced motion skips the download. Real-device rendering still needs a check. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Play synchronized interactive emoji | Unverified | Check both participants, reduced motion and repeated taps. | — |
@@ -514,7 +519,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Animate TGS vector stickers | Partial | The fallback avoids empty bubbles. It does not animate the vector asset. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Play transparent video stickers | Gap | Inline WebM sticker playback with transparency needs a renderer. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Search and install custom emoji packs | Tested | A stale search cannot replace a newer pack result. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
-| Render a custom emoji inside text | Partial | The client tracks custom IDs. The UI can fall back to a Unicode character. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Render a custom emoji inside text | Partial | Visible emoji use embedded previews or Unicode fallback. Edits preserve unchanged emoji. Full animation remains open. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) and [edits](crates/crangram-client/tests/transfers/outbox_edits.rs) |
 | Search additional GIF pages | Tested | The catalog supports inline search, pagination and send. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
 | Save and remove GIFs | Tested | The GIF tab dispatches both operations. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
 | Load GIF content from a previous run | Tested | The client reads cached content from the blob store. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
@@ -526,12 +531,15 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 ### Photos and the media editor
 
 <details>
-<summary>17 checks · M01 M02 A13</summary>
+<summary>20 checks · M01 M02 A13</summary>
 
 [Files](https://core.telegram.org/api/files) · [HD photos](https://telegram.org/blog/direct-to-channel-trim-voice-and-more) · [Live photos](https://telegram.org/blog/ai-editor-mighty-polls-and-more)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
+| Send an album to a forum topic | Later PR | A named topic keeps its root through uploads. General and All messages use the main history. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Attach an album to a reply or a comment | Later PR | The album keeps the selected excerpt and offset. A comment uses the linked group and the forwarded post. | [UI](crates/crangram-ui/tests/composer/file_picker.rs) · [Comments](crates/crangram-client/tests/transfers/comments.rs) |
+| Reach Remove and Send Album on a narrow phone | Later PR | Item controls wrap. Send stays visible while the list scrolls. | [UI](crates/crangram-ui/tests/album_composer.rs) |
 | Reorder a mixed album | Tested | The composer preserves per-item captions and order. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Reject an unsupported album | Tested | The client validates media types and item limits. It rejects secret chat albums. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Display grouped photos together | Tested | Consecutive photos with a group ID share a bubble. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
@@ -568,7 +576,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Pan a zoomed original to every corner | Device | Verify edge clamping and the transition back to swipe navigation on phones. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
 | Keep the selected image during updates | Tested | History changes preserve the visible item. Deletion revokes an open menu. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
 | Authorize sharing of the current original | Tested | The platform handoff checks the active conversation and photo. | [Client](crates/crangram-client/tests/transfers/photos.rs) |
-| View a one-time photo | Tested | The client blocks ordinary disk caching and export. | [Client](crates/crangram-client/tests/transfers/ephemeral_media.rs) |
+| View a one-time photo | Tested | The private picker preserves View Once and 1 to 30 second timers. Saved Messages and bot chats exclude disappearing photos and voice notes. It hides ordinary uploads while expiry is active. The client blocks ordinary disk caching and export. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) [Client](crates/crangram-client/tests/transfers/ephemeral_media.rs) |
 | Expire a timed photo | Tested | Expired media cannot reopen in the viewer. | [UI](crates/crangram-ui/tests/ephemeral_media.rs) |
 | Play a voice or video note once | Tested | Client tests cover expiry and cross-device updates. | [Client](crates/crangram-client/tests/transfers/ephemeral_media.rs) |
 | Rotate while viewing disappearing media | Device | Verify backgrounding and capture protection without reopening a consumed item. | [UI](crates/crangram-ui/tests/ephemeral_media.rs) |

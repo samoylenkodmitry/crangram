@@ -19,69 +19,16 @@ use crangram_tl::{
     },
 };
 
-use super::support::{Reply, SignedIn, blobs::lock};
+use super::support::{
+    Reply, SignedIn,
+    blobs::lock,
+    user::{UserRole, user_peer},
+};
 
 const PEER_USER_ID: i64 = 5_100_200;
 const PEER_ACCESS_HASH: i64 = 77_333;
 const FREE_EFFECT_ID: i64 = 5159385139981059251;
 const PREMIUM_EFFECT_ID: i64 = 5159385139981059999;
-
-fn user_peer(id: i64, access_hash: i64, is_self: bool, premium: bool) -> enums::User {
-    enums::User::User(Box::new(types::User {
-        self_: is_self,
-        contact: !is_self,
-        mutual_contact: !is_self,
-        deleted: false,
-        bot: false,
-        bot_chat_history: false,
-        bot_nochats: false,
-        verified: false,
-        restricted: false,
-        min: false,
-        bot_inline_geo: false,
-        support: false,
-        scam: false,
-        apply_min_photo: false,
-        fake: false,
-        bot_attach_menu: false,
-        premium,
-        attach_menu_enabled: false,
-        bot_can_edit: false,
-        close_friend: false,
-        stories_hidden: false,
-        stories_unavailable: false,
-        contact_require_premium: false,
-        bot_business: false,
-        bot_has_main_app: false,
-        bot_forum_view: false,
-        bot_forum_can_manage_topics: false,
-        bot_can_manage_bots: false,
-        bot_guestchat: false,
-        bot_guard: false,
-        bot_forum_sidebar: false,
-        id,
-        access_hash: Some(access_hash),
-        first_name: Some(if is_self { "Me".into() } else { "Bob".into() }),
-        last_name: None,
-        username: Some(if is_self { "me".into() } else { "bob".into() }),
-        phone: None,
-        photo: None,
-        status: None,
-        bot_info_version: None,
-        restriction_reason: None,
-        bot_inline_placeholder: None,
-        lang_code: None,
-        emoji_status: None,
-        usernames: None,
-        stories_max_id: None,
-        color: None,
-        profile_color: None,
-        bot_active_users: None,
-        bot_verification_icon: None,
-        send_paid_messages_stars: None,
-        linked_community_id: None,
-    }))
-}
 
 fn empty_notify_settings() -> types::PeerNotifySettings {
     types::PeerNotifySettings {
@@ -126,8 +73,8 @@ fn dialogs_reply() -> Reply {
             messages: vec![],
             chats: vec![],
             users: vec![
-                user_peer(1, 111, true, false),
-                user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false),
+                user_peer(1, 111, UserRole::FreeAccount),
+                user_peer(PEER_USER_ID, PEER_ACCESS_HASH, UserRole::Contact),
             ],
             topics: None,
         }))
@@ -433,7 +380,7 @@ fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts
                     )],
                     topics: vec![],
                     chats: vec![],
-                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false)],
+                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, UserRole::Contact)],
                 }))
                 .to_bytes(),
             );
@@ -1004,7 +951,7 @@ fn replay_requests_the_animation_or_premium_thumb_and_ignores_obsolete_completio
                     ],
                     topics: vec![],
                     chats: vec![],
-                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false)],
+                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, UserRole::Contact)],
                 }
                 .to_bytes(),
             );
@@ -1120,5 +1067,115 @@ fn replay_requests_the_animation_or_premium_thumb_and_ignores_obsolete_completio
             .effects_dice_emoji
             .active_effect_burst
             .is_none()
+    );
+}
+
+fn effect_draft(date: i32, effect: Option<i64>) -> enums::DraftMessage {
+    enums::DraftMessage::DraftMessage(Box::new(types::DraftMessage {
+        date,
+        message: "A private draft".into(),
+        invert_media: false,
+        no_webpage: false,
+        reply_to: None,
+        entities: None,
+        media: None,
+        effect,
+        suggested_post: None,
+        rich_message: None,
+        ai_style: None,
+    }))
+}
+
+#[test]
+fn private_drafts_restore_effects_and_sync_a_change_without_echoing_server_updates() {
+    use crangram_tl::api::functions::messages::SaveDraft;
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let saved = Arc::clone(&writes);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let Reply::Result(raw) = dialogs_reply() else {
+                panic!("dialog")
+            };
+            let mut dialogs = types::messages::Dialogs::from_bytes(&raw).expect("dialogs");
+            if let enums::Dialog::Dialog(dialog) = &mut dialogs.dialogs[0] {
+                dialog.draft = Some(effect_draft(10, Some(FREE_EFFECT_ID)));
+            }
+            return Reply::Result(dialogs.to_bytes());
+        }
+        if GetAvailableEffects::from_bytes(query).is_ok() {
+            return playback_catalog(32);
+        }
+        if let Ok(req) = SaveDraft::from_bytes(query) {
+            lock(&saved).push((req.message, req.effect));
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().effects_dice_emoji.selected_effect_id == Some(FREE_EFFECT_ID)
+    ));
+    assert!(lock(&writes).is_empty());
+    let change = |date, effect| {
+        types::UpdateShort {
+            update: enums::Update::DraftMessage(Box::new(types::UpdateDraftMessage {
+                peer: enums::Peer::User(types::PeerUser {
+                    user_id: PEER_USER_ID,
+                }),
+                draft: effect_draft(date, effect),
+                top_msg_id: None,
+                saved_peer_id: None,
+            })),
+            date,
+        }
+        .to_bytes()
+    };
+    app.deliver(change(9, None));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(FREE_EFFECT_ID)
+    );
+    app.deliver(change(12, None));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id
+            .is_none()
+    );
+    app.deliver(change(11, Some(FREE_EFFECT_ID)));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id
+            .is_none()
+    );
+    assert!(lock(&writes).is_empty());
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(Some(FREE_EFFECT_ID)));
+    assert!(app.tick_until(|_| !lock(&writes).is_empty()));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat,
+        text: "A longer draft".into(),
+    });
+    assert!(app.tick_until(|_| lock(&writes).len() >= 2));
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(None));
+    assert!(app.tick_until(|_| lock(&writes).len() >= 3));
+    assert_eq!(
+        *lock(&writes),
+        [
+            ("A private draft".to_owned(), Some(FREE_EFFECT_ID)),
+            ("A longer draft".to_owned(), Some(FREE_EFFECT_ID)),
+            ("A longer draft".to_owned(), None),
+        ]
     );
 }
