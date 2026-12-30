@@ -73,6 +73,10 @@ fn sample_user(id: i64, first_name: &str, username: &str, access_hash: i64) -> e
 }
 
 fn sample_top_peers_reply() -> Vec<u8> {
+    ranking_with(sample_user(20, "Bob", "bob", 2002))
+}
+
+fn ranking_with(first: enums::User) -> Vec<u8> {
     enums::contacts::TopPeers::TopPeers(types::contacts::TopPeers {
         categories: vec![
             types::TopPeerCategoryPeers {
@@ -110,7 +114,7 @@ fn sample_top_peers_reply() -> Vec<u8> {
         chats: vec![],
         users: vec![
             sample_user(10, "Alice", "alice", 1001),
-            sample_user(20, "Bob", "bob", 2002),
+            first,
             sample_user(30, "HelperBot", "helperbot", 3003),
         ],
     })
@@ -439,6 +443,83 @@ fn top_peers_disabled_response_marks_account_opted_out_and_ignores_refresh() {
     assert!(!app.client.snapshot_ref().top_peers.enabled);
     assert!(app.client.snapshot_ref().top_peers.peers.is_empty());
     assert_eq!(*lock(&get_calls), before_refresh);
+}
+
+fn frequent_with_avatar(query: &[u8]) -> Reply {
+    if GetTopPeers::from_bytes(query).is_ok() {
+        let mut peer = sample_user(20, "Bob", "bob", 2002);
+        let enums::User::User(user) = &mut peer else {
+            panic!("missing user");
+        };
+        user.photo = Some(enums::UserProfilePhoto::UserProfilePhoto(
+            types::UserProfilePhoto {
+                has_video: false,
+                personal: false,
+                photo_id: 702,
+                stripped_thumb: None,
+                dc_id: 2,
+            },
+        ));
+        return Reply::Result(ranking_with(peer));
+    }
+    if let Ok(req) = crangram_tl::api::functions::upload::GetFile::from_bytes(query)
+        && let enums::InputFileLocation::InputPeerPhotoFileLocation(location) = req.location
+    {
+        assert_eq!(location.photo_id, 702);
+        assert!(!location.big);
+        return super::support::file(b"sample avatar".to_vec());
+    }
+    Reply::Silence
+}
+
+#[test]
+fn visible_suggestions_load_the_small_photo_once_without_opening_a_chat() {
+    let requests = Arc::new(Mutex::new(0));
+    let seen = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |query| {
+        if crangram_tl::api::functions::upload::GetFile::from_bytes(query).is_ok() {
+            *lock(&seen) += 1;
+        }
+        frequent_with_avatar(query)
+    });
+    let chat = ChatId::User(20);
+    assert!(app.tick_until(|c| !c.snapshot_ref().top_peers.peers.is_empty()));
+    // The fixture opens its initial chat before the first snapshot is published.
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    assert_eq!(*lock(&requests), 0);
+    app.client.dispatch(ClientCommand::LoadTopPeerAvatar(chat));
+    app.client.dispatch(ClientCommand::LoadTopPeerAvatar(chat));
+    assert!(app.tick_until(|c| c.snapshot_ref().top_peers.peers[0].avatar_bytes.is_some()));
+    app.client.dispatch(ClientCommand::RefreshTopPeers);
+    assert!(app.tick_until(|c| !c.snapshot_ref().top_peers.loading));
+    let state = app.client.snapshot_ref();
+    assert_eq!(
+        state.top_peers.peers[0].avatar_bytes.as_deref(),
+        Some(b"sample avatar".as_slice())
+    );
+    assert!(state.recent_searches.is_empty());
+    assert_eq!(state.active_chat, None);
+    assert_eq!(*lock(&requests), 1);
+}
+
+#[test]
+fn a_late_photo_reaches_frequent_and_recent_before_the_dialog_arrives() {
+    let mut app = SignedIn::new(frequent_with_avatar);
+    let chat = ChatId::User(20);
+    assert!(app.tick_until(|c| !c.snapshot_ref().top_peers.peers.is_empty()));
+    app.client.dispatch(ClientCommand::OpenSearchChat(chat));
+    assert!(app.tick_until(|c| c.snapshot_ref().data_usage.usage.photos.bytes_received > 0));
+    let state = app.client.snapshot_ref();
+    assert!(!state.dialogs.iter().any(|row| row.id == chat));
+    assert_eq!(state.top_peers.peers[0].chat_id, chat);
+    assert_eq!(
+        state.top_peers.peers[0].avatar_bytes.as_deref(),
+        Some(b"sample avatar".as_slice())
+    );
+    assert_eq!(
+        state.recent_searches[0].avatar_bytes.as_deref(),
+        Some(b"sample avatar".as_slice())
+    );
 }
 
 #[test]

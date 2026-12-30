@@ -72,6 +72,50 @@ fn consecutive_grouped_photos_render_as_single_album_bubble() {
 }
 
 #[test]
+fn the_album_footer_opens_comments_for_the_item_that_owns_the_thread() {
+    let mut snap = conversation();
+    let chat = ChatId::Channel(88);
+    snap.active_chat = Some(chat);
+    snap.dialogs[0].id = chat;
+    snap.dialogs[0].is_channel = true;
+    snap.dialogs[0].can_post = false;
+    let mut owner = grouped_photo(12, "", 51);
+    owner.comments = Some(crangram_client::PostComments {
+        group_id: 77,
+        count: 6,
+    });
+    owner.edited = true;
+    owner.post_author = Some("Reading group coordinator".into());
+    snap.active_messages = vec![grouped_photo(11, "Album caption", 51), owner];
+    let posts = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&posts);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::Discussion(target, crangram_client::DiscussionAction::Open) = cmd {
+            log.borrow_mut().push(target);
+        }
+    });
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_tag("media-album-11").assert_exists();
+    let action = robot
+        .find_by_tag("post-comments-12")
+        .bounds()
+        .expect("thread button");
+    let time = robot.find_by_text("12:10").bounds().expect("time");
+    assert!(time.width > 0.0 && time.x + time.width <= 320.0);
+    assert!(action.height >= 44.0);
+    assert!(robot.find_by_text("6 comments").click());
+    robot.wait_for_idle();
+    assert_eq!(
+        posts.borrow().as_slice(),
+        &[crangram_client::DiscussionTarget {
+            channel_id: 88,
+            post_id: Some(12)
+        }]
+    );
+}
+
+#[test]
 fn tapping_chat_header_opens_chat_info() {
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&commands);

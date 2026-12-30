@@ -154,6 +154,45 @@ fn a_photo_arrives_while_a_film_fills_its_window() {
 }
 
 #[test]
+fn reopening_a_failed_stream_reuses_the_prefix_and_recovers_the_missing_range() {
+    let middle = 90 << 20;
+    let mut failed = false;
+    let (asked, answer) = cinema(FILM_BYTES, move |offset| {
+        let interrupt = offset == middle && !std::mem::replace(&mut failed, true);
+        interrupt.then(|| Reply::Error(400, "FILE_PART_INVALID".to_owned()))
+    });
+    let mut app = SignedIn::new(answer);
+    let first = play(&mut app, FILM_BYTES);
+    assert_eq!(
+        read(&mut app, &first, 0, PART).expect("prefix"),
+        film(0..PART)
+    );
+    settle(&mut app);
+    assert_eq!(
+        read(&mut app, &first, middle, PART)
+            .expect_err("interruption")
+            .kind(),
+        io::ErrorKind::Other
+    );
+    settle(&mut app);
+    lock(&asked).clear();
+
+    // The first player still owns its reader when the bubble retries.
+    let next = stream(&mut app, FILM, FILM_BYTES);
+    assert_eq!(
+        read(&mut app, &next, 0, PART).expect("cached prefix"),
+        film(0..PART)
+    );
+    assert_eq!(
+        read(&mut app, &next, middle, PART).expect("resumed"),
+        film(middle..middle + PART)
+    );
+    assert!(!lock(&asked).contains(&0));
+    assert!(lock(&asked).contains(&middle));
+    drop(first);
+}
+
+#[test]
 fn a_flood_wait_delays_a_film_and_does_not_end_it() {
     let mut refused = false;
     let (_, answer) = cinema(FILM_BYTES, move |offset| {

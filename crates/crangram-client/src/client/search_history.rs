@@ -40,7 +40,13 @@ impl RecentSearches {
                     .get(&entry.key)
                     .filter(|d| !d.id.is_secret())
                     .map(RecentPeer::from)
-                    .or_else(|| entry.peer.clone())
+                    .or_else(|| {
+                        let mut peer = entry.peer.clone()?;
+                        if let Some(bytes) = c.avatar_cache.get(&entry.key) {
+                            peer.avatar_bytes = Some(bytes.clone());
+                        }
+                        Some(peer)
+                    })
             })
             .collect()
     }

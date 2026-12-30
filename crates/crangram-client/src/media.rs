@@ -516,7 +516,9 @@ pub enum UploadPayload {
         reply_to: Option<enums::InputReplyTo>,
         /// Client random correlation ID.
         random_id: i64,
-        /// Compressed photo vs uncompressed original file.
+        /// Animation metadata derived from the video-only MP4.
+        animation: Option<types::DocumentAttributeVideo>,
+        /// Compressed media or an original file.
         delivery: crate::MediaDeliveryFormat,
         /// Spoiler veil setting.
         spoiler: crate::MediaSpoilerMode,

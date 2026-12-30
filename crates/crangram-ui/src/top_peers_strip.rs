@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crangram_client::{TopPeerEntry, TopPeersState};
 use cranpose::{
+    LaunchedEffect,
     prelude::{
         Column, ColumnSpec, LazyItems, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement,
         Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
@@ -86,6 +87,11 @@ fn TopPeerChip(entry: TopPeerEntry, palette: CrangramPalette, vm: Handle<DialogL
     let title = entry.title;
     let avatar_color = entry.avatar_color;
     let avatar_bytes = entry.avatar_bytes;
+    if avatar_bytes.is_none() {
+        LaunchedEffect(chat_id, async move |_| {
+            vm.get().on_top_peer_visible(chat_id);
+        });
+    }
 
     Row(
         crate::glass::pill(Modifier::empty(), palette.surface)

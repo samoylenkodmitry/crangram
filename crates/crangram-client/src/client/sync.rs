@@ -1705,6 +1705,22 @@ pub(crate) fn ingest_users_chats(
     }
 }
 
+pub(super) fn apply_peer_avatar(c: &mut TelegramClient, chat: ChatId, bytes: &SharedBytes) {
+    let key = chat.stable_key();
+    c.avatar_cache.insert(key, bytes.clone());
+    if let Some(dialog) = c.dialogs.get_mut(&key) {
+        dialog.avatar_bytes = Some(bytes.clone());
+    }
+    if let Some(peer) = c
+        .top_peers
+        .peers
+        .iter_mut()
+        .find(|peer| peer.chat_id == chat)
+    {
+        peer.avatar_bytes = Some(bytes.clone());
+    }
+}
+
 pub(crate) fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
     let Some((cache_key, target)) = extract_peer_avatar_target(chat, &c.users, &c.chats) else {
         return;
@@ -1717,12 +1733,8 @@ pub(crate) fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
     if c.cached_media_keys.contains(&blob_key)
         && let Ok(Some(bytes)) = load_media(&cache_key)
     {
-        let shared = SharedBytes::from(bytes);
-        let key = chat.stable_key();
-        c.avatar_cache.insert(key, shared.clone());
-        if let Some(d) = c.dialogs.get_mut(&key) {
-            d.avatar_bytes = Some(shared);
-        }
+        apply_peer_avatar(c, chat, &SharedBytes::from(bytes));
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
     }
     c.media

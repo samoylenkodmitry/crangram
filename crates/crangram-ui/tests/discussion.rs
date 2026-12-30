@@ -132,6 +132,47 @@ fn original_post_navigation_belongs_only_to_a_post_thread() {
 }
 
 #[test]
+fn a_narrow_post_keeps_the_time_and_comments_action_legible_with_a_long_signature() {
+    let mut snapshot = channel();
+    let post = &mut snapshot.active_messages[0];
+    post.text = "The next reading group meeting is on Saturday.".into();
+    post.post_author = Some("Reading group coordinator".into());
+    post.time_label = "18:41".into();
+    post.edited = true;
+    post.views = Some(175_001);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&opened);
+    let mut robot = render(snapshot, move |cmd| {
+        if let ClientCommand::Discussion(target, DiscussionAction::Open) = cmd {
+            log.borrow_mut().push(target);
+        }
+    });
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    let comment = robot
+        .find_by_text("Leave a comment")
+        .bounds()
+        .expect("comments");
+    let time = robot.find_by_text("18:41").bounds().expect("time");
+    let author = robot
+        .find_by_text("Reading group coordinator")
+        .bounds()
+        .expect("author");
+    assert!(
+        time.width > 0.0 && time.x + time.width <= 320.0,
+        "time {time:?}"
+    );
+    assert!(
+        time.y >= comment.y + comment.height,
+        "time {time:?} comments {comment:?}"
+    );
+    assert!(author.height <= comment.height, "signature {author:?}");
+    assert!(robot.find_by_text("Leave a comment").click());
+    robot.wait_for_idle();
+    assert_eq!(opened.borrow().as_slice(), &[THREAD]);
+}
+
+#[test]
 fn header_and_footer_open_different_destinations() {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&actions);

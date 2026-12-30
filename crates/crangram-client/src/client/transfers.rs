@@ -1083,11 +1083,7 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         }
         DownloadTarget::PeerAvatar { chat, .. } => {
             let shared = SharedBytes::from(done.bytes);
-            let key = chat.stable_key();
-            c.avatar_cache.insert(key, shared.clone());
-            if let Some(dialog) = c.dialogs.get_mut(&key) {
-                dialog.avatar_bytes = Some(shared.clone());
-            }
+            super::sync::apply_peer_avatar(c, chat, &shared);
             let mut dirty = DirtySlices::DIALOGS;
             if super::discussion::on_avatar_loaded(c, chat, &shared) {
                 dirty.insert(DirtySlices::DISCUSSION);
@@ -1375,8 +1371,11 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
             kind: CloudDocKind::Voice | CloudDocKind::Sticker,
             ..
         }
-        | DownloadTarget::CloudDocumentThumb { .. }
-        | DownloadTarget::PeerAvatar { .. } => {}
+        | DownloadTarget::CloudDocumentThumb { .. } => {}
+        DownloadTarget::PeerAvatar { chat, photo_id, .. } => {
+            c.queued_avatars
+                .remove(&crate::updates::avatar_cache_key(chat, photo_id));
+        }
         target @ DownloadTarget::EffectSticker { .. } => {
             dirty.insert(super::effect_playback::complete(c, &target, None));
         }
@@ -1554,10 +1553,11 @@ fn send_uploaded_cloud_media(
             delivery,
             spoiler,
             caption_placement,
+            animation,
         } => (
             chat,
             super::media_editor::build_edited_cloud_media(
-                input_file, file_name, mime_type, delivery, spoiler,
+                input_file, file_name, mime_type, delivery, spoiler, animation,
             ),
             caption,
             random_id,

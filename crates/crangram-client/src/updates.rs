@@ -1250,7 +1250,7 @@ pub fn extract_peer_avatar_target(
         }
         ChatId::Secret(_) => return None,
     };
-    let cache_key = format!("avatar_{}_{}", chat.stable_key(), photo_id);
+    let cache_key = avatar_cache_key(chat, photo_id);
     Some((
         cache_key,
         DownloadTarget::PeerAvatar {
@@ -3300,4 +3300,8 @@ pub(crate) fn chat_protected(chat: ChatId, chats: &HashMap<i64, ChatRecord>) -> 
         ChatId::Secret(_) => true,
         ChatId::User(_) => false,
     }
+}
+
+pub(crate) fn avatar_cache_key(chat: ChatId, photo_id: i64) -> String {
+    format!("avatar_{}_{photo_id}", chat.stable_key())
 }

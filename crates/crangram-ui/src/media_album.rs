@@ -24,7 +24,7 @@ use crate::{
     motion::ring_colour,
     presentation::{ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, text_style},
-    widgets::{GlassHairline, IdCallback, content_image_key, format_duration},
+    widgets::{IdCallback, content_image_key, format_duration},
 };
 
 #[derive(Clone, PartialEq)]
@@ -246,66 +246,16 @@ pub(crate) fn MediaAlbumBubble(
                                 (chat_id, comments_info)
                                 && let Ok(post_id) = i32::try_from(post_msg_id)
                             {
-                                let label = match info.count {
-                                    0 => "Leave a comment".to_owned(),
-                                    1 => "1 comment".to_owned(),
-                                    n => format!("{n} comments"),
-                                };
-                                GlassHairline(palette, 4.0, 4.0);
-                                Row(
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .padding_symmetric(4.0, 2.0),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                                        .vertical_alignment(
-                                            cranpose::prelude::VerticalAlignment::CenterVertically,
-                                        ),
-                                    move || {
-                                        let lbl = label.clone();
-                                        Row(
-                                            Modifier::empty()
-                                                .clickable(move |_: Point| {
-                                                    vm.get()
-                                                        .on_open_discussion(channel_id, Some(post_id));
-                                                })
-                                                .padding_symmetric(2.0, 3.0),
-                                            RowSpec::new()
-                                                .horizontal_arrangement(
-                                                    LinearArrangement::SpacedBy(4.0),
-                                                )
-                                                .vertical_alignment(
-                                                    cranpose::prelude::VerticalAlignment::CenterVertically,
-                                                ),
-                                            move || {
-                                                Text(
-                                                    lbl.clone(),
-                                                    Modifier::empty(),
-                                                    text_style(
-                                                        13.0,
-                                                        FontWeight::SEMI_BOLD,
-                                                        palette.accent_text,
-                                                    ),
-                                                );
-                                                VectorIcon(
-                                                    IconKind::ChevronRight,
-                                                    palette.accent_text,
-                                                    13.0,
-                                                );
-                                            },
-                                        );
-                                        let open_a = open_actions.clone();
-                                        let meta_r = meta_row.clone();
-                                        Box(
-                                            Modifier::empty().clickable(move |_: Point| {
-                                                open_a.call(action_msg_id);
-                                            }),
-                                            BoxSpec::new(),
-                                            move || {
-                                                MessageMetaRow(meta_r.clone(), palette);
-                                            },
-                                        );
-                                    },
+                                crate::comment_footer::CommentFooter(
+                                    channel_id,
+                                    post_id,
+                                    info.count,
+                                    palette,
+                                    vm,
+                                    Some(meta_row),
+                                    Modifier::empty().clickable(move |_: Point| {
+                                        open_actions.call(action_msg_id);
+                                    }),
                                 );
                             } else {
                                 Box(

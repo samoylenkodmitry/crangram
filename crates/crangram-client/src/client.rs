@@ -2979,6 +2979,7 @@ impl TelegramClient {
                 decision,
             } => invite_links::handle_decide_all_join_requests(self, chat, link, decision),
             ClientCommand::RefreshTopPeers => top_peers::fetch(self),
+            ClientCommand::LoadTopPeerAvatar(chat) => top_peers::load_avatar(self, chat),
             ClientCommand::RemoveTopPeer { chat, category } => {
                 top_peers::handle_remove_top_peer(self, chat, category);
             }

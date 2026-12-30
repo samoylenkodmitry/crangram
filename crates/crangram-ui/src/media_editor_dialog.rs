@@ -23,6 +23,7 @@ use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    media_editor_tools::{AdjustmentsTool, FreeformCropControls, OverlaysTool},
     presentation::{MediaEditorSession, MediaEditorViewModel, media_editor_summary_badge},
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -36,7 +37,9 @@ use crate::{
 enum EditorToolTab {
     #[default]
     CropRotate,
+    Adjust,
     Draw,
+    Overlays,
     Options,
 }
 
@@ -106,14 +109,18 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                     MediaEditorHeader(editor_vm, badge_inner.clone(), palette);
                     GlassHairline(palette, 0.0, 0.0);
                     let session_body = session_inner.clone();
+                    let session_footer = session_inner.clone();
                     Box(
-                        Modifier::empty().fill_max_width().weight(1.0),
+                        Modifier::empty()
+                            .fill_max_width()
+                            .weight(1.0)
+                            .clip_to_bounds(),
                         BoxSpec::new(),
                         move || {
                             let session_col = session_body.clone();
                             Column(
                                 Modifier::empty()
-                                    .fill_max_size()
+                                    .fill_max_width()
                                     .vertical_scroll(scroll, false)
                                     .padding_each(0.0, 2.0, 10.0, 6.0),
                                 ColumnSpec::new()
@@ -122,6 +129,7 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                                     MediaEditorPreview(
                                         editor_vm,
                                         session_col.clone(),
+                                        active_tab.get(),
                                         caption_state,
                                         palette,
                                     );
@@ -130,12 +138,6 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                                         editor_vm,
                                         active_tab.get(),
                                         session_col.clone(),
-                                        palette,
-                                    );
-                                    MediaEditorFooter(
-                                        editor_vm,
-                                        session_col.clone(),
-                                        caption_state,
                                         palette,
                                     );
                                 },
@@ -149,6 +151,8 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                             );
                         },
                     );
+                    GlassHairline(palette, 0.0, 0.0);
+                    MediaEditorFooter(editor_vm, session_footer, caption_state, palette);
                 },
             );
         });
@@ -200,16 +204,20 @@ fn MediaEditorHeader(
 fn MediaEditorPreview(
     editor_vm: Handle<MediaEditorViewModel>,
     session: MediaEditorSession,
+    active_tab: EditorToolTab,
     caption_state: TextFieldState,
     palette: CrangramPalette,
 ) {
     let caption_preview = caption_state.text().trim().to_owned();
     let caption_above = session.spec.caption_placement == CaptionPlacement::Above;
     let is_spoiler = session.spec.spoiler == MediaSpoilerMode::Spoiler;
+    let crop = session.spec.crop.normalized();
     let strokes = Rc::new(session.spec.strokes.clone());
+    let overlays = Rc::new(session.spec.overlays.clone());
+    let selected_overlay = session.selected_overlay;
     let preview_size = rememberMutableStateOf(|| Size {
         width: 260.0,
-        height: 140.0,
+        height: 112.0,
     });
 
     Column(
@@ -233,10 +241,12 @@ fn MediaEditorPreview(
                 session.preview_bytes.to_arc(),
             );
             let strokes_draw = Rc::clone(&strokes);
+            let overlays_click = Rc::clone(&overlays);
+            let overlays_draw = Rc::clone(&overlays);
             Box(
                 Modifier::empty()
                     .fill_max_width()
-                    .height(140.0)
+                    .height(112.0)
                     .rounded_corners(14.0)
                     .background(palette.surface)
                     .report_size_state(preview_size)
@@ -247,10 +257,20 @@ fn MediaEditorPreview(
                         let h = sz.height.max(1.0);
                         let x = ((pt.x / w).clamp(0.0, 1.0) * 1000.0).round() as u16;
                         let y = ((pt.y / h).clamp(0.0, 1.0) * 1000.0).round() as u16;
-                        editor_vm.get().on_add_stroke(vec![DrawPoint {
-                            x_permille: x,
-                            y_permille: y,
-                        }]);
+                        if active_tab == EditorToolTab::Overlays
+                            && let Some(sel) = selected_overlay
+                            && let Some(item) = overlays_click.get(sel)
+                        {
+                            let (cx, cy) = item.center_permille();
+                            let dx = (i32::from(x) - i32::from(cx)).clamp(-1000, 1000) as i16;
+                            let dy = (i32::from(y) - i32::from(cy)).clamp(-1000, 1000) as i16;
+                            editor_vm.get().on_move_selected_overlay(dx, dy);
+                        } else {
+                            editor_vm.get().on_add_stroke(vec![DrawPoint {
+                                x_permille: x,
+                                y_permille: y,
+                            }]);
+                        }
                     }),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
@@ -263,8 +283,47 @@ fn MediaEditorPreview(
                         |_| {},
                     );
                     let strokes_canvas = Rc::clone(&strokes_draw);
+                    let overlays_canvas = Rc::clone(&overlays_draw);
                     Canvas(Modifier::empty().fill_max_size(), move |scope| {
                         let size = scope.size();
+                        if active_tab == EditorToolTab::CropRotate && !crop.is_full() {
+                            let rx = (f32::from(crop.left_permille) / 1000.0) * size.width;
+                            let ry = (f32::from(crop.top_permille) / 1000.0) * size.height;
+                            let rw = (f32::from(crop.width_permille) / 1000.0) * size.width;
+                            let rh = (f32::from(crop.height_permille) / 1000.0) * size.height;
+                            scope.draw_rect_at_stroked(
+                                Rect::from_origin_size(Point::new(rx, ry), Size::new(rw, rh)),
+                                Brush::solid(palette.accent),
+                                Stroke::new(2.0),
+                            );
+                            for (hx, hy) in
+                                [(rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)]
+                            {
+                                scope.draw_circle(
+                                    Brush::solid(palette.accent),
+                                    Point::new(hx, hy),
+                                    4.0,
+                                );
+                            }
+                        }
+                        if active_tab == EditorToolTab::Overlays {
+                            for (idx, item) in overlays_canvas.iter().enumerate() {
+                                let (cx, cy) = item.center_permille();
+                                let px = (f32::from(cx) / 1000.0) * size.width;
+                                let py = (f32::from(cy) / 1000.0) * size.height;
+                                let ring = if selected_overlay == Some(idx) {
+                                    palette.accent
+                                } else {
+                                    Color::rgba(1.0, 1.0, 1.0, 0.7)
+                                };
+                                scope.draw_circle_stroked(
+                                    Brush::solid(ring),
+                                    Point::new(px, py),
+                                    7.0,
+                                    Stroke::new(2.0),
+                                );
+                            }
+                        }
                         for stroke in strokes_canvas.iter() {
                             if stroke.points.is_empty() {
                                 continue;
@@ -351,13 +410,21 @@ fn MediaEditorPreview(
 #[composable]
 fn MediaEditorToolTabs(active_tab: MutableState<EditorToolTab>, palette: CrangramPalette) {
     let current = active_tab.get();
-    Row(
+    FlowRow(
         Modifier::empty().fill_max_width(),
-        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(6.0),
         move || {
             for (tab, label, tag) in [
                 (EditorToolTab::CropRotate, "Crop", "media-editor-tab-crop"),
+                (EditorToolTab::Adjust, "Adjust", "media-editor-tab-adjust"),
                 (EditorToolTab::Draw, "Draw", "media-editor-tab-draw"),
+                (
+                    EditorToolTab::Overlays,
+                    "Overlays",
+                    "media-editor-tab-overlays",
+                ),
                 (
                     EditorToolTab::Options,
                     "Options",
@@ -394,7 +461,9 @@ fn MediaEditorToolBody(
 ) {
     match tab {
         EditorToolTab::CropRotate => CropRotateTool(editor_vm, session, palette),
+        EditorToolTab::Adjust => AdjustmentsTool(editor_vm, session, palette),
         EditorToolTab::Draw => DrawTool(editor_vm, session, palette),
+        EditorToolTab::Overlays => OverlaysTool(editor_vm, session, palette),
         EditorToolTab::Options => OptionsTool(editor_vm, session, palette),
     }
 }
@@ -406,34 +475,41 @@ fn CropRotateTool(
     palette: CrangramPalette,
 ) {
     let rotation_degrees = session.spec.rotation.degrees();
-    FlowRow(
+    Column(
         Modifier::empty().fill_max_width(),
-        FlowSpec::new()
-            .main_axis_spacing(6.0)
-            .cross_axis_spacing(6.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            for (preset, label, tag) in [
-                (CropPreset::Full, "Full", "media-editor-crop-full"),
-                (CropPreset::Square, "1:1", "media-editor-crop-square"),
-                (CropPreset::Landscape4x3, "4:3", "media-editor-crop-4x3"),
-                (CropPreset::Widescreen16x9, "16:9", "media-editor-crop-16x9"),
-                (CropPreset::Center80, "80%", "media-editor-crop-80"),
-            ] {
-                PillButton(
-                    label.to_owned(),
-                    palette.surface,
-                    palette.text_primary,
-                    Modifier::empty().test_tag(tag),
-                    move || editor_vm.get().on_crop_preset(preset),
-                );
-            }
-            PillButton(
-                format!("Rotate {rotation_degrees} deg"),
-                palette.accent_soft,
-                palette.accent_text,
-                Modifier::empty().test_tag("media-editor-rotate-btn"),
-                move || editor_vm.get().on_rotate_cw(),
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(6.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    for (preset, label, tag) in [
+                        (CropPreset::Full, "Full", "media-editor-crop-full"),
+                        (CropPreset::Square, "1:1", "media-editor-crop-square"),
+                        (CropPreset::Landscape4x3, "4:3", "media-editor-crop-4x3"),
+                        (CropPreset::Widescreen16x9, "16:9", "media-editor-crop-16x9"),
+                        (CropPreset::Center80, "80%", "media-editor-crop-80"),
+                    ] {
+                        PillButton(
+                            label.to_owned(),
+                            palette.surface,
+                            palette.text_primary,
+                            Modifier::empty().test_tag(tag),
+                            move || editor_vm.get().on_crop_preset(preset),
+                        );
+                    }
+                    PillButton(
+                        format!("Rotate {rotation_degrees} deg"),
+                        palette.accent_soft,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("media-editor-rotate-btn"),
+                        move || editor_vm.get().on_rotate_cw(),
+                    );
+                },
             );
+            FreeformCropControls(editor_vm, session.clone(), palette);
         },
     );
 }
@@ -507,6 +583,8 @@ fn OptionsTool(
     let spoiler_on = session.spec.spoiler == MediaSpoilerMode::Spoiler;
     let caption_above = session.spec.caption_placement == CaptionPlacement::Above;
     let as_file = session.spec.delivery == MediaDeliveryFormat::OriginalFile;
+    let muted_gif = session.spec.delivery == MediaDeliveryFormat::MutedGif;
+    let is_video = session.mime_type.starts_with("video/");
     let active_quality = session.spec.quality;
 
     Column(
@@ -560,6 +638,10 @@ fn OptionsTool(
                     PillButton(
                         if as_file {
                             "Send: File".to_owned()
+                        } else if muted_gif {
+                            "Send: GIF".to_owned()
+                        } else if is_video {
+                            "Send: Video".to_owned()
                         } else {
                             "Send: Photo".to_owned()
                         },
@@ -576,6 +658,27 @@ fn OptionsTool(
                         Modifier::empty().test_tag("media-editor-delivery-toggle"),
                         move || editor_vm.get().on_toggle_delivery(),
                     );
+                    if is_video {
+                        PillButton(
+                            if muted_gif {
+                                "Mute as GIF: On".to_owned()
+                            } else {
+                                "Mute as GIF: Off".to_owned()
+                            },
+                            if muted_gif {
+                                palette.accent_soft
+                            } else {
+                                palette.surface
+                            },
+                            if muted_gif {
+                                palette.accent_text
+                            } else {
+                                palette.text_primary
+                            },
+                            Modifier::empty().test_tag("media-editor-mute-gif-toggle"),
+                            move || editor_vm.get().on_toggle_muted_gif(),
+                        );
+                    }
                 },
             );
             FlowRow(

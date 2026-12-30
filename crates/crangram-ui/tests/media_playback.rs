@@ -981,6 +981,72 @@ mod players {
     }
 
     #[test]
+    fn retry_after_an_interrupted_gif_restores_the_stream_inside_the_bubble() {
+        install_players();
+        let size = FILM_BYTES + 25;
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let cache = MediaCache::open(folder.path(), 1 << 20).expect("a cache");
+        let demand = Rc::new(RefCell::new(None));
+        let pending = Rc::clone(&demand);
+        let mut robot = render(loading(loading_gif(size)), move |cmd| match cmd {
+            ClientCommand::StreamMedia(stream) => {
+                assert!(stream.is_of(CHAT, FILM));
+                let media = cache.open_media("clip", stream.size(), DOWNLOAD_PART_BYTES as u64);
+                if let Some(owner) = media.take_demand() {
+                    *pending.borrow_mut() = Some(owner);
+                }
+                stream.play_parts(media);
+            }
+            ClientCommand::DownloadDocument { .. } => panic!("unexpected full download"),
+            _ => {}
+        });
+        let first = take_stream(size).expect("inline source");
+        let loading = demand.borrow_mut().take().expect("first demand");
+        let part = DOWNLOAD_PART_BYTES as usize;
+        loading.deliver(0, vec![1; part]).expect("prefix");
+        first.screen.sink.set_playback_state(PlayerState::Ready);
+        first.screen.sink.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        loading.fail("interrupted");
+        drop(loading);
+        let failure = first
+            .source
+            .read_at(part as u64, &mut [0], Duration::ZERO)
+            .expect_err("failed read");
+        first
+            .screen
+            .sink
+            .report_error(PlayerError::Source(failure.to_string()));
+        robot.wait_for_idle();
+        assert!(demand.borrow().is_none());
+        assert!(robot.find_by_tag("gif-retry-45").click());
+        robot.wait_for_idle();
+        let resumed = demand
+            .borrow_mut()
+            .take()
+            .expect("Retry must resume demand");
+        resumed.deliver(1, vec![7; part]).expect("missing part");
+        let next = take_stream(size).expect("new source");
+        assert_eq!(next.screen.role, AudioRole::Muted);
+        let mut byte = [0];
+        assert_eq!(
+            next.source
+                .read_at(part as u64, &mut byte, Duration::ZERO)
+                .expect("read"),
+            1
+        );
+        assert_eq!(byte, [7]);
+        next.screen.sink.set_playback_state(PlayerState::Ready);
+        next.screen.sink.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(!robot.find_by_text("Retry GIF").exists());
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        assert!(!robot.find_by_tag("video-player-modal").exists());
+        assert!(take_stream(size).is_none(), "duplicate player");
+    }
+
+    #[test]
     fn a_gif_keeps_its_first_frame_when_the_download_finishes() {
         install_players();
         let size = FILM_BYTES + 24;

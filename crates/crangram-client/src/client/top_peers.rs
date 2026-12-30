@@ -74,6 +74,18 @@ pub(crate) fn fetch(c: &mut TelegramClient) {
     }
 }
 
+pub(super) fn load_avatar(c: &mut TelegramClient, chat: ChatId) {
+    if c.top_peers.enabled
+        && !has_pending_disable(c)
+        && c.top_peers
+            .peers
+            .iter()
+            .any(|peer| peer.chat_id == chat && peer.avatar_bytes.is_none())
+    {
+        sync::queue_peer_avatar(c, chat);
+    }
+}
+
 pub(crate) fn on_top_peers_result(
     c: &mut TelegramClient,
     pending: TopPeersPagePending,
@@ -118,7 +130,6 @@ pub(crate) fn on_top_peers_result(
                     let chat_id = peer_to_chat_id(&item.peer);
                     let key = chat_id.stable_key();
                     let (title, username) = peer_display(c, chat_id);
-                    let avatar_bytes = c.avatar_cache.get(&key).cloned();
                     let rating = if item.rating.is_finite() {
                         item.rating
                     } else {
@@ -132,7 +143,7 @@ pub(crate) fn on_top_peers_result(
                             title,
                             username,
                             avatar_color: (key.unsigned_abs() % 7) as u8,
-                            avatar_bytes,
+                            avatar_bytes: None,
                             rating,
                         },
                     );
@@ -539,7 +550,10 @@ fn rebuild_display_peers(c: &mut TelegramClient) {
         match best_by_chat.get(&key) {
             Some(existing) if existing.rating >= entry.rating => {}
             _ => {
-                best_by_chat.insert(key, entry.clone());
+                // A ranking page or a failed removal can predate the avatar download.
+                let mut row = entry.clone();
+                row.avatar_bytes = c.avatar_cache.get(&key).cloned();
+                best_by_chat.insert(key, row);
             }
         }
     }

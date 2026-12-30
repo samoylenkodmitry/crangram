@@ -3447,6 +3447,8 @@ pub enum ClientCommand {
     },
     /// Refreshes synchronized frequent peers (`contacts.getTopPeers`).
     RefreshTopPeers,
+    /// Requests the small photo of a frequent peer visible in empty search.
+    LoadTopPeerAvatar(ChatId),
     /// Removes a single frequent peer from the server-backed ranking (`contacts.resetTopPeerRating`).
     RemoveTopPeer {
         /// Peer to remove.

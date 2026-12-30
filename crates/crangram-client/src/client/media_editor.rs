@@ -41,6 +41,19 @@ pub(crate) fn handle_send_edited_media(
         }
     };
     let as_file = request.spec.delivery == MediaDeliveryFormat::OriginalFile;
+    let animation = processed
+        .animation_duration
+        .map(|duration| types::DocumentAttributeVideo {
+            round_message: false,
+            supports_streaming: false,
+            nosound: true,
+            duration: duration.as_secs_f64(),
+            w: processed.width as i32,
+            h: processed.height as i32,
+            preload_prefix_size: None,
+            video_start_ts: None,
+            video_codec: None,
+        });
     let kind = if as_file {
         AttachmentKind::File
     } else {
@@ -69,6 +82,22 @@ pub(crate) fn handle_send_edited_media(
             width: processed.width as i32,
             height: processed.height as i32,
             caption: request.caption.clone(),
+            downloading: false,
+            spoiler: request.spec.spoiler.is_spoiler(),
+        }
+        .into()
+    } else if let Some(video) = &animation {
+        MessageAttachment::Video {
+            file_name: processed.file_name.clone(),
+            mime_type: processed.mime_type.clone(),
+            duration_secs: video.duration.ceil() as i32,
+            width: processed.width as i32,
+            height: processed.height as i32,
+            is_gif: true,
+            is_round: false,
+            size_bytes: processed.bytes.len() as i64,
+            thumb_bytes: None,
+            downloaded: true,
             downloading: false,
             spoiler: request.spec.spoiler.is_spoiler(),
         }
@@ -139,6 +168,7 @@ pub(crate) fn handle_send_edited_media(
             caption: request.caption,
             reply_to: reply.header,
             random_id,
+            animation,
             delivery: request.spec.delivery,
             spoiler: request.spec.spoiler,
             caption_placement: request.spec.caption_placement,
@@ -161,6 +191,7 @@ pub(crate) fn build_edited_cloud_media(
     mime_type: String,
     delivery: MediaDeliveryFormat,
     spoiler: MediaSpoilerMode,
+    animation: Option<types::DocumentAttributeVideo>,
 ) -> enums::InputMedia {
     let as_file = delivery == MediaDeliveryFormat::OriginalFile;
     let is_image = !as_file
@@ -176,6 +207,24 @@ pub(crate) fn build_edited_cloud_media(
             stickers: None,
             ttl_seconds: None,
             video: None,
+        }))
+    } else if let Some(video) = animation {
+        enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+            nosound_video: true,
+            force_file: false,
+            spoiler: spoiler.is_spoiler(),
+            file: input_file,
+            thumb: None,
+            mime_type,
+            attributes: vec![
+                enums::DocumentAttribute::Animated(types::DocumentAttributeAnimated),
+                enums::DocumentAttribute::Video(Box::new(video)),
+                enums::DocumentAttribute::Filename(types::DocumentAttributeFilename { file_name }),
+            ],
+            stickers: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
         }))
     } else {
         enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {

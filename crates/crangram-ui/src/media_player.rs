@@ -769,6 +769,7 @@ pub(crate) fn InlineGifSurface(
             GifSource::Loading | GifSource::Missing => None,
         };
         if let Some(item) = item {
+            let streaming = matches!(source, GifSource::Stream(_));
             let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted));
             PlayMedia(player.clone(), item, MediaPlayback::Loop);
             let error = rememberPlayerError(&player);
@@ -792,8 +793,14 @@ pub(crate) fn InlineGifSurface(
                             palette.text_primary,
                             Modifier::empty().test_tag(format!("gif-retry-{message_id}")),
                             move || {
-                                retry.prepare();
-                                retry.play();
+                                if streaming {
+                                    // Only the client can resume demand for a failed range.
+                                    let stream = media_vm.get().stream(chat, message_id, size);
+                                    clip.set(GifSource::Stream(stream));
+                                } else {
+                                    retry.prepare();
+                                    retry.play();
+                                }
                             },
                         );
                     } else {

@@ -2,10 +2,11 @@
 
 use coroflow::{MutableStateFlow, StateFlow};
 use crangram_client::{
-    AttachmentOptions, CaptionPlacement, ClientCommand, CropPreset, CropRect, DrawPoint,
-    DrawStroke, DrawStrokeColor, EditedMediaRequest, MediaDeliveryFormat, MediaEditSpec,
-    MediaQuality, MediaRotation, MediaSpoilerMode, RgbaImage, client::DraftTarget, decode_png,
-    model::SharedBytes, process_media_bytes,
+    AttachmentOptions, CaptionPlacement, ClientCommand, CropHandle, CropPreset, CropRect,
+    DrawPoint, DrawStroke, DrawStrokeColor, EditedMediaRequest, MAX_BLUR_RADIUS,
+    MediaDeliveryFormat, MediaEditSpec, MediaOverlay, MediaQuality, MediaRotation,
+    MediaSpoilerMode, PhotoAdjustments, RgbaImage, StickerBadgeKind, adjust_crop_rect,
+    client::DraftTarget, decode_png, model::SharedBytes, process_media_bytes,
 };
 
 use crate::data::TelegramRepository;
@@ -22,6 +23,7 @@ pub(crate) struct MediaEditorSession {
     pub(crate) caption: String,
     pub(crate) active_color: DrawStrokeColor,
     pub(crate) brush_radius_permille: u16,
+    pub(crate) selected_overlay: Option<usize>,
     pub(crate) preview_bytes: SharedBytes,
     pub(crate) preview_dims: Option<(u32, u32)>,
     pub(crate) error: Option<String>,
@@ -69,6 +71,7 @@ impl MediaEditorViewModel {
             caption: String::new(),
             active_color: DrawStrokeColor::Crimson,
             brush_radius_permille: 24,
+            selected_overlay: None,
             preview_bytes: shared,
             preview_dims,
             error: None,
@@ -102,6 +105,144 @@ impl MediaEditorViewModel {
                 .as_ref()
                 .map_or((1000, 1000), |img| (img.width, img.height));
             session.spec.crop = CropRect::from_preset(preset, w, h);
+        });
+    }
+
+    pub(crate) fn on_adjust_crop_handle(
+        &self,
+        handle: CropHandle,
+        dx_permille: i16,
+        dy_permille: i16,
+    ) {
+        self.mutate_spec(|session| {
+            session.spec.crop =
+                adjust_crop_rect(session.spec.crop, handle, dx_permille, dy_permille);
+        });
+    }
+
+    pub(crate) fn on_set_adjustments(&self, adjustments: PhotoAdjustments) {
+        self.mutate_spec(|session| {
+            session.spec.adjustments = adjustments.normalized();
+        });
+    }
+
+    pub(crate) fn on_step_adjustment(&self, kind: AdjustmentKind, delta: i16) {
+        self.mutate_spec(|session| {
+            let mut adj = session.spec.adjustments;
+            match kind {
+                AdjustmentKind::Exposure => {
+                    adj.exposure = (i16::from(adj.exposure) + delta).clamp(-100, 100) as i8;
+                }
+                AdjustmentKind::Contrast => {
+                    adj.contrast = (i16::from(adj.contrast) + delta).clamp(-100, 100) as i8;
+                }
+                AdjustmentKind::Saturation => {
+                    adj.saturation = (i16::from(adj.saturation) + delta).clamp(-100, 100) as i8;
+                }
+                AdjustmentKind::Warmth => {
+                    adj.warmth = (i16::from(adj.warmth) + delta).clamp(-100, 100) as i8;
+                }
+                AdjustmentKind::Blur => {
+                    adj.blur_radius = (i16::from(adj.blur_radius) + delta)
+                        .clamp(0, i16::from(MAX_BLUR_RADIUS))
+                        as u8;
+                }
+            }
+            session.spec.adjustments = adj.normalized();
+        });
+    }
+
+    pub(crate) fn on_add_text_overlay(&self, text: String) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let label = trimmed.to_owned();
+        self.mutate_spec(|session| {
+            let offset = ((session.spec.overlays.len() % 5) as u16) * 55;
+            session.spec.overlays.push(MediaOverlay::Text {
+                text: label,
+                color: session.active_color,
+                x_permille: 500,
+                y_permille: (360 + offset).min(860),
+                scale_permille: 120,
+            });
+            session.selected_overlay = Some(session.spec.overlays.len() - 1);
+        });
+    }
+
+    pub(crate) fn on_add_arrow_overlay(&self) {
+        self.mutate_spec(|session| {
+            let offset = ((session.spec.overlays.len() % 4) as u16) * 60;
+            session.spec.overlays.push(MediaOverlay::Arrow {
+                start: DrawPoint {
+                    x_permille: 240,
+                    y_permille: (660u16).saturating_sub(offset),
+                },
+                end: DrawPoint {
+                    x_permille: 740,
+                    y_permille: (360 + offset).min(860),
+                },
+                color: session.active_color,
+                thickness_permille: 16,
+            });
+            session.selected_overlay = Some(session.spec.overlays.len() - 1);
+        });
+    }
+
+    pub(crate) fn on_add_sticker_overlay(&self, badge: StickerBadgeKind) {
+        self.mutate_spec(|session| {
+            let offset = ((session.spec.overlays.len() % 5) as u16) * 65;
+            session.spec.overlays.push(MediaOverlay::Sticker {
+                badge,
+                color: session.active_color,
+                x_permille: (320 + offset).min(840),
+                y_permille: (340 + offset).min(840),
+                scale_permille: 170,
+            });
+            session.selected_overlay = Some(session.spec.overlays.len() - 1);
+        });
+    }
+
+    pub(crate) fn on_select_overlay(&self, index: Option<usize>) {
+        let Some(mut session) = self.session.value() else {
+            return;
+        };
+        session.selected_overlay = index.filter(|&i| i < session.spec.overlays.len());
+        self.session.set(Some(session));
+    }
+
+    pub(crate) fn on_move_selected_overlay(&self, dx_permille: i16, dy_permille: i16) {
+        self.mutate_spec(|session| {
+            let idx = session
+                .selected_overlay
+                .filter(|&i| i < session.spec.overlays.len())
+                .or_else(|| session.spec.overlays.len().checked_sub(1));
+            if let Some(i) = idx {
+                session.spec.overlays[i].translate(dx_permille, dy_permille);
+                session.selected_overlay = Some(i);
+            }
+        });
+    }
+
+    pub(crate) fn on_remove_selected_overlay(&self) {
+        self.mutate_spec(|session| {
+            let idx = session
+                .selected_overlay
+                .filter(|&i| i < session.spec.overlays.len())
+                .or_else(|| session.spec.overlays.len().checked_sub(1));
+            if let Some(i) = idx {
+                session.spec.overlays.remove(i);
+                session.selected_overlay = session.spec.overlays.len().checked_sub(1);
+            }
+        });
+    }
+
+    pub(crate) fn on_toggle_muted_gif(&self) {
+        self.mutate_spec(|session| {
+            if session.mime_type.starts_with("video/") {
+                session.spec.delivery = session.spec.delivery.toggled_muted_gif();
+            }
         });
     }
 
@@ -189,6 +330,7 @@ impl MediaEditorViewModel {
                 quality: MediaQuality::Original,
                 ..MediaEditSpec::default()
             };
+            session.selected_overlay = None;
         });
     }
 
@@ -261,8 +403,14 @@ pub(crate) fn summary_badge(session: &MediaEditorSession) -> String {
     if !session.spec.crop.is_full() {
         parts.push("Cropped".to_owned());
     }
+    if !session.spec.adjustments.is_identity() {
+        parts.push("Adjusted".to_owned());
+    }
     if !session.spec.strokes.is_empty() {
         parts.push(format!("{} draw", session.spec.strokes.len()));
+    }
+    if !session.spec.overlays.is_empty() {
+        parts.push(format!("{} overlay", session.spec.overlays.len()));
     }
     if session.spec.spoiler == MediaSpoilerMode::Spoiler {
         parts.push("Spoiler".to_owned());
@@ -270,10 +418,19 @@ pub(crate) fn summary_badge(session: &MediaEditorSession) -> String {
     if session.spec.caption_placement == CaptionPlacement::Above {
         parts.push("Caption above".to_owned());
     }
-    if session.spec.delivery == MediaDeliveryFormat::OriginalFile {
-        parts.push("As file".to_owned());
-    } else {
-        parts.push(session.spec.quality.label().to_owned());
+    match session.spec.delivery {
+        MediaDeliveryFormat::OriginalFile => parts.push("As file".to_owned()),
+        MediaDeliveryFormat::MutedGif => parts.push("Muted GIF".to_owned()),
+        MediaDeliveryFormat::CompressedPhoto => parts.push(session.spec.quality.label().to_owned()),
     }
     parts.join(" · ")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdjustmentKind {
+    Exposure,
+    Contrast,
+    Saturation,
+    Warmth,
+    Blur,
 }

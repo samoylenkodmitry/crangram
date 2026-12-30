@@ -348,6 +348,11 @@ impl DialogListViewModel {
         self.telegram.top_peers()
     }
 
+    pub(crate) fn on_top_peer_visible(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::LoadTopPeerAvatar(chat));
+    }
+
     pub(crate) fn on_remove_top_peer(
         &self,
         chat: ChatId,

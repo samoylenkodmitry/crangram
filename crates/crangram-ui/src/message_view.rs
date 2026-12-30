@@ -3023,59 +3023,14 @@ fn MessageItemRowContent(
                                         vm,
                                     );
                                 }
-                                let label = match info.count {
-                                    0 => "Leave a comment".to_owned(),
-                                    1 => "1 comment".to_owned(),
-                                    n => format!("{n} comments"),
-                                };
-                                GlassHairline(palette, 0.0, 0.0);
-                                let meta_footer = meta;
-                                Row(
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .padding_each(0.0, 3.0, 0.0, 1.0),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        let lbl = label.clone();
-                                        Row(
-                                            Modifier::empty()
-                                                .clickable(move |_: Point| {
-                                                    vm.get().on_open_discussion(
-                                                        channel_id,
-                                                        Some(post_id),
-                                                    );
-                                                })
-                                                .padding_symmetric(2.0, 3.0),
-                                            RowSpec::new()
-                                                .horizontal_arrangement(
-                                                    LinearArrangement::SpacedBy(4.0),
-                                                )
-                                                .vertical_alignment(
-                                                    VerticalAlignment::CenterVertically,
-                                                ),
-                                            move || {
-                                                Text(
-                                                    lbl.clone(),
-                                                    Modifier::empty(),
-                                                    text_style(
-                                                        13.0,
-                                                        FontWeight::SEMI_BOLD,
-                                                        palette.accent_text,
-                                                    ),
-                                                );
-                                                VectorIcon(
-                                                    IconKind::ChevronRight,
-                                                    palette.accent_text,
-                                                    13.0,
-                                                );
-                                            },
-                                        );
-                                        if !inline_voice_meta {
-                                            MessageMetaRow(meta_footer.clone(), palette);
-                                        }
-                                    },
+                                crate::comment_footer::CommentFooter(
+                                    channel_id,
+                                    post_id,
+                                    info.count,
+                                    palette,
+                                    vm,
+                                    (!inline_voice_meta).then_some(meta),
+                                    Modifier::empty(),
                                 );
                             } else if !msg_body.reactions.is_empty()
                                 && msg_body.reactions.len() <= 3

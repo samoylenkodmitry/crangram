@@ -44,6 +44,24 @@ fn sample_top_peers() -> TopPeersState {
 }
 
 #[test]
+fn only_visible_frequent_chips_without_a_photo_ask_for_one() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.top_peers = sample_top_peers();
+    snap.top_peers.peers[1].avatar_bytes = Some(b"cached".to_vec().into());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&requests);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::LoadTopPeerAvatar(chat) = cmd {
+            seen.borrow_mut().push(chat);
+        }
+    });
+    assert!(requests.borrow().is_empty());
+    search::open_search(&mut robot);
+    assert_eq!(requests.borrow().as_slice(), &[ChatId::User(101)]);
+}
+
+#[test]
 fn frequent_peers_strip_opens_chat_and_removes_entry_and_hides_when_opted_out() {
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&commands);

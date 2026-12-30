@@ -102,10 +102,11 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
                 );
             }
             if let Some(author) = meta.post_author.as_deref().filter(|a| !a.is_empty()) {
-                Text(
+                TextWithOptions(
                     author.to_string(),
-                    Modifier::empty(),
+                    Modifier::empty().weight_with_fill(1.0, false),
                     text_style(10.5, FontWeight::MEDIUM, meta.meta_color),
+                    single_line_options(),
                 );
             }
             if meta.edited {
