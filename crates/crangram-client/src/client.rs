@@ -6642,6 +6642,11 @@ impl TelegramClient {
                 Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)
             );
             self.cached_snapshot.active_messages = active_messages;
+            self.cached_snapshot.active_draft_preview = self
+                .active_chat
+                .map_or(DraftPreviewPreference::Automatic, |chat| {
+                    DraftTarget::active(self, chat).preview_preference(self)
+                });
             self.cached_snapshot.active_secret_info = active_secret_info;
             self.cached_snapshot.history_loading =
                 self.history_loading.is_some_and(|(chat, topic)| {
@@ -7010,6 +7015,7 @@ fn empty_snapshot() -> AppSnapshot {
         has_discussion: false,
         active_chat: None,
         active_messages: Vec::new(),
+        active_draft_preview: DraftPreviewPreference::Automatic,
         active_secret_info: None,
         active_call: None,
         call_history: crate::CallHistoryState::default(),

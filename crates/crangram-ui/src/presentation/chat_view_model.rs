@@ -247,12 +247,12 @@ impl ChatViewModel {
             chat: chat_id,
             pending_tag: MutableStateFlow::new(None),
             pending_quote: MutableStateFlow::new(None),
+            links: LinkEditor::new(discussion_target.is_none().then(|| telegram.clone())),
             telegram,
             messages,
             discussion_target,
             ui_state,
             composer_mode,
-            links: LinkEditor::new(),
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
             history_calendar: MutableStateFlow::new(None),
@@ -568,7 +568,12 @@ impl ChatViewModel {
         }
     }
 
-    pub(crate) fn on_preview_input(&self, chat: ChatId, raw: &str) {
+    pub(crate) fn on_preview_input(
+        &self,
+        chat: ChatId,
+        raw: &str,
+        preference: crangram_client::DraftPreviewPreference,
+    ) {
         use crangram_client::{LinkPreview, MessageAttachment, preview_links};
         let target = self.preview_target(chat);
         let mut initial = LinkPreview::Automatic;
@@ -611,7 +616,7 @@ impl ChatViewModel {
                         }
                     }
                     Some(_) => {
-                        self.links.on_input(target, Vec::new(), initial);
+                        self.links.on_input(target, Vec::new(), initial, preference);
                         return;
                     }
                 }
@@ -621,7 +626,7 @@ impl ChatViewModel {
             let body = self.composed_text(text.to_owned());
             preview_links(&body.text, &body.entities)
         };
-        self.links.on_input(target, links, initial);
+        self.links.on_input(target, links, initial, preference);
     }
 
     pub(crate) fn on_recover_message(
