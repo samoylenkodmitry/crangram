@@ -15,6 +15,7 @@
         <activity
             android:name="dev.cranpose.android.CranposeActivity"
             android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
             tools:node="merge">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

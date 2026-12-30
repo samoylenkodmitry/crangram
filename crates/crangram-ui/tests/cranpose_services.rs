@@ -23,15 +23,21 @@ use std::{
 
 use coroflow::MutableStateFlow;
 use crangram_client::{
-    ChatMessage, ClientCommand, DeliveryState, LiveLocationAction, MessageAttachment,
+    AuthStage, ChatMessage, ClientCommand, ConnectionStatus, DeliveryState, LiveLocationAction,
+    MessageAttachment, PasskeyChallengeView, PasskeysState,
 };
+use crangram_mtproto::Environment;
 use crangram_ui::PreviewCommands;
 use crangram_voip::protocol::CallState;
 use cranpose_services::{
-    ContactsError, ContactsPermission, ContactsProvider, DeviceContact, LocationAccuracy,
-    LocationError, LocationFix, LocationPermission, LocationProvider, LocationReading,
-    LocationStatus, clear_platform_contacts, clear_platform_location, publish_contacts,
-    publish_location, set_platform_contacts, set_platform_location, unix_time_ms,
+    CallUiEvent, ContactsError, ContactsPermission, ContactsProvider, DeviceContact,
+    LifecycleState, LocationAccuracy, LocationError, LocationFix, LocationPermission,
+    LocationProvider, LocationReading, LocationStatus, PasskeyAssertionResponse,
+    PasskeyAvailability, PasskeyProvider, PasskeyRegistrationResponse, PasskeyRequest,
+    clear_platform_contacts, clear_platform_location, dispatch_lifecycle_state,
+    finish_passkey_assertion, finish_passkey_registration, publish_call_ui_event, publish_contacts,
+    publish_location, set_platform_contacts, set_platform_location, set_platform_passkey_provider,
+    unix_time_ms,
 };
 use scroll::scroll_to;
 use support::{CHAT, conversation, render, render_commands};
@@ -378,6 +384,187 @@ fn private_call_screen_share_button_dispatches_command_and_shows_sharing_badge()
 
     robot.find_by_tag("call-video-status-badge").assert_exists();
     assert!(robot.find_by_text("Sharing Screen").exists());
+
+    // Native CallKit / Android Telecom actions flow into TelegramClient through rememberCallUiEvents.
+    publish_call_ui_event(CallUiEvent::SetMuted {
+        call_id: 4_242,
+        muted: true,
+    });
+    robot.wait_for_motion();
+    assert!(
+        sent.borrow().iter().any(|c| matches!(
+            c,
+            ClientCommand::HandleCallUiEvent(CallUiEvent::SetMuted {
+                call_id: 4_242,
+                muted: true
+            })
+        )),
+        "native call UI events must dispatch HandleCallUiEvent"
+    );
+}
+
+struct StubPasskeyProvider {
+    seen_register_options: Mutex<Vec<String>>,
+    seen_auth_options: Mutex<Vec<String>>,
+}
+
+impl StubPasskeyProvider {
+    fn new() -> Self {
+        Self {
+            seen_register_options: Mutex::new(Vec::new()),
+            seen_auth_options: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl PasskeyProvider for StubPasskeyProvider {
+    fn availability(&self) -> PasskeyAvailability {
+        PasskeyAvailability::Available
+    }
+
+    fn register(&self, request: PasskeyRequest, options_json: &str) {
+        self.seen_register_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(options_json.to_owned());
+        finish_passkey_registration(
+            request,
+            Ok(PasskeyRegistrationResponse {
+                id: "cred-platform-reg".to_owned(),
+                raw_id: vec![1, 2, 3],
+                client_data_json: r#"{"type":"webauthn.create","origin":"https://telegram.org"}"#
+                    .to_owned(),
+                attestation_object: vec![0xA1, 0x01, 0x02],
+            }),
+        );
+    }
+
+    fn authenticate(&self, request: PasskeyRequest, options_json: &str) {
+        self.seen_auth_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(options_json.to_owned());
+        finish_passkey_assertion(
+            request,
+            Ok(PasskeyAssertionResponse {
+                id: "cred-platform-login".to_owned(),
+                raw_id: vec![4, 5, 6],
+                client_data_json: r#"{"type":"webauthn.get","origin":"https://telegram.org"}"#
+                    .to_owned(),
+                authenticator_data: vec![0xB1, 0xB2],
+                signature: vec![0xC1, 0xC2, 0xC3],
+                user_handle: b"2:777".to_vec(),
+            }),
+        );
+    }
+}
+
+struct PasskeyGuard;
+impl Drop for PasskeyGuard {
+    fn drop(&mut self) {
+        set_platform_passkey_provider(None);
+    }
+}
+
+static PASSKEY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn platform_passkey_login_and_registration_submit_credentials_without_manual_fields() {
+    let _lock = PASSKEY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    let provider = Arc::new(StubPasskeyProvider::new());
+    set_platform_passkey_provider(Some(Arc::clone(&provider) as _));
+    let _guard = PasskeyGuard;
+
+    // 1. Pre-auth login prompt via Cranpose passkeys service.
+    let mut auth_snap = conversation();
+    auth_snap.auth = AuthStage::EnterPhone {
+        env: Environment::Production,
+    };
+    auth_snap.connection = ConnectionStatus::Connected;
+    auth_snap.profile = None;
+    auth_snap.dialogs.clear();
+    auth_snap.active_chat = None;
+    auth_snap.active_messages.clear();
+    auth_snap.passkeys.pending_login = Some(PasskeyChallengeView {
+        rp_id: Some("telegram.org".into()),
+        challenge_present: true,
+        options_json: r#"{"rpId":"telegram.org","challenge":"AQID"}"#.into(),
+    });
+
+    let auth_sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let auth_sink = Rc::clone(&auth_sent);
+    let mut auth_robot = render(auth_snap, move |cmd| auth_sink.borrow_mut().push(cmd));
+    auth_robot.wait_for_motion();
+
+    assert!(auth_robot.find_by_tag("auth-passkey-platform-btn").click());
+    for _ in 0..8 {
+        auth_robot.advance_time(16_666_667);
+    }
+    auth_robot.wait_for_idle();
+
+    assert_eq!(
+        provider
+            .seen_auth_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1
+    );
+    assert!(auth_sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::FinishPasskeyLogin(assertion)
+            if assertion.id == "cred-platform-login"
+                && assertion.user_handle == "2:777"
+                && assertion.signature == vec![0xC1, 0xC2, 0xC3]
+    )));
+
+    // 2. Settings registration prompt via Cranpose passkeys service.
+    let mut reg_snap = conversation();
+    reg_snap.active_chat = None;
+    reg_snap.passkeys = PasskeysState {
+        loaded: true,
+        pending_registration: Some(PasskeyChallengeView {
+            rp_id: Some("telegram.org".into()),
+            challenge_present: true,
+            options_json: r#"{"rp":{"id":"telegram.org"},"user":{"id":"AQID","name":"alice"},"challenge":"BAUG"}"#.into(),
+        }),
+        ..PasskeysState::default()
+    };
+
+    let reg_sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let reg_sink = Rc::clone(&reg_sent);
+    let mut reg_robot = render(reg_snap, move |cmd| reg_sink.borrow_mut().push(cmd));
+    reg_robot.wait_for_motion();
+
+    assert!(reg_robot.find_by_tag("open-settings-btn").click());
+    reg_robot.wait_for_motion();
+    scroll_to(&mut reg_robot, "settings-passkeys", 600.0);
+    assert!(reg_robot.find_by_tag("settings-passkeys").click());
+    reg_robot.wait_for_motion();
+
+    assert!(reg_robot.find_by_tag("passkey-reg-platform-btn").click());
+    for _ in 0..8 {
+        reg_robot.advance_time(16_666_667);
+    }
+    reg_robot.wait_for_idle();
+
+    assert_eq!(
+        provider
+            .seen_register_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1
+    );
+    assert!(reg_sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::RegisterPasskey(cred)
+            if cred.id == "cred-platform-reg"
+                && cred.attestation_data == vec![0xA1, 0x01, 0x02]
+    )));
 }
 
 #[cfg(feature = "video")]

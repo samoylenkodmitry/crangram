@@ -2551,6 +2551,8 @@ pub enum ClientCommand {
     ToggleCallVideo,
     /// Toggles local 1:1 screen-sharing stream during an active call (`README.md:858`).
     ToggleCallScreenShare,
+    /// Applies an action received from the OS native call UI (CallKit / Android Telecom) (`README.md:868`).
+    HandleCallUiEvent(cranpose_services::CallUiEvent),
     /// Loads 1:1 call history with `All` or `Missed` filter (`messages.search`, `C03`).
     LoadCallHistory {
         /// Whether to load all 1:1 calls or missed calls only.

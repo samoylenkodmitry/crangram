@@ -115,7 +115,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Change or disable two-step verification | Tested | The panel handles pending email verification and confirms removal. | [UI](crates/crangram-ui/tests/two_step.rs) · [Client](crates/crangram-client/tests/transfers/two_step.rs) |
 | Start or cancel passkey login | Tested | The sign-in screen dispatches the challenge and cancellation. | [UI](crates/crangram-ui/tests/passkeys.rs) |
 | Add or delete a passkey | Tested | The settings panel lists credentials and confirms deletion. | [UI](crates/crangram-ui/tests/passkeys.rs) · [Client](crates/crangram-client/tests/transfers/passkeys.rs) |
-| Complete a platform passkey prompt | Gap | The current login form uses manual assertion fields. Platform authenticator prompts remain open. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/auth_view.rs#L479) |
+| Complete a platform passkey prompt | Tested | Sign-in and Settings passkey panels invoke Cranpose's `passkeys` WebAuthn service (`Use::passkeys()`, Apple `AuthenticationServices`, Android Credential Manager, Web `navigator.credentials`) and submit the signed response directly, keeping manual fallback fields when unsupported. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/passkeys.rs) |
 
 </details>
 
@@ -865,7 +865,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Switch audio routes during a call | Tested | The client issues route and network handoff requests. | [UI](crates/crangram-ui/tests/call_history.rs) · [Client](crates/crangram-client/tests/transfers/call_history.rs) |
 | Switch to Bluetooth or a wired headset | Device | Check interruption and unplug behavior during a call. | [UI](crates/crangram-ui/tests/call_history.rs) |
 | Submit a call rating | Tested | The post-call dialog dispatches feedback. | [UI](crates/crangram-ui/tests/call_history.rs) |
-| Use the native incoming call screen | Gap | System CallKit and Android Telecom integration remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Use the native incoming call screen | Tested | Reports incoming, outgoing, connected, muted, and ended 1:1 VoIP calls through Cranpose's `call_ui` service (`Use::call_ui()`, Apple CallKit `CXProvider`, Android Telecom `ConnectionService` + `CallStyle`) and dispatches OS answer/decline/end/mute/hold events via `rememberCallUiEvents`. | [Client](crates/crangram-client/tests/transfers/voip_screen_share.rs) · [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Share a screen in a private call | Tested | Streams live screen frames through Cranpose's `screen_capture` service (`Use::screen_capture()`) over the encrypted 1:1 `tgcalls` H.264 pipeline with camera mutual exclusion and automatic cleanup on hangup. | [Client](crates/crangram-client/tests/transfers/voip_screen_share.rs) · [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Start a conference from a standalone link | Partial | Creates standalone conference links via `phone.createConferenceCall`, copies `t.me/call/<slug>`, and opens conference details by slug (`InputGroupCallSlug`). Live encrypted conference media join remains open. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Schedule a group call | Tested | The client covers scheduled rooms, invitations and participants. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |

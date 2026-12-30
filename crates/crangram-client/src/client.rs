@@ -1324,6 +1324,10 @@ pub(crate) struct ActiveCall {
     pub(crate) handoff_count: u32,
     pub(crate) end_reason: Option<CallEndReason>,
     pub(crate) last_ui_state: Option<CallUiState>,
+    pub(crate) call_ui_id: u64,
+    pub(crate) call_ui_reported: bool,
+    pub(crate) call_ui_connected_reported: bool,
+    pub(crate) held: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1504,6 +1508,7 @@ pub struct TelegramClient {
     pub(crate) group_call_seq: u64,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
+    pub(crate) next_call_ui_id: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
     pub(crate) typing_labels: HashMap<i64, (String, u64)>,
     pub(crate) pending_export: Option<MediaExport>,
@@ -1934,6 +1939,7 @@ impl TelegramClient {
             group_call_seq: 0,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
+            next_call_ui_id: 1,
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
@@ -2614,6 +2620,7 @@ impl TelegramClient {
             }
             ClientCommand::ToggleCallVideo => voip::handle_toggle_call_video(self),
             ClientCommand::ToggleCallScreenShare => voip::handle_toggle_call_screen_share(self),
+            ClientCommand::HandleCallUiEvent(event) => voip::handle_call_ui_event(self, event),
             ClientCommand::LoadCallHistory { filter, page } => {
                 call_history::handle_load_call_history(self, filter, page);
             }

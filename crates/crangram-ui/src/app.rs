@@ -331,6 +331,16 @@ fn AuthorizedShell(
     crate::platform_effects::AppPrivacyAndBadgeEffects(services);
     crate::live_location_effects::LiveLocationEffects(services);
     crate::contacts_sync_effects::ContactsSyncEffects(services);
+    CollectEvents(
+        cranpose_services::rememberCallUiEvents(),
+        (),
+        move |event| {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::HandleCallUiEvent(event));
+        },
+    );
     let file_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
         if drop_gate.get().take_handled() {

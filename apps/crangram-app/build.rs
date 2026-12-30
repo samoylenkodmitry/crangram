@@ -10,6 +10,8 @@ fn main() {
         Use::camera("Share live camera video during Telegram video calls."),
         Use::location("Share your current and live location in Telegram chats."),
         Use::contacts("Sync your device address book with your Telegram contacts."),
+        Use::passkeys(),
+        Use::call_ui(),
         Use::screen_capture(),
         Use::picture_in_picture(),
         Use::notifications(),

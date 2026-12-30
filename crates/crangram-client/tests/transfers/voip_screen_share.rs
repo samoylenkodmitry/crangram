@@ -2,7 +2,7 @@
 //! `cranpose_services::screen_capture` streaming API (`README.md:858`).
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -13,15 +13,17 @@ use crangram_tl::{
         enums,
         functions::{
             messages::GetDhConfig,
-            phone::{DiscardCall, GetCallConfig, RequestCall},
+            phone::{AcceptCall, DiscardCall, GetCallConfig, ReceivedCall, RequestCall},
         },
         types,
     },
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose_services::{
-    FrameFormat, ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureState,
-    ScreenFrame, clear_platform_screen_capture, publish_screen_frame, set_platform_screen_capture,
+    CallMuteState, CallUiBackend, CallUiDescriptor, CallUiEndReason, CallUiError, CallUiEvent,
+    CallUiMedia, FrameFormat, ScreenCapture, ScreenCaptureConfig, ScreenCaptureError,
+    ScreenCaptureState, ScreenFrame, clear_platform_screen_capture, publish_screen_frame,
+    set_platform_call_ui, set_platform_screen_capture,
 };
 
 use super::support::{Reply, SignedIn};
@@ -108,9 +110,6 @@ fn dh_config_bytes() -> Vec<u8> {
 #[test]
 fn private_call_screen_share_starts_streams_toggles_and_stops_on_hangup() {
     let backend = Arc::new(StubScreenCapture::new());
-    set_platform_screen_capture(Arc::clone(&backend) as _);
-    let _guard = ScreenCaptureGuard;
-
     let mut s = SignedIn::new(|query| {
         if GetCallConfig::from_bytes(query).is_ok() {
             return Reply::Result(types::DataJson { data: "{}".into() }.to_bytes());
@@ -153,6 +152,8 @@ fn private_call_screen_share_starts_streams_toggles_and_stops_on_hangup() {
         }
         Reply::Silence
     });
+    set_platform_screen_capture(Arc::clone(&backend) as _);
+    let _guard = ScreenCaptureGuard;
 
     s.client.dispatch(ClientCommand::StartCall {
         user_id: 42,
@@ -201,4 +202,219 @@ fn private_call_screen_share_starts_streams_toggles_and_stops_on_hangup() {
 
     s.client.dispatch(ClientCommand::HangupCall);
     assert!(s.tick_until(|_| backend.stops.load(Ordering::Acquire) == 2));
+}
+
+#[derive(Default)]
+struct RecordingCallUiBackend {
+    incoming: Mutex<Vec<CallUiDescriptor>>,
+    outgoing: Mutex<Vec<CallUiDescriptor>>,
+    connected: Mutex<Vec<u64>>,
+    muted: Mutex<Vec<(u64, CallMuteState)>>,
+    ended: Mutex<Vec<(u64, CallUiEndReason)>>,
+}
+
+impl CallUiBackend for RecordingCallUiBackend {
+    fn report_incoming_call(&self, call: &CallUiDescriptor) -> Result<(), CallUiError> {
+        self.incoming
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(call.clone());
+        Ok(())
+    }
+
+    fn report_outgoing_call(&self, call: &CallUiDescriptor) -> Result<(), CallUiError> {
+        self.outgoing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(call.clone());
+        Ok(())
+    }
+
+    fn report_call_connected(&self, call_id: u64) -> Result<(), CallUiError> {
+        self.connected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(call_id);
+        Ok(())
+    }
+
+    fn report_call_ended(&self, call_id: u64, reason: CallUiEndReason) -> Result<(), CallUiError> {
+        self.ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((call_id, reason));
+        Ok(())
+    }
+
+    fn set_call_muted(&self, call_id: u64, state: CallMuteState) -> Result<(), CallUiError> {
+        self.muted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((call_id, state));
+        Ok(())
+    }
+}
+
+struct CallUiGuard;
+impl Drop for CallUiGuard {
+    fn drop(&mut self) {
+        set_platform_call_ui(None);
+    }
+}
+
+#[test]
+fn native_call_ui_reports_incoming_call_and_applies_os_actions() {
+    let backend = Arc::new(RecordingCallUiBackend::default());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_rpc = Arc::clone(&accepted);
+    let discarded = Arc::new(AtomicUsize::new(0));
+    let discarded_rpc = Arc::clone(&discarded);
+
+    let mut s = SignedIn::new(move |query| {
+        if GetCallConfig::from_bytes(query).is_ok() {
+            return Reply::Result(types::DataJson { data: "{}".into() }.to_bytes());
+        }
+        if GetDhConfig::from_bytes(query).is_ok() {
+            return Reply::Result(dh_config_bytes());
+        }
+        if ReceivedCall::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if AcceptCall::from_bytes(query).is_ok() {
+            accepted_rpc.fetch_add(1, Ordering::AcqRel);
+            return Reply::Result(
+                types::phone::PhoneCall {
+                    phone_call: enums::PhoneCall::Waiting(Box::new(types::PhoneCallWaiting {
+                        video: true,
+                        id: 4_242,
+                        access_hash: 88,
+                        date: 1_770_000_000,
+                        admin_id: 42,
+                        participant_id: 5,
+                        protocol: types::PhoneCallProtocol {
+                            udp_p2p: true,
+                            udp_reflector: true,
+                            min_layer: 65,
+                            max_layer: 92,
+                            library_versions: vec!["5.0.0".into()],
+                        },
+                        receive_date: None,
+                    })),
+                    users: Vec::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if DiscardCall::from_bytes(query).is_ok() {
+            discarded_rpc.fetch_add(1, Ordering::AcqRel);
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: Vec::new(),
+                    users: Vec::new(),
+                    chats: Vec::new(),
+                    date: 1_770_000_010,
+                    seq: 0,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    set_platform_call_ui(Some(Arc::clone(&backend) as _));
+    let _guard = CallUiGuard;
+
+    // Deliver an incoming PhoneCallRequested update from Telegram.
+    let incoming_update = enums::Updates::UpdateShort(types::UpdateShort {
+        update: enums::Update::PhoneCall(types::UpdatePhoneCall {
+            phone_call: enums::PhoneCall::Requested(Box::new(types::PhoneCallRequested {
+                video: true,
+                id: 4_242,
+                access_hash: 88,
+                date: 1_770_000_000,
+                admin_id: 42,
+                participant_id: 5,
+                g_a_hash: vec![0xAA; 32],
+                protocol: types::PhoneCallProtocol {
+                    udp_p2p: true,
+                    udp_reflector: true,
+                    min_layer: 65,
+                    max_layer: 92,
+                    library_versions: vec!["5.0.0".into()],
+                },
+            })),
+        }),
+        date: 1_770_000_000,
+    });
+    s.deliver(incoming_update.to_bytes());
+    assert!(s.tick_until(|c| c.snapshot_ref().active_call.is_some()));
+
+    {
+        let incoming = backend
+            .incoming
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].call_id, 4_242);
+        assert_eq!(incoming[0].media, CallUiMedia::Video);
+    }
+
+    // Stale OS event for a different call ID is ignored.
+    s.client
+        .dispatch(ClientCommand::HandleCallUiEvent(CallUiEvent::End(9_999)));
+    s.client.tick();
+    assert!(s.client.snapshot_ref().active_call.is_some());
+
+    // Answering from the native lock-screen sheet sends phone.acceptCall.
+    s.client
+        .dispatch(ClientCommand::HandleCallUiEvent(CallUiEvent::Answer(4_242)));
+    assert!(s.tick_until(|_| accepted.load(Ordering::Acquire) == 1));
+
+    // OS mute toggle updates local call state without looping back to set_call_muted.
+    s.client
+        .dispatch(ClientCommand::HandleCallUiEvent(CallUiEvent::SetMuted {
+            call_id: 4_242,
+            muted: true,
+        }));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .active_call
+            .as_ref()
+            .is_some_and(|call| call.muted)
+    }));
+    assert!(
+        backend
+            .muted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "OS-originated mute must not echo back into set_call_muted"
+    );
+
+    // In-app mute toggle syncs the new state back to the OS call UI.
+    s.client.dispatch(ClientCommand::ToggleCallMute);
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .active_call
+            .as_ref()
+            .is_some_and(|call| !call.muted)
+    }));
+    assert_eq!(
+        *backend
+            .muted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec![(4_242, CallMuteState::Unmuted)]
+    );
+
+    // Ending from the native call UI hangs up and dismisses the OS call screen.
+    s.client
+        .dispatch(ClientCommand::HandleCallUiEvent(CallUiEvent::End(4_242)));
+    assert!(s.tick_until(|_| discarded.load(Ordering::Acquire) == 1));
+    assert_eq!(
+        *backend
+            .ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec![(4_242, CallUiEndReason::LocalEnded)]
+    );
 }
