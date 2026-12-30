@@ -280,7 +280,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Mark only visible messages as read | Tested | A covered conversation keeps its unread state. | [UI](crates/crangram-ui/tests/albums_and_info.rs) · [UI](crates/crangram-ui/tests/read_receipts.rs) |
 | Sync mention and reaction counts | Tested | Remote updates change local counts. A failed read restores the count. | [Client](crates/crangram-client/tests/transfers/unread_alerts.rs) |
 | Review readers of a group message | Tested | The selected message opens a read-by panel. | [UI](crates/crangram-ui/tests/stickers_gifs_topics.rs) |
-| Check the exact read time in a private chat | Gap | A read tick appears without a timestamp lookup. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Check the exact read time in a private chat | In v0.1.20 | The Read time action requests the timestamp for a read outgoing message. The client displays the time when Telegram supplies it. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
 | Pin or unpin a message | Tested | The message menu pins a post. The banner can remove it. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
 | Browse and jump through multiple pins | Tested | The list pages pins and opens a selected item. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) · [Client](crates/crangram-client/tests/transfers/pinned_list.rs) |
 | Dismiss a pin locally | Tested | A reader can restore the banner without unpinning for others. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
@@ -304,8 +304,8 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Send formatted text | Tested | The composer converts Markdown selections to Telegram entities. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) · [Client](crates/crangram-client/tests/markdown.rs) |
 | Format a backwards selection | Tested | Only the selected range changes. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
 | Preserve code blocks | Tested | The parser retains language hints and unfinished markers. | [Client](crates/crangram-client/tests/markdown.rs) |
-| Copy a code block with one tap | Gap | The code header lacks a dedicated copy control. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Highlight code syntax by language | Gap | The client parses fenced code. The viewer lacks syntax coloring. | [Client](crates/crangram-client/tests/markdown.rs) · [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Copy a code block with one tap | In v0.1.20 | Copy shows confirmation. Protected messages omit the control. A hidden spoiler keeps the code concealed. | [UI](crates/crangram-ui/tests/code_block_and_chat_info.rs) |
+| Highlight code syntax by language | In v0.1.20 | The code viewer uses the language tag to choose token colors. Unknown tags use the generic rules. Selection keeps the original UTF-16 offsets. | [UI](crates/crangram-ui/tests/code_block_and_chat_info.rs) · [Colors](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-ui/src/code_block.rs#L530) |
 | Reveal a hidden text spoiler | Partial | Tapping reveals the text. The animated particle cover remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Expand a collapsed quotation | Tested | Edits preserve the quote flag and nested formatting. | [Client](crates/crangram-client/tests/transfers/quotes.rs) |
 | Follow a labeled link | Tested | A tap opens the destination with the complete post address. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
@@ -556,7 +556,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Adjust exposure, color and blur | In v0.1.20 | Pure-Rust exposure, contrast, saturation, warmth and separable blur bake into edited photos. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Add text, arrows or stickers to media | In v0.1.20 | Movable text labels, arrows and sticker badges reposition on the preview and rasterize into output. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Mark outgoing media as a spoiler | Tested | The editor sets the spoiler flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
-| Reveal a received media spoiler by tapping | Gap | Incoming media needs a concealed preview before the first tap. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Reveal a received media spoiler by tapping | In v0.1.20 | The first tap uncovers only the selected photo or video. The viewer stays closed until a second tap. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
 | Send a Live or Motion Photo | Unverified | Check still, loop and motion options on both receiving platforms. | — |
 | Trim or recompress a video | Gap | The attachment path sends the existing video without a timeline editor. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Mute a video to make a GIF | In v0.1.20 | Mute as GIF copies only the H.264 video samples into a new MP4. The upload omits the audio bytes. The editor rejects fragmented MP4 and unsupported codecs. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
@@ -664,7 +664,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | See storage usage by chat | Tested | The report excludes account records and recognizes shared documents. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Confirm a full cache clear | Tested | The settings panel allows cancellation before removal. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
 | Clear one conversation’s cache | In v0.1.20 | The new confirmation preserves shared files and unsent media. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
-| Remove old cached files automatically | Gap | The manual clear path lacks age-based retention. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Remove old cached files automatically | In v0.1.20 | The app removes expired media at startup and when the retention period changes. It keeps unsent files and separates accounts. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) · [Startup](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-client/src/client/data_usage.rs#L179) |
 | Set automatic downloads by network | Tested | Settings dispatches media rules and usage reset. | [UI](crates/crangram-ui/tests/data_usage.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) |
 | Resume after a cold device restart | Device | Verify partial files and new platform file permissions on each target. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Transfer a file near the account limit | Device | Check storage pressure, cancellation and retry with synthetic media. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
