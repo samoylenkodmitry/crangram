@@ -39,7 +39,8 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, IdCallback, InputFieldSpec,
-        PillButton, StyledSearchField, StyledTextField, glass_modal_modifier, single_line_options,
+        PillButton, SearchInput, StyledSearchField, StyledTextField, glass_modal_modifier,
+        single_line_options,
     },
 };
 
@@ -75,7 +76,7 @@ pub(crate) fn DialogListPane(
     let shared_folder_modal = rememberMutableStateOf(|| None::<Option<i32>>);
     let search = remember(|| SearchField::new(&vm.get().query())).with(Clone::clone);
 
-    let search_text = search.text;
+    let search_text = search.input.field;
     CollectFlow((), snapshotFlow(move || search_text.text()), move |text| {
         vm.get().on_query_changed(text);
     });
@@ -91,7 +92,7 @@ pub(crate) fn DialogListPane(
         }),
         move |query| {
             if !query.is_empty() {
-                asked.text.edit(|buf| {
+                asked.input.field.edit(|buf| {
                     buf.clear();
                     buf.insert(&query);
                     buf.place_cursor_at_end();
@@ -753,7 +754,7 @@ pub(crate) fn NewChatDialog(
             NewChatTab::Contacts
         }
     });
-    let query_state = remember(|| TextFieldState::new(vm.get().query())).with(|s| *s);
+    let query_state = remember(|| SearchInput::new(vm.get().query())).with(|s| *s);
     let group_title_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let group_members = rememberMutableStateOf(BTreeSet::<i64>::new);
     let channel_title_state = remember(|| TextFieldState::new("")).with(|s| *s);
@@ -763,9 +764,13 @@ pub(crate) fn NewChatDialog(
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let list_state = rememberLazyListState();
 
-    CollectFlow((), snapshotFlow(move || query_state.text()), move |text| {
-        vm.get().on_query_changed(text);
-    });
+    CollectFlow(
+        (),
+        snapshotFlow(move || query_state.field.text()),
+        move |text| {
+            vm.get().on_query_changed(text);
+        },
+    );
 
     let contacts = state.contacts;
     let remote_results = state.remote_results;
@@ -1035,7 +1040,7 @@ pub(crate) fn NewChatDialog(
                                             .test_tag("contact-search-input"),
                                         palette,
                                         Some(Callback::new(move || {
-                                            query_state.edit(|buf| buf.clear());
+                                            query_state.field.edit(|buf| buf.clear());
                                             vm.get().on_query_changed(String::new());
                                         })),
                                         None,

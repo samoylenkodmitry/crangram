@@ -262,9 +262,10 @@ pub(crate) fn VectorIconButtonWithModifier(
     let icon_size = (spec.visual_size * 0.50).max(12.0);
     Box(
         touch.clickable(
-            modifier
-                .size_points(spec.hit_size, spec.hit_size)
-                .content_description(kind.label()),
+            Modifier::empty()
+                .content_description(kind.label())
+                .then(modifier)
+                .size_points(spec.hit_size, spec.hit_size),
             move |_: Point| on_click(),
         ),
         BoxSpec::new().content_alignment(Alignment::CENTER),
