@@ -11,7 +11,7 @@ use cranpose::{
         remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
+    widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
@@ -42,18 +42,18 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
     let confirm_delete_id = rememberMutableStateOf(|| None::<i32>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
-    crate::glass::GlassDialog(
-        DialogSpec::default().with_alignment(Alignment::CENTER),
-        move |_| vm.get().on_close_folders(),
-        move || {
+    crate::list_actions::ActionDialog(
+        crate::widgets::Callback::new(move || vm.get().on_close_folders()),
+        move |place| {
             let rules_box = Arc::clone(&rules);
             let editor_box = editor.clone();
             let dialogs_box = Arc::clone(&all_dialogs);
             Box(
                 glass_modal_modifier(
-                    Modifier::empty()
+                    place
+                        .padding(6.0)
                         .test_tag("folder-manager-dialog")
-                        .width_in(300.0, 440.0)
+                        .width_in(0.0, 440.0)
                         .height_in(0.0, 620.0),
                     20.0,
                     palette,
@@ -78,11 +78,11 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                     .vertical_alignment(VerticalAlignment::CenterVertically),
                                 move || {
                                     TextWithOptions(
-                                        if editing.get().is_some() {
-                                            "Edit chat folder".to_owned()
-                                        } else {
-                                            "Chat folders".to_owned()
-                                        },
+                                        editing.read(|current| match current {
+                                            None => "Chat folders",
+                                            Some(rule) if rule.id == 0 => "New chat folder",
+                                            Some(_) => "Edit chat folder",
+                                        }),
                                         Modifier::empty().weight(1.0),
                                         text_style(17.0, FontWeight::BOLD, palette.text_primary),
                                         single_line_options(),
@@ -339,6 +339,7 @@ fn FolderListSection(
 #[composable]
 fn FolderIcon(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalette) {
     let expanded = rememberMutableStateOf(|| false);
+    let focus = cranpose::prelude::local_focus_manager().current();
     FlowRow(
         Modifier::empty().fill_max_width(),
         FlowSpec::new()
@@ -354,7 +355,10 @@ fn FolderIcon(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalett
                 Modifier::empty()
                     .test_tag("folder-icon")
                     .content_description("Choose folder icon"),
-                move || expanded.update(|open| *open = !*open),
+                move || {
+                    let _ = focus.clear_focus();
+                    expanded.update(|open| *open = !*open);
+                },
             );
             if has_icon {
                 PillButton(

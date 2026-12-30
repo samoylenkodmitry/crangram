@@ -104,11 +104,13 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
     // 3. Create new folder with title, rule flags, and pinned chat.
     assert!(robot.find_by_tag("folder-create-btn").click());
     robot.wait_for_motion();
+    robot.find_by_text("New chat folder").assert_exists();
     assert!(robot.find_by_tag("folder-title-input").click());
     assert!(robot.shell_mut().on_paste("VIP"));
     robot.wait_for_motion();
     assert!(robot.find_by_tag("folder-icon").click());
     robot.wait_for_motion();
+    assert!(!robot.shell_mut().on_paste("accidental input"));
     assert!(robot.find_by_text("😀").click());
     robot.wait_for_motion();
     robot.find_by_text("😀").assert_exists();
