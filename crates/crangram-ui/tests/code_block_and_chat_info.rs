@@ -3,9 +3,14 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/selection.rs"]
+mod selection;
 mod support;
 
-use crangram_client::{ChatId, ChatInfoView, ChatMessage, TextSpan, TextStyleKind};
+use std::{cell::RefCell, rc::Rc};
+
+use crangram_client::{ChatId, ChatInfoView, ChatMessage, ClientCommand, TextSpan, TextStyleKind};
+use cranpose::prelude::ImeAction;
 use cranpose_testing::create_headless_robot_test;
 use support::{conversation, render};
 
@@ -45,7 +50,7 @@ fn fenced_code_blocks_render_language_header_copy_button_and_respect_spoilers_an
     robot.find_by_text("Copied").assert_exists();
     drop(robot);
 
-    // Protected messages must omit the clipboard Copy button on code cards.
+    // Protected messages must omit both the Copy button and text selection container.
     let mut protected_snap = snap.clone();
     protected_snap.active_messages[0].protected = true;
     let mut protected_robot = render(protected_snap, |_| {});
@@ -53,6 +58,12 @@ fn fenced_code_blocks_render_language_header_copy_button_and_respect_spoilers_an
     assert!(
         !protected_robot.find_by_tag(&copy_tag).exists(),
         "protected messages must not expose a Copy button on code blocks"
+    );
+    assert!(
+        !protected_robot
+            .find_by_tag(&format!("message-text-10-{code_start}"))
+            .exists(),
+        "protected code blocks must not mount a selection container"
     );
     drop(protected_robot);
 
@@ -67,6 +78,65 @@ fn fenced_code_blocks_render_language_header_copy_button_and_respect_spoilers_an
     assert!(
         !spoiler_robot.find_by_tag(&block_tag).exists(),
         "code inside an unrevealed spoiler must not render an uncovered code card"
+    );
+}
+
+#[test]
+fn selecting_inside_highlighted_code_block_quotes_with_utf16_emoji_offset() {
+    let code_line = "fn compute_answer(x: i32)";
+    let body = format!("🦀 Note:\n{code_line}");
+    let code_start = body.find(code_line).expect("code start");
+    let code_end = code_start + code_line.len();
+
+    let mut snap = conversation();
+    snap.active_messages[0] = ChatMessage {
+        id: 1,
+        text: body.clone(),
+        entities: vec![TextSpan {
+            start: code_start,
+            end: code_end,
+            kind: TextStyleKind::Pre {
+                language: "rust".into(),
+            },
+        }],
+        ..snap.active_messages[0].clone()
+    };
+
+    let sends = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&sends);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SendText {
+            reply_to_id, quote, ..
+        } = cmd
+        {
+            record.borrow_mut().push((reply_to_id, quote));
+        }
+    });
+
+    robot
+        .find_by_tag(&format!("message-text-1-{code_start}"))
+        .assert_exists();
+    selection::hold_message(&mut robot, code_line);
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+
+    let sent = sends.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, Some(1));
+    let quote = sent[0].1.as_ref().expect("quoted code slice");
+    assert!(
+        code_line.contains(quote.text()),
+        "expected quoted text inside code block, got {:?}",
+        quote.text()
+    );
+    let byte_pos = body.find(quote.text()).expect("quote in body");
+    let expected_utf16 = body[..byte_pos].encode_utf16().count();
+    assert_eq!(
+        usize::try_from(quote.offset()).expect("non-negative offset"),
+        expected_utf16,
+        "UTF-16 quote offset must account for preceding surrogate-pair emoji"
     );
 }
 

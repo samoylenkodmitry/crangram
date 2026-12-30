@@ -540,18 +540,16 @@ pub(crate) fn RichMessageBody(
                 end,
                 language,
             } => {
-                let code_text = message.text[start..end].to_owned();
                 let lang = language.to_owned();
                 key((chat, message.id, start, end), || {
-                    crate::code_block::CodeBlockCard(
-                        message.id,
-                        start,
-                        lang.clone(),
-                        code_text.clone(),
-                        message.outgoing,
-                        message.protected,
+                    crate::code_block::CodeBlockCard(crate::code_block::CodeBlockSpec {
+                        chat,
+                        message,
+                        range: start..end,
+                        language: lang.as_str(),
+                        vm,
                         palette,
-                    );
+                    });
                 });
             }
         }
@@ -656,7 +654,7 @@ fn MessagePart(
         return;
     }
     let uri = local_uri_handler().current();
-    let body = move || {
+    SelectableMessageText(chat, message, range, spans.into_owned(), vm, move || {
         let ann = annotated.clone();
         let st = style.clone();
         let uri_inner = Rc::clone(&uri);
@@ -665,15 +663,27 @@ fn MessagePart(
                 log::warn!("failed to open message link {url}: {err}");
             }
         });
-    };
+    });
+}
+
+#[composable]
+pub(crate) fn SelectableMessageText(
+    chat: ChatId,
+    message: &crangram_client::ChatMessage,
+    range: std::ops::Range<usize>,
+    entities: Vec<TextSpan>,
+    vm: Handle<ChatViewModel>,
+    body: impl Fn() + 'static,
+) {
     if message.protected {
         body();
         return;
     }
+    let message_id = message.id;
+    let full = range.start == 0 && range.end == message.text.len();
     let external_id = message.external_quote_id(chat);
     let prefix_units = message.text[..range.start].encode_utf16().count();
     let text = message.text[range.clone()].to_owned();
-    let entities = spans.into_owned();
     SelectionContainerWithActions(
         Modifier::empty().test_tag(if full {
             format!("message-text-{message_id}")

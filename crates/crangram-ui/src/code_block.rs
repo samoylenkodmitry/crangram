@@ -1,5 +1,8 @@
 // Pure-Rust syntax highlighting and copyable code card for Telegram `messageEntityPre` blocks.
 
+use std::ops::Range;
+
+use crangram_client::{ChatId, ChatMessage, TextSpan};
 use cranpose::{
     clipboard_session::clipboard_write_text,
     prelude::{
@@ -9,9 +12,12 @@ use cranpose::{
     },
     text::{AnnotatedString, FontFamily, FontStyle, FontWeight},
 };
+use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconKind, VectorIcon},
+    message_content::SelectableMessageText,
+    presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::single_line_options,
 };
@@ -730,16 +736,35 @@ fn is_rust_lifetime(lang: SyntaxLang, bytes: &[u8], idx: usize) -> bool {
     !(idx + 2 < bytes.len() && bytes[idx + 2] == b'\'')
 }
 
+pub(crate) struct CodeBlockSpec<'a> {
+    pub(crate) chat: ChatId,
+    pub(crate) message: &'a ChatMessage,
+    pub(crate) range: Range<usize>,
+    pub(crate) language: &'a str,
+    pub(crate) vm: Handle<ChatViewModel>,
+    pub(crate) palette: CrangramPalette,
+}
+
 #[composable]
-pub(crate) fn CodeBlockCard(
-    message_id: i64,
-    block_start: usize,
-    language: String,
-    code: String,
-    outgoing: bool,
-    protected: bool,
-    palette: CrangramPalette,
-) {
+pub(crate) fn CodeBlockCard(spec: CodeBlockSpec<'_>) {
+    let CodeBlockSpec {
+        chat,
+        message,
+        range,
+        language,
+        vm,
+        palette,
+    } = spec;
+    let message_id = message.id;
+    let block_start = range.start;
+    let outgoing = message.outgoing;
+    let protected = message.protected;
+    let code = message.text[range.clone()].to_owned();
+    let clipped_entities: Vec<TextSpan> = message
+        .entities
+        .iter()
+        .filter_map(|span| span.clipped_to(&range, &message.text))
+        .collect();
     let copied = rememberMutableStateOf(|| false);
     let bg = if outgoing {
         palette.bubble_out_code_bg
@@ -761,10 +786,11 @@ pub(crate) fn CodeBlockCard(
     } else {
         language.trim().to_ascii_uppercase()
     };
-    let highlighted = highlight_code(&code, &language, palette);
+    let highlighted = highlight_code(&code, language, palette);
     let mut code_style = text_style(12.5, FontWeight::NORMAL, palette.text_primary);
     code_style.span_style.font_family = Some(FontFamily::Monospace);
 
+    let message_for_select = message.clone();
     Column(
         Modifier::empty()
             .fill_max_width()
@@ -829,12 +855,30 @@ pub(crate) fn CodeBlockCard(
                     }
                 },
             );
-            Text(
-                highlighted.clone(),
+            let hl = highlighted.clone();
+            let style = code_style.clone();
+            let msg_body = message_for_select.clone();
+            let range_body = range.clone();
+            let entities_body = clipped_entities.clone();
+            Column(
                 Modifier::empty()
                     .fill_max_width()
                     .padding_symmetric(10.0, 8.0),
-                code_style.clone(),
+                ColumnSpec::new(),
+                move || {
+                    let hl = hl.clone();
+                    let style = style.clone();
+                    SelectableMessageText(
+                        chat,
+                        &msg_body,
+                        range_body.clone(),
+                        entities_body.clone(),
+                        vm,
+                        move || {
+                            Text(hl.clone(), Modifier::empty(), style.clone());
+                        },
+                    );
+                },
             );
         },
     );
