@@ -5,16 +5,16 @@ use std::sync::Arc;
 
 use crangram_client::{
     ChatId, CustomEmojiPackSummary, EffectPreview, EffectsDiceEmojiState,
-    INTERACTIVE_DICE_EMOTICONS, MessageEffectItem, decode_dice_outcome,
+    INTERACTIVE_DICE_EMOTICONS, MessageEffectItem,
 };
 use cranpose::{
     LottieAnimation, LottiePlaybackConfig, SemanticsWidgetRole,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, GridCells, HorizontalAlignment,
         LaunchedEffect, LazyItems, LazyListScope, LazyVerticalGrid, LazyVerticalGridSpec,
-        LinearArrangement, Modifier, Point, RoundedCornerShape, Row, RowSpec, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, rememberLazyGridState,
-        rememberLottieComposition, rememberMutableStateOf,
+        LinearArrangement, Modifier, Point, Row, RowSpec, Text, TextFieldState, TextWithOptions,
+        VerticalAlignment, composable, rememberLazyGridState, rememberLottieComposition,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -46,126 +46,7 @@ pub(crate) fn DiceBubbleCard(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let outcome = decode_dice_outcome(&data.emoticon, data.value);
-    let chat = data.chat;
-    let message_id = data.message_id;
-    let emoticon = outcome.emoticon.clone();
-    let label = outcome.label.clone();
-    let is_win = outcome.is_win;
-    let slot_reels = outcome.slot_reels;
-    let card_bg = if is_win {
-        palette.accent_soft
-    } else if data.outgoing {
-        palette.bubble_out_reply_bg
-    } else {
-        palette.surface.with_alpha(0.55)
-    };
-    let border_color = if is_win {
-        palette.accent.with_alpha(0.65)
-    } else {
-        palette.divider.with_alpha(0.45)
-    };
-
-    Column(
-        Modifier::empty()
-            .fill_max_width()
-            .rounded_corners(14.0)
-            .background(card_bg)
-            .border(1.0, border_color, RoundedCornerShape::uniform(14.0))
-            .padding_symmetric(12.0, 10.0)
-            .test_tag(format!("dice-card-{message_id}")),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
-        move || {
-            let emoji_row = emoticon.clone();
-            let label_row = label.clone();
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    let emoji_col = emoji_row.clone();
-                    let label_col = label_row.clone();
-                    Box(
-                        Modifier::empty()
-                            .size_points(44.0, 44.0)
-                            .rounded_corners(12.0)
-                            .background(palette.surface_elevated),
-                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                        move || {
-                            Text(
-                                emoji_col.clone(),
-                                Modifier::empty(),
-                                text_style(24.0, FontWeight::BOLD, palette.text_primary),
-                            );
-                        },
-                    );
-                    Column(
-                        Modifier::empty().weight(1.0),
-                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-                        move || {
-                            TextWithOptions(
-                                label_col.clone(),
-                                Modifier::empty(),
-                                text_style(
-                                    14.5,
-                                    FontWeight::BOLD,
-                                    if is_win {
-                                        palette.accent_text
-                                    } else {
-                                        palette.text_primary
-                                    },
-                                ),
-                                single_line_options(),
-                            );
-                            if let Some(reels) = slot_reels {
-                                Row(
-                                    Modifier::empty().test_tag(format!("dice-slots-{message_id}")),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
-                                    move || {
-                                        for symbol in reels {
-                                            Box(
-                                                Modifier::empty()
-                                                    .rounded_corners(6.0)
-                                                    .background(palette.surface_elevated)
-                                                    .padding_symmetric(6.0, 2.0),
-                                                BoxSpec::new().content_alignment(Alignment::CENTER),
-                                                move || {
-                                                    Text(
-                                                        symbol,
-                                                        Modifier::empty(),
-                                                        text_style(
-                                                            12.0,
-                                                            FontWeight::BOLD,
-                                                            palette.text_primary,
-                                                        ),
-                                                    );
-                                                },
-                                            );
-                                        }
-                                    },
-                                );
-                            }
-                        },
-                    );
-                },
-            );
-
-            if !chat.is_secret() {
-                let reroll_emoji = emoticon.clone();
-                PillButton(
-                    "Roll again".to_owned(),
-                    palette.surface_elevated,
-                    palette.accent_text,
-                    Modifier::empty().test_tag(format!("dice-reroll-{message_id}")),
-                    move || {
-                        vm.get().on_send_dice(chat, reroll_emoji.clone(), None);
-                    },
-                );
-            }
-        },
-    );
+    crate::dice_roll_view::AnimatedDiceBubbleCard(data, palette, vm);
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -229,21 +110,7 @@ pub(crate) fn MessageEffectBadge(
 
 #[composable]
 pub(crate) fn ReactionBurstBadge(message_id: i64, emoji: String, palette: CrangramPalette) {
-    Box(
-        Modifier::empty()
-            .rounded_corners(10.0)
-            .background(palette.accent)
-            .padding_symmetric(8.0, 2.0)
-            .test_tag(format!("reaction-burst-{message_id}")),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            Text(
-                format!("{emoji} ✨"),
-                Modifier::empty(),
-                text_style(11.5, FontWeight::BOLD, palette.text_on_accent),
-            );
-        },
-    );
+    crate::dice_roll_view::AnimatedReactionBurstBadge(message_id, emoji, palette);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

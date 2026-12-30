@@ -11,6 +11,11 @@ use crangram_client::{
     ActiveEffectBurst, AnimatedReactionBurst, ChatMessage, ClientCommand, CustomEmojiMatch,
     CustomEmojiPackSummary, DeliveryState, MessageAttachment, MessageEffectItem,
 };
+use cranpose::{
+    LayoutBox,
+    prelude::{Brush, Color, DrawScope, Size, command_draw_scope},
+};
+use cranpose_ui_graphics::{CommandRecording, DrawPrimitive};
 use support::{CHAT, Robot, conversation, render};
 
 fn dice_message(id: i64, emoticon: &str, value: i32) -> ChatMessage {
@@ -116,6 +121,186 @@ fn dice_card_effect_badge_and_reaction_burst_render_and_dispatch() {
             effect_id: 7001,
         } if *chat == CHAT
     )));
+}
+
+fn collect_canvas_at_point(
+    node: &LayoutBox,
+    at: cranpose::prelude::Point,
+    max_extent: f32,
+    out: &mut Vec<DrawPrimitive>,
+) {
+    if node.rect.contains(at.x, at.y)
+        && node.rect.width <= max_extent
+        && node.rect.height <= max_extent
+    {
+        for cmd in node.node_data.modifier_slices().draw_commands() {
+            let mut rec = CommandRecording::default();
+            let mut scope =
+                command_draw_scope(Size::new(node.rect.width, node.rect.height), &mut rec);
+            cmd.draw(&mut scope);
+            out.extend(DrawScope::into_primitives(scope));
+        }
+    }
+    for child in &node.children {
+        collect_canvas_at_point(child, at, max_extent, out);
+    }
+}
+
+fn canvas_primitives_for_tag(
+    robot: &mut Robot,
+    tag: &str,
+) -> (cranpose::prelude::Rect, Vec<DrawPrimitive>) {
+    let bounds = robot.find_by_tag(tag).bounds().expect("canvas tag bounds");
+    let center = cranpose::prelude::Point::new(
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    );
+    let max_extent = bounds.width.max(bounds.height) + 8.0;
+    let mut primitives = Vec::new();
+    robot.shell_mut().with_layout_tree(|tree| {
+        if let Some(tree) = tree {
+            collect_canvas_at_point(tree.root(), center, max_extent, &mut primitives);
+        }
+    });
+    (bounds, primitives)
+}
+
+#[test]
+fn dice_roll_animates_before_settling_on_server_value_and_respects_reduce_motion() {
+    let mut snap = conversation();
+    snap.active_messages = vec![
+        dice_message(21, "🎲", 6),
+        dice_message(22, "🎰", 64),
+        dice_message(23, "🎯", 0),
+    ];
+
+    let mut robot = render(snap.clone(), |_| {});
+    // After render() finishes wait_for_motion(), both rolled dice have settled on server values,
+    // while pending roll (value == 0) remains in rolling state.
+    robot.find_by_tag("dice-settled-21").assert_exists();
+    robot.find_by_text("Rolled 6!").assert_exists();
+    robot.find_by_tag("dice-settled-22").assert_exists();
+    robot.find_by_text("777 Jackpot!").assert_exists();
+    robot.find_by_tag("dice-rolling-23").assert_exists();
+
+    // Tapping the visual restarts the roll animation (`dice-rolling-21`), then settles back.
+    assert!(robot.find_by_tag("dice-visual-21").click());
+    robot.wait_for_idle();
+    robot.find_by_tag("dice-rolling-21").assert_exists();
+    robot.wait_for_motion();
+    robot.find_by_tag("dice-settled-21").assert_exists();
+    drop(robot);
+
+    // With reduce_motion enabled, tapping replay stays immediately settled and reaction burst settles immediately.
+    let mut reduced = snap;
+    reduced.appearance_prefs.reduce_motion = true;
+    reduced.effects_dice_emoji.active_reaction_bursts = vec![AnimatedReactionBurst {
+        chat: CHAT,
+        message_id: 21,
+        emoji: "🔥".into(),
+        started_at_ms: 1000,
+    }];
+    let mut reduced_robot = render(reduced, |_| {});
+    reduced_robot.find_by_tag("dice-settled-21").assert_exists();
+    reduced_robot
+        .find_by_tag("reaction-burst-21")
+        .assert_exists();
+    reduced_robot
+        .find_by_tag("reaction-burst-settled-21")
+        .assert_exists();
+    assert!(reduced_robot.find_by_tag("dice-visual-21").click());
+    reduced_robot.wait_for_idle();
+    reduced_robot.find_by_tag("dice-settled-21").assert_exists();
+}
+
+#[test]
+fn basketball_mid_flight_stays_in_canvas_and_bowling_gutter_leaves_all_pins_upright() {
+    let mut snap = conversation();
+    snap.active_messages = vec![
+        dice_message(31, "🏀", 4),
+        dice_message(32, "🎳", 1),
+        dice_message(33, "🎳", 6),
+    ];
+
+    let mut robot = render(snap, |_| {});
+    robot.find_by_tag("dice-settled-31").assert_exists();
+    robot.find_by_text("Swish!").assert_exists();
+    robot.find_by_tag("dice-settled-32").assert_exists();
+    robot.find_by_text("Gutter").assert_exists();
+    robot.find_by_tag("dice-settled-33").assert_exists();
+    robot.find_by_text("Strike!").assert_exists();
+
+    // Bowling Gutter (value 1) must keep all 6 pins standing at full alpha; Strike (value 6) knocks all 6 down.
+    let (gutter_bounds, gutter_prims) = canvas_primitives_for_tag(&mut robot, "dice-visual-32");
+    let gutter_pins: Vec<f32> = gutter_prims
+        .iter()
+        .filter_map(|p| match p {
+            DrawPrimitive::RoundRect {
+                rect,
+                brush: Brush::Solid(color),
+                stroke: None,
+                ..
+            } if rect.width < 8.0 && rect.width > 2.0 => Some(color.a()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        gutter_pins.len(),
+        6,
+        "gutter scene must draw all 6 pins (bounds={gutter_bounds:?}, prims={gutter_prims:?})"
+    );
+    assert!(
+        gutter_pins.iter().all(|&a| a >= 0.99),
+        "gutter (value 1) must keep all 6 pins standing upright, got alphas: {gutter_pins:?}"
+    );
+
+    let (_, strike_prims) = canvas_primitives_for_tag(&mut robot, "dice-visual-33");
+    let strike_pins: Vec<f32> = strike_prims
+        .iter()
+        .filter_map(|p| match p {
+            DrawPrimitive::RoundRect {
+                rect,
+                brush: Brush::Solid(color),
+                stroke: None,
+                ..
+            } if rect.width < 8.0 && rect.width > 2.0 => Some(color.a()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strike_pins.len(), 6, "strike scene must draw all 6 pins");
+    assert!(
+        strike_pins.iter().all(|&a| a < 0.5),
+        "strike (value 6) must knock down all 6 pins, got alphas: {strike_pins:?}"
+    );
+
+    // Trigger basketball replay and step into mid-flight (~400ms into 860ms tween): the orange ball
+    // must remain strictly inside the 48x48 canvas bounds (never scaled by `s` twice).
+    let ball_color = Color::from_rgb_u8(0xE8, 0x7A, 0x24);
+    assert!(robot.find_by_tag("dice-visual-31").click());
+    for _ in 0..24 {
+        robot.advance_time(16_666_667);
+    }
+    robot.wait_for_idle();
+    let (b_bounds, b_prims) = canvas_primitives_for_tag(&mut robot, "dice-visual-31");
+    let ball_rect = b_prims
+        .iter()
+        .find_map(|p| match p {
+            DrawPrimitive::RoundRect {
+                rect,
+                brush: Brush::Solid(c),
+                stroke: None,
+                ..
+            } if *c == ball_color => Some(*rect),
+            _ => None,
+        })
+        .expect("basketball circle must be drawn mid-flight");
+    assert!(
+        ball_rect.x >= 0.0
+            && ball_rect.y >= 0.0
+            && ball_rect.x + ball_rect.width <= b_bounds.width + 0.5
+            && ball_rect.y + ball_rect.height <= b_bounds.height + 0.5,
+        "mid-flight basketball {ball_rect:?} escaped canvas bounds {b_bounds:?}"
+    );
 }
 
 #[test]
