@@ -689,6 +689,7 @@ pub(crate) fn on_resolved_searched_custom_emojis(c: &mut TelegramClient, seq: u6
             })
             .unwrap_or_default();
         if !alt.is_empty() {
+            super::reactions::keep_custom_thumbnail(c, &d);
             c.custom_emoji_alts.insert(d.id, alt);
         }
     }

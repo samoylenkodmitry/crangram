@@ -29,6 +29,10 @@ impl LockViewModel {
         self.gate.state()
     }
 
+    pub(crate) fn pin_configured(&self) -> StateFlow<bool> {
+        self.gate.pin_configured()
+    }
+
     pub(crate) fn prompt(&self) -> StateFlow<LockPrompt> {
         self.prompt.as_state_flow()
     }
@@ -47,6 +51,54 @@ impl LockViewModel {
                 Err(error) => LockPrompt::Error(error),
             });
         });
+    }
+
+    pub(crate) fn on_unlock_with_pin(&self, pin: &str) -> bool {
+        if self.prompt.value() == LockPrompt::Waiting {
+            return false;
+        }
+        match self.gate.unlock_with_pin(pin) {
+            Ok(()) => {
+                self.prompt.set(LockPrompt::Ready);
+                true
+            }
+            Err(error) => {
+                self.prompt.set(LockPrompt::Error(error));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn on_set_pin(&self, current_pin: Option<&str>, new_pin: &str) -> bool {
+        if self.prompt.value() == LockPrompt::Waiting {
+            return false;
+        }
+        match self.gate.set_pin(current_pin, new_pin) {
+            Ok(()) => {
+                self.prompt.set(LockPrompt::Ready);
+                true
+            }
+            Err(error) => {
+                self.prompt.set(LockPrompt::Error(error));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn on_remove_pin(&self, current_pin: &str) -> bool {
+        if self.prompt.value() == LockPrompt::Waiting {
+            return false;
+        }
+        match self.gate.remove_pin(current_pin) {
+            Ok(()) => {
+                self.prompt.set(LockPrompt::Ready);
+                true
+            }
+            Err(error) => {
+                self.prompt.set(LockPrompt::Error(error));
+                false
+            }
+        }
     }
 
     pub(crate) fn on_lock_now(&self) {

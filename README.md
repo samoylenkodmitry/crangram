@@ -519,7 +519,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Animate TGS vector stickers | Partial | The fallback avoids empty bubbles. It does not animate the vector asset. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Play transparent video stickers | Gap | Inline WebM sticker playback with transparency needs a renderer. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Search and install custom emoji packs | Tested | A stale search cannot replace a newer pack result. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
-| Render a custom emoji inside text | Partial | The client tracks custom IDs. The UI can fall back to a Unicode character. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Render a custom emoji inside text | Partial | Visible emoji use embedded previews or Unicode fallback. Edits preserve unchanged emoji. Full animation remains open. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) and [edits](crates/crangram-client/tests/transfers/outbox_edits.rs) |
 | Search additional GIF pages | Tested | The catalog supports inline search, pagination and send. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
 | Save and remove GIFs | Tested | The GIF tab dispatches both operations. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
 | Load GIF content from a previous run | Tested | The client reads cached content from the blob store. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |

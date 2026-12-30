@@ -8,7 +8,7 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ContentScale,
         HorizontalAlignment, ImageRequest, LinearArrangement, Modifier, Point, RoundedCornerShape,
-        Row, RowSpec, Text, composable,
+        Row, RowSpec, Text, composable, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -392,9 +392,14 @@ fn AlbumTile(
     let msg_id = msg.id;
     match msg.attachment {
         Some(MessageAttachment::Photo {
-            bytes, downloading, ..
+            bytes,
+            downloading,
+            spoiler,
+            ..
         }) => {
             let available = bytes.as_ref().is_some_and(|b| !b.is_empty());
+            let revealed = rememberMutableStateOf(|| false);
+            let veiled = spoiler && !revealed.get();
             Box(
                 Modifier::empty()
                     .size_points(tile_w, tile_h)
@@ -402,7 +407,9 @@ fn AlbumTile(
                     .background(palette.code_bg)
                     .clip_to_bounds()
                     .clickable(move |_: Point| {
-                        if available {
+                        if veiled {
+                            revealed.set(true);
+                        } else if available {
                             lightbox_photo.set(Some(LightboxPhoto {
                                 chat: chat_id,
                                 message_id: msg_id,
@@ -411,6 +418,17 @@ fn AlbumTile(
                     }),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
+                    if veiled {
+                        crate::media_cards::MediaSpoilerVeil(
+                            msg_id,
+                            tile_w,
+                            tile_h,
+                            4.0,
+                            palette,
+                            crate::widgets::Callback::new(move || revealed.set(true)),
+                        );
+                        return;
+                    }
                     if let Some(raw) = bytes.clone().filter(|b| !b.is_empty()) {
                         AsyncImage(
                             crate::photo_request(chat_id, msg_id, &raw),
@@ -442,8 +460,11 @@ fn AlbumTile(
             thumb_bytes,
             downloaded,
             downloading,
+            spoiler,
             ..
         }) => {
+            let revealed = rememberMutableStateOf(|| false);
+            let veiled = spoiler && !revealed.get();
             let req = VideoPlayRequest {
                 chat: chat_id,
                 message_id: msg_id,
@@ -464,12 +485,25 @@ fn AlbumTile(
                     .background(palette.code_bg)
                     .clip_to_bounds()
                     .clickable(move |_: Point| {
-                        if !(downloading && is_gif) {
+                        if veiled {
+                            revealed.set(true);
+                        } else if !(downloading && is_gif) {
                             media_vm.get().on_play_video(req.clone());
                         }
                     }),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
+                    if veiled {
+                        crate::media_cards::MediaSpoilerVeil(
+                            msg_id,
+                            tile_w,
+                            tile_h,
+                            4.0,
+                            palette,
+                            crate::widgets::Callback::new(move || revealed.set(true)),
+                        );
+                        return;
+                    }
                     if let Some(raw) = thumb_bytes.clone().filter(|b| !b.is_empty()) {
                         let prefix = format!("album-vid-{}-{msg_id}", chat_id.stable_key());
                         let key = content_image_key(&prefix, &raw);

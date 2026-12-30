@@ -158,6 +158,11 @@ pub(crate) enum AppEvent {
     FocusSearch,
     SearchInChat(ChatId),
     SearchQuery(String),
+    PopoutChat {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        title: String,
+    },
 }
 
 pub(crate) struct AppMessages {

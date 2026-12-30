@@ -4,7 +4,7 @@ use std::{rc::Rc, sync::Arc};
 
 use coroflow::{MutableStateFlow, StateFlow};
 use crangram_client::{
-    client::storage_usage::StorageUsage,
+    client::{DispatchFeedback, storage_usage::StorageUsage},
     model::{AppSnapshot, ClientCommand},
 };
 use cranpose::prelude::composable;
@@ -26,11 +26,14 @@ pub fn CrangramPreview(snapshot: AppSnapshot, overlays: PreviewOverlays) {
     crate::app::render_snapshot_preview(snapshot, overlays);
 }
 
+type CommandFeedback = Rc<dyn Fn(&ClientCommand) -> DispatchFeedback>;
+
 /// Optional observer for commands emitted by the offline preview.
 /// Install it under the unit key in the surrounding view model store.
 #[derive(Clone)]
 pub struct PreviewCommands {
     observer: Option<Rc<dyn Fn(ClientCommand)>>,
+    feedback: Option<CommandFeedback>,
     pub(crate) app_lock: Option<crangram_client::AppLock>,
     pub(crate) snapshots: Option<StateFlow<AppSnapshot>>,
     pub(crate) storage: Option<StateFlow<Arc<StorageUsage>>>,
@@ -42,6 +45,7 @@ impl Default for PreviewCommands {
     fn default() -> Self {
         Self {
             observer: None,
+            feedback: None,
             app_lock: None,
             snapshots: None,
             storage: None,
@@ -98,9 +102,24 @@ impl PreviewCommands {
         self
     }
 
-    pub(crate) fn record(&self, command: ClientCommand) {
+    /// Returns custom dispatch feedback for preview tests exercising rejected commands.
+    #[must_use]
+    pub fn with_feedback(
+        mut self,
+        feedback: impl Fn(&ClientCommand) -> DispatchFeedback + 'static,
+    ) -> Self {
+        self.feedback = Some(Rc::new(feedback));
+        self
+    }
+
+    pub(crate) fn record(&self, command: ClientCommand) -> DispatchFeedback {
+        let result = self
+            .feedback
+            .as_ref()
+            .map_or(DispatchFeedback::Handled, |check| check(&command));
         if let Some(record) = &self.observer {
             record(command);
         }
+        result
     }
 }

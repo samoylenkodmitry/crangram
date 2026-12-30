@@ -197,10 +197,12 @@ pub(super) fn recover(
         {
             if let Some(last) = rows.last() {
                 dialog.preview = message_preview(last);
+                dialog.preview_thumb_bytes = crate::updates::message_preview_thumb(last);
                 dialog.last_date = last.date;
                 dialog.time_label.clone_from(&last.time_label);
             } else {
                 dialog.preview.clear();
+                dialog.preview_thumb_bytes = None;
                 dialog.last_date = 0;
                 dialog.time_label.clear();
             }

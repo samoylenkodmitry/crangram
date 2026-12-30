@@ -119,6 +119,7 @@ fn forward_batch_dispatches_comment_options_and_album_expansion_on_narrow_screen
         height: 240,
         caption: "Sunset".into(),
         downloading: false,
+        spoiler: false,
     });
     let mut second_photo = snap.active_messages[0].clone();
     second_photo.id = 11;
@@ -130,6 +131,7 @@ fn forward_batch_dispatches_comment_options_and_album_expansion_on_narrow_screen
         height: 240,
         caption: String::new(),
         downloading: false,
+        spoiler: false,
     });
     snap.active_messages.push(second_photo);
 

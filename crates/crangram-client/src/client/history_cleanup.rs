@@ -535,8 +535,9 @@ fn refresh_secret_dialog_preview(c: &mut TelegramClient, cid: i32) {
         .secret_messages
         .get(&cid)
         .and_then(|list| list.last())
-        .map(|m| (m.text.clone(), m.date));
+        .map(|m| (crate::updates::message_preview(m), m.date));
     if let Some(d) = c.dialogs.get_mut(&key) {
+        d.preview_thumb_bytes = None;
         if let Some((text, date)) = newest {
             let now_secs = unix_time_secs() as i32;
             d.preview = text;
@@ -606,21 +607,24 @@ pub(super) fn apply_local_prune(
     }
 }
 
-fn refresh_cloud_dialog_preview(c: &mut TelegramClient, key: i64) {
-    let newest = c
-        .messages
-        .get(&key)
-        .and_then(|list| list.last())
-        .map(|m| (m.text.clone(), m.date));
+pub(crate) fn refresh_cloud_dialog_preview(c: &mut TelegramClient, key: i64) {
+    let newest = c.messages.get(&key).and_then(|list| list.last()).map(|m| {
+        (
+            crate::updates::message_preview(m),
+            crate::updates::message_preview_thumb(m),
+            m.date,
+        )
+    });
     if let Some(d) = c.dialogs.get_mut(&key) {
-        if let Some((text, date)) = newest {
+        if let Some((text, thumb, date)) = newest {
             let now_secs = unix_time_secs() as i32;
             d.preview = text;
+            d.preview_thumb_bytes = thumb;
             d.last_date = date;
             d.time_label = format_time_label(date, now_secs);
         } else {
             d.preview.clear();
-            d.unread_count = 0;
+            d.preview_thumb_bytes = None;
         }
     }
 }

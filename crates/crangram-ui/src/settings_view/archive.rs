@@ -141,7 +141,9 @@ fn ArchiveBehaviorToggles(
         archive_and_mute_new_noncontact_peers: state.archive_and_mute_new_noncontact_peers,
         keep_archived_unmuted: state.keep_archived_unmuted,
         keep_archived_folders: state.keep_archived_folders,
+        hide_read_marks: None,
     };
+    let hide_read_marks = state.hide_read_marks;
     let interactive = !state.busy;
 
     ArchiveToggleRow(
@@ -186,6 +188,21 @@ fn ArchiveBehaviorToggles(
         Callback::new(move || {
             let mut next = base;
             next.keep_archived_folders = !next.keep_archived_folders;
+            vm.get().on_update(next);
+        }),
+    );
+
+    ArchiveToggleRow(
+        ArchiveToggleSpec {
+            label: "Hide read time in private chats",
+            enabled: hide_read_marks,
+            interactive,
+            tag: "settings-privacy-hide-read-time",
+        },
+        palette,
+        Callback::new(move || {
+            let mut next = base;
+            next.hide_read_marks = Some(!hide_read_marks);
             vm.get().on_update(next);
         }),
     );

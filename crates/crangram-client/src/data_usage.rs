@@ -327,6 +327,65 @@ pub fn format_byte_size(bytes: u64) -> String {
     }
 }
 
+/// Automatic eviction policy for locally cached media blobs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheRetention {
+    /// Remove cached media unused for more than 24 hours.
+    OneDay,
+    /// Remove cached media unused for more than 7 days.
+    OneWeek,
+    /// Remove cached media unused for more than 30 days.
+    #[default]
+    OneMonth,
+    /// Keep cached media indefinitely without age-based eviction.
+    Forever,
+}
+
+impl CacheRetention {
+    /// All selectable retention presets in UI display order.
+    pub const ALL: [Self; 4] = [Self::OneDay, Self::OneWeek, Self::OneMonth, Self::Forever];
+
+    /// Display label shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OneDay => "1 day",
+            Self::OneWeek => "1 week",
+            Self::OneMonth => "1 month",
+            Self::Forever => "Forever",
+        }
+    }
+
+    /// Maximum cached age in seconds before automatic eviction (`None` = keep forever).
+    #[must_use]
+    pub const fn max_age_secs(self) -> Option<u64> {
+        match self {
+            Self::OneDay => Some(86_400),
+            Self::OneWeek => Some(7 * 86_400),
+            Self::OneMonth => Some(30 * 86_400),
+            Self::Forever => None,
+        }
+    }
+
+    pub(crate) const fn to_byte(self) -> u8 {
+        match self {
+            Self::OneDay => 1,
+            Self::OneWeek => 2,
+            Self::OneMonth => 3,
+            Self::Forever => 4,
+        }
+    }
+
+    pub(crate) const fn from_byte(byte: u8) -> Self {
+        match byte {
+            1 => Self::OneDay,
+            2 => Self::OneWeek,
+            4 => Self::Forever,
+            _ => Self::OneMonth,
+        }
+    }
+}
+
 /// Public snapshot slice for automatic download rules and local data usage (`M13`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataUsageSettingsState {
@@ -340,6 +399,10 @@ pub struct DataUsageSettingsState {
     pub roaming: AutoDownloadRuleSet,
     /// Cumulative local data usage totals across media categories.
     pub usage: DataUsageTotals,
+    /// Automatic age-based eviction policy for locally cached media blobs.
+    pub cache_retention: CacheRetention,
+    /// Number of expired cached blobs evicted during the latest retention sweep.
+    pub last_pruned_count: usize,
     /// Whether `account.getAutoDownloadSettings` is currently in flight.
     pub loading: bool,
     /// Whether `account.saveAutoDownloadSettings` is currently in flight.
@@ -379,6 +442,8 @@ impl Default for DataUsageSettingsState {
             cellular: AutoDownloadRuleSet::default_cellular(),
             roaming: AutoDownloadRuleSet::default_roaming(),
             usage: DataUsageTotals::default(),
+            cache_retention: CacheRetention::default(),
+            last_pruned_count: 0,
             loading: false,
             saving: false,
             loaded_from_server: false,

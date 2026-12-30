@@ -393,13 +393,22 @@ fn ChatInfoContents(
                                     Text(
                                         "Only saved details are available for this chat.",
                                         glass_modal_modifier(
-                                            Modifier::empty().fill_max_width().test_tag("info-local-preview"),
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .test_tag("info-local-preview"),
                                             20.0,
                                             palette,
-                                        ).padding(16.0),
+                                        )
+                                        .padding(16.0),
                                         text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
                                     );
-                                    SharedTabs(profile, info.active_tab, has_members, active_mode, palette);
+                                    SharedTabs(
+                                        profile,
+                                        info.active_tab,
+                                        has_members,
+                                        active_mode,
+                                        palette,
+                                    );
                                     return;
                                 }
                                 let blocked = info.blocked;
@@ -418,174 +427,18 @@ fn ChatInfoContents(
                                             .filter(|link| !link.is_empty())
                                             .cloned()
                                     });
-                                Row(
-                                    crate::glass::panel(
-                                        Modifier::empty().fill_max_width(),
-                                        26.0,
-                                        palette.surface,
-                                    )
-                                    .padding_symmetric(6.0, 5.0),
-                                    RowSpec::new()
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        ProfileAction(
-                                            if is_muted {
-                                                IconKind::Speaker
-                                            } else {
-                                                IconKind::Muted
-                                            },
-                                            if is_muted { "Unmute" } else { "Mute" },
-                                            "info-mute",
-                                            palette,
-                                            move || {
-                                                services.get().telegram.dispatch(
-                                                    ClientCommand::MuteDialog {
-                                                        chat,
-                                                        muted: !is_muted,
-                                                    },
-                                                );
-                                            },
-                                        );
-                                        GlassVerticalDivider(palette, 26.0);
-                                        ProfileAction(
-                                            IconKind::Search,
-                                            "Search",
-                                            "info-search",
-                                            palette,
-                                            move || {
-                                                services
-                                                    .get()
-                                                    .telegram
-                                                    .dispatch(ClientCommand::CloseChatInfo);
-                                                messages.get().send(AppEvent::SearchInChat(chat));
-                                            },
-                                        );
-                                        if let Some(url) = public_link.clone() {
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Share,
-                                                "Share",
-                                                "info-copy-link",
-                                                palette,
-                                                move || clipboard_write_text(&url),
-                                            );
-                                        }
-                                        if matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Phone,
-                                                "Voice / Live",
-                                                "chat-info-group-call-btn",
-                                                palette,
-                                                move || {
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::OpenGroupCallSheet(chat),
-                                                    );
-                                                },
-                                            );
-                                        }
-                                        if matches!(chat, ChatId::Channel(_)) {
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Send,
-                                                "Direct",
-                                                "chat-info-direct-messages-btn",
-                                                palette,
-                                                move || {
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::OpenChannelDirectInbox {
-                                                            channel: chat,
-                                                        },
-                                                    );
-                                                },
-                                            );
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Stats,
-                                                "Statistics",
-                                                "chat-info-stats-btn",
-                                                palette,
-                                                move || {
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::OpenChatStats { chat },
-                                                    );
-                                                },
-                                            );
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Photo,
-                                                "Story",
-                                                "chat-info-channel-story-btn",
-                                                palette,
-                                                move || {
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::OpenChannelStoryComposer {
-                                                            channel: chat,
-                                                        },
-                                                    );
-                                                },
-                                            );
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Search,
-                                                "Similar",
-                                                "chat-info-similar-btn",
-                                                palette,
-                                                move || {
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::OpenSimilarChannels {
-                                                            channel: Some(chat),
-                                                        },
-                                                    );
-                                                },
-                                            );
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Shield,
-                                                "Admin Log",
-                                                "chat-info-admin-log",
-                                                palette,
-                                                move || {
-                                                    admin_log_vm.get().on_open_or_filter(
-                                                        chat,
-                                                        String::new(),
-                                                        crangram_client::AdminLogFilter::all(),
-                                                        Vec::new(),
-                                                    );
-                                                },
-                                            );
-                                        }
-                                        if !is_user && !chat.is_secret() {
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Document,
-                                                "Welcome",
-                                                "chat-info-welcome-ephemeral-btn",
-                                                palette,
-                                                move || {
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::OpenGroupEphemeralPanel {
-                                                            chat,
-                                                        },
-                                                    );
-                                                },
-                                            );
-                                            GlassVerticalDivider(palette, 26.0);
-                                            ProfileAction(
-                                                IconKind::Search,
-                                                "Members",
-                                                "chat-info-members-manage",
-                                                palette,
-                                                move || {
-                                                    member_actions_vm.get().on_search(
-                                                        chat,
-                                                        crangram_client::MemberSearchFilter::AllMembers,
-                                                        String::new(),
-                                                    );
-                                                },
-                                            );
-                                        }
+                                ProfileActionsBar(
+                                    ProfileActionsContext {
+                                        chat,
+                                        is_user,
+                                        is_muted,
+                                        public_link,
+                                        services,
+                                        messages,
+                                        admin_log_vm,
+                                        member_actions_vm,
                                     },
+                                    palette,
                                 );
                                 if is_user || expanded {
                                     FlowRow(
@@ -685,10 +538,10 @@ fn ChatInfoContents(
                                                 };
                                                 PillButton(
                                                     match (is_channel, is_member) {
-                                                        (true,true) => "Leave channel",
-                                                        (true,false) => "Join channel",
-                                                        (false,true) => "Leave group",
-                                                        (false,false) => "Join group",
+                                                        (true, true) => "Leave channel",
+                                                        (true, false) => "Join channel",
+                                                        (false, true) => "Leave group",
+                                                        (false, false) => "Join group",
                                                     }
                                                     .to_string(),
                                                     if is_member {
@@ -1099,9 +952,9 @@ fn ChatInfoContents(
                                                     GlassHairline(palette, 0.0, 0.0);
                                                 }
                                                 let cid = comm.community_id;
-                                                let comm_label = comm.title.unwrap_or_else(|| {
-                                                    format!("Community #{cid}")
-                                                });
+                                                let comm_label = comm
+                                                    .title
+                                                    .unwrap_or_else(|| format!("Community #{cid}"));
                                                 Row(
                                                     Modifier::empty()
                                                         .fill_max_width()
@@ -1385,29 +1238,279 @@ fn ChatInfoContents(
     crate::peer_notify_dialog::PeerNotifyDialog(notify_vm, palette);
 }
 
+#[derive(Clone, PartialEq)]
+struct ProfileActionsContext {
+    chat: ChatId,
+    is_user: bool,
+    is_muted: bool,
+    public_link: Option<String>,
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    admin_log_vm: Handle<AdminLogViewModel>,
+    member_actions_vm: Handle<MemberActionsViewModel>,
+}
+
+#[composable]
+fn ProfileActionsBar(ctx: ProfileActionsContext, palette: CrangramPalette) {
+    let ProfileActionsContext {
+        chat,
+        is_user,
+        is_muted,
+        public_link,
+        services,
+        messages,
+        admin_log_vm,
+        member_actions_vm,
+    } = ctx;
+    if is_user {
+        Row(
+            crate::glass::panel(Modifier::empty().fill_max_width(), 26.0, palette.surface)
+                .padding_symmetric(6.0, 5.0),
+            RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+            move || {
+                ProfileAction(
+                    if is_muted {
+                        IconKind::Speaker
+                    } else {
+                        IconKind::Muted
+                    },
+                    if is_muted { "Unmute" } else { "Mute" },
+                    "info-mute",
+                    true,
+                    palette,
+                    move || {
+                        services.get().telegram.dispatch(ClientCommand::MuteDialog {
+                            chat,
+                            muted: !is_muted,
+                        });
+                    },
+                );
+                GlassVerticalDivider(palette, 26.0);
+                ProfileAction(
+                    IconKind::Search,
+                    "Search",
+                    "info-search",
+                    true,
+                    palette,
+                    move || {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::CloseChatInfo);
+                        messages.get().send(AppEvent::SearchInChat(chat));
+                    },
+                );
+                if let Some(url) = public_link.clone() {
+                    GlassVerticalDivider(palette, 26.0);
+                    ProfileAction(
+                        IconKind::Share,
+                        "Share",
+                        "info-copy-link",
+                        true,
+                        palette,
+                        move || clipboard_write_text(&url),
+                    );
+                }
+            },
+        );
+        return;
+    }
+
+    FlowRow(
+        crate::glass::panel(Modifier::empty().fill_max_width(), 22.0, palette.surface)
+            .padding_symmetric(6.0, 5.0),
+        FlowSpec::new()
+            .main_axis_spacing(2.0)
+            .cross_axis_spacing(4.0),
+        move || {
+            ProfileAction(
+                if is_muted {
+                    IconKind::Speaker
+                } else {
+                    IconKind::Muted
+                },
+                if is_muted { "Unmute" } else { "Mute" },
+                "info-mute",
+                false,
+                palette,
+                move || {
+                    services.get().telegram.dispatch(ClientCommand::MuteDialog {
+                        chat,
+                        muted: !is_muted,
+                    });
+                },
+            );
+            ProfileAction(
+                IconKind::Search,
+                "Search",
+                "info-search",
+                false,
+                palette,
+                move || {
+                    services
+                        .get()
+                        .telegram
+                        .dispatch(ClientCommand::CloseChatInfo);
+                    messages.get().send(AppEvent::SearchInChat(chat));
+                },
+            );
+            if let Some(url) = public_link.clone() {
+                ProfileAction(
+                    IconKind::Share,
+                    "Share",
+                    "info-copy-link",
+                    false,
+                    palette,
+                    move || clipboard_write_text(&url),
+                );
+            }
+            if matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
+                ProfileAction(
+                    IconKind::Phone,
+                    "Voice / Live",
+                    "chat-info-group-call-btn",
+                    false,
+                    palette,
+                    move || {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::OpenGroupCallSheet(chat));
+                    },
+                );
+            }
+            if matches!(chat, ChatId::Channel(_)) {
+                ProfileAction(
+                    IconKind::Send,
+                    "Direct",
+                    "chat-info-direct-messages-btn",
+                    false,
+                    palette,
+                    move || {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::OpenChannelDirectInbox { channel: chat });
+                    },
+                );
+                ProfileAction(
+                    IconKind::Stats,
+                    "Statistics",
+                    "chat-info-stats-btn",
+                    false,
+                    palette,
+                    move || {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::OpenChatStats { chat });
+                    },
+                );
+                ProfileAction(
+                    IconKind::Photo,
+                    "Story",
+                    "chat-info-channel-story-btn",
+                    false,
+                    palette,
+                    move || {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::OpenChannelStoryComposer { channel: chat });
+                    },
+                );
+                ProfileAction(
+                    IconKind::Search,
+                    "Similar",
+                    "chat-info-similar-btn",
+                    false,
+                    palette,
+                    move || {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::OpenSimilarChannels {
+                                channel: Some(chat),
+                            });
+                    },
+                );
+                ProfileAction(
+                    IconKind::Shield,
+                    "Admin Log",
+                    "chat-info-admin-log",
+                    false,
+                    palette,
+                    move || {
+                        admin_log_vm.get().on_open_or_filter(
+                            chat,
+                            String::new(),
+                            crangram_client::AdminLogFilter::all(),
+                            Vec::new(),
+                        );
+                    },
+                );
+            }
+            if !chat.is_secret() {
+                ProfileAction(
+                    IconKind::Document,
+                    "Welcome",
+                    "chat-info-welcome-ephemeral-btn",
+                    false,
+                    palette,
+                    move || {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::OpenGroupEphemeralPanel { chat });
+                    },
+                );
+                ProfileAction(
+                    IconKind::Search,
+                    "Members",
+                    "chat-info-members-manage",
+                    false,
+                    palette,
+                    move || {
+                        member_actions_vm.get().on_search(
+                            chat,
+                            crangram_client::MemberSearchFilter::AllMembers,
+                            String::new(),
+                        );
+                    },
+                );
+            }
+        },
+    );
+}
+
 #[composable]
 fn ProfileAction(
     icon: IconKind,
     label: &'static str,
     tag: &'static str,
+    expand: bool,
     palette: CrangramPalette,
     action: impl Fn() + 'static,
 ) {
-    Column(
+    let modifier = if expand {
+        Modifier::empty().weight(1.0).padding_symmetric(2.0, 4.0)
+    } else {
         Modifier::empty()
-            .weight(1.0)
-            .test_tag(tag)
-            .clickable(move |_: Point| action())
-            .padding_symmetric(2.0, 4.0),
+            .width_in(64.0, f32::INFINITY)
+            .padding_symmetric(6.0, 3.0)
+    };
+    Column(
+        modifier.test_tag(tag).clickable(move |_: Point| action()),
         ColumnSpec::new()
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally)
             .vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
         move || {
             VectorIcon(icon, palette.text_primary, 21.0);
-            Text(
+            TextWithOptions(
                 label,
                 Modifier::empty(),
                 text_style(12.0, FontWeight::MEDIUM, palette.text_primary),
+                single_line_options(),
             );
         },
     );

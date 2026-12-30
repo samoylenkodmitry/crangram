@@ -717,3 +717,52 @@ fn catalog_default_reaction_and_paginated_participant_list_handle_filters_and_er
         Some(Some(enums::Reaction::Emoji(e))) if e.emoticon == "🔥"
     ));
 }
+
+#[test]
+fn visible_inline_emoji_resolve_once_and_publish_embedded_previews_only_for_requested_ids() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = functions::messages::GetCustomEmojiDocuments::from_bytes(query) {
+            calls.lock().expect("calls").push(req.document_id);
+            let documents = [93, 94].map(|id| {
+                let mut doc = custom_emoji_doc(id, "🍀");
+                if let enums::Document::Document(d) = &mut doc {
+                    d.thumbs = Some(vec![enums::PhotoSize::PhotoCachedSize(Box::new(
+                        types::PhotoCachedSize {
+                            r#type: "s".into(),
+                            w: 24,
+                            h: 24,
+                            bytes: vec![2, 4, 8],
+                        },
+                    ))]);
+                }
+                doc
+            });
+            return Reply::Result(serialize_doc_vector(&documents));
+        }
+        Reply::Silence
+    });
+    let load = |chat| ClientCommand::LoadInlineEmoji {
+        chat,
+        documents: vec![93, 93],
+    };
+    app.client.dispatch(load(ChatId::Secret(1)));
+    app.client.tick();
+    assert!(requests.lock().expect("requests").is_empty());
+    app.client.dispatch(load(CHAT));
+    app.client.dispatch(load(CHAT));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .inline_thumbnails
+            .contains_key(&93)
+    }));
+    app.client.dispatch(load(CHAT));
+    app.client.tick();
+    let snap = app.client.snapshot_ref();
+    let previews = &snap.effects_dice_emoji.inline_thumbnails;
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[&93].as_slice(), &[2, 4, 8]);
+    assert_eq!(requests.lock().expect("requests").as_slice(), &[vec![93]]);
+}
