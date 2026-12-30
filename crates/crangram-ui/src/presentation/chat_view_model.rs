@@ -782,6 +782,18 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
     }
 
+    pub(crate) fn on_popout_chat(&self, chat: ChatId) {
+        let title = self
+            .telegram
+            .dialogs()
+            .value()
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.id == chat)
+            .map_or_else(|| "Chat".to_owned(), |dialog| dialog.title.clone());
+        self.messages.send(AppEvent::PopoutChat { chat, title });
+    }
+
     fn attachment(
         &self,
         chat: ChatId,

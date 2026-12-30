@@ -30,6 +30,7 @@ mod composer_preview;
 mod contacts_manage_ui;
 mod data;
 mod deep_link_sheet;
+mod desktop_host_ui;
 mod device_dialog;
 mod device_lock;
 mod dialog_batch_bar;

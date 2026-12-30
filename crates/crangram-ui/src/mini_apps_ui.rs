@@ -7,6 +7,7 @@ use crangram_client::{
     mini_app_display_host,
 };
 use cranpose::{
+    WebView, WebViewEvent,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
         ScrollState, Text, VerticalAlignment, composable, key, local_uri_handler, remember,
@@ -200,6 +201,13 @@ fn MiniAppPermissionDialog(
     );
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum WebViewLoadState {
+    Loading,
+    Loaded(String),
+    Failed(String),
+}
+
 #[composable]
 fn ActiveMiniAppDialog(
     session: ActiveMiniAppSession,
@@ -209,6 +217,7 @@ fn ActiveMiniAppDialog(
     palette: CrangramPalette,
 ) {
     let host = mini_app_display_host(&session.url);
+    let web_state = rememberMutableStateOf(|| WebViewLoadState::Loading);
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| vm.get().on_request_close(),
@@ -284,21 +293,76 @@ fn ActiveMiniAppDialog(
                                 );
                             }
                             let url_box = url.clone();
+                            let webview_height = if session.fullsize || session.fullscreen {
+                                360.0
+                            } else {
+                                280.0
+                            };
                             Box(
                                 Modifier::empty()
                                     .fill_max_width()
                                     .background(palette.surface)
                                     .rounded_corners(12.0)
-                                    .padding(12.0),
+                                    .padding(10.0),
                                 BoxSpec::new(),
                                 move || {
                                     let url_display = url_box.clone();
                                     let url_open = url_box.clone();
+                                    let url_webview = url_box.clone();
                                     Column(
                                         Modifier::empty().fill_max_width(),
                                         ColumnSpec::new()
                                             .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                                         move || {
+                                            if !pending_close {
+                                                WebView(
+                                                    &url_webview,
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .height(webview_height)
+                                                        .test_tag("mini-app-webview"),
+                                                    move |event| match event {
+                                                        WebViewEvent::Loaded(loaded_url) => {
+                                                            web_state.set(
+                                                                WebViewLoadState::Loaded(
+                                                                    loaded_url,
+                                                                ),
+                                                            );
+                                                        }
+                                                        WebViewEvent::Failed(reason) => {
+                                                            web_state.set(
+                                                                WebViewLoadState::Failed(reason),
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                                let web_hint = match web_state.get() {
+                                                    WebViewLoadState::Loading => {
+                                                        "Embedded WebView loading…".to_owned()
+                                                    }
+                                                    WebViewLoadState::Loaded(loaded) => {
+                                                        format!(
+                                                            "Embedded · {}",
+                                                            mini_app_display_host(&loaded)
+                                                        )
+                                                    }
+                                                    WebViewLoadState::Failed(reason) => {
+                                                        format!(
+                                                            "Embedded WebView unavailable: {reason}"
+                                                        )
+                                                    }
+                                                };
+                                                Text(
+                                                    web_hint,
+                                                    Modifier::empty()
+                                                        .test_tag("mini-app-webview-status"),
+                                                    text_style(
+                                                        11.0,
+                                                        FontWeight::MEDIUM,
+                                                        palette.text_secondary,
+                                                    ),
+                                                );
+                                            }
                                             Text(
                                                 url_display.clone(),
                                                 Modifier::empty(),
