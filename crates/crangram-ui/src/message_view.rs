@@ -85,6 +85,7 @@ use crate::{
         AppMessages, AttachmentKind, ChatViewModel, ComposerMode, ForumPage, MediaPlayerViewModel,
     },
     reading_order::ReadingOrder,
+    reply_trail::{JumpOrigin, ReplyTrail, rememberReplyTrail},
     theme::{CrangramPalette, text_style},
     tide::{Splash, local_tide},
     widgets::{
@@ -157,6 +158,19 @@ impl TimelineItem {
                 ((arrivals.first_id(*msg_id).cast_unsigned() & MASK_58) << 3) | 4
             }
             Self::Album { first_msg_id, .. } => ((first_msg_id.cast_unsigned() & MASK_58) << 3) | 5,
+        }
+    }
+
+    /// Album IDs need not be consecutive. Only a member of the album can select its row.
+    pub(crate) fn contains_message(&self, id: i64, messages: &[ChatMessage]) -> bool {
+        match self {
+            Self::Message { msg_id, .. } => *msg_id == id,
+            Self::Album {
+                start_index, count, ..
+            } => messages
+                .get(*start_index..(*start_index + *count))
+                .is_some_and(|slice| slice.iter().any(|m| m.id == id)),
+            _ => false,
         }
     }
 
@@ -545,6 +559,7 @@ pub(crate) fn MessagePane(
     let anchored_unread = rememberMutableStateOf(|| false);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
+    let trail = rememberReplyTrail(target, list_state);
     // Each topic opens at its end.
     let last_target = remember(|| Cell::new(target));
     if last_target.with(|last| last.replace(target)) != target {
@@ -1001,29 +1016,26 @@ pub(crate) fn MessagePane(
         }
     });
 
-    let on_jump_to_reply = IdCallback::new(move |reply_id: i64| {
-        if let Some(pos) = timeline_for_reply.iter().position(|item| match item {
-            TimelineItem::Message { msg_index, .. } => msgs_for_reply
-                .get(*msg_index)
-                .is_some_and(|m| m.id == reply_id),
-            TimelineItem::Album {
-                start_index, count, ..
-            } => msgs_for_reply
-                .get(*start_index..(*start_index + *count).min(msgs_for_reply.len()))
-                .is_some_and(|slice| slice.iter().any(|m| m.id == reply_id)),
-            _ => false,
-        }) {
-            let rev_idx = timeline_for_reply.len() - 1 - pos;
+    let jump = move |id, origin| {
+        trail.request(id, origin);
+        if let Some(pos) = timeline_for_reply
+            .iter()
+            .position(|item| item.contains_message(id, &msgs_for_reply))
+        {
             vm.get().on_show_messages();
-            list_state.animate_scroll_to_item(rev_idx, 0.0);
-            vm.get().on_highlight_message(reply_id);
+            trail.loaded(id, timeline_for_reply.len() - 1 - pos);
+            vm.get().on_highlight_message(id);
         } else {
-            vm.get().on_jump_to_message(chat_id, reply_id);
+            vm.get().on_jump_to_message(chat_id, id);
         }
-    });
+    };
+    let navigate = jump.clone();
+    let on_jump_to_reply = IdCallback::new(move |id| jump(id, JumpOrigin::Reply));
+    let on_navigate = IdCallback::new(move |id| navigate(id, JumpOrigin::Navigation));
 
     // When JumpToMessage loads an older history window containing the target, scroll & highlight it.
     let timeline_jump = Rc::clone(&timeline);
+    let msgs_jump = Arc::clone(&msgs_for_list);
     LaunchedEffect((chat_id, jump_target_id, total_items), async move |_| {
         let Some(target) = jump_target_id else {
             last_jumped_id.set(None);
@@ -1032,18 +1044,13 @@ pub(crate) fn MessagePane(
         if last_jumped_id.get_non_reactive() == Some(target) {
             return;
         }
-        if let Some(pos) = timeline_jump.iter().position(|item| match item {
-            TimelineItem::Message { msg_id, .. } => *msg_id == target,
-            TimelineItem::Album {
-                first_msg_id,
-                last_msg_id,
-                ..
-            } => target >= *first_msg_id && target <= *last_msg_id,
-            _ => false,
-        }) {
+        if let Some(pos) = timeline_jump
+            .iter()
+            .position(|item| item.contains_message(target, &msgs_jump))
+        {
             last_jumped_id.set(Some(target));
             let rev_idx = timeline_jump.len() - 1 - pos;
-            list_state.animate_scroll_to_item(rev_idx, 0.0);
+            trail.loaded(target, rev_idx);
             vm.get().on_jump_handled(chat_id, target);
         }
     });
@@ -1134,7 +1141,7 @@ pub(crate) fn MessagePane(
     };
     let pinned_for_dialog = Arc::clone(&pinned_messages);
     let pinned_list_for_dialog = pinned_list.clone();
-    let jump_for_dialog = on_jump_to_reply.clone();
+    let jump_for_dialog = on_navigate.clone();
     let root_modifier = root_modifier.report_size_state(pane_size);
     Box(root_modifier, BoxSpec::new(), move || {
         let dialog_col = dialog.clone();
@@ -1148,14 +1155,14 @@ pub(crate) fn MessagePane(
         let topic_title = topic_title.clone();
         let history_error = history_error.clone();
         let search_col = in_chat_search.clone();
-        let jump_col = on_jump_to_reply.clone();
+        let jump_col = on_navigate.clone();
         let composer_mode_col = composer_mode.clone();
         let composer_focus_col = composer_focus.clone();
         let on_up_col = on_up_empty.clone();
 
         let timeline_view = Rc::clone(&timeline_col);
         let msgs_box = Arc::clone(&msgs_col);
-        let jump_cb = jump_col.clone();
+        let jump_cb = on_jump_to_reply.clone();
         let arrivals_box = Rc::clone(&arrivals);
 
         Box(
@@ -1407,6 +1414,8 @@ pub(crate) fn MessagePane(
                         bottom_chrome_h,
                     ),
                 );
+                let rows = Rc::clone(&timeline_view);
+                let keys = Rc::clone(&arrivals_box);
                 let alerts_box = unread_alerts_col.clone();
                 Column(
                     Modifier::empty().align(Alignment::BOTTOM_END).padding_each(
@@ -1423,9 +1432,18 @@ pub(crate) fn MessagePane(
                             palette,
                             vm,
                         );
+                        let rows = Rc::clone(&rows);
+                        let keys = Rc::clone(&keys);
                         ScrollToBottomOverlay(
                             list_state,
                             ReadingOrder::Up,
+                            trail,
+                            move |key| {
+                                let arrivals = keys.borrow();
+                                rows.iter()
+                                    .rev()
+                                    .position(|item| item.stable_key(&arrivals) == key)
+                            },
                             unseen_below.get().max(unread_count),
                             palette,
                             move || {
@@ -1576,6 +1594,7 @@ pub(crate) fn MessagePane(
             },
         );
 
+        let draft_jump = on_jump_to_reply.clone();
         let recording_col = recording.clone();
         Column(
             Modifier::empty()
@@ -1647,6 +1666,7 @@ pub(crate) fn MessagePane(
                             composer_mode: composer_mode_col.clone(),
                             composer_focus: composer_focus_col.clone(),
                             on_up_empty: on_up_col.clone(),
+                            on_open_reply: draft_jump.clone(),
                             show_emojis,
                             show_attach,
                             recording: recording_col.clone(),
@@ -1834,30 +1854,43 @@ fn UnreadDividerRow(palette: CrangramPalette) {
 pub(crate) fn ScrollToBottomOverlay(
     list_state: LazyListState,
     order: ReadingOrder,
+    trail: ReplyTrail,
+    locate: impl Fn(u64) -> Option<usize> + Clone + 'static,
     badge: u32,
     palette: CrangramPalette,
     on_newest: impl Fn() + Clone + 'static,
 ) {
-    let away = order.away_from_newest(list_state);
+    let returning = trail.can_return();
+    let away = returning || order.away_from_newest(list_state);
+    let on_arrow = move || {
+        if !trail.restore(&locate) {
+            on_newest();
+        }
+    };
     Box(
         Modifier::empty()
             .align(Alignment::BOTTOM_END)
             .padding_each(0.0, 0.0, 14.0, 14.0),
         BoxSpec::new(),
         move || {
-            let on_newest = on_newest.clone();
+            let on_arrow = on_arrow.clone();
             AnimatedVisibility(
                 away,
                 (fade_in() + scale_in(0.3)).with_animation(LiquidMotion::bouncy()),
                 (fade_out() + scale_out(0.3)).with_animation(colour_shift()),
-                move || ScrollToBottomFab(badge, palette, on_newest.clone()),
+                move || ScrollToBottomFab(returning, badge, palette, on_arrow.clone()),
             );
         },
     );
 }
 
 #[composable]
-fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() + 'static) {
+fn ScrollToBottomFab(
+    returning: bool,
+    badge: u32,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
     let click = Rc::new(on_click);
     Box(
         Modifier::empty().size_points(48.0, 54.0),
@@ -1868,14 +1901,27 @@ fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() +
                 crate::glass::panel(
                     Modifier::empty()
                         .size_points(44.0, 44.0)
-                        .test_tag("scroll-to-newest"),
+                        .test_tag("scroll-to-newest")
+                        .content_description(if returning {
+                            "Return to reply"
+                        } else {
+                            "Go to newest message"
+                        }),
                     22.0,
                     palette.sidebar_bg,
                 )
                 .clickable(move |_: Point| c()),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    VectorIcon(IconKind::ArrowDown, palette.text_primary, 20.0);
+                    VectorIcon(
+                        if returning {
+                            IconKind::Reply
+                        } else {
+                            IconKind::ArrowDown
+                        },
+                        palette.text_primary,
+                        20.0,
+                    );
                 },
             );
             if badge > 0 {
@@ -3964,6 +4010,7 @@ pub(crate) struct ComposerBindings {
     pub(crate) composer_mode: ComposerMode,
     pub(crate) composer_focus: FocusRef,
     pub(crate) on_up_empty: Callback,
+    pub(crate) on_open_reply: IdCallback,
     pub(crate) show_emojis: MutableState<bool>,
     pub(crate) show_attach: MutableState<bool>,
     pub(crate) recording: RecordingSlice,
@@ -3994,6 +4041,7 @@ pub(crate) fn ComposerArea(
         },
     );
     let on_up_empty = bindings.on_up_empty;
+    let on_open_reply = bindings.on_open_reply;
     let show_emojis = bindings.show_emojis;
     let show_attach = bindings.show_attach;
     let recording = bindings.recording;
@@ -4267,6 +4315,10 @@ pub(crate) fn ComposerArea(
                 )),
             };
             let last_banner = rememberLatest(banner.clone());
+            let open_reply = reply_to_id.map(|id| {
+                let jump = on_open_reply.clone();
+                Callback::new(move || jump.call(id))
+            });
             Unfolding(banner.is_some(), move || {
                 let Some(((title, preview), replace_msg_id)) = last_banner.clone() else {
                     return;
@@ -4279,9 +4331,16 @@ pub(crate) fn ComposerArea(
                         vm.get().on_clear_composer_mode();
                     })
                 });
-                ModeBanner(title, preview, replace_action, palette, move || {
-                    vm.get().on_clear_composer_mode();
-                });
+                ModeBanner(
+                    title,
+                    preview,
+                    open_reply.clone(),
+                    replace_action,
+                    palette,
+                    move || {
+                        vm.get().on_clear_composer_mode();
+                    },
+                );
             });
             let tray_focus = composer_focus.clone();
             AttachmentTray(show_attach.get(), move || {
@@ -4920,6 +4979,7 @@ fn ComposerInputOrRecordingSlot(
 fn ModeBanner(
     label: &'static str,
     preview: String,
+    open_reply: Option<Callback>,
     replace_media: Option<Callback>,
     palette: CrangramPalette,
     on_dismiss: impl Fn() + 'static,
@@ -4947,8 +5007,15 @@ fn ModeBanner(
                 || {},
             );
             let preview_col = preview.clone();
+            let mut text = Modifier::empty().weight(1.0);
+            if let Some(open) = open_reply.clone() {
+                text = text
+                    .test_tag("composer-reply-source")
+                    .content_description("Show original message")
+                    .clickable(move |_: Point| open.call());
+            }
             Column(
-                Modifier::empty().weight(1.0),
+                text,
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
                 move || {
                     Text(

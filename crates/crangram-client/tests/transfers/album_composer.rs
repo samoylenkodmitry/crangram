@@ -12,7 +12,7 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use crate::support::{CHAT, Reply, SignedIn};
+use crate::support::{CHAT, Reply, SignedIn, effect_catalog::media_effects};
 
 struct SeenMultiMedia {
     silent: bool,
@@ -239,26 +239,6 @@ fn album_rejects_secret_chat_unsupported_mime_and_item_limit() {
     );
 }
 
-fn album_catalog() -> Reply {
-    Reply::Result(
-        types::messages::AvailableEffects {
-            hash: 8,
-            effects: [(31, "🎉", false), (46, "🔥", false), (77, "👏", true)]
-                .map(|(id, emoji, premium_required)| types::AvailableEffect {
-                    id,
-                    emoticon: emoji.into(),
-                    premium_required,
-                    static_icon_id: None,
-                    effect_sticker_id: id + 100,
-                    effect_animation_id: None,
-                })
-                .into(),
-            documents: vec![],
-        }
-        .to_bytes(),
-    )
-}
-
 fn load_album(app: &mut SignedIn) {
     app.client.dispatch(ClientCommand::LoadMessageEffects);
     assert!(app.tick_until(|c| c.snapshot_ref().effects_dice_emoji.available_effects.len() == 3));
@@ -283,7 +263,7 @@ fn a_private_album_keeps_its_own_effect_across_upload_failure_and_retry() {
     let mut photo_id = 0;
     let mut app = SignedIn::new(move |data| {
         if functions::messages::GetAvailableEffects::from_bytes(data).is_ok() {
-            return album_catalog();
+            return media_effects();
         }
         if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
             assert_eq!(req.effect, Some(46));
@@ -325,7 +305,7 @@ fn a_private_album_keeps_its_own_effect_across_upload_failure_and_retry() {
 fn album_effects_reject_locked_unknown_and_stale_choices_and_clear_on_close() {
     let mut app = SignedIn::new(|data| {
         if functions::messages::GetAvailableEffects::from_bytes(data).is_ok() {
-            return album_catalog();
+            return media_effects();
         }
         Reply::Silence
     });

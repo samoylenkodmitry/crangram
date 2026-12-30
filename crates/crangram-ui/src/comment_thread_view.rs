@@ -57,6 +57,7 @@ use crate::{
     },
     presentation::{ChatViewModel, ComposerMode, DiscussionViewModel},
     reading_order::ReadingOrder,
+    reply_trail::{JumpOrigin, rememberReplyTrail},
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, IdCallback, PillButton,
@@ -456,6 +457,7 @@ fn DiscussionPane(
             }
         },
     );
+    let trail = rememberReplyTrail(view.target, list_state);
     let on_newest = Rc::new(move || {
         if has_newer {
             to_newest.set(true);
@@ -495,43 +497,38 @@ fn DiscussionPane(
     let bubble_max_w = (max_width_dp * 0.78).clamp(220.0, 520.0);
     let entries_jump = Rc::clone(&entries);
     let msgs_jump = Arc::clone(&messages_arc);
-    let on_jump_to_reply = IdCallback::new(move |reply_id: i64| {
+    let jump = move |reply_id: i64, origin| {
         if let Some(pos) = entries_jump.iter().position(|entry| match entry {
-            DiscussionEntry::Timeline(TimelineItem::Message { msg_id, .. }) => *msg_id == reply_id,
-            DiscussionEntry::Timeline(TimelineItem::Album {
-                start_index, count, ..
-            }) => msgs_jump
-                .get(*start_index..(*start_index + *count).min(msgs_jump.len()))
-                .is_some_and(|slice| slice.iter().any(|m| m.id == reply_id)),
+            DiscussionEntry::Timeline(item) => item.contains_message(reply_id, &msgs_jump),
             DiscussionEntry::RootPost { msg_id, .. } => {
                 root_chat == group_chat && *msg_id == reply_id
             }
             _ => false,
         }) {
             let row = order.swap(pos, entries_jump.len());
-            list_state.animate_scroll_to_item(row, 0.0);
+            trail.request(reply_id, origin);
+            trail.loaded(reply_id, row);
             vm.get().on_highlight_message(reply_id);
         }
-    });
-
-    let track_jump = on_jump_to_reply.clone();
+    };
+    let track_jump = jump.clone();
     CollectFlow(
         (view.target, group_chat),
         deps.media_vm.get().comment_jumps(),
         move |(chat, id)| {
             if chat == group_chat {
                 vm.get().on_close_search(group_chat);
-                track_jump.call(id);
+                track_jump(id, JumpOrigin::Navigation);
             }
         },
     );
 
     let focus = view.search_focus.filter(|_| searching);
-    let focus_jump = on_jump_to_reply.clone();
+    let focus_jump = jump.clone();
     LaunchedEffect(focus, async move |_| {
         if let Some(id) = focus {
             vm.get().on_close_search(group_chat);
-            focus_jump.call(id);
+            focus_jump(id, JumpOrigin::Navigation);
         }
     });
 
@@ -653,7 +650,7 @@ fn DiscussionPane(
     let composer_mode_col = composer_mode;
     let composer_focus_col = composer_focus;
     let on_up_col = on_up_empty;
-    let jump_col = on_jump_to_reply;
+    let jump_col = IdCallback::new(move |id| jump(id, JumpOrigin::Reply));
     let send_col = send_override;
     let drop_title = if view.title.is_empty() {
         "Discussion".to_owned()
@@ -1013,6 +1010,8 @@ fn DiscussionPane(
                         bottom_chrome_h,
                     ),
                 );
+                let rows = Rc::clone(&entries_list);
+                let keys = Rc::clone(&arrivals_list);
                 Box(
                     Modifier::empty().align(Alignment::BOTTOM_END).padding_each(
                         0.0,
@@ -1023,9 +1022,18 @@ fn DiscussionPane(
                     BoxSpec::new(),
                     move || {
                         let on_newest = Rc::clone(&on_newest);
+                        let rows = Rc::clone(&rows);
+                        let keys = Rc::clone(&keys);
                         ScrollToBottomOverlay(
                             list_state,
                             order,
+                            trail,
+                            move |key| {
+                                let arrivals = keys.borrow();
+                                rows.iter()
+                                    .position(|item| item.stable_key(&arrivals) == key)
+                                    .map(|pos| order.swap(pos, rows.len()))
+                            },
                             unseen_below.get(),
                             palette,
                             move || on_newest(),
@@ -1083,6 +1091,7 @@ fn DiscussionPane(
         );
 
         let view_bot = Arc::clone(&view_hdr);
+        let draft_jump = jump_col.clone();
         let recording_bot = recording.clone();
         Column(
             Modifier::empty()
@@ -1155,6 +1164,7 @@ fn DiscussionPane(
                             composer_mode: mode_c.clone(),
                             composer_focus: focus_c.clone(),
                             on_up_empty: up_c.clone(),
+                            on_open_reply: draft_jump.clone(),
                             show_emojis,
                             show_attach,
                             recording: recording_bot.clone(),

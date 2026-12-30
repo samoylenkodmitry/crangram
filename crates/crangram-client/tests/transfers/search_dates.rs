@@ -1,4 +1,4 @@
-//! A calendar jump searches one day of the open timeline and loads its context.
+//! Calendar and reply jumps load context within the open timeline.
 use crangram_client::{ClientCommand, HistoryDay};
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -15,9 +15,9 @@ const MIDNIGHT: i32 = 1_699_920_000;
 const TOMORROW: i32 = MIDNIGHT + 86_400;
 const POST: i32 = 72;
 
-fn page(date: i32) -> Reply {
+fn page(id: i32, date: i32) -> Reply {
     let item = enums::MessageMedia::Empty(types::MessageMediaEmpty {});
-    let data = history(&[(POST, item)]);
+    let data = history(&[(id, item)]);
     let mut response = types::messages::Messages::from_bytes(&data).expect("history");
     if let enums::Message::Message(m) = &mut response.messages[0] {
         m.date = date;
@@ -27,6 +27,10 @@ fn page(date: i32) -> Reply {
 }
 
 fn open(topic: Option<i32>, timestamp: i32) -> SignedIn {
+    open_with_latest(topic, timestamp, None)
+}
+
+fn open_with_latest(topic: Option<i32>, timestamp: i32, latest: Option<i32>) -> SignedIn {
     let mut app = SignedIn::new(move |query| {
         let (thread, offset_date, offset_id, limit) = if let Ok(req) = GetHistory::from_bytes(query)
         {
@@ -41,12 +45,15 @@ fn open(topic: Option<i32>, timestamp: i32) -> SignedIn {
                 (thread, offset_date, offset_id, limit),
                 (topic, TOMORROW, 0, 1)
             );
-            return page(timestamp);
+            return page(POST, timestamp);
         }
         if offset_id != 0 {
             assert_eq!((thread, offset_id), (topic, POST + 1));
             assert!(limit > 1);
-            return page(timestamp);
+            return page(POST, timestamp);
+        }
+        if let Some(id) = latest.filter(|_| thread == topic) {
+            return page(id, TOMORROW);
         }
         Reply::Result(history(&[]))
     });
@@ -165,4 +172,47 @@ fn backing_out_keeps_a_late_date_lookup_from_reopening_the_thread() {
     assert_eq!(state.active_forum_topic_id, Some(42));
     assert_eq!(state.jump_target_message_id, None);
     assert!(state.active_messages.is_empty());
+}
+
+#[test]
+fn reply_trail_retains_both_messages_on_context_load_and_acknowledgement() {
+    const SOURCE: i32 = 115;
+    for topic in [None, Some(1), Some(42)] {
+        let mut app = open_with_latest(topic, MIDNIGHT, Some(SOURCE));
+        let target = i64::from(POST);
+        let source = i64::from(SOURCE);
+        let before = app.client.snapshot_ref();
+        assert!(before.active_messages.iter().any(|m| m.id == source));
+        assert!(!before.active_messages.iter().any(|m| m.id == target));
+        app.client.dispatch(ClientCommand::JumpToMessage {
+            chat: CHAT,
+            message_id: target,
+        });
+        app.client.tick();
+        app.client.dispatch(ClientCommand::AcknowledgeJump {
+            chat: CHAT,
+            message_id: source,
+        });
+        app.client.tick();
+        assert_eq!(
+            app.client.snapshot_ref().jump_target_message_id,
+            Some(target)
+        );
+        app.client.dispatch(ClientCommand::AcknowledgeJump {
+            chat: CHAT,
+            message_id: target,
+        });
+        app.client.tick();
+        let state = app.client.snapshot_ref();
+        assert_eq!(state.jump_target_message_id, None);
+        assert_eq!(state.active_forum_topic_id, topic);
+        assert_eq!(
+            state
+                .active_messages
+                .iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            [target, source]
+        );
+    }
 }

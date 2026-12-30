@@ -731,6 +731,135 @@ fn a_long_thread_loads_on_while_it_is_read() {
     assert!((now - last).abs() < 0.5, "it moved from {last} to {now}");
 }
 
+fn reply_to(rows: &mut [ChatMessage], from: i64, to: i64) {
+    let row = rows.iter_mut().find(|m| m.id == from).expect("source");
+    row.reply_to_id = Some(to);
+    row.reply_preview = Some(format!("Excerpt {to}").into());
+}
+
+fn follow(robot: &mut support::Robot, id: i64) -> f32 {
+    let excerpt = format!("Excerpt {id}");
+    let y = robot.find_by_text(&excerpt).bounds().expect("excerpt").y;
+    assert!(robot.find_by_text(&excerpt).click());
+    robot.wait_for_motion();
+    robot.find_by_text(&format!("Comment {id}")).assert_exists();
+    y
+}
+
+fn return_to_excerpt(robot: &mut support::Robot, id: i64, y: f32) {
+    assert!(robot.find_by_tag("scroll-to-newest").click());
+    robot.wait_for_motion();
+    let label = format!("Excerpt {id}");
+    let now = robot
+        .find_by_text(&label)
+        .bounds()
+        .expect("back at the reply");
+    assert!((now.y - y).abs() < 1.0, "{label} moved from {y} to {now:?}");
+}
+
+#[test]
+fn reply_trail_tracks_nested_quotes_across_incoming_messages() {
+    let mut snapshot = conversation();
+    snapshot.active_messages = page(1..61);
+    reply_to(&mut snapshot.active_messages, 58, 36);
+    reply_to(&mut snapshot.active_messages, 36, 14);
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let commands =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snapshot.clone(), commands, None);
+    let source = follow(&mut robot, 36);
+    let middle = follow(&mut robot, 14);
+    snapshot.active_messages.extend(page(61..65));
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    return_to_excerpt(&mut robot, 14, middle);
+    return_to_excerpt(&mut robot, 36, source);
+    assert!(robot.find_by_tag("scroll-to-newest").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Comment 64").assert_exists();
+}
+
+#[test]
+fn reply_trail_skips_a_deleted_stop_without_losing_the_earlier_one() {
+    let mut snapshot = conversation();
+    snapshot.active_messages = page(1..61);
+    reply_to(&mut snapshot.active_messages, 58, 36);
+    reply_to(&mut snapshot.active_messages, 36, 14);
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let commands =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snapshot.clone(), commands, None);
+    let source = follow(&mut robot, 36);
+    follow(&mut robot, 14);
+    snapshot.active_messages.retain(|row| row.id != 36);
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    return_to_excerpt(&mut robot, 36, source);
+    assert!(!robot.find_by_tag("scroll-to-newest").exists());
+}
+
+#[test]
+fn reply_trail_restores_the_scroll_offset_after_the_client_fetches_history() {
+    let mut snapshot = conversation();
+    snapshot.active_messages = page(80..121);
+    reply_to(&mut snapshot.active_messages, 112, 48);
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requests);
+    let commands =
+        crangram_ui::PreviewCommands::new(move |command| sink.borrow_mut().push(command))
+            .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snapshot.clone(), commands, None);
+    let excerpt = "Excerpt 48";
+    let before = robot.find_by_text(excerpt).bounds().expect("reply");
+    robot.drag(320.0, before.y, 320.0, before.y + 36.0);
+    robot.wait_for_motion();
+    let source = robot
+        .find_by_text(excerpt)
+        .bounds()
+        .expect("scrolled reply");
+    assert!(source.y > before.y);
+    assert!(robot.find_by_text(excerpt).click());
+    robot.wait_for_motion();
+    assert!(requests.borrow().iter().any(|command| matches!(
+        command,
+        ClientCommand::JumpToMessage {
+            chat: support::CHAT,
+            message_id: 48
+        }
+    )));
+    snapshot.active_messages.splice(..0, page(30..80));
+    snapshot.jump_target_message_id = Some(48);
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    robot.find_by_text("Comment 48").assert_exists();
+    assert!(requests.borrow().iter().any(|command| matches!(
+        command,
+        ClientCommand::AcknowledgeJump {
+            chat: support::CHAT,
+            message_id: 48
+        }
+    )));
+    return_to_excerpt(&mut robot, 48, source.y);
+}
+
+#[test]
+fn reply_trail_restores_the_post_end_of_a_downward_comment_list() {
+    let mut snapshot = opening();
+    let view = thread(&mut snapshot);
+    view.messages = page(100..160);
+    view.total = 60;
+    view.status = DiscussionStatus::Ready;
+    reply_to(&mut view.messages, 102, 128);
+    reply_to(&mut view.messages, 128, 150);
+    let (mut robot, _, actions) = live(&snapshot);
+    let source = follow(&mut robot, 128);
+    let middle = follow(&mut robot, 150);
+    return_to_excerpt(&mut robot, 150, middle);
+    return_to_excerpt(&mut robot, 128, source);
+    assert!(actions.borrow().is_empty());
+}
+
 #[test]
 fn the_arrow_brings_the_newest_page_and_goes_to_its_end() {
     let mut snapshot = opening();

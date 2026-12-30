@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use coroflow::{MainScope, StateFlow};
+use coroflow::{MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{ChatId, ClientCommand, EffectsDiceEmojiState};
 
 use crate::data::TelegramRepository;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum EffectTarget {
-    Text(ChatId),
+    Text,
     Album(ChatId),
+    Editor(MutableStateFlow<Option<i64>>),
 }
 
 pub(crate) struct EffectPickerViewModel {
@@ -44,9 +44,17 @@ impl EffectPickerViewModel {
     }
 
     pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {
-        self.telegram.dispatch(match self.target {
-            EffectTarget::Text(_) => ClientCommand::SelectMessageEffect(effect_id),
-            EffectTarget::Album(chat) => ClientCommand::SetAlbumEffect { chat, effect_id },
-        });
+        match &self.target {
+            EffectTarget::Text => self
+                .telegram
+                .dispatch(ClientCommand::SelectMessageEffect(effect_id)),
+            EffectTarget::Album(chat) => self.telegram.dispatch(ClientCommand::SetAlbumEffect {
+                chat: *chat,
+                effect_id,
+            }),
+            EffectTarget::Editor(selection) => {
+                selection.set(effect_id);
+            }
+        }
     }
 }
