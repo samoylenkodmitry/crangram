@@ -670,8 +670,7 @@ pub(super) fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id
             secret::on_secret_send_error(c, sid, random_id);
         }
         other => {
-            if c.pending_random_ids
-                .remove(&random_id)
+            if super::outgoing::discard(c, random_id)
                 .is_some_and(|pending| pending.is_scheduled_upload())
             {
                 c.status_banner =
@@ -1657,23 +1656,38 @@ fn send_uploaded_cloud_media(
         }
         _ => return,
     };
-    let Some(peer) = c.input_peer_for(chat) else {
+    let Some(mut request) = upload_request(c, chat, media, &caption, random_id, reply_to) else {
         mark_upload_failed(c, chat, random_id);
         return;
     };
-    let parsed_caption = crate::parse_markdown(&caption);
+    request.noforwards = noforwards;
+    request.invert_media = invert_media;
+    request.effect = effect;
+    super::outgoing::submit_upload(c, chat, request);
+}
+
+pub(super) fn upload_request(
+    c: &TelegramClient,
+    chat: ChatId,
+    media: enums::InputMedia,
+    caption: &str,
+    random_id: i64,
+    reply_to: Option<enums::InputReplyTo>,
+) -> Option<functions::messages::SendMedia> {
+    let peer = c.input_peer_for(chat)?;
+    let parsed_caption = crate::parse_markdown(caption);
     let caption_entities = crate::rich_text::encode_entities_with_users(
         &parsed_caption.text,
         &parsed_caption.entities,
         |uid| c.input_user_for(uid),
     );
-    let req = functions::messages::SendMedia {
+    Some(functions::messages::SendMedia {
         silent: false,
         background: false,
         clear_draft: false,
-        noforwards,
+        noforwards: false,
         update_stickersets_order: false,
-        invert_media,
+        invert_media: false,
         allow_paid_floodskip: false,
         peer,
         reply_to,
@@ -1686,11 +1700,19 @@ fn send_uploaded_cloud_media(
         schedule_repeat_period: None,
         send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
-        effect,
+        effect: None,
         allow_paid_stars: None,
         suggested_post: None,
-    };
-    super::outgoing::submit_upload(c, chat, req);
+    })
+}
+
+pub(super) fn plain_document_media(
+    input_file: enums::InputFile,
+    kind: crate::AttachmentKind,
+    file_name: String,
+    mime_type: String,
+) -> enums::InputMedia {
+    build_cloud_document_media(input_file, kind, file_name, mime_type, None, false, false)
 }
 
 fn build_cloud_document_media(

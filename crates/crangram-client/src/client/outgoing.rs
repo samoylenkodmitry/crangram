@@ -1,12 +1,13 @@
 //! Keep the final cloud request until Telegram assigns the server message ID.
 //! Incomplete upload parts belong to MediaQueue and resume separately.
 
+mod document;
 mod parts;
 mod quote;
 pub(super) use quote::{QuoteCheck, refresh_quotes};
 mod restore;
 use crangram_tl::api::functions::messages::SendMedia;
-use parts::Source;
+use parts::{Retention, Source};
 pub(super) use parts::{part_saved, repair_missing_part};
 use restore::restored_request;
 pub(super) use restore::{discard, forget, load as restore};
@@ -20,6 +21,7 @@ use crate::{
 enum Submission {
     Text(TextRequest, Option<PreviewLayout>, Option<QuoteCheck>),
     Restored(storage::outbox::Options),
+    RestoredDocument(storage::outbox::document::Document),
     Upload(SendMedia, Option<Source>),
 }
 
@@ -38,6 +40,13 @@ pub(super) struct PendingOutgoing {
 }
 
 impl PendingOutgoing {
+    fn is_upload(&self) -> bool {
+        matches!(
+            self.retry(),
+            Some(Submission::Upload(..) | Submission::RestoredDocument(_))
+        )
+    }
+
     pub(super) fn uploading(
         target: DraftTarget,
         delivery: SendDeliveryMode,
@@ -119,11 +128,32 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
         super::scheduled::send_attachment(c, DraftTarget { chat, topic_id }, request, delivery);
         return;
     }
+    let source = digest.map(|digest| {
+        let saved = document::save(
+            &c.session,
+            DraftTarget { chat, topic_id },
+            c.messages
+                .get(&chat.stable_key())
+                .map_or(&[], Vec::as_slice),
+            &request,
+            digest,
+        );
+        let persisted = saved.unwrap_or_else(|err| {
+            log::warn!("failed to save pending document: {err}");
+            c.status_banner = Some("This file cannot be recovered after restart.".into());
+            false
+        });
+        Source::new(
+            digest,
+            if persisted {
+                Retention::Persistent
+            } else {
+                Retention::Session
+            },
+        )
+    });
     let result = super::request_id(&mut c.link, &request);
-    pending.state = OutgoingState::Submitted(Box::new(Submission::Upload(
-        request,
-        digest.map(Source::new),
-    )));
+    pending.state = OutgoingState::Submitted(Box::new(Submission::Upload(request, source)));
     match result {
         Ok(id) => {
             c.pending_rpcs
@@ -139,9 +169,28 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
 
 pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> Option<ChatId> {
     let pending = discard(c, random_id)?;
-    if let Some(Submission::Upload(request, _)) = pending.retry() {
-        storage::confirm_upload(&mut c.cached_media_keys, pending.chat, random_id, real_id);
-        if let Some(id) = request.effect {
+    if pending.is_upload() {
+        let digest = match pending.retry() {
+            Some(Submission::RestoredDocument(file)) => Some(&file.digest),
+            Some(Submission::Upload(_, Some(source))) if source.persisted => Some(&source.digest),
+            _ => None,
+        };
+        let chat = pending.chat;
+        storage::confirm_upload(&mut c.cached_media_keys, chat, random_id, real_id, digest);
+        if digest.is_some()
+            && let Some(row) = c.messages.get_mut(&chat.stable_key()).and_then(|rows| {
+                rows.iter_mut()
+                    .find(|row| row.id == random_id && row.outgoing)
+            })
+            && let Some(crate::MessageAttachment::Document { downloaded, .. }) = &mut row.attachment
+        {
+            *downloaded = c.cached_media_keys.contains(&storage::media_blob_key(
+                &storage::message_media_cache_key(chat, real_id),
+            ));
+        }
+        if let Some(Submission::Upload(request, _)) = pending.retry()
+            && let Some(id) = request.effect
+        {
             super::effects_dice_emoji::record_message_effect(c, pending.chat, real_id, id);
         }
     }
@@ -214,7 +263,7 @@ pub(super) fn recover(
         return;
     };
     if action == MessageRecovery::Dismiss {
-        if matches!(request, Submission::Upload(..)) {
+        if pending.is_upload() {
             storage::discard_upload(&mut c.cached_media_keys, chat, random_id);
         }
         discard(c, random_id);
@@ -253,6 +302,11 @@ pub(super) fn recover(
         }
     };
     let excerpt = quote.as_ref().map(|q| crate::ReplyExcerpt::from(q.text()));
+    let target = DraftTarget {
+        chat,
+        topic_id: pending.topic_id,
+    };
+    let mut resumed = None;
     let (result, rpc) = match request {
         Submission::Text(req, preview, _) => (
             req.send(&mut c.link),
@@ -263,10 +317,6 @@ pub(super) fn recover(
             },
         ),
         Submission::Restored(options) => {
-            let target = DraftTarget {
-                chat,
-                topic_id: pending.topic_id,
-            };
             let result = restored_request(c, target, &rows[index], options, quote)
                 .and_then(|req| req.send(&mut c.link));
             (
@@ -278,6 +328,17 @@ pub(super) fn recover(
                 },
             )
         }
+        Submission::RestoredDocument(file) => {
+            let result = document::rebuild(c, target, &rows[index], file).and_then(|req| {
+                let id = super::request_id(&mut c.link, &req)?;
+                resumed = Some(Submission::Upload(
+                    req,
+                    Some(Source::new(file.digest, Retention::Persistent)),
+                ));
+                Ok(id)
+            });
+            (result, PendingRpc::SendMedia { chat, random_id })
+        }
         Submission::Upload(req, _) => (
             super::request_id(&mut c.link, req),
             PendingRpc::SendMedia { chat, random_id },
@@ -285,6 +346,11 @@ pub(super) fn recover(
     };
     match result {
         Ok(id) => {
+            if let Some(submission) = resumed
+                && let Some(pending) = c.pending_random_ids.get_mut(&random_id)
+            {
+                pending.state = OutgoingState::Submitted(Box::new(submission));
+            }
             c.pending_rpcs.insert(id, rpc);
             if let Some(rows) = c.messages.get_mut(&key) {
                 rows[index].delivery = DeliveryState::Pending;

@@ -650,6 +650,21 @@ fn upload_part_count(data: &[u8]) -> i32 {
     data.len().div_ceil(UPLOAD_PART_BYTES).max(1) as i32
 }
 
+// A restored send must use the original file ID and the same part boundaries.
+pub(crate) fn cloud_file(id: i64, name: String, bytes: &[u8]) -> enums::InputFile {
+    let parts = upload_part_count(bytes);
+    if bytes.len() > BIG_FILE_THRESHOLD {
+        enums::InputFile::Big(types::InputFileBig { id, parts, name })
+    } else {
+        enums::InputFile::InputFile(Box::new(types::InputFile {
+            id,
+            parts,
+            name,
+            md5_checksum: hex_encode(&md5(bytes)),
+        }))
+    }
+}
+
 // Initial transfers and server-requested repairs must use identical boundaries.
 pub(crate) fn upload_part_query(file_id: i64, part: i32, data: &[u8]) -> Option<Vec<u8>> {
     let count = upload_part_count(data);
@@ -781,12 +796,10 @@ struct UploadJob {
     id: u64,
     file_id: i64,
     file_name: String,
-    is_big: bool,
     total_parts: i32,
     next_part: i32,
     acked_parts: i32,
     data: Vec<u8>,
-    md5_hex: String,
     in_flight: bool,
     payload: UploadPayload,
 }
@@ -1016,24 +1029,16 @@ impl MediaQueue {
         let mut id_bytes = [0u8; 8];
         fill_random(&mut id_bytes).map_err(|err| ClientError::Entropy(err.to_string()))?;
         let file_id = i64::from_le_bytes(id_bytes);
-        let is_big = data.len() > BIG_FILE_THRESHOLD;
         let total_parts = upload_part_count(&data);
-        let md5_hex = if is_big {
-            String::new()
-        } else {
-            hex_encode(&md5(&data))
-        };
         let id = self.ids.next();
         self.uploads.push(UploadJob {
             id,
             file_id,
             file_name: spec.file_name,
-            is_big,
             total_parts,
             next_part: 0,
             acked_parts: 0,
             data,
-            md5_hex,
             in_flight: false,
             payload,
         });
@@ -1493,7 +1498,7 @@ impl MediaQueue {
             UploadPayload::SecretPhoto { meta, .. }
             | UploadPayload::SecretDocument { meta, .. }
             | UploadPayload::SecretVoice { meta, .. } => {
-                let input_file = if finished.is_big {
+                let input_file = if finished.data.len() > BIG_FILE_THRESHOLD {
                     enums::InputEncryptedFile::BigUploaded(types::InputEncryptedFileBigUploaded {
                         id: finished.file_id,
                         parts: finished.total_parts,
@@ -1504,7 +1509,7 @@ impl MediaQueue {
                         types::InputEncryptedFileUploaded {
                             id: finished.file_id,
                             parts: finished.total_parts,
-                            md5_checksum: finished.md5_hex,
+                            md5_checksum: hex_encode(&md5(&finished.data)),
                             key_fingerprint: meta.key_fingerprint,
                         },
                     ))
@@ -1529,20 +1534,7 @@ impl MediaQueue {
             | UploadPayload::EditedVideoCover { .. }
             | UploadPayload::RoundVideo { .. }
             | UploadPayload::ReplaceMessageMedia(_) => {
-                let input_file = if finished.is_big {
-                    enums::InputFile::Big(types::InputFileBig {
-                        id: finished.file_id,
-                        parts: finished.total_parts,
-                        name: finished.file_name,
-                    })
-                } else {
-                    enums::InputFile::InputFile(Box::new(types::InputFile {
-                        id: finished.file_id,
-                        parts: finished.total_parts,
-                        name: finished.file_name,
-                        md5_checksum: finished.md5_hex,
-                    }))
-                };
+                let input_file = cloud_file(finished.file_id, finished.file_name, &finished.data);
                 ReadyUpload::Cloud {
                     input_file,
                     payload: finished.payload,
