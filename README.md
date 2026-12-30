@@ -1,25 +1,1143 @@
 # CranGram
 
-Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/samoylenkodmitry/Cranpose) for Linux, macOS, Windows, iOS, Android and CranOS.
-
-## Features
+Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/samoylenkodmitry/Cranpose) for **Linux**, **macOS**, **Windows**, **iOS**, **Android**, and bare-metal **CranOS**.
 
 - **Pure Rust, zero `unsafe`, zero C/FFI** — no TDLib, OpenSSL, `ring`, SQLite, or `libopus`.
-- **Zero platform `#[cfg]` crutches in app code** — sockets, clock, entropy, blob storage, push tokens, notifications, audio input/output, and file/image pickers all come from Cranpose's unified services.
-- **Full protocol stack in one phase**:
-  - `crangram-tl`: build-time TL parser & codegen from official Layer 237 `api.tl`, `mtproto.tl`, and `end_to_end.md`.
-  - `crangram-crypto`: AES-256-IGE/CTR, RSA-2048 pad/encrypt, Pollard's rho PQ factorization, DH 2048 safe-prime checks, MTProto 2.0 / E2E / VoIP KDFs, SRP-6a 2FA, identicon & 333-emoji fingerprints, encrypted file crypto.
-  - `crangram-mtproto`: sans-I/O MTProto 2.0 engine (Obfuscated2, abridged/intermediate/padded transports, auth key exchange, session/salt management, RPC multiplexing, multi-DC pool).
-  - `crangram-secret`: Telegram Secret Chats (E2E DH handshake, layer negotiation, seq tracking, PFS rekeying, TTL timers, encrypted media).
-  - `crangram-voip`: Telegram VoIP (signaling state machine, DH + 4-emoji fingerprint, reflector/P2P UDP packet engine, jitter buffer, AEC/NS/AGC, pure-Rust Opus via `opus-pure`).
-  - `crangram-client`: cooperative async client over `cranpose-services`.
-  - `crangram-ui`: responsive Cranpose UI (adaptive split view on desktop/CranOS/tablet, stack navigation on mobile).
+- **Unified cross-platform runtime** — sockets, clock, entropy, durable blob storage, push notifications, biometrics/device lock, audio/camera, video playback, drag-and-drop, clipboard, and file/image pickers all run through `cranpose-services` with zero platform crutches in app code.
+- **Complete protocol stack built from scratch**:
+  - `crangram-tl` — build-time TL parser & codegen from official Telegram Layer 237 (`api.tl`, `mtproto.tl`, `end_to_end.md`).
+  - `crangram-crypto` — AES-256-IGE/CTR, RSA-2048, Pollard's rho PQ factorization, 2048-bit DH safe-prime verification, MTProto 2.0 / E2E / VoIP KDFs, SRP-6a 2FA, 12×12 identicons & 333-emoji fingerprints, encrypted file crypto.
+  - `crangram-mtproto` — sans-I/O MTProto 2.0 engine (Obfuscated2, abridged/intermediate/padded transports, auth key exchange, salt/session management, RPC multiplexing, multi-DC pool).
+  - `crangram-secret` — Telegram Secret Chats (E2E DH handshake, layer negotiation, sequence ordering & gap recovery, PFS rekeying, self-destruct TTL timers, encrypted media).
+  - `crangram-voip` — Telegram VoIP (signaling state machine, DH + 4-emoji verification, reflector/P2P UDP & WebRTC transport, jitter buffer, AEC/NS/AGC, pure-Rust Opus via `opus-pure`).
+  - `crangram-client` — cooperative async client & ViewModel-ready state store over `cranpose-services`.
+  - `crangram-ui` — adaptive Liquid Glass UI (split view on desktop/tablet/CranOS, stacked navigation on mobile).
 
-## Scheduled messages
+## Screenshots
 
-The attachment menu in a cloud chat offers **Pick date** and time shortcuts for text messages. The picker shows UTC. **When online** appears for an offline user with a visible last-seen time. The send button submits the message to Telegram. CranGram keeps the draft until Telegram confirms delivery or scheduling.
+### Desktop (Dark & Light Liquid Glass)
 
-**Scheduled** opens the current chat’s queue. It includes messages scheduled on other devices. Each entry offers **Reschedule**. **Send now** and **Delete** ask for confirmation. Secret chats have no server queue.
+<p align="center">
+  <img src="docs/screenshots/desktop-split-view.png" alt="CranGram desktop dark Liquid Glass split view with folders, photo post, reactions, comments, and quoted reply" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-light-view.png" alt="CranGram desktop light Liquid Glass split view with voice note waveform, transcription, and interactive poll" width="100%" />
+</p>
+
+### Mobile (Chat List, Rich Media & Secret Chat E2E Verification)
+
+<p align="center">
+  <img src="docs/screenshots/mobile-chats.png" alt="CranGram mobile Liquid Glass chat list with folders, typing indicator, drafts, and Secret Chat badges" width="31%" />
+  &nbsp;
+  <img src="docs/screenshots/mobile-chat-media.png" alt="CranGram mobile Liquid Glass conversation with photo, reactions, comments, quoted reply, and inline code" width="31%" />
+  &nbsp;
+  <img src="docs/screenshots/mobile-secret-chat.png" alt="CranGram mobile Secret Chat encryption key verification with 12x12 DH identicon, SHA-256 fingerprint, PFS rekey, and self-destruct timer" width="31%" />
+</p>
+
+## Feature Parity with Official Telegram Clients
+
+This audit compares **570 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+
+[Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
+
+**How to read the tables**
+
+| Status | Evidence boundary |
+| --- | --- |
+| Tested | A public offline test exercises the specific behavior in the third column. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Partial | CranGram covers part of the action. The note identifies the remaining work. |
+| Gap | The current implementation lacks a specific behavior. [PR #131](https://github.com/samoylenkodmitry/crangram/pull/131) records the earlier code audit. |
+| Reported | A screen report shows a problem. The note gives a reproduction check. |
+| Device | The platform or real delivery path still needs verification. |
+| Unverified | The audit found insufficient evidence for this action. |
+| Eligibility | An account, payment, region or server restriction applies. The row makes no support claim. |
+| Later PR | The linked change falls outside the release baseline. |
+
+**Browse by area**
+
+- [Screen reports and small details](#screen-reports-and-small-details) · [Registration and sign-in](#registration-and-sign-in) · [Accounts and access](#accounts-and-access)
+- [Privacy and Secret Chats](#privacy-and-secret-chats) · [Chat list and navigation](#chat-list-and-navigation) · [Folders and shared lists](#folders-and-shared-lists)
+- [Search and discovery](#search-and-discovery) · [Saved Messages and history](#saved-messages-and-history) · [Message editing and formatting](#message-editing-and-formatting)
+- [Selection and replies](#selection-and-replies) · [Forwarding and link previews](#forwarding-and-link-previews) · [Drafts and delivery recovery](#drafts-and-delivery-recovery)
+- [Scheduled messages and reminders](#scheduled-messages-and-reminders) · [Polls and quizzes](#polls-and-quizzes) · [Checklists and shared tasks](#checklists-and-shared-tasks)
+- [Reactions and effects](#reactions-and-effects) · [Stickers and GIFs](#stickers-and-gifs) · [Photos and the media editor](#photos-and-the-media-editor)
+- [Full-screen viewer and disappearing media](#full-screen-viewer-and-disappearing-media) · [Audio player and voice notes](#audio-player-and-voice-notes) · [Video and round notes](#video-and-round-notes)
+- [Downloads and local storage](#downloads-and-local-storage) · [Contacts and profiles](#contacts-and-profiles) · [Shared media and files](#shared-media-and-files)
+- [Contacts and location sharing](#contacts-and-location-sharing) · [Forums and topic navigation](#forums-and-topic-navigation) · [Groups and moderation](#groups-and-moderation)
+- [Channels and comments](#channels-and-comments) · [Communities and group messages](#communities-and-group-messages) · [Calls and live broadcasts](#calls-and-live-broadcasts)
+- [Bots and Mini Apps](#bots-and-mini-apps) · [Stories and highlights](#stories-and-highlights) · [Notifications and background delivery](#notifications-and-background-delivery)
+- [Reading and languages](#reading-and-languages) · [Links and external sharing](#links-and-external-sharing) · [Appearance and accessibility](#appearance-and-accessibility)
+- [Connectivity and platform integration](#connectivity-and-platform-integration) · [Premium and payment flows](#premium-and-payment-flows) · [Gifts and channel revenue](#gifts-and-channel-revenue)
+- [Business and automation](#business-and-automation) · [Identity and regional services](#identity-and-regional-services)
+
+### Screen reports and small details
+
+[Effects picker](https://telegram.org/blog/message-effects-and-more) · [GIFs](https://core.telegram.org/api/gifs) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Playlists](https://telegram.org/blog/pinned-messages-locations-playlists) · [iOS client](https://github.com/TelegramMessenger/Telegram-iOS)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Recognize an effect before sending | Gap | The picker displays a numeric effect ID beside each emoji. Show the animation or a meaningful preview instead. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L506) |
+| Browse the complete effects catalog | Gap | The picker takes only the first ten items. Verify access to later free and eligible effects. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L466) |
+| See a moving GIF inside a bubble | Reported | A GIF shows a blank rectangle with a Save control. Test uncached, cached and reopened clips with and without a thumbnail. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_cards.rs#L221) · [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L888) |
+| Recover from a failed GIF frame | Partial | The player reads a completed download and falls back to a thumbnail. Verify visible progress and retry when both images fail. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L888) · [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Read the first chat below Frequent | Reported | The strip can obscure part of the first row. Check the resting position and touch targets after the strip appears or disappears. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/dialog_list.rs#L269) · [UI](crates/crangram-ui/tests/top_peers.rs) |
+| Reach the last folder on a narrow screen | Reported | A trailing tab appears cropped. Check full visibility for the active tab after rotation and large text changes. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Identify a long title during playback | Reported | A filename fills the compact title slot. Check artist and title fallback in both the bar and the expanded queue. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L135) · [UI](crates/crangram-ui/tests/albums_and_info.rs) |
+| Read a post with the player open | Reported | The player and chat header leave little space above a long post. Check the first readable line after a jump. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/app.rs#L741) · [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Tap comments above the channel mute bar | Reported | The bottom action can cover the post footer. Check the final scroll position and the comment hit target with audio active. | [UI](crates/crangram-ui/tests/discussion.rs) · [UI](crates/crangram-ui/tests/chat_menu.rs) |
+| Scrub from the system player | Device | Cranpose routes seeks to the active player. Verify that an inline GIF never takes control of a playing track. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L888) · [Cranpose](https://github.com/samoylenkodmitry/Cranpose/blob/c3ef5623718d63d76c54a7686d99391288b65695/crates/cranpose-services/src/player/engine.rs#L885) |
+| Handle repeated Play or Pause events | Gap | Cranpose handles playback directly. The bar also sends a toggle that can undo Play or Pause. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L63) · [Cranpose](https://github.com/samoylenkodmitry/Cranpose/blob/c3ef5623718d63d76c54a7686d99391288b65695/crates/cranpose-services/src/player/engine.rs#L885) |
+
+### Registration and sign-in
+
+<details>
+<summary>18 checks · A01–A04</summary>
+
+[Authorization](https://core.telegram.org/api/auth) · [Terms](https://core.telegram.org/api/terms) · [QR sign-in](https://core.telegram.org/api/qr-login) · [Two-step verification](https://core.telegram.org/api/srp) · [Passkeys](https://core.telegram.org/api/passkeys)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Cancel an outstanding sign-in | Tested | A pending phone request can be cancelled during reconnect. | [UI](crates/crangram-ui/tests/sign_in.rs) |
+| Enter a numeric login code | Tested | The form accepts formatted paste and filters letters. | [UI](crates/crangram-ui/tests/verification.rs) |
+| Enter an SMS word or phrase | Tested | The form preserves internal spaces and letters. | [UI](crates/crangram-ui/tests/verification.rs) |
+| Request a replacement code | Tested | The server deadline gates resend. | [UI](crates/crangram-ui/tests/verification.rs) |
+| Set or correct a login email | Tested | The email challenge supports changing the address. | [UI](crates/crangram-ui/tests/verification.rs) |
+| Use an existing login email | Tested | The code form uses the masked destination. | [UI](crates/crangram-ui/tests/verification.rs) |
+| Complete external verification challenges | Unverified | Check provider handoff, cancellation and fallback to another method. | — |
+| Register a new number | Tested | The client validates names and sends one verified challenge. | [Client](crates/crangram-client/tests/transfers/registration.rs) |
+| Review the terms before registration | Tested | Closing the terms leaves consent unset. Back returns to phone entry. | [UI](crates/crangram-ui/tests/sign_in.rs) |
+| Choose whether contacts receive a join notice | Tested | Registration accepts the opt-out even without a terms prompt. | [UI](crates/crangram-ui/tests/sign_in.rs) |
+| Handle expired registration | Tested | A stale verification cannot create an account. | [Client](crates/crangram-client/tests/transfers/registration.rs) |
+| Refresh an expired login QR code | Tested | Only the visible code refreshes. Reconnection consumes one expiry. | [UI](crates/crangram-ui/tests/qr_expiry.rs) |
+| Scan a QR code to approve a login | Gap | Displaying a sign-in code works. An in-app scanner for another session is missing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Recover a forgotten two-step password | Tested | The password screen offers email recovery and cancellation. | [UI](crates/crangram-ui/tests/two_step.rs) |
+| Change or disable two-step verification | Tested | The panel handles pending email verification and confirms removal. | [UI](crates/crangram-ui/tests/two_step.rs) · [Client](crates/crangram-client/tests/transfers/two_step.rs) |
+| Start or cancel passkey login | Tested | The sign-in screen dispatches the challenge and cancellation. | [UI](crates/crangram-ui/tests/passkeys.rs) |
+| Add or delete a passkey | Tested | The settings panel lists credentials and confirms deletion. | [UI](crates/crangram-ui/tests/passkeys.rs) · [Client](crates/crangram-client/tests/transfers/passkeys.rs) |
+| Complete a platform passkey prompt | Gap | The current login form uses manual assertion fields. Platform authenticator prompts remain open. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/auth_view.rs#L479) |
+
+</details>
+
+### Accounts and access
+
+<details>
+<summary>16 checks · A05–A11</summary>
+
+[Auth](https://core.telegram.org/api/auth) · [Account deletion](https://core.telegram.org/api/account-deletion) · [Privacy](https://core.telegram.org/api/privacy) · [Block](https://core.telegram.org/api/block) · [FAQ](https://telegram.org/faq)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Add and switch accounts | Tested | Settings enforces the free account limit and supports cancelling an added account. | [UI](crates/crangram-ui/tests/multi_account.rs) |
+| Sign out of one account | Tested | Other accounts remain available. | [UI](crates/crangram-ui/tests/multi_account.rs) · [Client](crates/crangram-client/tests/transfers/multi_account.rs) |
+| Keep transfers separate across accounts | Tested | Restoration and logout act on the selected account. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Change the account phone number | Tested | The change flow offers code confirmation, resend and cancellation. | [UI](crates/crangram-ui/tests/account_lifecycle.rs) |
+| Review a new device login | Tested | The panel requests review before it offers session permissions. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
+| End a remote session | Tested | The active devices panel dispatches termination for the chosen device. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) · [Client](crates/crangram-client/tests/transfers/devices.rs) |
+| Disconnect one or all website logins | Tested | Separate confirmations block repeated actions until acknowledgement. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) · [Client](crates/crangram-client/tests/transfers/websites.rs) |
+| Set an inactivity deadline | Tested | Confirmation shows the server value. Retry avoids saving a default. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
+| Delete an account deliberately | Tested | The form requires an explicit confirmation phrase and stays separate from sign-out. | [UI](crates/crangram-ui/tests/account_lifecycle.rs) |
+| Block or unblock someone | Tested | The blocked list pages results and prevents duplicate actions. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) · [Client](crates/crangram-client/tests/transfers/blocked.rs) |
+| Report a message | Tested | The form follows server reasons and requests required comments. | [UI](crates/crangram-ui/tests/reporting.rs) |
+| Report spam or an entire peer | Tested | The profile offers a separate report path. | [UI](crates/crangram-ui/tests/reporting.rs) · [Client](crates/crangram-client/tests/transfers/reporting.rs) |
+| Require local unlock on resume | Tested | The app checks ownership after loss of focus and restart. | [UI](crates/crangram-ui/tests/device_lock.rs) |
+| Unlock with a device credential | Device | Check biometrics, fallback, cancellation and idle time on each device. | [UI](crates/crangram-ui/tests/device_lock.rs) |
+| Set an application-only passcode | Gap | The lock uses device authentication. A separate local PIN editor is missing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Protect the app switcher and clipboard | Device | Check background snapshots and copied text after lock. | [UI](crates/crangram-ui/tests/device_lock.rs) |
+
+</details>
+
+### Privacy and Secret Chats
+
+<details>
+<summary>19 checks · A06 A11 A13 A14</summary>
+
+[Privacy](https://core.telegram.org/api/privacy) · [Content protection](https://core.telegram.org/api/content-protection) · [Secret Chats](https://core.telegram.org/api/end-to-end) · [End to end/pfs](https://core.telegram.org/api/end-to-end/pfs)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Load audience rules | Tested | The client loads rules for phone, presence, calls, invitations, profile photos, forwards and voice messages. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
+| Save individual privacy exceptions | Tested | The editor waits for server data and preserves exceptions outside the first page. | [UI](crates/crangram-ui/tests/privacy.rs) |
+| Reach all privacy choices on short screens | Later PR | The settings scroll and Back fix sits outside the release baseline. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
+| Set separate phone discoverability | Unverified | Check who can find an account by number independently of number visibility. | — |
+| Hide read time and last seen independently | Partial | Presence privacy is available. The read time switch remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Restrict forwarding in a private chat | Unverified | Verify consent, disable sharing and reversal on eligible accounts. | — |
+| Prevent copying protected excerpts | Tested | The message and selection menus both reject copying and quoting. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Prevent restricted forwards | Tested | The chooser excludes protected, pending and secret messages. | [UI](crates/crangram-ui/tests/forwarding.rs) |
+| Recheck photo access before export | Tested | Gallery navigation revokes stale save and share actions. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Enforce protection in native share sheets | Device | Check permission changes during export and after backgrounding. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Start a device-specific secret conversation | Partial | The core supports secret chats. Verify the invitation lifecycle on paired devices. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) |
+| Compare the secret chat verification image | Device | The UI displays an identicon and fingerprint. Check that paired devices agree after re-entry. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/secret_sheet.rs#L73) |
+| Exclude secret chats from scheduling | Tested | The composer hides cloud scheduling. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Rotate or discard a secret chat key | Partial | The client has rekey and discard handlers. Verify recovery across interrupted rotations. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/secret.rs#L170) |
+| Handle a gap in secret chat updates | Tested | The offline test covers out-of-order arrival and device discard. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) |
+| Show secret chat typing and read indicators | Partial | The earlier audit found support for updates. Verify per-message read states on both devices. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Open a secret attachment | Device | Verify encrypted photos and files on the receiving device and expiry of temporary copies. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) |
+| Recover disappearing messages after restart | Tested | Client tests cover expiry across a restart and offline periods. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) |
+| Check screenshot alerts in a secret chat | Partial | Incoming notices decode. Outgoing alerts and capture restrictions remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+
+</details>
+
+### Chat list and navigation
+
+<details>
+<summary>18 checks · D01–D04 D10 X03</summary>
+
+[Folders](https://core.telegram.org/api/folders) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Chat folders](https://telegram.org/blog/folders) · [Clients and source](https://telegram.org/apps)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Switch folders with a swipe | Tested | A horizontal swipe moves between adjacent folders. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Jump to a distant folder | Tested | A tab tap selects a distant folder and moves the lens with it. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Return to each folder position | Tested | Opening a chat preserves the folder scroll position. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Open chat actions without entering | Tested | A long press opens actions on the chosen row. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Keep a moving conversation identifiable | Tested | A new message moves the conversation toward the top. | [UI](crates/crangram-ui/tests/motion.rs) |
+| Read mentions separately from reactions | Tested | Rows show each nonzero count independently. | [UI](crates/crangram-ui/tests/unread_alerts.rs) |
+| See a media thumbnail beside a chat preview | Gap | The preview can name the media type without showing a thumbnail. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Pull down to reveal archived chats | Gap | The archive banner is available. The reveal gesture is missing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Preview a chat without marking it read | Gap | Long press opens chat actions. A scrollable preview needs a separate gesture. | [UI](crates/crangram-ui/tests/chat_list.rs) · [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Configure swipe actions on chat rows | Gap | Folder swipes exist. Per-row archive, mute and read gestures remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Open or remove a frequent peer | Tested | The strip routes to a chat or removes its suggestion. | [UI](crates/crangram-ui/tests/top_peers.rs) |
+| Disable or clear frequent contacts | Tested | Settings supports opt-out and confirmed clearing. | [UI](crates/crangram-ui/tests/top_peers.rs) · [Client](crates/crangram-client/tests/transfers/top_peers.rs) |
+| Reorder pinned conversations | Tested | Selection mode moves pinned dialogs. | [UI](crates/crangram-ui/tests/dialog_batch.rs) |
+| Apply a batch action to chats | Tested | The panel displays individual failure reasons. | [UI](crates/crangram-ui/tests/dialog_batch.rs) · [Client](crates/crangram-client/tests/transfers/dialog_batch.rs) |
+| Change selection during history deletion | Tested | Changing the selection invalidates confirmation even at the same count. | [UI](crates/crangram-ui/tests/dialog_batch.rs) |
+| Open the archive | Tested | The grouped banner opens the archived folder. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Set archive behavior | Tested | The options wait for loaded preferences before editing. | [UI](crates/crangram-ui/tests/archive_snooze.rs) |
+| Snooze an archived conversation | Tested | The quick menu supports timed snooze and archived mention indicators. | [UI](crates/crangram-ui/tests/archive_snooze.rs) |
+
+</details>
+
+### Folders and shared lists
+
+<details>
+<summary>8 checks · D01 D02</summary>
+
+[Folders](https://core.telegram.org/api/folders) · [Folder navigation](https://telegram.org/blog/folders)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Create and remove a folder | Tested | Settings creates, reorders and deletes filters. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
+| Edit included and excluded chats | Tested | Client tests exercise filter rules and saved order. | [Client](crates/crangram-client/tests/transfers/folders.rs) |
+| Read folder checkbox state | Later PR | The accessible checkbox change replaces a missing glyph. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
+| Preview a shared folder | Tested | The preview lets a user join selected chats. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
+| Manage folder invitation links | Tested | The shared folder panel handles sharing and revocation. | [UI](crates/crangram-ui/tests/shared_folders.rs) · [Client](crates/crangram-client/tests/transfers/shared_folders.rs) |
+| Review additions to a shared list | Tested | The banner offers updates and selective leave. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
+| Assign a folder icon and color | Unverified | Check picker availability and account restrictions. | — |
+| Choose the default folder at launch | Unverified | Check entitlement and restoration on restart. | — |
+
+</details>
+
+### Search and discovery
+
+<details>
+<summary>17 checks · S01–S07 D11</summary>
+
+[Search](https://core.telegram.org/api/search) · [Mentions](https://core.telegram.org/api/mentions) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Public posts](https://telegram.org/blog/post-search-story-albums-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Search local and remote contacts | Tested | The directory ignores late results and avoids duplicates. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Search by handle | Tested | A local username match works before remote completion. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Page global results | Tested | The client preserves message scope and rank across pages. | [Client](crates/crangram-client/tests/transfers/global_search.rs) |
+| Narrow global results | Tested | The UI covers media, folder and chat-type filters. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Limit results to dates | Tested | The global calendar changes the request bounds. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Clear a recent search | Tested | The empty query view allows removing one peer. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Search one conversation without text | Tested | Media-only queries allow cancellation, clear and retry. | [UI](crates/crangram-ui/tests/search_filters.rs) |
+| Combine sender, keyword and media | Tested | The filter distinguishes senders with the same display name. | [UI](crates/crangram-ui/tests/search_filters.rs) |
+| Find senders outside loaded messages | Tested | The member query ignores stale directory results. | [UI](crates/crangram-ui/tests/search_filters.rs) · [Client](crates/crangram-client/tests/transfers/member_directory.rs) |
+| Jump between matches | Tested | The in-chat controls move between results and close on Escape. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
+| Search a secret history locally | Tested | Local matches keep message recency despite nonsequential IDs. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
+| Open a full hashtag or cashtag | Tested | The tag action keeps the conversation open. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) · [Client](crates/crangram-client/tests/transfers/tags.rs) |
+| Search public posts by keyword | Eligibility | Confirm the account quota and any charge prompt before expanding a search. | [Client](crates/crangram-client/tests/transfers/global_search.rs) |
+| Jump to a day in chat history | Tested | The date divider opens a calendar with marked days and retry. | [UI](crates/crangram-ui/tests/chat_menu.rs) · [Client](crates/crangram-client/tests/transfers/calendar.rs) |
+| Jump to an unread reaction or mention | Tested | Separate floating controls navigate and allow clearing all. | [UI](crates/crangram-ui/tests/unread_alerts.rs) |
+| Dictate a search query | Unverified | Check voice input permissions and an editable transcript. | — |
+| Search for related channels from a result | Unverified | Compare global recommendations with the profile suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
+
+</details>
+
+### Saved Messages and history
+
+<details>
+<summary>19 checks · S07 S08 M05 M15</summary>
+
+[Saved messages](https://core.telegram.org/api/saved-messages) · [Read state](https://core.telegram.org/api/views) · [Pinned messages](https://core.telegram.org/api/pin) · [Updates](https://core.telegram.org/api/updates)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Browse saved copies by original chat | Tested | The source browser appears only in Saved Messages. | [UI](crates/crangram-ui/tests/saved_sources.rs) |
+| Pin a saved source | Tested | The source view supports pin, retry and return to the list. | [UI](crates/crangram-ui/tests/saved_sources.rs) |
+| Jump to a saved copy | Tested | A narrow screen opens the selected copy from its source. | [UI](crates/crangram-ui/tests/saved_sources.rs) |
+| Filter saved items by tag | Tested | The filter keeps the source list and uses the selected reaction. | [UI](crates/crangram-ui/tests/saved_sources.rs) · [Client](crates/crangram-client/tests/transfers/saved_sources.rs) |
+| Name a custom emoji tag | Tested | The editor keeps the selected emoji identity. | [UI](crates/crangram-ui/tests/saved_sources.rs) |
+| Create saved tags on a real account | Eligibility | Check account eligibility and the error path if the server refuses the change. | [Client](crates/crangram-client/tests/transfers/saved_sources.rs) |
+| Open at the first unread post | Tested | A partially read chat starts at its unread boundary. | [UI](crates/crangram-ui/tests/read_receipts.rs) |
+| Mark only visible messages as read | Tested | A covered conversation keeps its unread state. | [UI](crates/crangram-ui/tests/albums_and_info.rs) · [UI](crates/crangram-ui/tests/read_receipts.rs) |
+| Sync mention and reaction counts | Tested | Remote updates change local counts. A failed read restores the count. | [Client](crates/crangram-client/tests/transfers/unread_alerts.rs) |
+| Review readers of a group message | Tested | The selected message opens a read-by panel. | [UI](crates/crangram-ui/tests/stickers_gifs_topics.rs) |
+| Check the exact read time in a private chat | Gap | A read tick appears without a timestamp lookup. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Pin or unpin a message | Tested | The message menu pins a post. The banner can remove it. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
+| Browse and jump through multiple pins | Tested | The list pages pins and opens a selected item. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) · [Client](crates/crangram-client/tests/transfers/pinned_list.rs) |
+| Dismiss a pin locally | Tested | A reader can restore the banner without unpinning for others. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
+| Unpin all messages | Tested | The action requires confirmation and allows retry. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
+| Clear history by date range | Tested | The dialog hides ranges for ineligible chat types. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
+| Set a default auto-delete timer | Tested | Settings loads and updates the global timer. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
+| Set a timer for one chat | Tested | The chat editor checks permissions before changing the timer. | [UI](crates/crangram-ui/tests/history_cleanup.rs) · [Client](crates/crangram-client/tests/transfers/history_cleanup.rs) |
+| Confirm deletion for both sides | Later PR | The visible revoke checkbox fix follows the release baseline. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
+
+</details>
+
+### Message editing and formatting
+
+<details>
+<summary>21 checks · M17–M19 M22 M23 B07</summary>
+
+[Entities](https://core.telegram.org/api/entities) · [Mentions](https://core.telegram.org/api/mentions) · [Rich text](https://telegram.org/blog/communities-editor-invisible-messages) · [Inline documents](https://telegram.org/blog/welcome-messages-buttons-TG-13)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Send formatted text | Tested | The composer converts Markdown selections to Telegram entities. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) · [Client](crates/crangram-client/tests/markdown.rs) |
+| Format a backwards selection | Tested | Only the selected range changes. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
+| Preserve code blocks | Tested | The parser retains language hints and unfinished markers. | [Client](crates/crangram-client/tests/markdown.rs) |
+| Copy a code block with one tap | Gap | The code header lacks a dedicated copy control. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Highlight code syntax by language | Gap | The client parses fenced code. The viewer lacks syntax coloring. | [Client](crates/crangram-client/tests/markdown.rs) · [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Reveal a hidden text spoiler | Partial | Tapping reveals the text. The animated particle cover remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Expand a collapsed quotation | Tested | Edits preserve the quote flag and nested formatting. | [Client](crates/crangram-client/tests/transfers/quotes.rs) |
+| Follow a labeled link | Tested | A tap opens the destination with the complete post address. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
+| Copy several link destinations | Tested | Selected links follow timeline order. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
+| Complete a username at the caret | Tested | Suggestions preserve surrounding text and avoid invented handles. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
+| Mention a participant without a username | Tested | The resulting mention points to the peer and survives editing. | [UI](crates/crangram-ui/tests/peer_mentions.rs) |
+| Browse long suggestion lists | Tested | A single touch row scrolls to later matches. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
+| Insert a formatted date | Tested | The date entity survives send and edit. | [UI](crates/crangram-ui/tests/rich_documents.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
+| Open an inline document | Tested | The reader requests missing content before showing the full document. | [UI](crates/crangram-ui/tests/rich_documents.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
+| Edit buttons inside a message | Tested | The rich document editor sends changes to buttons. | [UI](crates/crangram-ui/tests/rich_documents.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
+| Edit complex rich text visually | Unverified | Check headings, tables, lists, embedded media and undo after paste. | [UI](crates/crangram-ui/tests/rich_documents.rs) |
+| Display an unsupported-message update prompt | Unverified | Check the fallback and its official update link on older schemas. | — |
+| Edit without losing a draft | Tested | Cancelling, submitting or leaving an edit restores the previous composer text. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Replace an attachment on a sent message | Gap | The editor can change text or captions. Media replacement remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Send silently once | Tested | The composer clears silent mode after submission. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
+| Choose a posting identity | Tested | The picker hides a single choice and ignores an unavailable paid identity. | [UI](crates/crangram-ui/tests/send_as.rs) |
+
+</details>
+
+### Selection and replies
+
+<details>
+<summary>12 checks · M03 M18 M23</summary>
+
+[Replies and quotes](https://telegram.org/blog/reply-revolution) · [Threads](https://core.telegram.org/api/threads) · [Content protection](https://core.telegram.org/api/content-protection)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Swipe a message to reply | Gap | The action menu offers Reply. The horizontal gesture remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Select a word inside a bubble | Tested | The selection menu offers a quote of the selected excerpt. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Move selection from post to comment | Tested | Only the newly selected comment supplies the quote. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Quote from an expanded block | Tested | The range keeps its offset in the original message. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Drag selection handles through a long post | Device | Check auto-scroll and one visible toolbar near the keyboard on a phone. | [UI](crates/crangram-ui/tests/composer.rs) · [UI](crates/crangram-ui/tests/discussion.rs) |
+| Dismiss a reply while writing | Tested | The draft stays in the field. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Open a quote from another chat | Tested | The client resolves the original peer and loads the message window. | [Client](crates/crangram-client/tests/transfers/quotes.rs) |
+| Disambiguate matching message numbers | Tested | A cross-chat quote opens the source instead of seeking local audio. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Reply with selected text in another chat | Later PR | The destination picker and permission checks belong to a later change. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
+| Reply to a comment in another chat | Later PR | The destination picker carries the excerpt and preserves both drafts. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
+| Change a reply target before sending | Unverified | Check switching between a whole reply and a shorter selection. | — |
+| Navigate back after several reply jumps | Unverified | Verify the return stack and precise scroll anchor after following nested quotes. | — |
+
+</details>
+
+### Forwarding and link previews
+
+<details>
+<summary>12 checks · M07 M08 A13</summary>
+
+[Forwarding and link layout](https://telegram.org/blog/reply-revolution) · [Content protection](https://core.telegram.org/api/content-protection)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Select several messages | Tested | The action bar supports deletion and forwarding. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
+| Choose several recipients | Tested | Searching keeps the selection. Cancel sends nothing. | [UI](crates/crangram-ui/tests/forwarding.rs) |
+| Attach a comment to a forward | Tested | Confirmation preserves the source draft. | [UI](crates/crangram-ui/tests/forwarding.rs) |
+| Hide the author or caption | Tested | Eligible forwards offer switches. Polls hide them. | [UI](crates/crangram-ui/tests/forwarding.rs) |
+| Forward a complete album | Tested | A selected item expands to the group on a narrow screen. | [UI](crates/crangram-ui/tests/forwarding.rs) · [Client](crates/crangram-client/tests/transfers/forwarding.rs) |
+| Choose one link from several URLs | Tested | The picker recognizes labeled and plain links. | [UI](crates/crangram-ui/tests/link_previews.rs) |
+| Move a preview above the text | Tested | Received cards follow the original placement. | [UI](crates/crangram-ui/tests/link_previews.rs) |
+| Remove and restore a preview | Tested | The composer keeps the URL and isolates preview choices by draft. | [UI](crates/crangram-ui/tests/link_previews.rs) |
+| Preserve a preview through edits | Tested | An unchanged link keeps its own layout and entity offsets. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
+| Inspect a live link card while typing | Partial | The composer provides controls. Check the full interactive preview before send. | [UI](crates/crangram-ui/tests/link_previews.rs) |
+| Choose a large or small link card | Partial | Preview controls exist. Check the final dimensions for each site and orientation. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
+| Move a forward to another recipient | Unverified | Check reopening the recipient chooser from the pending message. | — |
+
+</details>
+
+### Drafts and delivery recovery
+
+<details>
+<summary>14 checks · M04 A12</summary>
+
+[Drafts](https://core.telegram.org/api/drafts) · [Updates](https://core.telegram.org/api/updates) · [Errors](https://core.telegram.org/api/errors)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Save typing and clear a deleted draft | Tested | A burst results in one save. Empty text clears the draft. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Save just before backgrounding | Tested | The lifecycle callback flushes pending text once. | [UI](crates/crangram-ui/tests/draft_lifecycle.rs) |
+| Accept a cloud draft on an untouched field | Tested | Remote changes avoid a second save and a typing event. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Keep local edits during a late update | Tested | A pending local deletion survives an arriving draft. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Keep drafts separate by forum topic | Tested | Switching topics flushes the old field and leaves sibling drafts intact. | [UI](crates/crangram-ui/tests/composer.rs) · [Client](crates/crangram-client/tests/drafts.rs) |
+| Keep secret drafts off cloud storage | Tested | Secret chat targets produce no cloud draft request. | [Client](crates/crangram-client/tests/drafts.rs) |
+| Restore formatted drafts and previews | Partial | The request carries entities and preview flags. Check conflicts after changes on two devices. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
+| Sync a quoted reply draft | Gap | The request supplies a thread root without the quoted message or selected text. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
+| Restore a pending effect in a cloud draft | Gap | The current draft request sends no effect. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/draft_target.rs#L187) |
+| Retry an offline text send | Tested | The client keeps the draft until a retry and reuses the original request identity. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
+| Accept a late acknowledgement | Tested | A delayed server update can resolve an unconfirmed send. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
+| Distinguish rejection from a lost receipt | Tested | An explicit refusal cannot become a retryable lost response. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
+| Resume an interrupted edit after restart | Partial | The editor has retry handling. Verify durable restoration before a new request. | [Client](crates/crangram-client/tests/transfers/outbox_edits.rs) |
+| Recover an interrupted upload | Partial | Unacknowledged parts resume within a session. Check expired handles and duplicate prevention after relaunch. | [Client](crates/crangram-client/tests/transfers/offline_composer/media.rs) |
+
+</details>
+
+### Scheduled messages and reminders
+
+<details>
+<summary>13 checks · M09 G02</summary>
+
+[Scheduled messages](https://core.telegram.org/api/scheduled-messages) · [Recurring messages](https://telegram.org/blog/live-stories-gift-auctions)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Stage a delivery time | Tested | The calendar waits for Send before submission. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Send when a contact returns online | Tested | The option requires a private human chat with visible presence. | [Client](crates/crangram-client/tests/scheduled.rs) |
+| Wait for server confirmation | Tested | Only a matching scheduled update confirms queuing. | [Client](crates/crangram-client/tests/scheduled.rs) |
+| Keep scheduled messages out of live history | Tested | The client separates scheduled link previews from live posts. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
+| Reschedule a message | Tested | Editing starts at the existing timestamp and preserves the queue ID. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Edit queued text or captions | Tested | The editor keeps rejected text and blocks a repeated submission. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Send now or delete | Tested | Both actions require confirmation in the correct queue. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Recover a failed scheduled queue | Tested | The queue offers refresh and blocks destructive actions until ready. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Create a repeating schedule | Partial | Existing repeat data can survive edits. Creation still needs controls. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Schedule new attachments | Partial | Text and queued captions have coverage. Check new document and album sends. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Pick a delivery time in the local time zone | Gap | The current scheduler uses UTC. The user needs local time and an unambiguous date. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Schedule across a time zone change | Device | Verify local time conversion across daylight saving changes. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Set a reminder in Saved Messages | Unverified | Check reminder labels and delivery to the current account. | — |
+
+</details>
+
+### Polls and quizzes
+
+<details>
+<summary>16 checks · M10</summary>
+
+[Polls](https://core.telegram.org/api/poll) · [Poll settings](https://telegram.org/blog/ai-editor-mighty-polls-and-more) · [Option links](https://telegram.org/blog/watch-apps-and-more) · [Vote times](https://telegram.org/blog/member-tags-disable-sharing-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Create an anonymous or public poll | Tested | The client validates questions and options. | [Client](crates/crangram-client/tests/transfers/polls.rs) |
+| Submit several choices | Tested | The vote includes all selected answers. | [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
+| Create a quiz and show an explanation | Tested | An answered quiz shows the explanation and hides retraction. | [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
+| Filter a public voter list | Tested | The client pages voters by option and refuses anonymous lists. | [Client](crates/crangram-client/tests/transfers/polls.rs) |
+| Close a poll and refresh results | Tested | The client preserves rich entities and handles errors. | [Client](crates/crangram-client/tests/transfers/polls.rs) |
+| Choose several correct quiz answers | Gap | The editor records a single correct option. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L71) |
+| Add media to a question or answer | Gap | The creation form supplies text fields for the question and answers. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L82) |
+| Write a separate poll description | Gap | The form has a quiz solution field but no description field. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L82) |
+| Set a time limit | Gap | The draft has no duration or close date control. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L82) |
+| Shuffle choices for each voter | Gap | The draft has no shuffle switch. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L82) |
+| Set a revoting policy | Gap | The creator cannot select a per-poll revote policy. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L82) |
+| Allow new choices after publication | Gap | The editor lacks an option for participant suggestions. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L82) |
+| Read vote times in the voter list | Gap | The subtitle formats names and answer labels without a timestamp. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/poll_dialogs.rs#L826) |
+| Follow a link inside a poll option | Unverified | Check link activation without accidentally casting a vote. | — |
+| Inspect past polls in the chat profile | Unverified | Verify the dedicated poll history and jump back to a message. | — |
+| Receive a visible-vote alert | Unverified | Check creator alerts without leaking anonymous votes. | — |
+
+</details>
+
+### Checklists and shared tasks
+
+<details>
+<summary>8 checks · B06</summary>
+
+[Checklists](https://core.telegram.org/api/todo) · [Collaborative lists](https://telegram.org/blog/checklists-suggested-posts)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Compose a checklist | Tested | The composer validates the draft and dispatches creation. | [UI](crates/crangram-ui/tests/checklists.rs) |
+| Complete a task | Tested | The card toggles progress when the viewer has permission. | [UI](crates/crangram-ui/tests/checklists.rs) |
+| Append items or edit a list | Tested | The client rejects a stale edit after a concurrent append. | [Client](crates/crangram-client/tests/transfers/checklists.rs) |
+| Respect owner-only editing | Tested | A read-only card hides editing and blocks toggles. | [UI](crates/crangram-ui/tests/checklists.rs) |
+| Read completion without a font glyph | Later PR | The shared checkbox component has a separate change. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
+| Assign and reassign a task | Unverified | Check the member picker and resulting assignment notices. | — |
+| Reply to one checklist item | Unverified | Check the link to a task after another member reorders the list. | — |
+| Publish a checklist with an eligible account | Eligibility | An offline create command cannot confirm subscription entitlement. | [Client](crates/crangram-client/tests/transfers/checklists.rs) |
+
+</details>
+
+### Reactions and effects
+
+<details>
+<summary>12 checks · M06 C08</summary>
+
+[Reactions](https://core.telegram.org/api/reactions) · [Effects](https://core.telegram.org/api/effects) · [Animated emojis](https://core.telegram.org/api/animated-emojis) · [Dice](https://core.telegram.org/api/dice) · [Free and Premium effects](https://telegram.org/blog/message-effects-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Choose a default quick reaction | Tested | Settings loads available reactions and saves a choice. | [UI](crates/crangram-ui/tests/reactions.rs) |
+| Respect the chat reaction policy | Tested | The quick row and expanded picker omit disallowed choices. | [UI](crates/crangram-ui/tests/reactions.rs) · [Client](crates/crangram-client/tests/transfers/reactions.rs) |
+| Inspect who reacted | Tested | The panel filters and pages results and opens profiles. | [UI](crates/crangram-ui/tests/reactions.rs) |
+| Double tap a bubble for a quick reaction | Gap | The existing path uses the menu and reaction buttons. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Animate the reaction above a bubble | Partial | A transient badge displays an emoji. The full animation is missing. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L214) |
+| Attach an eligible effect to a private message | Tested | The picker arms a selection. The client checks the free or Premium flag. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
+| Choose effects by holding Send | Unverified | Check the shortcut with a typed message and an attachment. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L406) |
+| Watch an effect when opening a chat | Gap | The current badge changes its label. It lacks full-screen effect playback. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L178) |
+| Replay a received effect | Partial | Tapping the badge issues a replay intent. Verify the actual media after a second tap. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
+| Play synchronized interactive emoji | Unverified | Check both participants, reduced motion and repeated taps. | — |
+| Roll dice or send an interactive game emoji | Tested | The client sends the request and decodes the server outcome. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
+| Watch a roll settle on the server result | Gap | The bubble presents the result without Telegram’s roll animation. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L41) |
+
+</details>
+
+### Stickers and GIFs
+
+<details>
+<summary>16 checks · B08 C07 C08</summary>
+
+[Stickers](https://core.telegram.org/api/stickers) · [GIFs](https://core.telegram.org/api/gifs) · [Custom emoji](https://core.telegram.org/api/custom-emoji) · [Emoji categories](https://core.telegram.org/api/emoji-categories) · [GIF search](https://telegram.org/blog/communities-editor-invisible-messages)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Send a static sticker | Tested | The expression picker loads and sends a sticker. | [UI](crates/crangram-ui/tests/stickers_gifs_topics.rs) |
+| Find stickers by keyword or category | Tested | Language changes and incremental updates refresh suggestions. | [UI](crates/crangram-ui/tests/emoji_suggestions.rs) · [Client](crates/crangram-client/tests/transfers/emoji_suggestions.rs) |
+| Discover and install sets | Tested | The pack manager offers discovery and installation. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
+| Reorder or remove packs | Tested | Client coverage includes reorder and uninstall. | [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
+| Manage recent and favorite stickers | Tested | The catalog keeps these choices separate. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
+| Create a pack from existing media | Tested | The form validates the pack and the client handles creation. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
+| Cut a sticker out of a photo | Gap | The pack creator lacks subject cutout and outline tools. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Animate TGS vector stickers | Partial | The fallback avoids empty bubbles. It does not animate the vector asset. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Play transparent video stickers | Gap | Inline WebM sticker playback with transparency needs a renderer. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Search and install custom emoji packs | Tested | A stale search cannot replace a newer pack result. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
+| Render a custom emoji inside text | Partial | The client tracks custom IDs. The UI can fall back to a Unicode character. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Search additional GIF pages | Tested | The catalog supports inline search, pagination and send. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
+| Save and remove GIFs | Tested | The GIF tab dispatches both operations. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
+| Load GIF content from a previous run | Tested | The client reads cached content from the blob store. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Play a GIF as data arrives | Partial | Inline playback requires a completed download. Check the first frame before completion. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_cards.rs#L221) |
+| Edit an existing GIF before sending | Unverified | Check crop, drawing and captions from the GIF picker. | — |
+
+</details>
+
+### Photos and the media editor
+
+<details>
+<summary>17 checks · M01 M02 A13</summary>
+
+[Files](https://core.telegram.org/api/files) · [HD photos](https://telegram.org/blog/direct-to-channel-trim-voice-and-more) · [Live photos](https://telegram.org/blog/ai-editor-mighty-polls-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Reorder a mixed album | Tested | The composer preserves per-item captions and order. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Reject an unsupported album | Tested | The client validates media types and item limits. It rejects secret chat albums. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Display grouped photos together | Tested | Consecutive photos with a group ID share a bubble. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
+| Crop and rotate before sending | Tested | The editor applies preset crops and rotations. | [UI](crates/crangram-ui/tests/media_editor.rs) · [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
+| Draw over an image | Tested | The editor includes drawing changes in the send request. | [UI](crates/crangram-ui/tests/media_editor.rs) |
+| Move the caption above media | Tested | The outgoing request preserves the placement flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
+| Send a photo as an original file | Tested | The uncompressed path retains the original bytes. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
+| Choose a higher quality photo | Partial | Scaling exists. Verify the HD setting and dimensions after delivery. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
+| Adjust a crop manually | Partial | The editor has presets. Freeform handles still need implementation. | [UI](crates/crangram-ui/tests/media_editor.rs) |
+| Adjust exposure, color and blur | Gap | The current editor lacks these controls. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Add text, arrows or stickers to media | Gap | The drawing editor lacks movable overlays. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Mark outgoing media as a spoiler | Tested | The editor sets the spoiler flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
+| Reveal a received media spoiler by tapping | Gap | Incoming media needs a concealed preview before the first tap. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Send a Live or Motion Photo | Unverified | Check still, loop and motion options on both receiving platforms. | — |
+| Trim or recompress a video | Gap | The attachment path sends the existing video without a timeline editor. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Mute a video to make a GIF | Gap | The editor lacks a mute-to-animation option. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Pick a video cover frame | Gap | The editor has no frame chooser. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+
+</details>
+
+### Full-screen viewer and disappearing media
+
+<details>
+<summary>11 checks · M21 A13 X03</summary>
+
+[Files](https://core.telegram.org/api/files) · [Content protection](https://core.telegram.org/api/content-protection) · [Clients and source](https://telegram.org/apps)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Browse photos in one conversation | Tested | The gallery navigates, saves and closes. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Load the full photo | Tested | Client coverage checks complete media and validates the original during handoff. | [Client](crates/crangram-client/tests/transfers/photos.rs) |
+| Pinch without paging the gallery | Tested | Two fingers zoom the active photo. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Double tap at screen pixel density | Tested | Source pixels map to device pixels on a high-density screen. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Pan a zoomed original to every corner | Device | Verify edge clamping and the transition back to swipe navigation on phones. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Keep the selected image during updates | Tested | History changes preserve the visible item. Deletion revokes an open menu. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Authorize sharing of the current original | Tested | The platform handoff checks the active conversation and photo. | [Client](crates/crangram-client/tests/transfers/photos.rs) |
+| View a one-time photo | Tested | The client blocks ordinary disk caching and export. | [Client](crates/crangram-client/tests/transfers/ephemeral_media.rs) |
+| Expire a timed photo | Tested | Expired media cannot reopen in the viewer. | [UI](crates/crangram-ui/tests/ephemeral_media.rs) |
+| Play a voice or video note once | Tested | Client tests cover expiry and cross-device updates. | [Client](crates/crangram-client/tests/transfers/ephemeral_media.rs) |
+| Rotate while viewing disappearing media | Device | Verify backgrounding and capture protection without reopening a consumed item. | [UI](crates/crangram-ui/tests/ephemeral_media.rs) |
+
+</details>
+
+### Audio player and voice notes
+
+<details>
+<summary>18 checks · M14 M16 C04 C06</summary>
+
+[Transcribe](https://core.telegram.org/api/transcribe) · [Playlists](https://telegram.org/blog/pinned-messages-locations-playlists) · [Voice trimming](https://telegram.org/blog/direct-to-channel-trim-voice-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Keep a track available across chats | Tested | A cached track opens the persistent player bar. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Play before download completes | Tested | Playback can start while the client fetches later parts. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Open the audio queue | Tested | The player builds a queue from the current track. | [UI](crates/crangram-ui/tests/audio_queue.rs) |
+| Shuffle the queue | Tested | The queue exposes a shuffle toggle. | [UI](crates/crangram-ui/tests/audio_queue.rs) |
+| Change repeat mode | Tested | The player cycles repeat options. | [UI](crates/crangram-ui/tests/audio_queue.rs) · [Client](crates/crangram-client/tests/audio_queue.rs) |
+| Restore the playback queue | Tested | The client covers persistence and excludes private secret history. | [Client](crates/crangram-client/tests/audio_queue.rs) |
+| Use previous and next on a small phone | Partial | The controls use a wrapping row. Verify reachability with long track titles. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L154) |
+| Jump from the current track to its source | Unverified | Check a tap on the title after switching chats. | — |
+| Show album art in system media controls | Unverified | Verify embedded covers and a neutral fallback for missing metadata. | — |
+| Continue audio with the screen locked | Device | Cranpose receives metadata and a background work request. Verify interruption and recovery. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L63) |
+| Lock a voice recording hands free | Tested | The bar supports lock, pause and resume. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
+| Preview or discard before sending | Tested | The recorder supports waveform seeking and discard. | [UI](crates/crangram-ui/tests/voice_recorder.rs) · [Client](crates/crangram-client/tests/transfers/voice_recorder.rs) |
+| Trim the start and end of a voice note | Unverified | Check adjustable handles and the final waveform duration. | — |
+| Change voice playback speed | Tested | The speed control issues a playback command. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Jump to a voice timestamp in a reply | Tested | The action waits for the original note and seeks once. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/media_time.rs) |
+| Cancel a pending timestamp jump | Tested | Leaving the chat cancels a delayed seek. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Request a transcript | Tested | The client handles pending results, rating and exhausted quota. | [UI](crates/crangram-ui/tests/transcribe_translate.rs) · [Client](crates/crangram-client/tests/transfers/transcribe_translate.rs) |
+| Record on a real microphone | Device | Verify permission denial, headset changes and interruptions. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
+
+</details>
+
+### Video and round notes
+
+<details>
+<summary>15 checks · C05 M14 M16</summary>
+
+[Files](https://core.telegram.org/api/files) · [Video controls](https://telegram.org/blog/AI-sticker-search-video-improvements) · [Streaming](https://telegram.org/blog/downloads-attachments-streaming)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Seek before a video finishes loading | Tested | The player requests parts from the chosen time. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| Start at a timestamp from a caption | Tested | The first video frame starts at the selected second. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Recover a stale file reference | Tested | The stream resumes after reference renewal and stops on replacement. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| Replay after clearing cache | Tested | Reopening a cleared stream starts a fresh request. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| Rotate or toggle captions | Tested | The player dispatches rotation and caption controls. | [UI](crates/crangram-ui/tests/video_controls.rs) |
+| Choose video quality | Partial | Presets exist. Adaptive switching between real stream variants needs verification. | [UI](crates/crangram-ui/tests/video_controls.rs) |
+| Use picture in picture | Partial | The in-app floating player has coverage. System picture in picture remains open. | [UI](crates/crangram-ui/tests/video_controls.rs) |
+| Double tap the video edges to skip | Gap | The player lacks the time-skip gesture. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Preview frames while scrubbing | Gap | The progress control lacks a thumbnail strip. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Pinch to scale video | Gap | Photo gesture coverage does not cover the video surface. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Recover from a network handoff | Device | Check progress and buffered playback after reconnect on a phone. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| Route playback to a remote screen | Unverified | Check available system output routes and handoff. | — |
+| Attach a circular video note | Tested | The client marks the message as round and sends the dimensions. | [UI](crates/crangram-ui/tests/voice_recorder.rs) · [Client](crates/crangram-client/tests/transfers/voice_recorder.rs) |
+| Play a round video inline | Partial | A circular player exposes mute and speed. Verify it during long scrolls. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L935) |
+| Record a round video in the chat | Gap | The attachment picker supplies an existing clip. Live capture and camera switching remain open. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
+
+</details>
+
+### Downloads and local storage
+
+<details>
+<summary>15 checks · M12 M13 A12 A13</summary>
+
+[Files](https://core.telegram.org/api/files) · [File references](https://core.telegram.org/api/file-references) · [Download queue](https://telegram.org/blog/downloads-attachments-streaming)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Pause and resume a download | Tested | The client continues from the last received part. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Cancel a queued save | Tested | Cancellation invalidates its pending actions. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Retry a failed download | Tested | An error leaves a route to restart the transfer. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Pause or resume a batch | Tested | Later transfers remain outside the selected batch. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) · [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Restore pending transfers on restart | Tested | The user must resume. A previous save dialog cannot reopen automatically. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Reject a changed or deleted source | Tested | Restoration drops stale files and protected content. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Prioritize active playback | Tested | Player requests take precedence over background downloads. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Reorder download priority manually | Unverified | Check dragging a lower queue entry to the top. | — |
+| See storage usage by chat | Tested | The report excludes account records and recognizes shared documents. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Confirm a full cache clear | Tested | The settings panel allows cancellation before removal. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
+| Clear one conversation’s cache | Later PR | The new confirmation preserves shared files and unsent media. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
+| Remove old cached files automatically | Gap | The manual clear path lacks age-based retention. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Set automatic downloads by network | Tested | Settings dispatches media rules and usage reset. | [UI](crates/crangram-ui/tests/data_usage.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) |
+| Resume after a cold device restart | Device | Verify partial files and new platform file permissions on each target. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| Transfer a file near the account limit | Device | Check storage pressure, cancellation and retry with synthetic media. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+
+</details>
+
+### Contacts and profiles
+
+<details>
+<summary>16 checks · D05–D07</summary>
+
+[Contacts](https://core.telegram.org/api/contacts) · [Profile](https://core.telegram.org/api/profile) · [Colors](https://core.telegram.org/api/colors) · [Profile music](https://telegram.org/blog/profile-music-gift-themes)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Add a contact | Tested | The new chat dialog dispatches creation. | [UI](crates/crangram-ui/tests/contacts_manage.rs) |
+| Rename or remove a contact | Tested | The contact flow confirms deletion. | [UI](crates/crangram-ui/tests/contacts_manage.rs) · [Client](crates/crangram-client/tests/transfers/contacts_manage.rs) |
+| Import a contact file | Tested | Settings offers opt-in import and a separate reset for synced contacts. | [UI](crates/crangram-ui/tests/contacts_manage.rs) |
+| Follow changes in the device address book | Gap | File import cannot observe later edits or permission changes. This needs a Cranpose contacts service. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Check and update a username | Tested | The client ignores stale checks and updates the selected handle. | [UI](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
+| Reorder additional usernames | Tested | The profile handles activation and ordering. | [UI](crates/crangram-ui/tests/profile_media.rs) |
+| Browse profile photo history | Tested | The client pages photos and can set an older image as active. | [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
+| Upload or remove profile media | Tested | The client covers photo upload, video fallback and deletion. | [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
+| Choose who sees a profile image | Partial | The visibility control exists. Verify the resulting public and restricted views. | [UI](crates/crangram-ui/tests/profile_media.rs) |
+| Set a birthday | Tested | The settings flow validates the selected date. | [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Link a personal channel | Tested | The profile editor checks the loaded account before saving. | [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Choose profile music and colors | Tested | The client supports updating personal profile details. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
+| Browse groups in common | Tested | The client loads further common-chat pages. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
+| Set or reset a contact-specific photo | Tested | The action stays attached to the opened contact. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
+| Use profile actions on a narrow screen | Partial | Tabs scroll into view. Check longer action labels and large text. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
+| Suggest a profile photo to a contact | Unverified | Check confirmation and how the recipient accepts a suggestion. | — |
+
+</details>
+
+### Shared media and files
+
+<details>
+<summary>10 checks · D08</summary>
+
+[Search](https://core.telegram.org/api/search) · [Calendar and scrolling](https://telegram.org/blog/shared-media-scrolling-calendar-join-requests-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Browse photos separately from videos | Tested | Shared tabs use separate server filters. | [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
+| Find files, links and audio | Tested | Shared tabs load independent results and offer previous pages. | [UI](crates/crangram-ui/tests/albums_and_info.rs) · [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
+| Find voice notes, round videos and GIFs | Tested | A phone can scroll to later media tabs. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
+| Jump to a day in the selected tab | Tested | Clearing the bound restores recent items. | [UI](crates/crangram-ui/tests/albums_and_info.rs) · [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
+| Page through overlapping results | Tested | The client removes duplicates and keeps the cursor after failure. | [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
+| Play a shared track | Tested | A readable label opens playback from the profile. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
+| Forward a selection from older pages | Tested | Restricted rows stay outside the selection. | [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
+| Pinch to change gallery column count | Unverified | Check zoom levels and preservation of the current month. | — |
+| Scrub years of shared media by month | Unverified | Verify the timeline handle, date overlay and item anchor. | — |
+| Open a Markdown file in a formatted reader | Unverified | Verify headings, code and links from a downloaded document. | — |
+
+</details>
+
+### Contacts and location sharing
+
+<details>
+<summary>9 checks · M11</summary>
+
+[Live location](https://core.telegram.org/api/live-location) · [Nearby alerts](https://telegram.org/blog/pinned-messages-locations-playlists)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Share a saved contact | Tested | The attachment picker dispatches the contact card. | [UI](crates/crangram-ui/tests/location_contact.rs) |
+| Send a manually entered contact | Tested | The client accepts card details without importing contacts. | [UI](crates/crangram-ui/tests/location_contact.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
+| Send a fixed location | Tested | The form validates coordinates. | [UI](crates/crangram-ui/tests/location_contact.rs) |
+| Update a live location | Tested | New coordinates update the original message. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) |
+| Stop or extend a live share | Tested | The card reflects expiry without waiting for a network event. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
+| Pick a location on a map | Gap | The current picker requires coordinates and lacks a movable pin. | [UI](crates/crangram-ui/tests/location_contact.rs) |
+| Search nearby places | Gap | The current form lacks a venue search. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Keep live position current in the background | Gap | Manual updates need a platform location stream and permission lifecycle. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Set an arrival or proximity alert | Unverified | Check radius changes, cancellation and expiry. | — |
+
+</details>
+
+### Forums and topic navigation
+
+<details>
+<summary>17 checks · G01 G02</summary>
+
+[Forum](https://core.telegram.org/api/forum) · [Threads](https://core.telegram.org/api/threads) · [Topic layouts](https://telegram.org/blog/direct-to-channel-trim-voice-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Browse a vertical topic list | Tested | One row per topic displays its latest message. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Open the chosen thread | Tested | The header names the selected topic. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Return to the list | Tested | Back restores the scroll position in a long forum. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Open All messages | Tested | The first row loads the combined history. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Open General separately | Tested | General uses a distinct history and a local draft independent of message one. | [UI](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/drafts.rs) |
+| Retry a failed topic load | Tested | The list offers retry and keeps All messages available. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Page a long forum | Tested | Visible rows request the next page once. Hidden lists stay idle. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Create a topic | Tested | The editor validates the title and offers a color. | [UI](crates/crangram-ui/tests/forum_manage.rs) |
+| Rename or change a topic icon | Tested | The client covers topic edits. | [Client](crates/crangram-client/tests/transfers/forum_manage.rs) |
+| Pin, reorder or close a topic | Tested | The menu acts on the pressed row. | [UI](crates/crangram-ui/tests/forum_manage.rs) |
+| Hide and restore General | Tested | The context menu offers both actions. | [UI](crates/crangram-ui/tests/forum_manage.rs) |
+| Confirm topic deletion | Tested | The menu requests an explicit decision. | [UI](crates/crangram-ui/tests/forum_manage.rs) |
+| Copy a topic link | Tested | The destination uses the thread root instead of the latest post. | [UI](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/transfers/topic_links.rs) |
+| Search after switching topics | Tested | The old result set cannot replace the new scope. | [Client](crates/crangram-client/tests/transfers/search_filters.rs) · [Client](crates/crangram-client/tests/transfers/search_dates.rs) |
+| Schedule inside one topic | Tested | Changing topics clears an obsolete confirmation. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Override topic notification settings | Partial | The client tracks topic preferences. Verify delivery and inheritance on devices. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
+| Choose alternate topic tab layouts | Unverified | Keep the vertical list available when testing other layouts. | — |
+
+</details>
+
+### Groups and moderation
+
+<details>
+<summary>17 checks · G03–G07</summary>
+
+[Channel](https://core.telegram.org/api/channel) · [Rights](https://core.telegram.org/api/rights) · [Member tags](https://core.telegram.org/api/rank) · [Invites](https://core.telegram.org/api/invites) · [Admin log](https://core.telegram.org/api/recent-actions) · [Antispam](https://core.telegram.org/api/antispam)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Create a group or broadcast channel | Tested | The new chat dialog exposes both creation actions. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
+| Edit chat identity or public address | Tested | The client handles title and username changes. | [UI](crates/crangram-ui/tests/chat_settings.rs) · [Client](crates/crangram-client/tests/transfers/chat_settings.rs) |
+| Upgrade a basic group | Tested | Migration requires two confirmation steps. | [UI](crates/crangram-ui/tests/chat_settings.rs) |
+| Control forwarding and saving | Tested | Changing protection updates open messages and discussions. | [Client](crates/crangram-client/tests/transfers/chat_settings.rs) |
+| Search, invite and remove members | Tested | The member panel checks permissions and loads more results. | [UI](crates/crangram-ui/tests/member_actions.rs) |
+| Edit default permissions and slow mode | Tested | The panel prevents changes before settings load. | [UI](crates/crangram-ui/tests/group_moderation.rs) |
+| Edit administrators and custom titles | Tested | The client submits changes to administrator rights and ranks. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
+| Respect administrator hierarchy | Partial | Read-only controls have coverage. Recheck noneditable targets after a rights change. | [UI](crates/crangram-ui/tests/group_moderation.rs) |
+| Review restrictions and bans | Tested | The client pages lists and updates restrictions. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
+| Give members custom tags | Unverified | Check self-assigned and administrator-only group labels. | — |
+| Transfer group ownership | Unverified | Check explicit confirmation and the case where the owner leaves. | — |
+| Create or revoke an invite | Tested | The UI confirms revocation. The client validates replacements. | [UI](crates/crangram-ui/tests/invite_links.rs) · [Client](crates/crangram-client/tests/transfers/invite_links.rs) |
+| Review join requests | Tested | The panel supports approving and declining applicants. | [UI](crates/crangram-ui/tests/invite_links.rs) |
+| Request another page of invites | Tested | The client checks exact cursors for second pages. | [Client](crates/crangram-client/tests/transfers/invite_links.rs) |
+| Scroll through large invite lists | Device | Check active, revoked and pending request pages on a phone. | [UI](crates/crangram-ui/tests/invite_links.rs) |
+| Filter recent administrator actions | Tested | The log supports filtering and pagination. | [UI](crates/crangram-ui/tests/admin_log.rs) |
+| Configure antispam and challenge mistakes | Partial | The UI dispatches controls and guards read-only users. Check server permissions. | [UI](crates/crangram-ui/tests/admin_log.rs) · [Client](crates/crangram-client/tests/transfers/admin_log.rs) |
+
+</details>
+
+### Channels and comments
+
+<details>
+<summary>18 checks · G08–G12</summary>
+
+[Discussion](https://core.telegram.org/api/discussion) · [Threads](https://core.telegram.org/api/threads) · [Channel inbox](https://core.telegram.org/api/monoforum) · [Suggested posts](https://core.telegram.org/api/suggested-posts) · [Stats](https://core.telegram.org/api/stats) · [Recommend](https://core.telegram.org/api/recommend)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Link a discussion group | Tested | Settings checks the group and asks about history visibility. | [UI](crates/crangram-ui/tests/chat_settings.rs) |
+| Distinguish Discuss from post comments | Tested | The header and post footer open different destinations. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Reply inside the selected thread | Tested | A comment uses the thread composer and keeps the channel draft separate. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Join before commenting | Tested | The thread shows Join when required and hides input in read-only mode. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Return to the original channel post | Tested | Only a post thread offers the original-post action. | [UI](crates/crangram-ui/tests/discussion.rs) · [Client](crates/crangram-client/tests/transfers/comments.rs) |
+| Search one comment thread | Tested | Thread results stay separate from the channel query. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Read older or newer comments | Tested | Retry preserves the original target. The latest button opens the newest page. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Play attachments in a comment | Tested | The thread displays media cards and dispatches playback. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Keep post permissions independent | Tested | Identical comment and channel message numbers cannot share rights. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Open a reply alert after restart | Device | Verify thread routing, focus and read state on phones. | [Client](crates/crangram-client/tests/transfers/comments.rs) |
+| Mute or unmute a channel | Tested | The chat menu changes the current mute state. | [UI](crates/crangram-ui/tests/chat_menu.rs) |
+| Open a channel direct inbox | Tested | The dialog checks inbox permissions and sends a message. | [UI](crates/crangram-ui/tests/channel_direct_messages.rs) |
+| Review a free suggested post | Tested | The inbox exposes review actions. | [UI](crates/crangram-ui/tests/channel_direct_messages.rs) · [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
+| Negotiate a paid suggested post | Eligibility | Check price, currency, schedule and refund conditions separately. | — |
+| View channel and post statistics | Tested | The panel requests graphs and individual post statistics. | [UI](crates/crangram-ui/tests/chat_stats.rs) |
+| Inspect public forwards and group activity | Tested | The stats panel shows forwards and activity rankings. | [UI](crates/crangram-ui/tests/chat_stats.rs) |
+| Find similar channels | Tested | The related list supports joining and opening a result. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
+| Browse a personalized channel feed | Unverified | Check server availability and feed preferences. | — |
+
+</details>
+
+### Communities and group messages
+
+<details>
+<summary>7 checks · G11 G12 B07</summary>
+
+[Communities](https://telegram.org/blog/communities-editor-invisible-messages) · [Welcome messages](https://telegram.org/blog/welcome-messages-buttons-TG-13)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Open a linked community | Tested | The chat profile loads linked community details. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
+| Change community membership | Tested | The community view dispatches membership and navigation actions. | [UI](crates/crangram-ui/tests/community_discovery.rs) · [Client](crates/crangram-client/tests/transfers/community_discovery.rs) |
+| Collapse a joined community | Tested | The joined list allows collapsing entries. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
+| Manage a group welcome message | Tested | The client covers the welcome message lifecycle. | [Client](crates/crangram-client/tests/transfers/group_ephemeral.rs) |
+| Use a temporary group post | Tested | The panel handles interactive buttons and deletion. | [UI](crates/crangram-ui/tests/group_ephemeral.rs) |
+| See a private bot response inside a group | Unverified | Verify visibility to the intended member and removal after expiry. | — |
+| Confirm an interactive button destination | Unverified | Verify bot callbacks, copy actions and external URL prompts individually. | — |
+
+</details>
+
+### Calls and live broadcasts
+
+<details>
+<summary>18 checks · C01–C03</summary>
+
+[Calls](https://core.telegram.org/api/calls) · [Group calls](https://core.telegram.org/api/group-calls) · [Group call verification](https://core.telegram.org/api/end-to-end/group-calls) · [Conference links](https://telegram.org/blog/group-calls-made-easy)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Answer a ringing call | Tested | The in-call controls replace the ringing controls. | [UI](crates/crangram-ui/tests/call_ringing.rs) |
+| Keep a pending call minimized | Tested | Server acknowledgement preserves the minimized state. | [UI](crates/crangram-ui/tests/call_ringing.rs) |
+| Connect two live voice peers | Device | Verify microphone, speaker route and mutual verification display. | [UI](crates/crangram-ui/tests/call_history.rs) |
+| Make a one-to-one video call | Device | Verify remote frames, camera flip and reconnect on physical devices. | [UI](crates/crangram-ui/tests/call_ringing.rs) |
+| Filter missed calls and redial | Tested | The call list filters history and dispatches redial. | [UI](crates/crangram-ui/tests/call_history.rs) |
+| Switch audio routes during a call | Tested | The client issues route and network handoff requests. | [UI](crates/crangram-ui/tests/call_history.rs) · [Client](crates/crangram-client/tests/transfers/call_history.rs) |
+| Switch to Bluetooth or a wired headset | Device | Check interruption and unplug behavior during a call. | [UI](crates/crangram-ui/tests/call_history.rs) |
+| Submit a call rating | Tested | The post-call dialog dispatches feedback. | [UI](crates/crangram-ui/tests/call_history.rs) |
+| Use the native incoming call screen | Gap | System CallKit and Android Telecom integration remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Share a screen in a private call | Gap | The group control does not cover one-to-one screen sharing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Start a conference from a standalone link | Gap | A standalone encrypted conference needs its own creation flow. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Schedule a group call | Tested | The client covers scheduled rooms, invitations and participants. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Raise a hand or moderate speakers | Tested | The room dispatches hand, mute and moderation actions. | [UI](crates/crangram-ui/tests/group_calls.rs) |
+| Hear and see multiple participants | Partial | Room signaling has tests. Live multiparty media transport remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Share or record a group session | Partial | The controls issue requests. Verify screen frames and the completed recording. | [UI](crates/crangram-ui/tests/group_calls.rs) |
+| Join a live broadcast or replay | Partial | The room supports viewer state. Actual broadcast playback remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Comment during a live stream | Unverified | Check message overlays, moderation and paid highlighting separately. | — |
+| Stream from an external broadcasting app | Unverified | Check stream configuration, start and end states without exposing the stream key. | — |
+
+</details>
+
+### Bots and Mini Apps
+
+<details>
+<summary>16 checks · B01–B03</summary>
+
+[Commands](https://core.telegram.org/api/bots/commands) · [Buttons](https://core.telegram.org/api/bots/buttons) · [Inline](https://core.telegram.org/api/bots/inline) · [Webapps](https://core.telegram.org/api/bots/webapps) · [Mini Apps](https://core.telegram.org/bots/webapps) · [Games](https://core.telegram.org/api/bots/games) · [Login links](https://core.telegram.org/api/url-authorization)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Start a bot with a parameter | Tested | The bot screen dispatches the start command. | [UI](crates/crangram-ui/tests/bot_interactions.rs) · [Client](crates/crangram-client/tests/transfers/bot_interactions.rs) |
+| Discover commands and open the bot menu | Tested | The UI exposes commands and menu actions. | [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Answer a reply keyboard | Tested | The pressed button dispatches a reply. | [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Handle an inline callback | Tested | The alert dialog displays a bot response and dismisses it. | [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Search an inline bot | Tested | The client pages results and can switch to private chat. | [Client](crates/crangram-client/tests/transfers/bot_interactions.rs) |
+| Send an inline result | Tested | The result action preserves the selected bot result. | [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Review a bot website login | Tested | The dialog asks for confirmation before authorizing a URL. | [UI](crates/crangram-ui/tests/bot_extensions.rs) |
+| Share a requested peer | Tested | The picker dispatches the selected peer. | [UI](crates/crangram-ui/tests/bot_extensions.rs) · [Client](crates/crangram-client/tests/transfers/bot_extensions.rs) |
+| Open a game and share a score | Tested | The game panel handles leaderboard updates and score sharing. | [UI](crates/crangram-ui/tests/bot_extensions.rs) |
+| Manage attachment menu bots | Tested | Settings toggles bots and opens the selected app. | [UI](crates/crangram-ui/tests/mini_apps.rs) |
+| Confirm a Mini App permission | Tested | The UI covers permission prompts and closing confirmation. | [UI](crates/crangram-ui/tests/mini_apps.rs) |
+| Reject unsupported Mini App targets | Tested | The client rejects insecure URLs and unsupported wallet requests. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |
+| Run a Mini App inside Telegram | Partial | A browser can open the approved URL. An embedded view and Telegram event bridge remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Keep multiple Mini Apps available | Unverified | Check minimization, reopening and dismissal without losing state. | — |
+| Use attachment or device features in a Mini App | Unverified | Check file, location and motion permissions and revocation separately. | — |
+| Add a Mini App to the home screen | Unverified | Check app identity and platform support. | — |
+
+</details>
+
+### Stories and highlights
+
+<details>
+<summary>15 checks · B04 B05 G13</summary>
+
+[Stories](https://core.telegram.org/api/stories) · [Boost](https://core.telegram.org/api/boost) · [Story albums](https://telegram.org/blog/post-search-story-albums-and-more) · [Live stories](https://telegram.org/blog/live-stories-gift-auctions)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Open a story from the tray | Tested | The viewer issues the open and read actions. | [UI](crates/crangram-ui/tests/stories.rs) · [Client](crates/crangram-client/tests/transfers/stories.rs) |
+| Reply or react to a story | Tested | The viewer dispatches both actions. | [UI](crates/crangram-ui/tests/stories.rs) |
+| Mute or report a story | Tested | The viewer exposes separate actions. | [UI](crates/crangram-ui/tests/stories.rs) |
+| Publish a story from a file | Tested | The composer submits an audience and expiry selection. | [UI](crates/crangram-ui/tests/stories.rs) |
+| Edit an existing story | Tested | The client covers edit and deletion. | [Client](crates/crangram-client/tests/transfers/stories.rs) |
+| Archive or pin a story | Tested | The client records changes to profile visibility. | [Client](crates/crangram-client/tests/transfers/stories.rs) |
+| Organize highlights | Tested | The creator view supports collections. | [UI](crates/crangram-ui/tests/stories.rs) |
+| Page through story viewers | Tested | The client loads additional viewer pages. | [Client](crates/crangram-client/tests/transfers/stories.rs) |
+| Post a channel story | Tested | The composer shows boost quota and dispatches publication. | [UI](crates/crangram-ui/tests/channel_stories.rs) · [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
+| Check a channel boost level | Partial | The channel flow reads boost status. Spending boosts is separate. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
+| Capture live or dual-camera stories | Gap | The composer accepts files without a dual-camera recorder. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Edit story overlays | Unverified | Check movable captions, links, music and reaction stickers. | — |
+| Repost an eligible story or channel message | Unverified | Verify attribution, audience restrictions and protected content. | — |
+| Broadcast a live story | Unverified | Check the audience, chat overlay and replay controls. | — |
+| Use stealth viewing or extended viewer history | Eligibility | Check the account entitlement before offering these actions. | — |
+
+</details>
+
+### Notifications and background delivery
+
+<details>
+<summary>14 checks · C09–C11 A11</summary>
+
+[Push updates](https://core.telegram.org/api/push-updates) · [Ringtones](https://core.telegram.org/api/ringtones) · [Notification sounds](https://telegram.org/blog/notifications-bots)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Set defaults by conversation type | Tested | Settings covers private chats, groups, channels and stories. | [UI](crates/crangram-ui/tests/notify_settings.rs) · [Client](crates/crangram-client/tests/transfers/notify_settings.rs) |
+| Set a timed mute | Tested | Per-chat preferences override the category default. | [UI](crates/crangram-ui/tests/notify_settings.rs) |
+| Hide notification text | Tested | The delivery path applies preview redaction. | [Client](crates/crangram-client/tests/transfers/notify_settings.rs) |
+| Manage exceptions and reset settings | Tested | The panel confirms reset and handles individual overrides. | [UI](crates/crangram-ui/tests/notify_settings.rs) |
+| Upload and assign a ringtone | Tested | The client covers selection, removal and live updates. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
+| Request notification permission | Tested | The UI waits for explicit input and records the platform answer. | [UI](crates/crangram-ui/tests/notification_taps.rs) |
+| Open an alert for another account | Tested | The route waits for sign-in and checks account identity. | [UI](crates/crangram-ui/tests/notification_taps.rs) · [UI](crates/crangram-ui/tests/multi_account.rs) |
+| Route a cold tap into a forum | Tested | The client distinguishes General and archived forum destinations. | [Client](crates/crangram-client/tests/transfers/notifications.rs) |
+| Reply, mark read or mute from an alert | Tested | Client tests exercise quick actions with the lock guard. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
+| Keep a locked conversation unread | Tested | The notification omits the sender and message. | [Client](crates/crangram-client/tests/transfers/notifications.rs) |
+| Deliver alerts after force quit | Device | Check platform push wakeup and delivery with the app process absent. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Refresh tokens after permission changes | Device | Verify logout, token rotation and reconnect without duplicate delivery. | [UI](crates/crangram-ui/tests/notification_taps.rs) |
+| Use native notification buttons | Device | Verify real inline replies and read state after unlocking. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
+| Choose reaction alerts by sender | Unverified | Check contacts-only, everyone and disabled settings. | — |
+
+</details>
+
+### Reading and languages
+
+<details>
+<summary>12 checks · B09 B10 C06 X01</summary>
+
+[Translation](https://core.telegram.org/api/translation) · [Transcribe](https://core.telegram.org/api/transcribe) · [Fact checks](https://core.telegram.org/api/factcheck) · [Instant View](https://instantview.telegram.org/) · [Browser choice](https://telegram.org/blog/watch-apps-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Read a cached Instant View article | Tested | The reader supports anchors, details and related content. | [UI](crates/crangram-ui/tests/instant_view.rs) |
+| Recover from an article error | Tested | The error screen offers a browser fallback and Back. | [UI](crates/crangram-ui/tests/instant_view.rs) |
+| Display a fact check | Tested | The note stays below the original message. | [UI](crates/crangram-ui/tests/fact_check.rs) |
+| Retry an incomplete fact check | Tested | The original message stays readable during refresh. | [UI](crates/crangram-ui/tests/fact_check.rs) |
+| Translate text or a caption | Tested | The client ignores stale responses after edits. | [Client](crates/crangram-client/tests/transfers/transcribe_translate.rs) |
+| Choose a translation language | Tested | The settings form saves the target and excluded languages. | [UI](crates/crangram-ui/tests/transcribe_translate.rs) |
+| Translate an entire conversation automatically | Partial | The client has a peer preference. The live translation bar remains open and eligibility varies. | [Client](crates/crangram-client/tests/transfers/transcribe_translate.rs) |
+| Change interface language and time format | Tested | The UI updates clock format and layout direction. | [UI](crates/crangram-ui/tests/localization.rs) |
+| Use language-specific plural forms | Tested | Russian plural tests cover the displayed forms. | [UI](crates/crangram-ui/tests/localization.rs) |
+| Read mixed right-to-left and left-to-right text | Device | Verify handles, punctuation, selection and screen-reader order. | [UI](crates/crangram-ui/tests/localization.rs) |
+| Choose a browser per link | Unverified | Check browser selection, reader handoff and return to the chat. | — |
+| Reopen an in-app browser tab | Unverified | Check tab history, downloads and links from Mini Apps. | — |
+
+</details>
+
+### Links and external sharing
+
+<details>
+<summary>10 checks · D09 X04</summary>
+
+[Links](https://core.telegram.org/api/links) · [Invites](https://core.telegram.org/api/invites) · [Attach](https://core.telegram.org/api/bots/attach) · [Clients and source](https://telegram.org/apps)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Open a public post or topic link | Tested | The directory recognizes the exact post target. | [UI](crates/crangram-ui/tests/directory_search.rs) · [Client](crates/crangram-client/tests/deep_links.rs) |
+| Preview an invite before joining | Tested | The preview supports already joined states and blocks paid joins. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) · [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) |
+| Review a bot, sticker or story link | Tested | The client resolves supported targets before navigation. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) |
+| Review folder and share links | Tested | The preview keeps the intended action visible. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
+| Preview a proxy without exposing credentials | Tested | The dialog uses redacted details. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
+| Paste a file into the active composer | Tested | Search ignores the paste and the composer accepts it once. | [UI](crates/crangram-ui/tests/search_paste.rs) |
+| Drop files from the desktop | Device | Check mixed file types and the destination after a chat switch. | [UI](crates/crangram-ui/tests/search_paste.rs) |
+| Paste an image or styled clipboard text | Device | Check actual OS clipboard formats and preserved entities. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
+| Share into CranGram from another app | Gap | Receiving content via native share targets remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Open registered links from another app | Device | Verify app launch, correct account and cancellation for each platform. | [Client](crates/crangram-client/tests/deep_links.rs) |
+
+</details>
+
+### Appearance and accessibility
+
+<details>
+<summary>16 checks · X01–X04</summary>
+
+[Themes](https://core.telegram.org/api/themes) · [Wallpapers](https://core.telegram.org/api/wallpapers) · [Power saving](https://telegram.org/blog/power-saving) · [Mobile design](https://telegram.org/blog/new-design-ai-summaries) · [iOS client](https://github.com/TelegramMessenger/Telegram-iOS) · [Android client](https://github.com/TelegramMessenger/Telegram-Android) · [Desktop client](https://github.com/telegramdesktop/tdesktop)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Change chat wallpaper or theme | Tested | The profile applies local or Telegram wallpaper settings. | [UI](crates/crangram-ui/tests/appearance_prefs.rs) |
+| Keep a shader background after restart | Tested | The selected background and tint survive a restart. | [UI](crates/crangram-ui/tests/backgrounds.rs) |
+| Adjust one glass surface | Tested | The editor saves per-surface changes and provides comparison and reset. | [UI](crates/crangram-ui/tests/glass_tuning.rs) |
+| Respond to a touch on glass | Tested | The touch test exercises buttons, bars and bubbles. | [UI](crates/crangram-ui/tests/glass_touch.rs) |
+| Scroll under translucent folder tabs | Tested | The list test checks blur behind the tabs. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Fade chat content at the upper edge | Tested | Chat rows fade under the header and composer. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Keep the discussion header legible | Tested | The refresh control retains its frosted backing. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Cover content beneath calendars | Tested | History and send calendars blur underlying text. | [UI](crates/crangram-ui/tests/chat_menu.rs) |
+| Use the full video viewport | Tested | The player background reaches beneath system bars. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Change text size or reduced motion | Tested | Appearance controls dispatch scale, motion and transparency choices. | [UI](crates/crangram-ui/tests/appearance_prefs.rs) |
+| Use a phone with the keyboard visible | Device | Check safe areas and the bottom action at the largest text size. | [UI](crates/crangram-ui/tests/sign_in.rs) |
+| Navigate with VoiceOver or TalkBack | Device | Check icon names, selected states and focus after overlays close. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
+| Navigate all screens with a keyboard | Unverified | Check focus order, Escape, shortcut hints and restoration. | — |
+| Use power saving mode | Unverified | Check a battery threshold and separate animation and autoplay settings. | — |
+| Switch the app icon | Unverified | Check alternate icons and how the OS confirms a change. | — |
+| Switch automatically between day and night | Unverified | Check schedule, ambient light and system theme preferences. | — |
+
+</details>
+
+### Connectivity and platform integration
+
+<details>
+<summary>11 checks · A12 E10 X04–X07</summary>
+
+[Clients and source](https://telegram.org/apps) · [Proxy settings](https://core.telegram.org/proxy) · [Export](https://core.telegram.org/api/takeout) · [Import](https://core.telegram.org/api/import) · [Watch apps](https://telegram.org/blog/watch-apps-and-more)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Choose a proxy for each network | Tested | The client validates, saves and redacts proxy settings. | [UI](crates/crangram-ui/tests/proxy_diagnostics.rs) · [Client](crates/crangram-client/tests/transfers/proxy_diagnostics.rs) |
+| Recover from stale peer access | Tested | The diagnostics path can refresh access and retry. | [Client](crates/crangram-client/tests/transfers/proxy_diagnostics.rs) |
+| Export account data | Tested | The UI dispatches export, progress and cancellation. | [UI](crates/crangram-ui/tests/data_portability.rs) · [Client](crates/crangram-client/tests/transfers/data_portability.rs) |
+| Browse an offline export | Partial | The takeout flow exists. A browsable HTML or JSON archive still needs an exporter. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Import a supported message history | Tested | The import screen handles progress and cancellation. | [UI](crates/crangram-ui/tests/data_portability.rs) |
+| Minimize the desktop app to a tray | Gap | The desktop shell lacks a tray or menu bar controller. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Show unread counts on the app icon | Gap | Native launcher and dock badges remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Pop a chat into another window | Gap | The current app uses a single window with split navigation. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Use a watch companion | Gap | Apple Watch and Wear OS companions remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Upgrade an existing installation | Device | Check retained accounts, storage and settings on each target using synthetic data. | — |
+| Browse a large history under memory pressure | Device | Measure startup, scrolling and cache growth on real hardware. | — |
+
+</details>
+
+### Premium and payment flows
+
+<details>
+<summary>12 checks · E01–E03</summary>
+
+[Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Inspect Premium status and higher limits | Eligibility | Check server limits for upload size, accounts, folders and pinned chats. | — |
+| Manage a subscription | Eligibility | Check renewal, cancellation and the storefront for the selected platform. | — |
+| Redeem or send a gift subscription | Eligibility | Check recipient identity and gift code validity. | — |
+| Set an animated emoji status | Eligibility | Check expiration and account rights. | — |
+| Preview an invoice | Eligibility | The existing Buy guard prevents unsupported checkout. | [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Choose shipping and payment details | Eligibility | Check consent and the final price before submission. | — |
+| Find a receipt or request a refund | Eligibility | Check the provider route and transaction history. | — |
+| View a Stars balance or buy Stars | Eligibility | Check balance, history and spending confirmations. | — |
+| Unlock a paid media item | Eligibility | Check preview restrictions and cancelled purchases. | — |
+| Send a paid message | Eligibility | Check the per-message price, exceptions and explicit acceptance. | — |
+| Send a paid reaction | Eligibility | Check identity visibility, amount and undo. | — |
+| Join a paid channel | Eligibility | The current invitation preview refuses a paid subscription. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
+
+</details>
+
+### Gifts and channel revenue
+
+<details>
+<summary>10 checks · E04 E06</summary>
+
+[Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Send a gift with a message | Eligibility | Check visibility, signature and recipient restrictions. | — |
+| Display collectible gifts on a profile | Eligibility | Check collections, visibility and theme selection. | — |
+| Upgrade or craft a collectible | Eligibility | Check costs and irreversible changes before confirmation. | — |
+| Browse the gift marketplace | Eligibility | Check offers, resale and withdrawal restrictions. | — |
+| Bid in a gift auction | Eligibility | Check bid confirmation and refunds. | — |
+| Transfer a collectible | Eligibility | Verify the destination and transfer fees. | — |
+| Apply a boost to a channel | Eligibility | Distinguish read-only status from an actual allocation. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
+| Start a giveaway | Eligibility | Check admin rights, eligibility rules and results. | — |
+| Identify and report sponsored content | Eligibility | Check the disclosure and the report menu. | — |
+| View creator revenue | Eligibility | Check channel rights and payout availability. | — |
+
+</details>
+
+### Business and automation
+
+<details>
+<summary>11 checks · E05 E08</summary>
+
+[Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Show business hours and address | Eligibility | Check local time and map display. | — |
+| Create reusable quick replies | Eligibility | Check a shortcut with multiple messages and attachments. | — |
+| Configure greeting or away messages | Eligibility | Check audience filters and schedule boundaries. | — |
+| Create a business chat link | Eligibility | Check the prefilled message and tap count. | — |
+| Connect a bot to selected chats | Eligibility | Check scopes, exclusion rules and revocation. | — |
+| Mention a guest bot in a conversation | Unverified | Check exactly which messages the bot receives and how replies appear. | — |
+| Allow communication between bots | Unverified | Check bot permissions and visibility of the exchange. | — |
+| Create or manage a delegated bot | Unverified | Check ownership, editing and revocation controls. | — |
+| Assign an automated group moderator | Unverified | Verify the administrator’s policy controls and action log. | — |
+| Use AI editing on selected text | Unverified | Check rewriting, translation, style choice and cancellation. | — |
+| Summarize a post or article | Unverified | Check availability, data disclosure and access to the original. | — |
+
+</details>
+
+### Identity and regional services
+
+<details>
+<summary>5 checks · E07 E09</summary>
+
+[Passport](https://core.telegram.org/api/passport) · [Age verification](https://core.telegram.org/api/age-verification) · [Fragment](https://core.telegram.org/api/fragment) · [Verification](https://core.telegram.org/api/bots/verification) · [Login links](https://core.telegram.org/api/url-authorization)
+
+| Action or check | CranGram | Current behavior or next check | Evidence |
+| --- | --- | --- | --- |
+| Share identity documents through Passport | Gap | The secure document vault and request review remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Complete an age check | Eligibility | Check regional requirements, consent and cancellation separately from sign-up terms. | — |
+| Review a third-party verification badge | Eligibility | Check the issuer and the explanation before trusting a badge. | — |
+| Use a collectible public address | Eligibility | Check entitlement before changing an assigned handle. | — |
+| Open a regional wallet integration | Eligibility | Availability depends on the provider and region. The Mini App guard rejects unsupported wallet targets. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |
+
+</details>
+
+## Platforms & Releases
+
+Pre-built signed releases are published on [GitHub Releases](https://github.com/samoylenkodmitry/crangram/releases):
+
+- **macOS** (`aarch64`, Developer ID signed & notarized `.app`)
+- **Linux** (`x86_64`)
+- **Windows** (`x86_64`)
+- **Android** (signed APKs for `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`)
+- **iOS** (`.ipa` & simulator `.app`)
+- **CranOS** (embedded natively in [samoylenkodmitry/cranos](https://github.com/samoylenkodmitry/cranos) with `--no-default-features`)
 
 ## Tooling
 

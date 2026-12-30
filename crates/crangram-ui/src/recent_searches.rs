@@ -1,12 +1,13 @@
-//! Recent chats in the empty, expanded search field.
+//! Frequent contacts and recent chats in the empty, expanded search field.
 use std::sync::Arc;
 
-use crangram_client::RecentPeer;
+use crangram_client::{RecentPeer, TopPeersState};
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec, Text, TextWithOptions,
-        VerticalAlignment, composable, rememberLazyListState, rememberMutableStateOf,
+        LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec, State, Text,
+        TextWithOptions, VerticalAlignment, composable, rememberLazyListState,
+        rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -24,7 +25,11 @@ use crate::{
 };
 
 #[composable]
-pub(crate) fn RecentSearches(peers: Arc<[RecentPeer]>, ctx: DialogRowsContext) {
+pub(crate) fn RecentSearches(
+    peers: Arc<[RecentPeer]>,
+    frequent: Option<State<TopPeersState>>,
+    ctx: DialogRowsContext,
+) {
     let list = rememberLazyListState();
     let palette = ctx.palette;
     let vm = ctx.vm;
@@ -44,6 +49,14 @@ pub(crate) fn RecentSearches(peers: Arc<[RecentPeer]>, ctx: DialogRowsContext) {
                     ctx.bottom + 8.0,
                 )),
                 move |scope| {
+                    if let Some(peers) = frequent {
+                        scope.item(move || {
+                            crate::top_peers_strip::TopPeersStrip(peers.get(), palette, vm);
+                        });
+                    }
+                    if rows.is_empty() {
+                        return;
+                    }
                     scope.item(move || {
                         if confirming.get() {
                             ConfirmActionRow(

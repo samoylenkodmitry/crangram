@@ -4,6 +4,8 @@
 
 #[path = "support/scroll.rs"]
 mod scroll;
+#[path = "support/search.rs"]
+mod search;
 mod support;
 
 use std::{cell::RefCell, rc::Rc};
@@ -51,7 +53,10 @@ fn frequent_peers_strip_opens_chat_and_removes_entry_and_hides_when_opted_out() 
     snap.top_peers = sample_top_peers();
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("top-peers-strip").exists());
+    assert!(!robot.find_by_tag("top-peers-strip").exists());
+    search::open_search(&mut robot);
+    robot.find_by_tag("top-peers-strip").assert_exists();
+    assert!(!robot.find_by_tag("clear-recent-searches").exists());
 
     let alice_key = ChatId::User(101).stable_key();
     assert!(
@@ -64,7 +69,7 @@ fn frequent_peers_strip_opens_chat_and_removes_entry_and_hides_when_opted_out() 
         commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::OpenChat(Some(ChatId::User(101))))),
+            .any(|cmd| matches!(cmd, ClientCommand::OpenSearchChat(ChatId::User(101)))),
         "tapping frequent peer must open chat: {:?}",
         commands.borrow()
     );
@@ -97,7 +102,44 @@ fn frequent_peers_strip_opens_chat_and_removes_entry_and_hides_when_opted_out() 
         ..TopPeersState::default()
     };
     let mut robot_off = render(opted_out, |_| {});
+    search::open_search(&mut robot_off);
     assert!(!robot_off.find_by_tag("top-peers-strip").exists());
+}
+
+#[test]
+fn search_suggestions_share_one_list_and_leave_room_for_results() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.dialogs[0].title = "Home chat".into();
+    let mut recent = crangram_client::RecentPeer::from(&snap.dialogs[0]);
+    recent.title = "Recent chat".into();
+    snap.recent_searches = [recent].into();
+    snap.top_peers = sample_top_peers();
+    let mut robot = render(snap, |_| {});
+    robot.find_by_text("Home chat").assert_exists();
+    search::open_search(&mut robot);
+    let frequent = robot
+        .find_by_tag("top-peers-strip")
+        .bounds()
+        .expect("frequent peers");
+    let recent = robot
+        .find_by_tag("clear-recent-searches")
+        .bounds()
+        .expect("recent header");
+    assert!(
+        frequent.y + frequent.height <= recent.y,
+        "{frequent:?} {recent:?}"
+    );
+    robot.find_by_text("Recent chat").assert_exists();
+    assert!(robot.shell_mut().on_paste("Home"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("top-peers-strip").exists());
+    assert!(!robot.find_by_tag("clear-recent-searches").exists());
+    robot.find_by_text("Home chat").assert_exists();
+    assert!(robot.find_by_tag("close-search-btn").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("top-peers-strip").exists());
+    assert!(robot.find_by_text("Home chat").click());
 }
 
 #[test]
