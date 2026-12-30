@@ -48,6 +48,7 @@ pub(crate) struct VideoViewData {
     pub(crate) thumb_bytes: Option<SharedBytes>,
     pub(crate) downloaded: bool,
     pub(crate) downloading: bool,
+    pub(crate) spoiler: bool,
     pub(crate) max_width: f32,
 }
 
@@ -206,6 +207,91 @@ pub(crate) fn StickerAttachment(
 }
 
 #[composable]
+pub(crate) fn MediaSpoilerVeil(
+    message_id: i64,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    palette: CrangramPalette,
+    on_reveal: Callback,
+) {
+    let veil_bg = if palette.is_dark {
+        Color::from_rgba_u8(16, 26, 46, 234)
+    } else {
+        Color::from_rgba_u8(34, 52, 82, 224)
+    };
+    let pill_bg = Color::from_rgba_u8(8, 16, 30, 178);
+    let compact = width < 140.0 || height < 90.0;
+
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .background(veil_bg)
+            .rounded_corners(corner_radius)
+            .clip_to_bounds()
+            .test_tag(format!("media-spoiler-veil-{message_id}"))
+            .clickable(move |_: Point| on_reveal.call()),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                let sz = scope.size();
+                if sz.width <= 1.0 || sz.height <= 1.0 {
+                    return;
+                }
+                let cols = ((sz.width / 16.0) as usize).clamp(4, 16);
+                let rows = ((sz.height / 16.0) as usize).clamp(4, 16);
+                let seed_base = (message_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                for row in 0..rows {
+                    for col in 0..cols {
+                        let hash = seed_base
+                            .wrapping_add((row as u64).wrapping_mul(31))
+                            .wrapping_add((col as u64).wrapping_mul(131))
+                            .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                        let jx = ((hash & 0xFF) as f32) / 255.0;
+                        let jy = (((hash >> 8) & 0xFF) as f32) / 255.0;
+                        let alpha = 0.18 + (((hash >> 16) & 0x7F) as f32 / 127.0) * 0.55;
+                        let radius = 1.0 + (((hash >> 24) & 0x03) as f32) * 0.55;
+                        let x = ((col as f32 + 0.15 + jx * 0.7) / cols as f32) * sz.width;
+                        let y = ((row as f32 + 0.15 + jy * 0.7) / rows as f32) * sz.height;
+                        scope.draw_circle(
+                            Brush::solid(Color::rgba(0.86, 0.93, 1.0, alpha)),
+                            Point { x, y },
+                            radius,
+                        );
+                    }
+                }
+            });
+            Row(
+                Modifier::empty()
+                    .background(pill_bg)
+                    .rounded_corners(14.0)
+                    .padding_symmetric(if compact { 8.0 } else { 12.0 }, 6.0),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    VectorIcon(IconKind::Eye, Color::from_rgb_u8(245, 249, 255), 14.0);
+                    TextWithOptions(
+                        if compact {
+                            "Spoiler"
+                        } else {
+                            "Spoiler · Tap to reveal"
+                        },
+                        Modifier::empty(),
+                        text_style(
+                            11.5,
+                            FontWeight::SEMI_BOLD,
+                            Color::from_rgb_u8(245, 249, 255),
+                        ),
+                        single_line_options(),
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
 pub(crate) fn VideoAttachment(
     data: VideoViewData,
     media_vm: Handle<MediaPlayerViewModel>,
@@ -213,6 +299,8 @@ pub(crate) fn VideoAttachment(
     vm: Handle<ChatViewModel>,
 ) {
     let media_state = media_vm.get().state().collectAsStateWithLifecycle().get();
+    let spoiler_revealed = rememberMutableStateOf(|| false);
+    let veiled = data.spoiler && !spoiler_revealed.get();
     let ratio = if data.is_round {
         1.0
     } else if data.width > 0 && data.height > 0 {
@@ -244,7 +332,7 @@ pub(crate) fn VideoAttachment(
     } else {
         None
     };
-    let inline_gif = data.is_gif && downloaded;
+    let inline_gif = data.is_gif && downloaded && !veiled;
     let badge = if data.is_round {
         format!(
             "VIDEO NOTE · {}",
@@ -284,6 +372,10 @@ pub(crate) fn VideoAttachment(
             .clip_to_bounds()
             .test_tag(format!("video-card-{message_id}"))
             .clickable(move |_: Point| {
+                if veiled {
+                    spoiler_revealed.set(true);
+                    return;
+                }
                 if busy {
                     return;
                 }
@@ -295,6 +387,17 @@ pub(crate) fn VideoAttachment(
             }),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
+            if veiled {
+                MediaSpoilerVeil(
+                    message_id,
+                    box_w,
+                    box_h,
+                    corner_radius,
+                    palette,
+                    Callback::new(move || spoiler_revealed.set(true)),
+                );
+                return;
+            }
             if let Some(round) = active_round.clone() {
                 InlineRoundVideoSurface(
                     round,

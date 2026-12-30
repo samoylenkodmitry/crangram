@@ -10,17 +10,21 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
-        CornerRadii, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point, Rect, Row,
-        RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow, TextWithOptions,
+        CornerRadii, ImageRequest, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point,
+        Rect, Row, RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow, TextWithOptions,
         VerticalAlignment, composable, key, local_uri_handler, remember, rememberMutableStateOf,
     },
-    text::{AnnotatedString, FontFamily, FontStyle, FontWeight, TextDecoration},
+    text::{
+        AnnotatedString, FontFamily, FontStyle, FontWeight, Placeholder, PlaceholderVerticalAlign,
+        TextDecoration, TextLayoutOptions, TextUnit,
+    },
     widgets::{
-        CircularProgressIndicator, FlowRow, FlowSpec, SelectionContainerWithActions, TextMenuItem,
+        BasicTextWithInlineContent, CircularProgressIndicator, FlowRow, FlowSpec,
+        InlineTextContent, SelectionContainerWithActions, TextMenuItem,
     },
 };
 use cranpose_animation::{Easing, animateColorAsState, animateFloatAsState, tween};
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
@@ -28,9 +32,9 @@ use crate::{
     icons::{IconKind, MorphingIcon, PlayButton, VectorIcon},
     media_cards::{
         AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoLiveViewData,
-        GeoPointAttachment, InfoCardAttachment, InfoCardViewData, PollAttachment, PollViewData,
-        StickerAttachment, VenueAttachment, VenueViewData, VideoAttachment, VideoViewData,
-        WebPageAttachment, WebPageViewData,
+        GeoPointAttachment, InfoCardAttachment, InfoCardViewData, MediaSpoilerVeil, PollAttachment,
+        PollViewData, StickerAttachment, VenueAttachment, VenueViewData, VideoAttachment,
+        VideoViewData, WebPageAttachment, WebPageViewData,
     },
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
@@ -371,7 +375,154 @@ fn entity_style(
             text_decoration: Some(TextDecoration::UNDERLINE),
             ..SpanStyle::default()
         },
+        TextStyleKind::CustomEmoji { .. } => SpanStyle {
+            background: Some(palette.accent_soft),
+            ..SpanStyle::default()
+        },
     }
+}
+
+fn build_inline_custom_emoji_text(
+    vm: Handle<ChatViewModel>,
+    text: &str,
+    entities: &[TextSpan],
+    revealed: bool,
+    palette: CrangramPalette,
+    outgoing: bool,
+) -> Option<(AnnotatedString, Vec<(String, InlineTextContent)>)> {
+    let mut emoji_spans: Vec<(usize, usize, i64)> = entities
+        .iter()
+        .filter_map(|span| match span.kind {
+            TextStyleKind::CustomEmoji { document_id } if document_id != 0 => {
+                let end = span.end.min(text.len());
+                let start = span.start.min(end);
+                (start < end && text.is_char_boundary(start) && text.is_char_boundary(end))
+                    .then_some((start, end, document_id))
+            }
+            _ => None,
+        })
+        .collect();
+    if emoji_spans.is_empty() {
+        return None;
+    }
+    let has_interactive = entities.iter().any(|span| {
+        matches!(
+            span.kind,
+            TextStyleKind::Link(_)
+                | TextStyleKind::Mention
+                | TextStyleKind::MentionName(_)
+                | TextStyleKind::Hashtag
+                | TextStyleKind::Cashtag
+        ) || (matches!(span.kind, TextStyleKind::Spoiler) && !revealed)
+    });
+    if has_interactive {
+        return None;
+    }
+    emoji_spans.sort_by_key(|&(start, _, _)| start);
+
+    let mut builder = AnnotatedString::builder();
+    let mut inline_items: Vec<(String, InlineTextContent)> = Vec::new();
+    let mut cursor = 0usize;
+    let placeholder = Placeholder {
+        width: TextUnit::Em(1.28),
+        height: TextUnit::Em(1.28),
+        placeholder_vertical_align: PlaceholderVerticalAlign::TextCenter,
+    };
+
+    for (start, end, doc_id) in emoji_spans {
+        if start < cursor {
+            continue;
+        }
+        if start > cursor {
+            builder = builder.append(&text[cursor..start]);
+        }
+        let key_id = format!("ce:{doc_id}");
+        builder = builder.append_inline_content(&key_id, &text[start..end]);
+        if !inline_items.iter().any(|(existing, _)| existing == &key_id) {
+            inline_items.push((
+                key_id,
+                InlineTextContent::new(placeholder, move |alt| {
+                    let fallback = alt.to_owned();
+                    let state = vm
+                        .get()
+                        .effects_dice_emoji()
+                        .collectAsStateWithLifecycle()
+                        .get();
+                    let raw = state.inline_thumbnails.get(&doc_id).cloned();
+                    Box(
+                        Modifier::empty()
+                            .fill_max_size()
+                            .rounded_corners(4.0)
+                            .background(palette.accent_soft)
+                            .test_tag(format!("custom-emoji-{doc_id}")),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            if let Some(bytes) = raw.clone() {
+                                let req = ImageRequest::bytes(
+                                    format!("custom-emoji-img-{doc_id}"),
+                                    bytes.to_arc(),
+                                );
+                                let fb = fallback.clone();
+                                let err_fb = fallback.clone();
+                                AsyncImage(
+                                    req,
+                                    Some(fallback.clone()),
+                                    Modifier::empty().fill_max_size(),
+                                    ContentScale::Fit,
+                                    move || {
+                                        Text(
+                                            fb.clone(),
+                                            Modifier::empty(),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::NORMAL,
+                                                palette.text_primary,
+                                            ),
+                                        );
+                                    },
+                                    move |_| {
+                                        Text(
+                                            err_fb.clone(),
+                                            Modifier::empty(),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::NORMAL,
+                                                palette.text_primary,
+                                            ),
+                                        );
+                                    },
+                                );
+                            } else {
+                                Text(
+                                    fallback.clone(),
+                                    Modifier::empty(),
+                                    text_style(13.0, FontWeight::NORMAL, palette.text_primary),
+                                );
+                            }
+                        },
+                    );
+                }),
+            ));
+        }
+        cursor = end;
+    }
+    if cursor < text.len() {
+        builder = builder.append(&text[cursor..]);
+    }
+    for span in entities {
+        if matches!(span.kind, TextStyleKind::CustomEmoji { .. }) {
+            continue;
+        }
+        let end = span.end.min(text.len());
+        let start = span.start.min(end);
+        if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
+            builder = builder.add_style(
+                entity_style(&span.kind, outgoing, revealed, palette),
+                start..end,
+            );
+        }
+    }
+    Some((builder.to_annotated_string(), inline_items))
 }
 
 #[composable]
@@ -654,7 +805,37 @@ fn MessagePart(
         return;
     }
     let uri = local_uri_handler().current();
+    let inline_emoji = build_inline_custom_emoji_text(
+        vm,
+        &message.text[range.clone()],
+        &spans,
+        is_revealed,
+        palette,
+        links.outgoing,
+    );
+    if inline_emoji.is_some() && !chat.is_secret() {
+        let documents: Vec<_> = spans
+            .iter()
+            .filter_map(|span| match span.kind {
+                TextStyleKind::CustomEmoji { document_id } => Some(document_id),
+                _ => None,
+            })
+            .collect();
+        cranpose::prelude::LaunchedEffect((chat, documents.clone()), async move |_| {
+            vm.get().on_inline_emoji_visible(chat, documents);
+        });
+    }
     SelectableMessageText(chat, message, range, spans.into_owned(), vm, move || {
+        if let Some((inline_ann, inline_items)) = inline_emoji.clone() {
+            BasicTextWithInlineContent(
+                inline_ann,
+                Modifier::empty(),
+                style.clone(),
+                TextLayoutOptions::default(),
+                inline_items.into_iter().collect(),
+            );
+            return;
+        }
         let ann = annotated.clone();
         let st = style.clone();
         let uri_inner = Rc::clone(&uri);
@@ -763,6 +944,7 @@ pub(crate) fn AttachmentView(
             height,
             caption,
             downloading,
+            spoiler,
         } => PhotoAttachment(
             PhotoViewData {
                 chat: ctx.chat,
@@ -772,6 +954,7 @@ pub(crate) fn AttachmentView(
                 height,
                 caption,
                 downloading,
+                spoiler,
                 max_width: ctx.max_width,
             },
             ctx.lightbox,
@@ -789,6 +972,7 @@ pub(crate) fn AttachmentView(
             thumb_bytes,
             downloaded,
             downloading,
+            spoiler,
         } => VideoAttachment(
             VideoViewData {
                 chat: ctx.chat,
@@ -804,6 +988,7 @@ pub(crate) fn AttachmentView(
                 thumb_bytes,
                 downloaded,
                 downloading,
+                spoiler,
                 max_width: ctx.max_width,
             },
             ctx.media_vm,
@@ -1054,6 +1239,7 @@ struct PhotoViewData {
     height: i32,
     caption: String,
     downloading: bool,
+    spoiler: bool,
     max_width: f32,
 }
 
@@ -1063,6 +1249,8 @@ fn PhotoAttachment(
     lightbox: MutableState<Option<LightboxPhoto>>,
     palette: CrangramPalette,
 ) {
+    let spoiler_revealed = rememberMutableStateOf(|| false);
+    let veiled = data.spoiler && !spoiler_revealed.get();
     let ratio = if data.width > 0 && data.height > 0 {
         (data.width as f32 / data.height as f32).clamp(0.65, 2.2)
     } else {
@@ -1077,91 +1265,116 @@ fn PhotoAttachment(
         Modifier::empty(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(5.0)),
         move || {
-            match data.bytes.clone() {
-                Some(raw) if !raw.is_empty() => {
-                    let request = crate::photo_request(chat, message_id, &raw);
-                    Box(
-                        Modifier::empty()
-                            .size_points(box_w, box_h)
-                            .rounded_corners(10.0)
-                            .clip_to_bounds()
-                            .test_tag(format!("photo-attachment-{message_id}"))
-                            .clickable(move |_: Point| {
-                                lightbox.set(Some(LightboxPhoto { chat, message_id }));
-                            }),
-                        BoxSpec::new(),
-                        move || {
-                            AsyncImage(
-                                request.clone(),
-                                Some("Photo attachment".to_string()),
-                                Modifier::empty().fill_max_size(),
-                                ContentScale::Crop,
-                                move || {
-                                    PhotoPlaceholder(
-                                        "Loading photo…",
-                                        false,
-                                        box_w,
-                                        box_h,
-                                        palette,
-                                    );
-                                },
-                                move |_| {
-                                    PhotoPlaceholder(
-                                        "Photo unavailable",
-                                        false,
-                                        box_w,
-                                        box_h,
-                                        palette,
-                                    );
-                                },
-                            );
-                        },
-                    );
-                }
-                _ => {
-                    let dim = if data.downloading {
-                        "Downloading…".to_string()
-                    } else if data.width > 0 && data.height > 0 {
-                        format!("Photo · {}×{}", data.width, data.height)
-                    } else {
-                        "Photo".to_string()
-                    };
-                    Box(
-                        Modifier::empty()
-                            .size_points(box_w, box_h.min(140.0))
-                            .background(palette.code_bg)
-                            .rounded_corners(10.0),
-                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                        move || {
-                            let dim_row = dim.clone();
-                            Row(
-                                Modifier::empty(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    if data.downloading {
-                                        CircularProgressIndicator(
-                                            Modifier::empty().size_points(16.0, 16.0),
-                                            palette.accent,
-                                            2.0,
+            if veiled {
+                Box(
+                    Modifier::empty()
+                        .size_points(box_w, box_h)
+                        .rounded_corners(10.0)
+                        .clip_to_bounds()
+                        .test_tag(format!("photo-attachment-{message_id}")),
+                    BoxSpec::new(),
+                    move || {
+                        MediaSpoilerVeil(
+                            message_id,
+                            box_w,
+                            box_h,
+                            10.0,
+                            palette,
+                            Callback::new(move || spoiler_revealed.set(true)),
+                        );
+                    },
+                );
+            } else {
+                match data.bytes.clone() {
+                    Some(raw) if !raw.is_empty() => {
+                        let request = crate::photo_request(chat, message_id, &raw);
+                        Box(
+                            Modifier::empty()
+                                .size_points(box_w, box_h)
+                                .rounded_corners(10.0)
+                                .clip_to_bounds()
+                                .test_tag(format!("photo-attachment-{message_id}"))
+                                .clickable(move |_: Point| {
+                                    lightbox.set(Some(LightboxPhoto { chat, message_id }));
+                                }),
+                            BoxSpec::new(),
+                            move || {
+                                AsyncImage(
+                                    request.clone(),
+                                    Some("Photo attachment".to_string()),
+                                    Modifier::empty().fill_max_size(),
+                                    ContentScale::Crop,
+                                    move || {
+                                        PhotoPlaceholder(
+                                            "Loading photo…",
+                                            false,
+                                            box_w,
+                                            box_h,
+                                            palette,
                                         );
-                                    } else {
-                                        VectorIcon(IconKind::Photo, palette.text_secondary, 18.0);
-                                    }
-                                    Text(
-                                        dim_row.clone(),
-                                        Modifier::empty(),
-                                        text_style(
-                                            12.5,
-                                            FontWeight::MEDIUM,
-                                            palette.text_secondary,
-                                        ),
-                                    );
-                                },
-                            );
-                        },
-                    );
+                                    },
+                                    move |_| {
+                                        PhotoPlaceholder(
+                                            "Photo unavailable",
+                                            false,
+                                            box_w,
+                                            box_h,
+                                            palette,
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    }
+                    _ => {
+                        let dim = if data.downloading {
+                            "Downloading…".to_string()
+                        } else if data.width > 0 && data.height > 0 {
+                            format!("Photo · {}×{}", data.width, data.height)
+                        } else {
+                            "Photo".to_string()
+                        };
+                        Box(
+                            Modifier::empty()
+                                .size_points(box_w, box_h.min(140.0))
+                                .background(palette.code_bg)
+                                .rounded_corners(10.0),
+                            BoxSpec::new().content_alignment(Alignment::CENTER),
+                            move || {
+                                let dim_row = dim.clone();
+                                Row(
+                                    Modifier::empty(),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        if data.downloading {
+                                            CircularProgressIndicator(
+                                                Modifier::empty().size_points(16.0, 16.0),
+                                                palette.accent,
+                                                2.0,
+                                            );
+                                        } else {
+                                            VectorIcon(
+                                                IconKind::Photo,
+                                                palette.text_secondary,
+                                                18.0,
+                                            );
+                                        }
+                                        Text(
+                                            dim_row.clone(),
+                                            Modifier::empty(),
+                                            text_style(
+                                                12.5,
+                                                FontWeight::MEDIUM,
+                                                palette.text_secondary,
+                                            ),
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    }
                 }
             }
             if !caption.is_empty() {

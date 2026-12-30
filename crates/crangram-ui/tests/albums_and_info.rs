@@ -41,6 +41,7 @@ fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
             height: 600,
             caption: String::new(),
             downloading: false,
+            spoiler: false,
         }),
         ttl_seconds: 0,
         ttl_remaining_secs: None,

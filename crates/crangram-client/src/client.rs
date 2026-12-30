@@ -3628,6 +3628,11 @@ impl TelegramClient {
             } => {
                 effects_dice_emoji::handle_send_dice(self, chat, emoticon, reply_to_id);
             }
+            ClientCommand::LoadInlineEmoji { chat, documents } => {
+                if !chat.is_secret() {
+                    reactions::request_missing_custom_emojis(self, documents);
+                }
+            }
             ClientCommand::LoadCustomEmojiPacks => {
                 effects_dice_emoji::handle_load_custom_emoji_packs(self);
             }

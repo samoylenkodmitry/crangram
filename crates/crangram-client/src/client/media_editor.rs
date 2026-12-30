@@ -64,6 +64,7 @@ pub(crate) fn handle_send_edited_media(
             height: processed.height as i32,
             caption: request.caption.clone(),
             downloading: false,
+            spoiler: request.spec.spoiler.is_spoiler(),
         }
     } else {
         MessageAttachment::Document {

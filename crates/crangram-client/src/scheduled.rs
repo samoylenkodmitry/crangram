@@ -99,7 +99,7 @@ impl ScheduledBody {
         };
         let raw = m.entities.as_deref().unwrap_or_default();
         let entities = crate::updates::parse_entities(&m.message, raw);
-        // Do not strip unsupported entities such as custom emoji on a plain text save.
+        // Do not strip unsupported entities on a plain text save.
         if entities.len() != raw.len() {
             return None;
         }
