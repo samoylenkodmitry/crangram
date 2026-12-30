@@ -341,6 +341,9 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         offset_id: i32,
     },
+    PeekHistory {
+        chat: ChatId,
+    },
     LoadPinnedMessages {
         chat: ChatId,
         topic_id: Option<i32>,
@@ -1443,6 +1446,9 @@ pub struct TelegramClient {
     pub(crate) top_peer_store: top_peers::TopPeerStore,
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
+    pub(crate) peek_chat: Option<ChatId>,
+    pub(crate) peek_loading: bool,
+    pub(crate) peek_error: Option<String>,
     pub(crate) search_results: Vec<DialogSummary>,
     recent_searches: search_history::RecentSearches,
     pub(crate) dialog_search: crate::GlobalSearch,
@@ -1858,6 +1864,9 @@ impl TelegramClient {
             top_peer_store: top_peers::TopPeerStore::default(),
             active_folder_id: 0,
             active_chat: None,
+            peek_chat: None,
+            peek_loading: false,
+            peek_error: None,
             search_results: Vec::new(),
             dialog_search: crate::GlobalSearch::default(),
             contact_search: crate::DirectorySearch::default(),
@@ -2441,6 +2450,8 @@ impl TelegramClient {
                     messaging::handle_mark_read(self, chat, None);
                 }
             }
+            ClientCommand::PeekChat(Some(chat)) => sync::fetch_peek_history(self, chat),
+            ClientCommand::PeekChat(None) => sync::clear_peek(self),
             ClientCommand::MarkRead { chat, max_id } => {
                 messaging::handle_mark_read(self, chat, Some(max_id));
             }
@@ -4025,6 +4036,7 @@ impl TelegramClient {
                 group_ephemeral::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
+                self.peek_loading = false;
                 self.dialogs_loading = false;
                 for entry in self.media_links.values_mut() {
                     if entry.auth == transfers::MediaDcAuth::Exporting {
@@ -4193,6 +4205,7 @@ impl TelegramClient {
                 last_name,
             } => sync::on_profile_updated(self, first_name, last_name, body),
             PendingRpc::GetHistory { chat, .. } => sync::on_history(self, chat, body),
+            PendingRpc::PeekHistory { chat } => sync::on_peek_history(self, chat, body),
             PendingRpc::LoadPinnedMessages {
                 chat,
                 topic_id,
@@ -5356,6 +5369,10 @@ impl TelegramClient {
             }
             PendingRpc::GetHistory { chat, offset_id } => {
                 self.fail_history(chat, None, offset_id, &error);
+                return;
+            }
+            PendingRpc::PeekHistory { chat } => {
+                sync::on_peek_history_error(self, chat, format_rpc_error(&error));
                 return;
             }
             PendingRpc::LoadPinnedMessages { chat, topic_id, .. } => {
@@ -6597,6 +6614,24 @@ impl TelegramClient {
             self.cached_snapshot.archived_mentions = archive_snooze::archived_mentions(self);
             self.cached_snapshot.dialog_snooze_deadlines =
                 self.mutes.active_dialog_deadlines(now_secs);
+            self.cached_snapshot.chat_peek = self.peek_chat.map(|chat| {
+                let messages = match chat {
+                    ChatId::Secret(id) => {
+                        self.secret_messages.get(&id).cloned().unwrap_or_default()
+                    }
+                    _ => self
+                        .messages
+                        .get(&chat.stable_key())
+                        .cloned()
+                        .unwrap_or_default(),
+                };
+                crate::model::ChatPeekState {
+                    chat,
+                    messages,
+                    loading: self.peek_loading,
+                    error: self.peek_error.clone(),
+                }
+            });
         }
 
         if mask.intersects(DirtySlices::ACTIVE_CHAT) {
@@ -7133,6 +7168,7 @@ fn empty_snapshot() -> AppSnapshot {
         album_composer: crate::AlbumComposerState::default(),
         channel_direct_messages: crate::ChannelDirectMessagesState::default(),
         group_ephemeral: crate::GroupEphemeralState::default(),
+        chat_peek: None,
         accounts: crate::AccountsState::default(),
     }
 }

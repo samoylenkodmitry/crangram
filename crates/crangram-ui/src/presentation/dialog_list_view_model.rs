@@ -152,6 +152,7 @@ pub(crate) struct DialogListViewModel {
     telegram: TelegramRepository,
     messages: Rc<AppMessages>,
     query: MutableStateFlow<(String, GlobalFilters)>,
+    archive_hidden: MutableStateFlow<bool>,
     ui_state: StateFlow<DialogListUiState>,
     // The pane leaves the screen when a chat opens. Its lists come back to these places.
     places: RefCell<HashMap<ChatList, ListPlace>>,
@@ -206,6 +207,7 @@ impl DialogListViewModel {
             telegram,
             messages,
             query,
+            archive_hidden: MutableStateFlow::new(false),
             ui_state,
             places: RefCell::default(),
             _scope: scope,
@@ -214,6 +216,22 @@ impl DialogListViewModel {
 
     pub(crate) fn ui_state(&self) -> StateFlow<DialogListUiState> {
         self.ui_state.clone()
+    }
+
+    pub(crate) fn archive_hidden(&self) -> StateFlow<bool> {
+        self.archive_hidden.as_state_flow()
+    }
+
+    pub(crate) fn on_set_archive_hidden(&self, hidden: bool) {
+        self.archive_hidden.set(hidden);
+    }
+
+    pub(crate) fn chat_peek(&self) -> StateFlow<Option<Arc<crangram_client::ChatPeekState>>> {
+        self.telegram.chat_peek()
+    }
+
+    pub(crate) fn on_peek_chat(&self, chat: Option<ChatId>) {
+        self.telegram.dispatch(ClientCommand::PeekChat(chat));
     }
 
     pub(crate) fn query(&self) -> String {

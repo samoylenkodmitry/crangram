@@ -193,3 +193,131 @@ fn stale_refresh_cannot_undo_a_pending_unread_mark() {
     app.client.tick();
     check(&app, true);
 }
+
+#[test]
+fn peek_chat_loads_recent_messages_without_marking_read_or_changing_active_chat() {
+    let history_calls = Arc::new(Mutex::new(0usize));
+    let history_srv = Arc::clone(&history_calls);
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetDialogFilters>(query) {
+            return Reply::Result(unread_folder());
+        }
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut page = forum_dialogs();
+            if let enums::Dialog::Dialog(dialog) = &mut page.dialogs[0] {
+                dialog.unread_count = 3;
+                dialog.unread_mark = false;
+                dialog.read_inbox_max_id = 1;
+                dialog.top_message = 4;
+                dialog.folder_id = None;
+            }
+            return Reply::Result(page.to_bytes());
+        }
+        assert!(
+            !calls::<functions::channels::ReadHistory>(query)
+                && !calls::<functions::messages::ReadHistory>(query),
+            "peeking a chat must never send ReadHistory"
+        );
+        if functions::messages::GetHistory::from_bytes(query).is_ok() {
+            *lock(&history_srv) += 1;
+            let resp = enums::messages::Messages::ChannelMessages(Box::new(
+                types::messages::ChannelMessages {
+                    inexact: false,
+                    pts: 10,
+                    count: 2,
+                    offset_id_offset: None,
+                    messages: vec![enums::Message::Message(Box::new(types::Message {
+                        out: false,
+                        mentioned: false,
+                        media_unread: false,
+                        silent: false,
+                        post: false,
+                        from_scheduled: false,
+                        legacy: false,
+                        edit_hide: false,
+                        pinned: false,
+                        noforwards: false,
+                        invert_media: false,
+                        offline: false,
+                        video_processing_pending: false,
+                        paid_suggested_post_stars: false,
+                        paid_suggested_post_ton: false,
+                        id: 4,
+                        from_id: Some(forum_peer()),
+                        guestchat_via_from: None,
+                        from_boosts_applied: None,
+                        from_rank: None,
+                        peer_id: forum_peer(),
+                        saved_peer_id: None,
+                        fwd_from: None,
+                        via_bot_id: None,
+                        via_business_bot_id: None,
+                        reply_to: None,
+                        date: 1_700_000_004,
+                        message: "Unread preview message".into(),
+                        media: None,
+                        reply_markup: None,
+                        entities: None,
+                        views: None,
+                        forwards: None,
+                        replies: None,
+                        edit_date: None,
+                        post_author: None,
+                        grouped_id: None,
+                        reactions: None,
+                        restriction_reason: None,
+                        ttl_period: None,
+                        quick_reply_shortcut_id: None,
+                        effect: None,
+                        factcheck: None,
+                        report_delivery_until_date: None,
+                        paid_message_stars: None,
+                        suggested_post: None,
+                        schedule_repeat_period: None,
+                        summary_from_language: None,
+                        rich_message: None,
+                    }))],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                },
+            ));
+            return Reply::Result(resp.to_bytes());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().active_chat, None);
+
+    let history_before = *lock(&history_calls);
+    app.client.dispatch(ClientCommand::PeekChat(Some(CHAT)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().chat_peek.as_ref().is_some_and(|peek| {
+            peek.chat == CHAT
+                && !peek.loading
+                && peek
+                    .messages
+                    .iter()
+                    .any(|m| m.text == "Unread preview message")
+        })
+    }));
+    assert_eq!(*lock(&history_calls), history_before + 1);
+    assert_eq!(app.client.snapshot_ref().active_chat, None);
+    let row = app
+        .client
+        .snapshot_ref()
+        .dialogs
+        .iter()
+        .find(|d| d.id == CHAT)
+        .expect("chat");
+    assert_eq!(row.unread_count, 3);
+
+    app.client.dispatch(ClientCommand::PeekChat(None));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().chat_peek.is_none());
+}
