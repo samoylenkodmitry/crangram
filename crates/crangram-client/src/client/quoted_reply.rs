@@ -1,0 +1,74 @@
+//! Cross-chat reply validation runs before submission and again on explicit retry.
+
+use std::sync::Arc;
+
+use crangram_tl::api::enums;
+
+use super::{TelegramClient, downloads, messaging};
+use crate::{ChatId, QuoteSource, ReplyExcerpt, SelectedQuote};
+
+fn peer(c: &TelegramClient, chat: ChatId) -> Option<enums::InputPeer> {
+    let peer = c.input_peer_for(chat)?;
+    if matches!(&peer, enums::InputPeer::User(user) if user.access_hash == 0) {
+        return None;
+    }
+    Some(peer)
+}
+
+pub(super) fn validate<'a>(
+    c: &'a TelegramClient,
+    destination: ChatId,
+    selection: &SelectedQuote,
+) -> Result<(&'a crate::ChatMessage, enums::InputPeer), &'static str> {
+    let source = selection.source;
+    if source == destination
+        || !c
+            .dialogs
+            .get(&destination.stable_key())
+            .is_some_and(|d| d.id == destination && d.accepts_forwards())
+        || peer(c, destination).is_none()
+    {
+        return Err("Choose a different writable cloud chat.");
+    }
+    let Some(original) = downloads::cloud_message(c, source, i64::from(selection.message_id))
+        .filter(|msg| msg.external_quote_id(source) == Some(selection.message_id))
+        .filter(|msg| selection.excerpt.matches(msg))
+    else {
+        return Err("The original changed or is unavailable. Select the text again.");
+    };
+    if crate::updates::chat_protected(source, &c.chats) {
+        return Err("This chat protects its messages.");
+    }
+    let source_peer = peer(c, source).ok_or("The source chat is unavailable.")?;
+    Ok((original, source_peer))
+}
+
+pub(super) fn prepare(
+    c: &TelegramClient,
+    destination: ChatId,
+    selection: &SelectedQuote,
+) -> Result<(Option<enums::InputReplyTo>, ReplyExcerpt), &'static str> {
+    let (original, source_peer) = validate(c, destination, selection)?;
+    let mut header = messaging::reply_header(Some(selection.message_id), None);
+    if let Some(enums::InputReplyTo::Message(reply)) = &mut header {
+        reply.reply_to_peer_id = Some(source_peer);
+    }
+    selection
+        .excerpt
+        .clone()
+        .apply_with_users(&mut header, |id| c.input_user_for(id));
+    let author = if original.sender_name.is_empty() {
+        messaging::dialog_title_for(c, selection.source)
+    } else {
+        original.sender_name.clone()
+    };
+    let preview = ReplyExcerpt {
+        text: Arc::from(selection.excerpt.text()),
+        source: Some(Arc::new(QuoteSource {
+            chat: selection.source,
+            message_id: Some(selection.message_id),
+            author,
+        })),
+    };
+    Ok((header, preview))
+}

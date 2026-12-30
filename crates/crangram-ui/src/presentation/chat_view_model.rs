@@ -121,6 +121,7 @@ fn build_chat_state(
 pub(crate) struct ChatViewModel {
     chat: ChatId,
     pending_tag: MutableStateFlow<Option<String>>,
+    pending_quote: MutableStateFlow<Option<crangram_client::SelectedQuote>>,
     telegram: TelegramRepository,
     messages: Rc<AppMessages>,
     discussion_target: Option<DiscussionTarget>,
@@ -245,6 +246,7 @@ impl ChatViewModel {
         Self {
             chat: chat_id,
             pending_tag: MutableStateFlow::new(None),
+            pending_quote: MutableStateFlow::new(None),
             telegram,
             messages,
             discussion_target,
@@ -396,6 +398,14 @@ impl ChatViewModel {
 
     pub(crate) fn is_recording_voice(&self) -> bool {
         self.telegram.recording().value().recording_voice
+    }
+
+    pub(crate) fn quote_picker(&self) -> StateFlow<Option<crangram_client::SelectedQuote>> {
+        self.pending_quote.as_state_flow()
+    }
+
+    pub(crate) fn on_quote_picker(&self, selection: Option<crangram_client::SelectedQuote>) {
+        self.pending_quote.set(selection);
     }
 
     pub(crate) fn quote_target(&self, chat: ChatId, id: i64) -> Option<i64> {

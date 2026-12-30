@@ -10,7 +10,11 @@ use crate::{
 };
 
 enum Submission {
-    Text(TextRequest, Option<PreviewLayout>),
+    Text(
+        TextRequest,
+        Option<PreviewLayout>,
+        Option<crate::SelectedQuote>,
+    ),
     Upload(SendMedia),
 }
 
@@ -24,10 +28,15 @@ impl PendingOutgoing {
         Self { chat, retry: None }
     }
 
-    pub(super) fn text(chat: ChatId, request: TextRequest, preview: Option<PreviewLayout>) -> Self {
+    pub(super) fn text(
+        chat: ChatId,
+        request: TextRequest,
+        preview: Option<PreviewLayout>,
+        external: Option<crate::SelectedQuote>,
+    ) -> Self {
         Self {
             chat,
-            retry: Some(Box::new(Submission::Text(request, preview))),
+            retry: Some(Box::new(Submission::Text(request, preview, external))),
         }
     }
 }
@@ -122,6 +131,14 @@ pub(super) fn recover(
     let Some(request) = pending.retry.as_deref() else {
         return;
     };
+    if action == MessageRecovery::Retry
+        && let Submission::Text(_, _, Some(selection)) = request
+        && let Err(reason) = super::quoted_reply::validate(c, chat, selection)
+    {
+        c.status_banner = Some(reason.into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
     let Some(rows) = c.messages.get_mut(&key) else {
         return;
     };
@@ -158,7 +175,7 @@ pub(super) fn recover(
         return;
     }
     let (result, rpc) = match request {
-        Submission::Text(req, preview) => (
+        Submission::Text(req, preview, _) => (
             req.send(&mut c.link),
             PendingRpc::SendText {
                 chat,

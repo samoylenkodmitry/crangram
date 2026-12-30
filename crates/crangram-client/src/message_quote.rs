@@ -6,6 +6,17 @@ use crangram_tl::api::enums;
 
 use crate::{TextSpan, TextStyleKind};
 
+/// A selection tied to its original cloud message, independent of the destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedQuote {
+    /// Original conversation.
+    pub source: crate::ChatId,
+    /// Server ID in the original conversation.
+    pub message_id: i32,
+    /// Selected text with its relative formatting.
+    pub excerpt: MessageQuote,
+}
+
 /// An exact excerpt and its position in the original message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageQuote {
@@ -77,6 +88,29 @@ impl MessageQuote {
     #[must_use]
     pub fn offset(&self) -> i32 {
         self.offset
+    }
+
+    // Check both text and entities at the original position, even for repeated words.
+    pub(crate) fn matches(&self, message: &crate::ChatMessage) -> bool {
+        let Ok(offset) = usize::try_from(self.offset) else {
+            return false;
+        };
+        let mut units = 0;
+        let Some((start, _)) = message.text.char_indices().find(|(_, ch)| {
+            let at_offset = units == offset;
+            units += ch.len_utf16();
+            at_offset
+        }) else {
+            return false;
+        };
+        Self::selected(
+            &message.text,
+            &message.entities,
+            start,
+            start + self.text.len(),
+        )
+        .as_ref()
+            == Some(self)
     }
 
     pub(crate) fn apply_with_users(

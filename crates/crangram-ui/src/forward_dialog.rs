@@ -20,7 +20,7 @@ use cranpose_coroflow::{
 use crate::{
     data::AppServices,
     icons::{IconKind, VectorIcon},
-    presentation::ForwardViewModel,
+    presentation::{ChatViewModel, ForwardViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField,
@@ -67,11 +67,131 @@ pub(crate) fn ForwardDialog(
 }
 
 #[composable]
+pub(crate) fn QuotePickerSlot(
+    chat: Handle<ChatViewModel>,
+    services: Handle<AppServices>,
+    palette: CrangramPalette,
+) {
+    let Some(selection) = chat
+        .get()
+        .quote_picker()
+        .collectAsStateWithLifecycle()
+        .get()
+    else {
+        return;
+    };
+    let close = move || chat.get().on_quote_picker(None);
+    ViewModelStoreOwner(move || {
+        let original = selection.clone();
+        let vm = viewModel((original.source, original.message_id), move |scope| {
+            ForwardViewModel::for_quote(scope, original.clone(), services.get().telegram.clone())
+        });
+        crate::glass::GlassDialog(
+            DialogSpec::default().with_alignment(Alignment::CENTER),
+            move |_| close(),
+            move || ForwardContents(vm, palette, close),
+        );
+    });
+}
+
+#[composable]
+fn QuoteEditor(
+    vm: Handle<ForwardViewModel>,
+    recipient: Option<crate::presentation::Recipient>,
+    editor: TextFieldState,
+    palette: CrangramPalette,
+    change: impl Fn() + Copy + 'static,
+    close: impl Fn() + Copy + 'static,
+) {
+    let error = rememberMutableStateOf(|| None::<String>);
+    let destination = recipient.as_ref().map(|r| r.id);
+    TextWithOptions(
+        recipient.map_or_else(
+            || "Chat unavailable".into(),
+            |r| format!("Reply to {}", r.name),
+        ),
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("quote-destination"),
+        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+        single_line_options(),
+    );
+    if let Some(text) = vm.get().quote_text() {
+        TextWithOptions(
+            text.to_owned(),
+            crate::glass::panel(
+                Modifier::empty().fill_max_width(),
+                12.0,
+                palette.accent_soft,
+            )
+            .padding(10.0)
+            .test_tag("quote-excerpt"),
+            text_style(14.0, FontWeight::MEDIUM, palette.accent_text),
+            single_line_options(),
+        );
+    }
+    let submit = move || {
+        if let Some(id) = destination {
+            match vm.get().on_send_quote(id, &editor.text()) {
+                Ok(()) => close(),
+                Err(reason) => error.set(Some(reason)),
+            }
+        }
+    };
+    StyledTextField(
+        editor,
+        InputFieldSpec::single_line("Your reply")
+            .with_ime_action(cranpose::prelude::ImeAction::Send)
+            .with_submit(Callback::new(submit)),
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("quote-response"),
+        palette,
+    );
+    if let Some(reason) = error.get() {
+        Text(
+            reason,
+            Modifier::empty(),
+            text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
+        );
+    }
+    crate::widgets::PillButtonEnabled(
+        "Send reply".into(),
+        palette.accent,
+        palette.text_on_accent,
+        destination.is_some() && !editor.text().trim().is_empty(),
+        Modifier::empty().fill_max_width().test_tag("send-quote"),
+        submit,
+    );
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            PillButton(
+                "Change chat".into(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty().weight(1.0).test_tag("quote-change-chat"),
+                change,
+            );
+            PillButton(
+                "Cancel".into(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty().weight(1.0).test_tag("quote-cancel"),
+                close,
+            );
+        },
+    );
+}
+
+#[composable]
 fn ForwardContents(
     vm: Handle<ForwardViewModel>,
     palette: CrangramPalette,
     close: impl Fn() + Copy + 'static,
 ) {
+    let quoting = vm.get().quote_text().is_some();
     let search_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let comment_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let selected = rememberMutableStateOf(Vec::<ChatId>::new);
@@ -105,11 +225,30 @@ fn ForwardContents(
         )
         .clickable(|_: Point| {})
         .padding(14.0)
-        .test_tag("forward-dialog"),
+        .test_tag(if quoting {
+            "quote-dialog"
+        } else {
+            "forward-dialog"
+        }),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let count = vm.get().message_count();
-            let title = if count > 1 {
+            let chosen_ids = selected.get();
+            if quoting && let [id] = chosen_ids.as_slice() {
+                let recipient = all_rows.iter().find(|row| row.id == *id);
+                QuoteEditor(
+                    vm,
+                    recipient.cloned(),
+                    comment_field,
+                    palette,
+                    move || selected.set(Vec::new()),
+                    close,
+                );
+                return;
+            }
+            let title = if quoting {
+                "Reply in another chat".to_string()
+            } else if count > 1 {
                 format!("Forward {count} messages")
             } else {
                 "Forward message".to_string()
@@ -134,7 +273,6 @@ fn ForwardContents(
                     .test_tag("forward-search"),
                 palette,
             );
-            let chosen_ids = selected.get();
             if !chosen_ids.is_empty() {
                 let pool = Arc::clone(&all_rows);
                 let chips = chosen_ids.clone();

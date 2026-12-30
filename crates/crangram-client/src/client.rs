@@ -71,6 +71,7 @@ mod polls;
 mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
+mod quoted_reply;
 mod reactions;
 mod reporting;
 mod rich_documents;
@@ -2041,6 +2042,29 @@ impl TelegramClient {
                 global_search::open(self, chat, message_id);
             }
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
+            ClientCommand::ReplyInChat {
+                selection,
+                destination,
+                response,
+            } => {
+                let id = i64::from(selection.message_id);
+                if self.active_chat != Some(selection.source)
+                    && discussion::find_message(self, selection.source, id).is_none()
+                {
+                    return DispatchFeedback::rejected(
+                        self,
+                        "Open the original message to reply.".into(),
+                    );
+                }
+                return messaging::handle_send_text(
+                    self,
+                    destination,
+                    response,
+                    messaging::TextReply::External(selection),
+                    crate::SendDeliveryMode::Normal,
+                    crate::LinkPreview::Automatic,
+                );
+            }
             ClientCommand::SendText {
                 chat,
                 text,
@@ -2054,8 +2078,7 @@ impl TelegramClient {
                     self,
                     chat,
                     crate::RichText { text, entities },
-                    reply_to_id,
-                    quote,
+                    messaging::TextReply::Local { reply_to_id, quote },
                     delivery_mode,
                     preview,
                 );

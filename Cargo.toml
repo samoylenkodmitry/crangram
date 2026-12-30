@@ -125,6 +125,10 @@ opt-level = 3
 debug = false
 opt-level = 3
 
+# Keep the UI test binaries within the Darwin linker's compact unwind limit.
+[profile.test.package.crangram-ui]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = true

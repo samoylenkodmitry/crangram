@@ -34,6 +34,7 @@ impl TextRequest {
         chat: ChatId,
         random_id: i64,
         preview: Option<PreviewLayout>,
+        external: Option<crate::SelectedQuote>,
     ) -> Result<String, String> {
         let id = self.send(&mut c.link)?;
         c.pending_rpcs.insert(
@@ -52,8 +53,10 @@ impl TextRequest {
         };
         *clear_draft = false;
         let text = body.to_owned();
-        c.pending_random_ids
-            .insert(random_id, PendingOutgoing::text(chat, self, preview));
+        c.pending_random_ids.insert(
+            random_id,
+            PendingOutgoing::text(chat, self, preview, external),
+        );
         Ok(text)
     }
 

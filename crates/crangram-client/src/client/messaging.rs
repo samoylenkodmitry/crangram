@@ -42,12 +42,19 @@ pub(crate) enum MessageOrigin {
     History,
 }
 
-pub(crate) fn handle_send_text(
+pub(super) enum TextReply {
+    Local {
+        reply_to_id: Option<i64>,
+        quote: Option<crate::MessageQuote>,
+    },
+    External(crate::SelectedQuote),
+}
+
+pub(super) fn handle_send_text(
     c: &mut TelegramClient,
     chat: ChatId,
     crate::RichText { text, entities }: crate::RichText,
-    reply_to_id: Option<i64>,
-    quote: Option<crate::MessageQuote>,
+    reply: TextReply,
     delivery_mode: SendDeliveryMode,
     preview: crate::LinkPreview,
 ) -> DispatchFeedback {
@@ -80,7 +87,14 @@ pub(crate) fn handle_send_text(
         return DispatchFeedback::KeepDraft;
     }
     let target = super::DraftTarget::active(c, chat);
+    let (reply_to_id, quote, external) = match reply {
+        TextReply::Local { reply_to_id, quote } => (reply_to_id, quote, None),
+        TextReply::External(selection) => (None, None, Some(selection)),
+    };
     if let ChatId::Secret(secret_id) = chat {
+        if external.is_some() {
+            return DispatchFeedback::rejected(c, "Select a cloud chat for this reply.".into());
+        }
         if !c.link.is_ready() {
             return DispatchFeedback::rejected(c, "Connect to Telegram and retry.".into());
         }
@@ -101,21 +115,37 @@ pub(crate) fn handle_send_text(
         crate::rich_text::encode_entities_with_users(&body, &adjusted_entities, |uid| {
             c.input_user_for(uid)
         });
-    let reply_preview = if schedule.is_none() {
-        quote
-            .as_ref()
-            .map(|quote| quote.text().to_owned())
-            .or_else(|| reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id)))
+    let (reply_to, reply_preview) = if let Some(selection) = &external {
+        match super::quoted_reply::prepare(c, chat, selection) {
+            Ok((header, excerpt)) => (header, Some(excerpt)),
+            Err(reason) => return DispatchFeedback::rejected(c, reason.into()),
+        }
+    } else {
+        let excerpt = if schedule.is_none() {
+            quote
+                .as_ref()
+                .map(|q| q.text().to_owned())
+                .or_else(|| reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id)))
+                .map(Into::into)
+        } else {
+            None
+        };
+        let mut header = target.reply_header(reply_to_id);
+        if let Some(quote) = quote {
+            quote.apply_with_users(&mut header, |uid| c.input_user_for(uid));
+        }
+        (header, excerpt)
+    };
+    let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    req.send_as = super::send_as::input_peer_for(c, chat);
+    // The recipient picker owns its editor. Neither chat's composer was submitted.
+    let from_composer = external.is_none();
+    req.clear_draft = from_composer;
+    let armed_effect = if from_composer {
+        super::effects_dice_emoji::armed_effect_for_chat(c, chat)
     } else {
         None
     };
-    let mut reply_to = target.reply_header(reply_to_id);
-    if let Some(quote) = quote {
-        quote.apply_with_users(&mut reply_to, |uid| c.input_user_for(uid));
-    }
-    let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
-    req.send_as = super::send_as::input_peer_for(c, chat);
-    let armed_effect = super::effects_dice_emoji::armed_effect_for_chat(c, chat);
     req.effect = armed_effect;
     let layout = preview.layout();
     let req = super::text_request::TextRequest::new(req, preview);
@@ -134,7 +164,7 @@ pub(crate) fn handle_send_text(
             DispatchFeedback::KeepDraft
         };
     }
-    let body = match req.submit_now(c, chat, random_id, layout) {
+    let body = match req.submit_now(c, chat, random_id, layout, external) {
         Ok(sent) => sent,
         Err(reason) => return DispatchFeedback::rejected(c, reason),
     };
@@ -145,7 +175,9 @@ pub(crate) fn handle_send_text(
         armed_effect,
         unix_time_ms(),
     );
-    target.clear(c);
+    if from_composer {
+        target.clear(c);
+    }
     let local_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
@@ -162,7 +194,7 @@ pub(crate) fn handle_send_text(
         forwarded_from: None,
         forwarded_from_chat: None,
         reply_to_id,
-        reply_preview: reply_preview.map(Into::into),
+        reply_preview,
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: None,

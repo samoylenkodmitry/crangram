@@ -334,7 +334,7 @@ fn apply_cloud_inline_reply(
     req.clear_draft = false;
     req.send_as = super::send_as::input_peer_for(c, chat);
     let text_req = text_request::TextRequest::new(req, LinkPreview::default());
-    let Ok(sent_body) = text_req.submit_now(c, chat, random_id, None) else {
+    let Ok(sent_body) = text_req.submit_now(c, chat, random_id, None, None) else {
         return false;
     };
     let reply_preview = messaging::resolve_reply_preview(c, chat, i64::from(msg_id));
