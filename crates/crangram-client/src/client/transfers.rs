@@ -218,6 +218,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             height: 0,
             caption: caption.clone(),
             downloading: false,
+            spoiler: false,
         }
     } else if is_video || is_gif {
         MessageAttachment::Video {
@@ -232,6 +233,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             thumb_bytes: None,
             downloaded: true,
             downloading: false,
+            spoiler: false,
         }
     } else if is_audio {
         MessageAttachment::Audio {

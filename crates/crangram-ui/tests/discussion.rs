@@ -317,6 +317,7 @@ fn comment_media_cards_render_and_play_files_and_reply() {
         height: 600,
         caption: "Diagram".into(),
         downloading: false,
+        spoiler: false,
     });
     let mut audio_comment = sample_comment(73, "D NeverAsk", "", "11:37");
     audio_comment.attachment = Some(MessageAttachment::Audio {

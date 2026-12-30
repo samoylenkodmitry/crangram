@@ -1365,6 +1365,13 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
                     },
                 },
             ),
+            enums::MessageEntity::CustomEmoji(e) => (
+                e.offset,
+                e.length,
+                TextStyleKind::CustomEmoji {
+                    document_id: e.document_id,
+                },
+            ),
             _ => continue,
         };
         let start = map_offset(offset);
@@ -1716,6 +1723,7 @@ pub fn extract_chat_message(
                             height,
                             caption: String::new(),
                             downloading: download.is_some(),
+                            spoiler: false,
                         });
                         auto_download = download;
                     } else if let Some(doc) = rich
@@ -2517,6 +2525,7 @@ pub(crate) fn extract_media(
                 height,
                 caption: String::new(),
                 downloading: download.is_some(),
+                spoiler: p.spoiler,
             };
             (Some(attachment), download, None)
         }
@@ -3052,6 +3061,7 @@ fn extract_document_media(
             thumb_bytes,
             downloaded: false,
             downloading: false,
+            spoiler: media.spoiler,
         };
         let deferred = Some(DownloadTarget::CloudDocument {
             chat,

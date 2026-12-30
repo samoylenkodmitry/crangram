@@ -362,6 +362,7 @@ pub(crate) fn handle_send_round_video(
         thumb_bytes: None,
         downloaded: true,
         downloading: false,
+        spoiler: false,
     };
     push_optimistic_media(
         c,

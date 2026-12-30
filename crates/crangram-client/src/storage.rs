@@ -1680,6 +1680,10 @@ fn write_entities(out: &mut Vec<u8>, entities: &[TextSpan]) {
                 out.extend_from_slice(&date.to_le_bytes());
                 out.push(format.to_mask());
             }
+            TextStyleKind::CustomEmoji { document_id } => {
+                out.push(15);
+                out.extend_from_slice(&document_id.to_le_bytes());
+            }
         }
     }
 }
@@ -1712,6 +1716,9 @@ fn read_entities(r: &mut SliceReader<'_>) -> Result<Vec<TextSpan>, ClientError> 
             14 => TextStyleKind::FormattedDate {
                 date: r.i32()?,
                 format: crate::model::FormattedDateFormat::from_mask(r.u8()?),
+            },
+            15 => TextStyleKind::CustomEmoji {
+                document_id: r.i64()?,
             },
             _ => return Err(ClientError::InvalidState("invalid text style kind")),
         };
@@ -1868,6 +1875,7 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
             height: r.i32()?,
             caption: r.string()?,
             downloading: false,
+            spoiler: false,
         })),
         2 => {
             let duration_secs = r.i32()?;

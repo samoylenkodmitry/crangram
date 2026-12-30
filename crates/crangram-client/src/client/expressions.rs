@@ -267,8 +267,13 @@ pub(crate) fn handle_load_message_read_by(c: &mut TelegramClient, chat: ChatId, 
         readers: Vec::new(),
     });
     c.mark_dirty_slices(DirtySlices::MESSAGES);
-    let req = functions::messages::GetMessageReadParticipants { peer, msg_id };
-    c.send_rpc_tracked(&req, PendingRpc::GetMessageReadBy { chat, message_id });
+    if matches!(chat, ChatId::User(_)) {
+        let req = functions::messages::GetOutboxReadDate { peer, msg_id };
+        c.send_rpc_tracked(&req, PendingRpc::GetMessageReadBy { chat, message_id });
+    } else {
+        let req = functions::messages::GetMessageReadParticipants { peer, msg_id };
+        c.send_rpc_tracked(&req, PendingRpc::GetMessageReadBy { chat, message_id });
+    }
 }
 
 pub(crate) fn on_message_read_by(
@@ -286,7 +291,21 @@ pub(crate) fn on_message_read_by(
     };
     state.loading = false;
     let now_secs = unix_time_secs() as i32;
-    if let Ok(list) = Vec::<types::ReadParticipantDate>::from_bytes(body) {
+    if let ChatId::User(uid) = chat {
+        if let Ok(read_date) = types::OutboxReadDate::from_bytes(body)
+            && read_date.date > 0
+        {
+            let name = c
+                .users
+                .get(&uid)
+                .map_or_else(|| format!("User {uid}"), UserRecord::display_name);
+            state.readers = vec![ReadReceiptParticipant {
+                user_id: uid,
+                name,
+                read_time_label: format_time_label(read_date.date, now_secs),
+            }];
+        }
+    } else if let Ok(list) = Vec::<types::ReadParticipantDate>::from_bytes(body) {
         state.readers = list
             .into_iter()
             .map(|entry| {

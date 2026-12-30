@@ -503,6 +503,13 @@ pub fn encode_entities_with_users(
                     date: *date,
                 })
             }
+            TextStyleKind::CustomEmoji { document_id } => {
+                enums::MessageEntity::CustomEmoji(types::MessageEntityCustomEmoji {
+                    offset,
+                    length,
+                    document_id: *document_id,
+                })
+            }
             TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => continue,
         };
         out.push(entity);
@@ -910,7 +917,8 @@ fn is_markdown_reconstructable(kind: &TextStyleKind, inner: &str) -> bool {
         | TextStyleKind::Hashtag
         | TextStyleKind::Cashtag
         | TextStyleKind::Blockquote
-        | TextStyleKind::ExpandableBlockquote => false,
+        | TextStyleKind::ExpandableBlockquote
+        | TextStyleKind::CustomEmoji { .. } => false,
     }
 }
 

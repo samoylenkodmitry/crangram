@@ -506,3 +506,178 @@ fn send_and_edit_rich_document_with_editable_buttons() {
     assert_eq!(edited_md, "**Updated Agenda**");
     assert_eq!(edited_btns, 1);
 }
+
+#[test]
+fn media_spoilers_custom_emoji_and_private_outbox_read_date_round_trip() {
+    use crangram_client::MessageAttachment;
+
+    let read_date_hits = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let read_date_srv = Arc::clone(&read_date_hits);
+
+    let mut app = SignedIn::new(move |data| {
+        if functions::messages::GetHistory::from_bytes(data).is_ok() {
+            let mut photo_msg = plain_message(
+                81,
+                "Surprise ⭐ photo",
+                Some(vec![enums::MessageEntity::CustomEmoji(
+                    types::MessageEntityCustomEmoji {
+                        offset: 9,
+                        length: 1,
+                        document_id: 5_368_324_170_671_202_286,
+                    },
+                )]),
+                None,
+            );
+            if let enums::Message::Message(ref mut m) = photo_msg {
+                m.media = Some(enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                    spoiler: true,
+                    live_photo: false,
+                    photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+                        has_stickers: false,
+                        id: 90_001,
+                        access_hash: 111,
+                        file_reference: vec![1, 2, 3],
+                        date: 1_760_000_000,
+                        sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                            r#type: "m".into(),
+                            w: 640,
+                            h: 480,
+                            size: 1024,
+                        }))],
+                        video_sizes: None,
+                        dc_id: 2,
+                    }))),
+                    video: None,
+                    ttl_seconds: None,
+                }));
+            }
+            let mut video_msg = plain_message(82, "Spoiler video", None, None);
+            if let enums::Message::Message(ref mut m) = video_msg {
+                m.media = Some(enums::MessageMedia::Document(Box::new(
+                    types::MessageMediaDocument {
+                        nopremium: false,
+                        spoiler: true,
+                        video: true,
+                        round: false,
+                        voice: false,
+                        document: Some(enums::Document::Document(Box::new(types::Document {
+                            id: 90_002,
+                            access_hash: 222,
+                            file_reference: vec![4, 5, 6],
+                            date: 1_760_000_001,
+                            mime_type: "video/mp4".into(),
+                            size: 8_192,
+                            thumbs: None,
+                            video_thumbs: None,
+                            dc_id: 2,
+                            attributes: vec![
+                                enums::DocumentAttribute::Video(Box::new(
+                                    types::DocumentAttributeVideo {
+                                        round_message: false,
+                                        supports_streaming: true,
+                                        nosound: false,
+                                        duration: 9.0,
+                                        w: 1280,
+                                        h: 720,
+                                        preload_prefix_size: None,
+                                        video_start_ts: None,
+                                        video_codec: None,
+                                    },
+                                )),
+                                enums::DocumentAttribute::Filename(
+                                    types::DocumentAttributeFilename {
+                                        file_name: "clip.mp4".into(),
+                                    },
+                                ),
+                            ],
+                        }))),
+                        alt_documents: None,
+                        video_cover: None,
+                        video_timestamp: None,
+                        ttl_seconds: None,
+                    },
+                )));
+            }
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![photo_msg, video_msg],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::GetOutboxReadDate::from_bytes(data) {
+            read_date_srv.lock().expect("lock").push(req.msg_id);
+            return Reply::Result(
+                types::OutboxReadDate {
+                    date: 1_760_000_999,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot().active_messages.len() >= 2));
+    let snap = app.client.snapshot();
+    let photo = snap
+        .active_messages
+        .iter()
+        .find(|m| m.id == 81)
+        .expect("photo message");
+    assert!(
+        matches!(
+            photo.attachment,
+            Some(MessageAttachment::Photo { spoiler: true, .. })
+        ),
+        "MessageMediaPhoto.spoiler must decode to Photo {{ spoiler: true }}"
+    );
+    assert!(
+        photo.entities.iter().any(|span| matches!(
+            span.kind,
+            TextStyleKind::CustomEmoji {
+                document_id: 5_368_324_170_671_202_286
+            }
+        )),
+        "MessageEntityCustomEmoji must decode to TextStyleKind::CustomEmoji"
+    );
+
+    let video = snap
+        .active_messages
+        .iter()
+        .find(|m| m.id == 82)
+        .expect("video message");
+    assert!(
+        matches!(
+            video.attachment,
+            Some(MessageAttachment::Video { spoiler: true, .. })
+        ),
+        "MessageMediaDocument.spoiler must decode to Video {{ spoiler: true }}"
+    );
+
+    // 1:1 private chat read-date query dispatches messages.getOutboxReadDate and populates readers.
+    app.client.dispatch(ClientCommand::LoadMessageReadBy {
+        chat: CHAT,
+        message_id: 81,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .message_read_by
+            .as_ref()
+            .is_some_and(|r| !r.loading && !r.readers.is_empty())
+    }));
+    assert_eq!(read_date_hits.lock().expect("lock").as_slice(), &[81]);
+    let read_by = app
+        .client
+        .snapshot()
+        .message_read_by
+        .expect("read_by state");
+    assert_eq!(read_by.readers.len(), 1);
+    assert_eq!(read_by.readers[0].user_id, 77);
+    assert!(
+        !read_by.readers[0].read_time_label.is_empty(),
+        "1:1 outbox read timestamp must populate a formatted read time label"
+    );
+}

@@ -47,6 +47,7 @@ fn video_msg(id: i64, name: &str) -> ChatMessage {
             thumb_bytes: None,
             downloaded: true,
             downloading: false,
+            spoiler: false,
         }),
         ttl_seconds: 0,
         ttl_remaining_secs: None,
