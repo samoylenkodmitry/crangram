@@ -47,6 +47,7 @@ pub use passkeys::{
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod audio_queue;
+mod track_metadata;
 pub use audio_queue::{
     AudioQueueState, AudioQueueTrack, AudioRepeatMode, AudioStepTrigger, MAX_AUDIO_QUEUE_TRACKS,
     clear_audio_queue_storage, load_audio_queue, save_audio_queue,
