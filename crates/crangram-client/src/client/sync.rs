@@ -159,6 +159,7 @@ pub(super) fn open_chat(
     topic: Option<crate::TopicHistory>,
 ) {
     if c.active_chat != chat {
+        super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
@@ -1720,8 +1721,6 @@ pub(crate) fn ingest_message(
                 extracted.chat,
                 extracted.message.id,
                 effect_id,
-                origin,
-                cranpose_services::unix_time_ms(),
             );
         }
         super::bot_interactions::ingest_message_markup(

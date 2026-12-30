@@ -56,6 +56,17 @@ pub enum CloudDocKind {
     Audio,
 }
 
+/// Telegram uses different resources for the picker and for full-screen playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectFile {
+    /// The picker sticker.
+    Preview,
+    /// A separate animation document.
+    Animation,
+    /// The sticker's associated premium animation (video size type f).
+    Premium,
+}
+
 /// Target descriptor for a queued cloud or secret-chat file download.
 #[derive(Clone, Debug)]
 pub enum DownloadTarget {
@@ -135,6 +146,8 @@ pub enum DownloadTarget {
     },
     /// Animated sticker for a message effect in the catalog.
     EffectSticker {
+        /// Which resource of this document to download.
+        file: EffectFile,
         /// Telegram sticker document ID.
         doc_id: i64,
         /// Telegram document access hash.
@@ -244,7 +257,17 @@ impl DownloadTarget {
                     id: *doc_id,
                     access_hash: *access_hash,
                     file_reference: file_reference.clone(),
-                    thumb_size: String::new(),
+                    thumb_size: if matches!(
+                        self,
+                        Self::EffectSticker {
+                            file: EffectFile::Premium,
+                            ..
+                        }
+                    ) {
+                        "f".to_owned()
+                    } else {
+                        String::new()
+                    },
                 },
             )),
             Self::CloudDocumentThumb {

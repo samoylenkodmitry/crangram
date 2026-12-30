@@ -4000,6 +4000,10 @@ pub enum ClientCommand {
     LoadMessageEffects,
     /// Request a visible sticker from the current message effects catalog.
     LoadEffectPreview(i64),
+    /// Request the animation for this playback when its chat is visible.
+    LoadEffectAnimation(u64),
+    /// Finish this playback if a newer request has not replaced it.
+    FinishMessageEffect(u64),
     /// Arms or clears a free message effect for the next outgoing message in a private chat (`C08`).
     SelectMessageEffect(Option<i64>),
     /// Replays the animated effect burst on a message bubble (`C08`).

@@ -1,6 +1,11 @@
 // ViewModel for an active conversation pane: timeline state, composer mode, highlight timer, and commands.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
@@ -120,6 +125,9 @@ fn build_chat_state(
 
 pub(crate) struct ChatViewModel {
     chat: ChatId,
+    // The pane can enter composition again before the client publishes its next snapshot.
+    requested_effect: Cell<Option<u64>>,
+    finished_effect: Cell<Option<u64>>,
     pending_tag: MutableStateFlow<Option<String>>,
     pending_quote: MutableStateFlow<Option<crangram_client::SelectedQuote>>,
     telegram: TelegramRepository,
@@ -245,6 +253,8 @@ impl ChatViewModel {
 
         Self {
             chat: chat_id,
+            requested_effect: Cell::default(),
+            finished_effect: Cell::default(),
             pending_tag: MutableStateFlow::new(None),
             pending_quote: MutableStateFlow::new(None),
             telegram,
@@ -2035,6 +2045,24 @@ impl ChatViewModel {
     pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {
         self.telegram
             .dispatch(ClientCommand::SelectMessageEffect(effect_id));
+    }
+
+    pub(crate) fn on_effect_requested(&self, id: u64) {
+        if self.finished_effect.get() == Some(id)
+            || self.requested_effect.replace(Some(id)) == Some(id)
+        {
+            return;
+        }
+        self.telegram
+            .dispatch(ClientCommand::LoadEffectAnimation(id));
+    }
+
+    pub(crate) fn on_effect_finished(&self, id: u64) {
+        if self.finished_effect.replace(Some(id)) == Some(id) {
+            return;
+        }
+        self.telegram
+            .dispatch(ClientCommand::FinishMessageEffect(id));
     }
 
     pub(crate) fn on_replay_message_effect(&self, chat: ChatId, message_id: i64, effect_id: i64) {

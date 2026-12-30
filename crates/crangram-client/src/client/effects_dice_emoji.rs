@@ -27,6 +27,9 @@ pub(crate) struct EffectsDiceEmojiStore {
     pub(crate) state: EffectsDiceEmojiState,
     pub(crate) effects_hash: i32,
     pub(super) preview_documents: HashMap<i64, crate::media::DownloadTarget>,
+    pub(super) animation_documents: HashMap<i64, crate::media::DownloadTarget>,
+    pub(super) awaiting_catalog: bool,
+    playback_sequence: u64,
     selected_by_chat: HashMap<i64, i64>,
     pub(crate) installed_emoji_hash: i64,
     pub(crate) featured_emoji_hash: i64,
@@ -52,6 +55,8 @@ impl EffectsDiceEmojiStore {
         self.state = EffectsDiceEmojiState::default();
         self.effects_hash = 0;
         self.preview_documents.clear();
+        self.animation_documents.clear();
+        self.awaiting_catalog = false;
         self.installed_emoji_hash = 0;
         self.featured_emoji_hash = 0;
         self.pack_search_seq = 0;
@@ -62,7 +67,7 @@ impl EffectsDiceEmojiStore {
 }
 
 pub(crate) fn handle_load_effects(c: &mut TelegramClient) {
-    if !c.link.is_ready() {
+    if !c.link.is_ready() || c.effects_dice_emoji.state.effects_loading {
         return;
     }
     c.effects_dice_emoji.state.effects_loading = true;
@@ -77,6 +82,7 @@ pub(crate) fn handle_load_effects(c: &mut TelegramClient) {
 pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
     c.effects_dice_emoji.state.effects_loading = false;
     let Ok(resp) = enums::messages::AvailableEffects::from_bytes(body) else {
+        super::effect_playback::catalog_failed(c);
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
         return;
     };
@@ -107,6 +113,7 @@ pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
                 .retain(|_, id| catalog.iter().any(|item| item.id == *id));
         }
     }
+    super::effect_playback::catalog_ready(c);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
@@ -161,7 +168,7 @@ pub(crate) fn armed_effect_for_chat(c: &TelegramClient, chat: ChatId) -> Option<
 pub(crate) fn consume_selected_effect(
     c: &mut TelegramClient,
     chat: ChatId,
-    message_id: i64,
+    message_id: Option<i64>,
     effect_id: Option<i64>,
     now_ms: u64,
 ) {
@@ -171,7 +178,12 @@ pub(crate) fn consume_selected_effect(
     c.effects_dice_emoji
         .selected_by_chat
         .remove(&chat.stable_key());
-    record_message_effect(c, chat, message_id, id, MessageOrigin::Live, now_ms);
+    if let Some(message_id) = message_id {
+        record_message_effect(c, chat, message_id, id);
+        if c.active_chat == Some(chat) {
+            trigger_effect_burst(c, chat, message_id, id, now_ms);
+        }
+    }
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
@@ -180,23 +192,49 @@ pub(crate) fn record_message_effect(
     chat: ChatId,
     message_id: i64,
     effect_id: i64,
-    origin: MessageOrigin,
-    now_ms: u64,
 ) {
+    if !matches!(chat, ChatId::User(_)) {
+        return;
+    }
     let entry = c
         .effects_dice_emoji
         .message_effects_by_chat
         .entry(chat.stable_key())
         .or_default();
     if let Some(existing) = entry.iter_mut().find(|(mid, _)| *mid == message_id) {
+        if existing.1 == effect_id {
+            return;
+        }
         existing.1 = effect_id;
     } else {
         entry.push((message_id, effect_id));
     }
-    if origin == MessageOrigin::Live && c.active_chat == Some(chat) {
-        trigger_effect_burst(c, chat, message_id, effect_id, now_ms);
-    } else if c.active_chat == Some(chat) {
+    if c.active_chat == Some(chat) {
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
+    }
+}
+
+// Only the active timeline advances a read receipt to a visible message. History,
+// edits and background read-all actions must never start a full-screen animation.
+pub(super) fn on_read(c: &mut TelegramClient, chat: ChatId, previous: i32, visible: i32) {
+    if c.active_chat != Some(chat) {
+        return;
+    }
+    let key = chat.stable_key();
+    let Some(effects) = c.effects_dice_emoji.message_effects_by_chat.get(&key) else {
+        return;
+    };
+    let Some(messages) = c.messages.get(&key) else {
+        return;
+    };
+    let selected = effects
+        .iter()
+        .copied()
+        .filter(|(id, _)| *id > i64::from(previous) && *id <= i64::from(visible))
+        .filter(|(id, _)| messages.iter().any(|msg| msg.id == *id && !msg.outgoing))
+        .max_by_key(|(id, _)| *id);
+    if let Some((id, effect)) = selected {
+        trigger_effect_burst(c, chat, id, effect, cranpose_services::unix_time_ms());
     }
 }
 
@@ -207,7 +245,17 @@ pub(crate) fn handle_replay_effect(
     effect_id: i64,
     now_ms: u64,
 ) {
-    trigger_effect_burst(c, chat, message_id, effect_id, now_ms);
+    if c.active_chat == Some(chat)
+        && c.effects_dice_emoji
+            .message_effects_by_chat
+            .get(&chat.stable_key())
+            .is_some_and(|items| items.contains(&(message_id, effect_id)))
+        && c.messages
+            .get(&chat.stable_key())
+            .is_some_and(|rows| rows.iter().any(|m| m.id == message_id))
+    {
+        trigger_effect_burst(c, chat, message_id, effect_id, now_ms);
+    }
 }
 
 fn trigger_effect_burst(
@@ -224,7 +272,12 @@ fn trigger_effect_burst(
         .iter()
         .find(|e| e.id == effect_id)
         .map_or_else(|| "✨".to_owned(), |e| e.emoticon.clone());
-    c.effects_dice_emoji.state.active_effect_burst = Some(ActiveEffectBurst {
+    let store = &mut c.effects_dice_emoji;
+    store.awaiting_catalog = false;
+    store.playback_sequence = store.playback_sequence.wrapping_add(1);
+    store.state.active_effect_burst = Some(ActiveEffectBurst {
+        playback_id: store.playback_sequence,
+        animation: None,
         chat,
         message_id,
         effect_id,
@@ -261,22 +314,12 @@ pub(crate) fn trigger_reaction_burst(
 }
 
 pub(crate) fn tick_bursts(c: &mut TelegramClient, now_ms: u64) {
-    let mut dirty = false;
-    if let Some(burst) = &c.effects_dice_emoji.state.active_effect_burst
-        && now_ms.saturating_sub(burst.started_at_ms) >= EFFECT_BURST_DURATION_MS
-    {
-        c.effects_dice_emoji.state.active_effect_burst = None;
-        dirty = true;
-    }
     let before = c.effects_dice_emoji.state.active_reaction_bursts.len();
     c.effects_dice_emoji
         .state
         .active_reaction_bursts
         .retain(|b| now_ms.saturating_sub(b.started_at_ms) < EFFECT_BURST_DURATION_MS);
     if c.effects_dice_emoji.state.active_reaction_bursts.len() != before {
-        dirty = true;
-    }
-    if dirty {
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
     }
 }
@@ -726,7 +769,6 @@ pub(crate) fn on_uninstall_custom_emoji_pack(c: &mut TelegramClient, set_id: i64
 }
 
 pub(crate) fn on_rpc_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
-    c.effects_dice_emoji.state.effects_loading = false;
     c.effects_dice_emoji.state.emoji_packs_loading = false;
     let msg = format_rpc_error(error);
     c.effects_dice_emoji.state.error = Some(msg.clone());
