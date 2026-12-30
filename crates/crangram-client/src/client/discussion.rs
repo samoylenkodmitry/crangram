@@ -185,6 +185,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 }
             }
         }
+        DiscussionAction::OpenAlbum { reply } if endpoint.posting == Posting::Allowed => {
+            super::album_composer::open_discussion(c, endpoint, reply);
+        }
         DiscussionAction::SendAttachment {
             options,
             file_name,

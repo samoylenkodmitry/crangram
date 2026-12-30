@@ -4254,6 +4254,13 @@ pub enum ClientCommand {
         /// Destination cloud chat.
         chat: ChatId,
     },
+    /// Opens an album for the exact chat or topic shown in the composer.
+    ComposeAlbum {
+        /// Chat and optional topic at the time of the action.
+        target: crate::client::DraftTarget,
+        /// Original message or selected excerpt, independent of the text draft.
+        reply: Option<AttachmentReply>,
+    },
     /// Closes the album composer and discards queued items.
     CloseAlbumComposer,
     /// Adds one photo or video item to the album composer (at most 10 items).

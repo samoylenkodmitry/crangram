@@ -109,10 +109,12 @@ struct Thread {
     forwards: Mutex<Vec<Vec<i32>>>,
     pages: Mutex<Vec<(i32, i32)>>,
     card: Mutex<Option<functions::messages::SendMedia>>,
+    album: Mutex<Option<functions::messages::SendMultiMedia>>,
 }
 
 fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
     let log = Arc::clone(thread);
+    let mut photo_id = 0;
     let mut app = SignedIn::new(move |query| {
         if calls::<functions::messages::SendReaction>(query) {
             return Reply::Result(
@@ -161,6 +163,15 @@ fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
                 }
                 .to_bytes(),
             );
+        }
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(query) {
+            *lock(&log.album) = Some(req);
+            return Reply::Result(types::UpdatesTooLong.to_bytes());
+        }
+        if calls::<functions::upload::SaveFilePart>(query)
+            || calls::<functions::messages::UploadMedia>(query)
+        {
+            return super::album_composer::album_upload(query, &mut photo_id);
         }
         if let Ok(req) = functions::messages::SendMedia::from_bytes(query) {
             *lock(&log.card) = Some(req);
@@ -597,4 +608,30 @@ fn a_new_channel_post_behind_the_discussion_is_not_treated_as_visible() {
         .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Close));
     deliver_post(&mut app, id + 1, message(CHANNEL, id + 1, None));
     assert_eq!(lock(&alerts.0).len(), 1);
+}
+
+#[test]
+fn a_comment_album_is_addressed_to_the_linked_group_and_the_forwarded_post() {
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|c| !view(c).messages.is_empty()));
+    app.client.dispatch(ClientCommand::Discussion(
+        THREAD,
+        DiscussionAction::OpenAlbum { reply: None },
+    ));
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().album_composer.chat,
+        Some(ChatId::Channel(GROUP))
+    );
+    super::album_composer::submit_photos(&mut app, ChatId::Channel(GROUP));
+    assert!(app.tick_until(|_| lock(&log.album).is_some()));
+    let req = lock(&log.album).take().expect("a sent album");
+    assert!(matches!(req.peer,enums::InputPeer::Channel(p) if p.channel_id==GROUP));
+    let Some(enums::InputReplyTo::Message(parent)) = req.reply_to else {
+        panic!("lost comment root")
+    };
+    assert_eq!(parent.reply_to_msg_id, ROOT);
+    assert_eq!(parent.top_msg_id, None);
+    assert!(!req.clear_draft);
 }

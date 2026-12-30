@@ -285,13 +285,6 @@ fn a_private_album_keeps_its_own_effect_across_upload_failure_and_retry() {
         if functions::messages::GetAvailableEffects::from_bytes(data).is_ok() {
             return album_catalog();
         }
-        if functions::upload::SaveFilePart::from_bytes(data).is_ok() {
-            return Reply::Result(true.to_bytes());
-        }
-        if functions::messages::UploadMedia::from_bytes(data).is_ok() {
-            photo_id += 1;
-            return Reply::Result(crate::support::photo(photo_id, 4).to_bytes());
-        }
         if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
             assert_eq!(req.effect, Some(46));
             assert_eq!(req.multi_media.len(), 2);
@@ -302,7 +295,7 @@ fn a_private_album_keeps_its_own_effect_across_upload_failure_and_retry() {
             }
             return Reply::Result(types::UpdatesTooLong.to_bytes());
         }
-        Reply::Silence
+        album_upload(data, &mut photo_id)
     });
     load_album(&mut app);
     app.client
@@ -367,4 +360,138 @@ fn album_effects_reject_locked_unknown_and_stale_choices_and_clear_on_close() {
         app.client.tick();
         assert!(app.client.snapshot_ref().album_composer.effect_id.is_none());
     }
+}
+
+pub(super) fn submit_photos(app: &mut SignedIn, chat: ChatId) {
+    for name in ["first.jpg", "second.jpg"] {
+        app.client.dispatch(ClientCommand::AddAlbumItem {
+            chat,
+            file_name: name.into(),
+            mime_type: "image/jpeg".into(),
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            caption: String::new(),
+            spoiler: AlbumSpoilerMode::Visible,
+        });
+    }
+    app.client.dispatch(ClientCommand::SendAlbum);
+}
+
+pub(super) fn album_upload(query: &[u8], photo_id: &mut i32) -> Reply {
+    if functions::upload::SaveFilePart::from_bytes(query).is_ok() {
+        return Reply::Result(true.to_bytes());
+    }
+    if functions::messages::UploadMedia::from_bytes(query).is_ok() {
+        *photo_id += 1;
+        return Reply::Result(crate::support::photo(*photo_id, 4).to_bytes());
+    }
+    Reply::Silence
+}
+
+#[test]
+fn album_addresses_the_original_forum_topic_and_leaves_general_and_all_unthreaded() {
+    use super::{forum::FORUM, topic_actions::forum_with};
+    let chat = ChatId::Channel(FORUM);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let mut photo_id = 0;
+    let mut app = forum_with(move |query| {
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(query) {
+            assert!(!req.clear_draft);
+            assert!(
+                matches!(req.peer, enums::InputPeer::Channel(channel) if channel.channel_id == FORUM)
+            );
+            let ids = req.reply_to.map(|header| {
+                let enums::InputReplyTo::Message(parent) = header else {
+                    panic!("missing forum reply")
+                };
+                (parent.reply_to_msg_id, parent.top_msg_id)
+            });
+            log.lock().expect("sent albums").push(ids);
+            return Reply::Result(types::UpdatesTooLong.to_bytes());
+        }
+        album_upload(query, &mut photo_id)
+    });
+    for (index, topic_id) in [Some(42), Some(crangram_client::TopicHistory::GENERAL), None]
+        .into_iter()
+        .enumerate()
+    {
+        app.client
+            .dispatch(ClientCommand::SelectForumTopic { chat, topic_id });
+        app.client
+            .dispatch(ClientCommand::OpenAlbumComposer { chat });
+        submit_photos(&mut app, chat);
+        app.client.dispatch(ClientCommand::SelectForumTopic {
+            chat,
+            topic_id: Some(42),
+        });
+        assert!(
+            app.tick_until(|c| seen.lock().expect("album requests").len() == index + 1
+                && c.snapshot_ref().album_composer.chat.is_none())
+        );
+    }
+    assert_eq!(
+        *seen.lock().expect("albums"),
+        [Some((42, None)), None, None]
+    );
+}
+
+#[test]
+fn album_quotes_survive_a_topic_switch_and_a_late_picker_cannot_reopen_a_closed_album() {
+    use super::{forum::FORUM, topic_actions::forum_with};
+    let chat = ChatId::Channel(FORUM);
+    let mut photo_id = 0;
+    let mut app = forum_with(move |data| {
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
+            let Some(enums::InputReplyTo::Message(header)) = req.reply_to else {
+                panic!("missing quote")
+            };
+            assert_eq!(header.top_msg_id, Some(42));
+            assert_eq!(header.reply_to_msg_id, 75);
+            assert_eq!(header.quote_text.as_deref(), Some("notes"));
+            assert_eq!(header.quote_offset, Some(3));
+            return Reply::Result(types::UpdatesTooLong.to_bytes());
+        }
+        album_upload(data, &mut photo_id)
+    });
+    let target = crangram_client::client::DraftTarget {
+        chat,
+        topic_id: Some(42),
+    };
+    let open = || ClientCommand::ComposeAlbum {
+        target,
+        reply: Some(crangram_client::AttachmentReply {
+            message_id: 75,
+            quote: crangram_client::MessageQuote::selected("🦀 notes", &[], 5, 10),
+        }),
+    };
+    app.client.dispatch(open());
+    app.client.tick();
+    assert!(app.client.snapshot_ref().album_composer.chat.is_none());
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: Some(42),
+    });
+    app.client.dispatch(open());
+    app.client.tick();
+    assert!(app.client.snapshot_ref().album_composer.reply.is_some());
+    submit_photos(&mut app, chat);
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: Some(crangram_client::TopicHistory::GENERAL),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.status_message.is_some()));
+    app.client
+        .dispatch(ClientCommand::OpenAlbumComposer { chat });
+    app.client.dispatch(ClientCommand::CloseAlbumComposer);
+    app.client.dispatch(ClientCommand::AddAlbumItem {
+        chat,
+        file_name: "late.jpg".into(),
+        mime_type: "image/jpeg".into(),
+        bytes: vec![1],
+        caption: String::new(),
+        spoiler: AlbumSpoilerMode::Visible,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().album_composer.chat.is_none());
+    assert!(app.client.snapshot_ref().album_composer.items.is_empty());
 }

@@ -86,6 +86,11 @@ pub enum DiscussionAction {
         /// Normal, silent, or scheduled delivery mode.
         delivery_mode: SendDeliveryMode,
     },
+    /// Open an album addressed to this discussion or post.
+    OpenAlbum {
+        /// Comment or excerpt selected in the discussion composer.
+        reply: Option<crate::AttachmentReply>,
+    },
     /// Upload and send a photo, video, audio, or document attachment into the thread.
     SendAttachment {
         /// Presentation and selected comment or quote.

@@ -129,6 +129,8 @@ pub struct AlbumComposerState {
     pub chat: Option<ChatId>,
     /// Ordered album items (at most [`MAX_ALBUM_ITEMS`]).
     pub items: Vec<AlbumComposerItem>,
+    /// Original message or excerpt for this album.
+    pub reply: Option<crate::AttachmentReply>,
     /// Caption placement (`invert_media`).
     pub caption_position: AlbumCaptionPosition,
     /// Normal or silent delivery (`silent`).
