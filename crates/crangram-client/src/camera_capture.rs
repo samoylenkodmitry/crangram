@@ -389,7 +389,7 @@ fn encode_h264_mp4(
     })
 }
 
-fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0usize;
     while i + 3 <= data.len() {
@@ -413,7 +413,7 @@ fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-fn build_avc_config(sps: &[u8], pps: &[u8]) -> AvcConfig {
+pub(crate) fn build_avc_config(sps: &[u8], pps: &[u8]) -> AvcConfig {
     let profile = sps.get(1).copied().unwrap_or(66);
     let profile_compat = sps.get(2).copied().unwrap_or(0xC0);
     let level = sps.get(3).copied().unwrap_or(30);

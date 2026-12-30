@@ -557,9 +557,9 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Mark outgoing media as a spoiler | Tested | The editor sets the spoiler flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
 | Reveal a received media spoiler by tapping | Gap | Incoming media needs a concealed preview before the first tap. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Send a Live or Motion Photo | Unverified | Check still, loop and motion options on both receiving platforms. | — |
-| Trim or recompress a video | Gap | The attachment path sends the existing video without a timeline editor. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Trim or recompress a video | Tested | Keyframe-aligned MP4 trim (preserving synchronized audio), pure-Rust H.264 bitstream & spatial recompression (`Original`/`High`/`Standard`/`Compact`), and interactive Video editor controls. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Mute a video to make a GIF | Later PR | Mute as GIF copies only the H.264 video samples into a new MP4. The upload omits the audio bytes. The editor rejects fragmented MP4 and unsupported codecs. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
-| Pick a video cover frame | Gap | The editor has no frame chooser. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Pick a video cover frame | Tested | Choose a cover timestamp (`video_timestamp`), jump to probed keyframes, or pick a custom cover photo uploaded via `messages.uploadMedia` (`video_cover` + `thumb`). | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 
 </details>
 

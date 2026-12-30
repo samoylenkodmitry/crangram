@@ -5,8 +5,9 @@ use crangram_client::{
     AttachmentOptions, CaptionPlacement, ClientCommand, CropHandle, CropPreset, CropRect,
     DrawPoint, DrawStroke, DrawStrokeColor, EditedMediaRequest, MAX_BLUR_RADIUS,
     MediaDeliveryFormat, MediaEditSpec, MediaOverlay, MediaQuality, MediaRotation,
-    MediaSpoilerMode, PhotoAdjustments, RgbaImage, StickerBadgeKind, adjust_crop_rect,
-    client::DraftTarget, decode_png, model::SharedBytes, process_media_bytes,
+    MediaSpoilerMode, PhotoAdjustments, RgbaImage, StickerBadgeKind, VideoCoverSelection,
+    VideoProbe, VideoTrimRange, adjust_crop_rect, client::DraftTarget, decode_png,
+    model::SharedBytes, probe_video_mp4, process_media_bytes,
 };
 
 use crate::data::TelegramRepository;
@@ -19,6 +20,7 @@ pub(crate) struct MediaEditorSession {
     pub(crate) mime_type: String,
     pub(crate) original_bytes: SharedBytes,
     pub(crate) decoded_rgba: Option<RgbaImage>,
+    pub(crate) video_probe: Option<VideoProbe>,
     pub(crate) spec: MediaEditSpec,
     pub(crate) caption: String,
     pub(crate) active_color: DrawStrokeColor,
@@ -74,7 +76,14 @@ impl MediaEditorViewModel {
     ) {
         self.effect_id.set(None);
         let decoded_rgba = decode_png(&bytes).ok();
-        let preview_dims = decoded_rgba.as_ref().map(|img| (img.width, img.height));
+        let video_probe = mime_type
+            .starts_with("video/")
+            .then(|| probe_video_mp4(&bytes))
+            .flatten();
+        let preview_dims = decoded_rgba
+            .as_ref()
+            .map(|img| (img.width, img.height))
+            .or_else(|| video_probe.as_ref().map(|p| (p.width, p.height)));
         let shared = SharedBytes::from(bytes);
         let session = MediaEditorSession {
             target,
@@ -83,6 +92,7 @@ impl MediaEditorViewModel {
             mime_type,
             original_bytes: shared.clone(),
             decoded_rgba,
+            video_probe,
             spec: MediaEditSpec {
                 quality: MediaQuality::Original,
                 ..MediaEditSpec::default()
@@ -265,6 +275,137 @@ impl MediaEditorViewModel {
         });
     }
 
+    pub(crate) fn on_step_video_trim_start(&self, delta_ms: i32) {
+        self.mutate_spec(|session| {
+            let total = session
+                .video_probe
+                .as_ref()
+                .map_or(0, |probe| probe.duration_ms);
+            if total == 0 {
+                return;
+            }
+            let effective_end = if session.spec.video_trim.end_ms == 0 {
+                total
+            } else {
+                session.spec.video_trim.end_ms.min(total)
+            };
+            let max_start = effective_end.saturating_sub(1);
+            let next = if delta_ms >= 0 {
+                session
+                    .spec
+                    .video_trim
+                    .start_ms
+                    .saturating_add(delta_ms as u32)
+                    .min(max_start)
+            } else {
+                session
+                    .spec
+                    .video_trim
+                    .start_ms
+                    .saturating_sub(delta_ms.unsigned_abs())
+            };
+            session.spec.video_trim.start_ms = next;
+        });
+    }
+
+    pub(crate) fn on_step_video_trim_end(&self, delta_ms: i32) {
+        self.mutate_spec(|session| {
+            let total = session
+                .video_probe
+                .as_ref()
+                .map_or(0, |probe| probe.duration_ms);
+            if total == 0 {
+                return;
+            }
+            let current_end = if session.spec.video_trim.end_ms == 0 {
+                total
+            } else {
+                session.spec.video_trim.end_ms.min(total)
+            };
+            let min_end = session
+                .spec
+                .video_trim
+                .start_ms
+                .saturating_add(1)
+                .min(total);
+            let next = if delta_ms >= 0 {
+                current_end.saturating_add(delta_ms as u32).min(total)
+            } else {
+                current_end
+                    .saturating_sub(delta_ms.unsigned_abs())
+                    .max(min_end)
+            };
+            session.spec.video_trim.end_ms = if next >= total { 0 } else { next };
+        });
+    }
+
+    pub(crate) fn on_reset_video_trim(&self) {
+        self.mutate_spec(|session| {
+            session.spec.video_trim = VideoTrimRange::FULL;
+        });
+    }
+
+    pub(crate) fn on_step_video_cover_ms(&self, delta_ms: i32) {
+        self.mutate_spec(|session| {
+            let total = session
+                .video_probe
+                .as_ref()
+                .map_or(60_000, |probe| probe.duration_ms);
+            let current = session.spec.video_cover.timestamp_ms().unwrap_or(0);
+            let next = if delta_ms >= 0 {
+                current.saturating_add(delta_ms as u32).min(total)
+            } else {
+                current.saturating_sub(delta_ms.unsigned_abs())
+            };
+            session.spec.video_cover = match session.spec.video_cover.clone() {
+                VideoCoverSelection::CustomImage { bytes, .. } => {
+                    VideoCoverSelection::CustomImage {
+                        bytes,
+                        timestamp_ms: Some(next),
+                    }
+                }
+                VideoCoverSelection::DefaultFrame | VideoCoverSelection::TimestampMs(_) => {
+                    VideoCoverSelection::TimestampMs(next)
+                }
+            };
+        });
+    }
+
+    pub(crate) fn on_select_video_cover_keyframe(&self, ms: u32) {
+        self.mutate_spec(|session| {
+            session.spec.video_cover = match session.spec.video_cover.clone() {
+                VideoCoverSelection::CustomImage { bytes, .. } => {
+                    VideoCoverSelection::CustomImage {
+                        bytes,
+                        timestamp_ms: Some(ms),
+                    }
+                }
+                VideoCoverSelection::DefaultFrame | VideoCoverSelection::TimestampMs(_) => {
+                    VideoCoverSelection::TimestampMs(ms)
+                }
+            };
+        });
+    }
+
+    pub(crate) fn on_set_video_cover_image(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.mutate_spec(|session| {
+            let ts = session.spec.video_cover.timestamp_ms();
+            session.spec.video_cover = VideoCoverSelection::CustomImage {
+                bytes,
+                timestamp_ms: ts,
+            };
+        });
+    }
+
+    pub(crate) fn on_clear_video_cover(&self) {
+        self.mutate_spec(|session| {
+            session.spec.video_cover = VideoCoverSelection::DefaultFrame;
+        });
+    }
+
     pub(crate) fn on_set_color(&self, color: DrawStrokeColor) {
         let Some(mut session) = self.session.value() else {
             return;
@@ -439,6 +580,25 @@ pub(crate) fn summary_badge(session: &MediaEditorSession) -> String {
     }
     if session.spec.caption_placement == CaptionPlacement::Above {
         parts.push("Caption above".to_owned());
+    }
+    if let Some(probe) = &session.video_probe
+        && session.spec.video_trim.is_active(probe.duration_ms)
+        && let Some((start, end)) = session.spec.video_trim.resolve(probe.duration_ms)
+    {
+        parts.push(format!(
+            "Trim {:.1}s-{:.1}s",
+            f64::from(start) / 1000.0,
+            f64::from(end) / 1000.0
+        ));
+    }
+    match &session.spec.video_cover {
+        VideoCoverSelection::DefaultFrame => {}
+        VideoCoverSelection::TimestampMs(ms) => {
+            parts.push(format!("Cover {:.1}s", f64::from(*ms) / 1000.0));
+        }
+        VideoCoverSelection::CustomImage { .. } => {
+            parts.push("Custom cover".to_owned());
+        }
     }
     match session.spec.delivery {
         MediaDeliveryFormat::OriginalFile => parts.push("As file".to_owned()),

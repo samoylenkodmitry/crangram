@@ -631,6 +631,10 @@ pub(crate) enum PendingRpc {
         batch_id: u64,
         slot: crate::PollMediaSlot,
     },
+    UploadEditedVideoCover {
+        upload_id: u64,
+        thumb_file: Box<enums::InputFile>,
+    },
     SendAlbum {
         batch_id: u64,
     },
@@ -1537,6 +1541,7 @@ pub struct TelegramClient {
     pub(crate) rich_docs: rich_documents::RichDocumentsStore,
     pub(crate) album_store: album_composer::AlbumComposerStore,
     pub(crate) poll_uploads: polls::PollUploadStore,
+    pub(crate) edited_video_covers: media_editor::EditedVideoCoverStore,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
     pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
     pub(crate) venue_search: crate::VenueSearchState,
@@ -1972,6 +1977,7 @@ impl TelegramClient {
             rich_docs: rich_documents::RichDocumentsStore::default(),
             album_store: album_composer::AlbumComposerStore::default(),
             poll_uploads: polls::PollUploadStore::default(),
+            edited_video_covers: media_editor::EditedVideoCoverStore::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
             group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
             venue_search: crate::VenueSearchState::default(),
@@ -4618,6 +4624,12 @@ impl TelegramClient {
             PendingRpc::UploadPollMedia { batch_id, slot } => {
                 polls::on_upload_media_result(self, batch_id, slot, body);
             }
+            PendingRpc::UploadEditedVideoCover {
+                upload_id,
+                thumb_file,
+            } => {
+                media_editor::on_cover_media_uploaded(self, upload_id, *thumb_file, body);
+            }
             PendingRpc::SendAlbum { batch_id } => {
                 album_composer::on_send_album_result(self, batch_id, body, now_ms);
             }
@@ -6366,6 +6378,14 @@ impl TelegramClient {
                     auth::handle_migration_error(self, &pending, target_dc);
                 } else {
                     album_composer::on_rpc_error(self, batch_id, &error);
+                }
+                return;
+            }
+            PendingRpc::UploadEditedVideoCover { upload_id, .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    media_editor::on_cover_upload_failed(self, upload_id, Some(&error));
                 }
                 return;
             }

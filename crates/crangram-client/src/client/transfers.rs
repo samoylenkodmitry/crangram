@@ -607,6 +607,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         | UploadPayload::RoundVideo {
             chat, random_id, ..
         } => (chat, random_id),
+        UploadPayload::EditedVideoCover { upload_id, .. } => {
+            super::media_editor::on_cover_upload_failed(c, upload_id, None);
+            return;
+        }
         UploadPayload::ProfileMedia { .. } => {
             super::profile_media::on_upload_media_failed(c);
             return;
@@ -1561,12 +1565,27 @@ fn send_uploaded_cloud_media(
             delivery,
             spoiler,
             caption_placement,
-            animation,
+            video_attr,
+            muted_gif,
+            video_thumb,
+            video_cover,
+            video_timestamp,
             ..
         } => (
             chat,
             super::media_editor::build_edited_cloud_media(
-                input_file, file_name, mime_type, delivery, spoiler, animation,
+                input_file,
+                super::media_editor::EditedCloudMediaSpec {
+                    file_name,
+                    mime_type,
+                    delivery,
+                    spoiler,
+                    video_attr,
+                    muted_gif,
+                    video_thumb,
+                    video_cover,
+                    video_timestamp,
+                },
             ),
             caption,
             random_id,
@@ -1574,6 +1593,10 @@ fn send_uploaded_cloud_media(
             false,
             caption_placement.is_inverted(),
         ),
+        UploadPayload::EditedVideoCover { upload_id, .. } => {
+            super::media_editor::on_cover_file_uploaded(c, input_file, upload_id);
+            return;
+        }
         UploadPayload::RoundVideo {
             chat,
             file_name,

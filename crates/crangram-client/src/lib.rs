@@ -213,7 +213,7 @@ pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
 mod media_editor;
 mod media_editor_effects;
-mod muted_gif;
+mod video_editor;
 pub use media_editor::{
     CaptionPlacement, CropPreset, CropRect, DrawPoint, DrawStroke, DrawStrokeColor,
     EditedMediaRequest, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
@@ -224,6 +224,10 @@ pub use media_editor::{
 pub use media_editor_effects::{
     CropHandle, MAX_BLUR_RADIUS, MediaOverlay, PhotoAdjustments, StickerBadgeKind,
     adjust_crop_rect, apply_photo_adjustments, rasterize_overlay,
+};
+pub use video_editor::{
+    ProcessedVideo, VideoCoverSelection, VideoProbe, VideoTrimRange, probe_video_mp4,
+    recompress_rgba_video,
 };
 mod voice_recorder;
 pub use voice_recorder::{

@@ -23,7 +23,7 @@ use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
-    media_editor_tools::{AdjustmentsTool, FreeformCropControls, OverlaysTool},
+    media_editor_tools::{AdjustmentsTool, FreeformCropControls, OverlaysTool, VideoEditTool},
     presentation::{MediaEditorSession, MediaEditorViewModel, media_editor_summary_badge},
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -37,10 +37,17 @@ use crate::{
 enum EditorToolTab {
     #[default]
     CropRotate,
+    Video,
     Adjust,
     Draw,
     Overlays,
     Options,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorMediaKind {
+    Photo,
+    Video,
 }
 
 #[composable]
@@ -88,7 +95,15 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
 
         let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
         let caption_state = remember(|| TextFieldState::new("")).with(|s| *s);
-        let active_tab = rememberMutableStateOf(EditorToolTab::default);
+        let media_kind = if session.mime_type.starts_with("video/") {
+            EditorMediaKind::Video
+        } else {
+            EditorMediaKind::Photo
+        };
+        let active_tab = rememberMutableStateOf(move || match media_kind {
+            EditorMediaKind::Video => EditorToolTab::Video,
+            EditorMediaKind::Photo => EditorToolTab::CropRotate,
+        });
         let badge = media_editor_summary_badge(&session);
 
         LiquidTheme(palette.liquid_theme(), move || {
@@ -133,7 +148,7 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                                         caption_state,
                                         palette,
                                     );
-                                    MediaEditorToolTabs(active_tab, palette);
+                                    MediaEditorToolTabs(active_tab, media_kind, palette);
                                     MediaEditorToolBody(
                                         editor_vm,
                                         active_tab.get(),
@@ -408,7 +423,11 @@ fn MediaEditorPreview(
 }
 
 #[composable]
-fn MediaEditorToolTabs(active_tab: MutableState<EditorToolTab>, palette: CrangramPalette) {
+fn MediaEditorToolTabs(
+    active_tab: MutableState<EditorToolTab>,
+    media_kind: EditorMediaKind,
+    palette: CrangramPalette,
+) {
     let current = active_tab.get();
     FlowRow(
         Modifier::empty().fill_max_width(),
@@ -416,21 +435,33 @@ fn MediaEditorToolTabs(active_tab: MutableState<EditorToolTab>, palette: Crangra
             .main_axis_spacing(6.0)
             .cross_axis_spacing(6.0),
         move || {
-            for (tab, label, tag) in [
-                (EditorToolTab::CropRotate, "Crop", "media-editor-tab-crop"),
-                (EditorToolTab::Adjust, "Adjust", "media-editor-tab-adjust"),
-                (EditorToolTab::Draw, "Draw", "media-editor-tab-draw"),
-                (
-                    EditorToolTab::Overlays,
-                    "Overlays",
-                    "media-editor-tab-overlays",
-                ),
-                (
-                    EditorToolTab::Options,
-                    "Options",
-                    "media-editor-tab-options",
-                ),
-            ] {
+            let tabs: &[(EditorToolTab, &str, &str)] = match media_kind {
+                EditorMediaKind::Video => &[
+                    (EditorToolTab::Video, "Video", "media-editor-tab-video"),
+                    (
+                        EditorToolTab::Options,
+                        "Options",
+                        "media-editor-tab-options",
+                    ),
+                    (EditorToolTab::CropRotate, "Crop", "media-editor-tab-crop"),
+                ],
+                EditorMediaKind::Photo => &[
+                    (EditorToolTab::CropRotate, "Crop", "media-editor-tab-crop"),
+                    (EditorToolTab::Adjust, "Adjust", "media-editor-tab-adjust"),
+                    (EditorToolTab::Draw, "Draw", "media-editor-tab-draw"),
+                    (
+                        EditorToolTab::Overlays,
+                        "Overlays",
+                        "media-editor-tab-overlays",
+                    ),
+                    (
+                        EditorToolTab::Options,
+                        "Options",
+                        "media-editor-tab-options",
+                    ),
+                ],
+            };
+            for &(tab, label, tag) in tabs {
                 let selected = tab == current;
                 PillButton(
                     label.to_owned(),
@@ -461,6 +492,7 @@ fn MediaEditorToolBody(
 ) {
     match tab {
         EditorToolTab::CropRotate => CropRotateTool(editor_vm, session, palette),
+        EditorToolTab::Video => VideoEditTool(editor_vm, session, palette),
         EditorToolTab::Adjust => AdjustmentsTool(editor_vm, session, palette),
         EditorToolTab::Draw => DrawTool(editor_vm, session, palette),
         EditorToolTab::Overlays => OverlaysTool(editor_vm, session, palette),
