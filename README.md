@@ -1050,7 +1050,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Minimize the desktop app to a tray | Partial | Cranpose registers a tray menu. Check minimize and restore on each desktop. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#142](https://github.com/samoylenkodmitry/crangram/pull/142) |
 | Show unread counts on the app icon | Device | The badge counts unread items outside muted or archived chats. Check launcher and dock updates on devices. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
 | Pop a chat into another window | Device | The desktop menu opens a separate chat window and preserves the current topic. Check window focus on each desktop. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#142](https://github.com/samoylenkodmitry/crangram/pull/142) |
-| Use a watch companion | Gap | Apple Watch and Wear OS companions remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Use a watch companion | Tested | Cranpose `wearable` bridges recent chats, unread counts, quick replies, mark-read actions, and a compact watch screen across Apple Watch and Wear OS. | [UI](crates/crangram-ui/tests/watch_companion.rs) · [Client](crates/crangram-client/tests/transfers/watch_companion.rs) |
 | Upgrade an existing installation | Device | Check retained accounts, storage and settings on each target using synthetic data. | — |
 | Browse a large history under memory pressure | Device | Measure startup, scrolling and cache growth on real hardware. | — |
 

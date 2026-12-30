@@ -2183,6 +2183,8 @@ pub struct AppSnapshot {
     pub venue_search: crate::VenueSearchState,
     /// Multi-account registry and add-account onboarding state (`A05`).
     pub accounts: crate::AccountsState,
+    /// Apple Watch / Wear OS companion pairing, sync, and quick-reply state.
+    pub watch_companion: crate::WatchCompanionState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -4681,5 +4683,36 @@ pub enum ClientCommand {
         target: crate::client::DraftTarget,
         /// Desired link-preview preference.
         preference: crate::DraftPreviewPreference,
+    },
+    /// Records the discovered wearable companion link availability and connected watch peers.
+    UpdateWatchCompanionPeers {
+        /// Whether the platform provides a wearable companion transport.
+        availability: crate::WatchLinkAvailability,
+        /// Connected watch devices returned by `cranpose_services::wearable_peers`.
+        peers: Vec<crate::WatchPeerSummary>,
+    },
+    /// Enables or pauses automatic phone-to-watch chat and unread syncing.
+    SetWatchSyncMode(crate::WatchSyncMode),
+    /// Replaces the customizable quick-reply presets synced to paired watches.
+    SetWatchQuickReplies(Vec<String>),
+    /// Builds and queues a fresh watch snapshot push for off-thread delivery.
+    SyncWatchCompanion,
+    /// Reports completion of an off-thread wearable sync push.
+    CompleteWatchSync {
+        /// Sequence number of the completed [`crate::WatchPushRequest`].
+        seq: u64,
+        /// Number of watch peers that accepted the sync packet.
+        delivered_peers: usize,
+        /// Transport error, if delivery failed.
+        error: Option<String>,
+    },
+    /// Handles an incoming message sent from a paired watch companion.
+    HandleWatchIncoming {
+        /// Originating watch peer ID.
+        peer: String,
+        /// Wearable message path (`/crangram/watch/v1/...`).
+        path: String,
+        /// Raw wire payload bytes.
+        data: Vec<u8>,
     },
 }

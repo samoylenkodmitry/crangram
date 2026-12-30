@@ -33,6 +33,7 @@ mod ephemeral_media;
 mod member_directory;
 mod saved;
 pub mod storage_usage;
+mod watch_companion;
 pub use discussion_peer::DiscussionPeer;
 mod draft_reply;
 mod draft_target;
@@ -1564,6 +1565,7 @@ pub struct TelegramClient {
     pub(crate) data_usage: data_usage::DataUsageRuntime,
     pub(crate) proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime,
     pub(crate) data_portability: data_portability::DataPortabilityRuntime,
+    pub(crate) watch_companion: watch_companion::WatchCompanionRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1993,6 +1995,7 @@ impl TelegramClient {
             data_usage,
             proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime::default(),
             data_portability: data_portability::DataPortabilityRuntime::default(),
+            watch_companion: watch_companion::WatchCompanionRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -3626,6 +3629,31 @@ impl TelegramClient {
             }
             ClientCommand::CancelHistoryImport => {
                 data_portability::handle_cancel_history_import(self);
+            }
+            ClientCommand::UpdateWatchCompanionPeers {
+                availability,
+                peers,
+            } => {
+                watch_companion::handle_update_peers(self, availability, peers);
+            }
+            ClientCommand::SetWatchSyncMode(mode) => {
+                watch_companion::handle_set_sync_mode(self, mode);
+            }
+            ClientCommand::SetWatchQuickReplies(replies) => {
+                watch_companion::handle_set_quick_replies(self, replies);
+            }
+            ClientCommand::SyncWatchCompanion => {
+                watch_companion::handle_request_sync(self, None);
+            }
+            ClientCommand::CompleteWatchSync {
+                seq,
+                delivered_peers,
+                error,
+            } => {
+                watch_companion::handle_sync_completed(self, seq, delivered_peers, error);
+            }
+            ClientCommand::HandleWatchIncoming { peer, path, data } => {
+                watch_companion::handle_incoming(self, peer, path, data);
             }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
@@ -7159,6 +7187,11 @@ impl TelegramClient {
                 .clone_from(&self.channel_dm);
         }
 
+        if mask.intersects(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::DIALOGS)) {
+            watch_companion::refresh_snapshot_preview(self);
+            self.cached_snapshot.watch_companion = self.watch_companion.state.clone();
+        }
+
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.cached_snapshot.data_portability = self.data_portability.state.clone();
             self.cached_snapshot.inactivity = self.inactivity;
@@ -7413,6 +7446,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_peek: None,
         venue_search: crate::VenueSearchState::default(),
         accounts: crate::AccountsState::default(),
+        watch_companion: crate::WatchCompanionState::default(),
     }
 }
 

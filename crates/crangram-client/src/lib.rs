@@ -44,6 +44,15 @@ pub use passkeys::{
     PasskeyChallengeView, PasskeyEntry, PasskeyLoginAssertion, PasskeyRegistrationCredential,
     PasskeysState, parse_passkey_challenge,
 };
+mod watch_companion;
+pub use watch_companion::{
+    DEFAULT_WATCH_QUICK_REPLIES, MAX_WATCH_CHATS, MAX_WATCH_QUICK_REPLIES,
+    MAX_WATCH_QUICK_REPLY_BYTES, WATCH_PATH_MARK_READ, WATCH_PATH_REPLY, WATCH_PATH_REQUEST_SYNC,
+    WATCH_PATH_SYNC, WatchChatSummary, WatchCommand, WatchCompanionState, WatchLinkAvailability,
+    WatchPeerSummary, WatchPushRequest, WatchSyncMode, WatchSyncPayload, decode_watch_command,
+    decode_watch_sync, default_quick_replies, encode_watch_mark_read, encode_watch_reply,
+    encode_watch_sync, sanitize_quick_replies,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod audio_queue;

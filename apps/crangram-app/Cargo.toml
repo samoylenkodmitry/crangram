@@ -49,6 +49,7 @@ ios = [
     "cranpose/ios",
     "cranpose/webview",
     "cranpose/device-auth",
+    "cranpose/wearable",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
     "cranpose/location",

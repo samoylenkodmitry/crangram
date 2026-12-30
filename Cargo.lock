@@ -1040,6 +1040,7 @@ dependencies = [
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
  "objc2-video-toolbox",
+ "objc2-watch-connectivity",
  "oslog",
  "png",
  "pollster",
@@ -4325,6 +4326,17 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-core-media",
  "objc2-core-video",
+]
+
+[[package]]
+name = "objc2-watch-connectivity"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5bc24c0e4c2b4015f1d376c4d22da5de0e9268551625247accacf6651088e58e"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

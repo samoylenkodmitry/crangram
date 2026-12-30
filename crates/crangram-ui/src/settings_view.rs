@@ -84,6 +84,7 @@ pub(crate) fn SettingsDialog(
     let show_localization = rememberMutableStateOf(|| false);
     let show_mini_apps = rememberMutableStateOf(|| false);
     let show_call_history = rememberMutableStateOf(|| false);
+    let show_watch_companion = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -200,6 +201,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_call_history.set(false)),
+        );
+        return;
+    }
+    if show_watch_companion.get() {
+        crate::watch_companion_ui::WatchCompanionDialog(
+            services,
+            palette,
+            Callback::new(move || show_watch_companion.set(false)),
         );
         return;
     }
@@ -595,6 +604,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-call-history"),
                                 move || show_call_history.set(true),
+                            );
+                            PillButton(
+                                "Watch Companion".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-watch-companion"),
+                                move || show_watch_companion.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, messages, palette);
                             archive::ArchiveBehaviorSection(services, palette);

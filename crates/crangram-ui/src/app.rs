@@ -263,6 +263,7 @@ fn AuthorizedShell(
     });
 
     let show_settings = rememberMutableStateOf(|| initial_overlays.show_settings);
+    crate::watch_companion_effects::WatchCompanionEffects(services);
     let show_new_chat = rememberMutableStateOf(|| None::<crate::presentation::NewChatStart>);
     let show_secret_sheet = rememberMutableStateOf(|| initial_overlays.show_secret_sheet);
     let pending_search = rememberMutableStateOf(|| None::<String>);

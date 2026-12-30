@@ -14,6 +14,7 @@ fn main() {
         Use::picture_in_picture(),
         Use::notifications(),
         Use::background(),
+        Use::wearable(),
     ])
     .emit();
 }

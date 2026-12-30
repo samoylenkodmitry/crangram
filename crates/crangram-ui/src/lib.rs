@@ -128,9 +128,12 @@ mod transcribe_translate_ui;
 mod unread_alerts_overlay;
 mod verification_form;
 mod wallpaper;
+mod watch_companion_effects;
+mod watch_companion_ui;
 mod widgets;
 
 pub use app::CrangramApp;
 pub use photo_request::photo_request;
 #[cfg(feature = "preview")]
 pub use preview::{CrangramPreview, PreviewCommands, PreviewOverlays};
+pub use watch_companion_ui::WatchCompanionApp;
