@@ -1,6 +1,11 @@
 //! Verify a foreign reply in its own history before leaving the reader's current page.
 
-use super::{TelegramClient, chat_tools, discussion, social};
+use crangram_tl::api::enums;
+
+use super::{
+    TelegramClient, chat_tools, discussion,
+    social::{self, Destination},
+};
 use crate::{ChatId, DiscussionTarget, model::DirtySlices};
 
 const MESSAGE_UNAVAILABLE: &str = "The original message is unavailable";
@@ -87,11 +92,16 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId, message: i64) {
     } else if c.link.is_ready() {
         chat_tools::request_jump(c, original, id, Some(origin));
     } else {
-        reveal(c, original, id);
+        reveal(c, original, id, None);
     }
 }
 
-pub(super) fn reveal(c: &mut TelegramClient, chat: ChatId, id: i64) {
+pub(super) fn reveal(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    id: i64,
+    original: Option<&enums::Message>,
+) {
     if accessible(c, chat)
         && c.messages
             .get(&chat.stable_key())
@@ -104,7 +114,29 @@ pub(super) fn reveal(c: &mut TelegramClient, chat: ChatId, id: i64) {
             c.status_banner = None;
             c.mark_dirty_slices(DirtySlices::BANNER);
         }
-        social::open_destination(c, chat, social::Destination::Post(id));
+        // Only the original wire message identifies its thread. A cached preview
+        // alone cannot distinguish General from a reply in a named topic.
+        let destination = if let ChatId::Channel(channel) = chat
+            && c.chats.get(&channel).is_some_and(|peer| peer.is_forum)
+            && let Some(row) = original
+            && let Ok(message_id) = i32::try_from(id)
+        {
+            let topic_id = match row {
+                enums::Message::Service(service)
+                    if matches!(service.action, enums::MessageAction::TopicCreate(_)) =>
+                {
+                    message_id
+                }
+                _ => crate::forum::topic_of(row),
+            };
+            Destination::Topic {
+                topic_id,
+                message_id,
+            }
+        } else {
+            Destination::Post(id)
+        };
+        social::open_destination(c, chat, destination);
     } else {
         unavailable(c);
     }

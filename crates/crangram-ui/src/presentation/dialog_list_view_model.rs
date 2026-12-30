@@ -58,7 +58,41 @@ pub(crate) struct DialogListUiState {
     pub(crate) dialog_snooze_deadlines: Arc<[DialogSnoozeDeadline]>,
 }
 
+/// Direction of keyboard navigation in the result list.
+#[derive(Clone, Copy)]
+pub(crate) enum SearchStep {
+    Previous,
+    Next,
+}
+
+/// A message and its conversation occupy different rows in the same list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchRow {
+    Chat(ChatId),
+    Message(ChatId, i64),
+}
+
 impl DialogListUiState {
+    fn result_at(&self, index: usize) -> Option<SearchRow> {
+        if let Some(dialog) = self.visible_dialogs.get(index) {
+            return Some(SearchRow::Chat(dialog.id));
+        }
+        self.hits
+            .get(index - self.visible_dialogs.len())
+            .map(|hit| SearchRow::Message(hit.dialog.id, hit.message_id))
+    }
+
+    pub(crate) fn result_index(&self, selected: SearchRow) -> Option<usize> {
+        match selected {
+            SearchRow::Chat(chat) => self.visible_dialogs.iter().position(|d| d.id == chat),
+            SearchRow::Message(chat, id) => self
+                .hits
+                .iter()
+                .position(|hit| hit.dialog.id == chat && hit.message_id == id)
+                .map(|index| self.visible_dialogs.len() + index),
+        }
+    }
+
     pub(crate) fn showing_search(&self) -> bool {
         !self.query.is_empty()
     }
@@ -166,6 +200,7 @@ pub(crate) struct DialogListViewModel {
     telegram: TelegramRepository,
     messages: Rc<AppMessages>,
     query: MutableStateFlow<(String, GlobalFilters)>,
+    search_row: MutableStateFlow<Option<SearchRow>>,
     archive_hidden: MutableStateFlow<bool>,
     ui_state: StateFlow<DialogListUiState>,
     // The pane leaves the screen when a chat opens. Its lists come back to these places.
@@ -221,6 +256,7 @@ impl DialogListViewModel {
             telegram,
             messages,
             query,
+            search_row: MutableStateFlow::new(None),
             archive_hidden: MutableStateFlow::new(false),
             ui_state,
             places: RefCell::default(),
@@ -257,23 +293,61 @@ impl DialogListViewModel {
             .open_link(&self.telegram, self.query().trim().to_owned());
     }
 
-    pub(crate) fn on_submit_search(&self, text: &str) {
+    pub(crate) fn search_row(&self) -> StateFlow<Option<SearchRow>> {
+        self.search_row.as_state_flow()
+    }
+
+    pub(crate) fn on_clear_search_row(&self) {
+        self.search_row.set(None);
+    }
+
+    fn current_search(&self, text: &str) -> Option<DialogListUiState> {
         let state = self.ui_state.value();
         let (query, filters) = self.query.value();
         // The field, the debounced request and the displayed results may change on different frames.
-        if text.trim() != state.query.as_ref()
-            || query.trim() != state.query.as_ref()
-            || filters != state.filters
-            || !state.can_submit_search()
-        {
+        (text.trim() == state.query.as_ref()
+            && query.trim() == state.query.as_ref()
+            && filters == state.filters
+            && state.can_submit_search())
+        .then_some(state)
+    }
+
+    pub(crate) fn on_move_search(&self, text: &str, step: SearchStep) -> bool {
+        let Some(state) = self.current_search(text).filter(|s| s.link.is_none()) else {
+            return false;
+        };
+        let last = (state.visible_dialogs.len() + state.hits.len()).saturating_sub(1);
+        let selected = self
+            .search_row
+            .value()
+            .and_then(|row| state.result_index(row));
+        let next = match (selected, step) {
+            (None, SearchStep::Next) => 0,
+            (None, SearchStep::Previous) => last,
+            (Some(index), SearchStep::Next) => (index + 1).min(last),
+            (Some(index), SearchStep::Previous) => index.saturating_sub(1),
+        };
+        self.search_row.set(state.result_at(next));
+        true
+    }
+
+    pub(crate) fn on_submit_search(&self, text: &str) {
+        let Some(state) = self.current_search(text) else {
             return;
-        }
+        };
         if state.link.is_some() {
             self.on_open_search_link();
-        } else if let Some(dialog) = state.visible_dialogs.first() {
-            self.on_open_search_chat(dialog.id);
-        } else if let Some(hit) = state.hits.first() {
-            self.on_open_hit(hit.dialog.id, hit.message_id);
+            return;
+        }
+        // A refresh may move or remove a result between the arrow key and Enter.
+        let row = match self.search_row.value() {
+            Some(row) => state.result_index(row).map(|_| row),
+            None => state.result_at(0),
+        };
+        match row {
+            Some(SearchRow::Chat(chat)) => self.on_open_search_chat(chat),
+            Some(SearchRow::Message(chat, id)) => self.on_open_hit(chat, id),
+            None => {}
         }
     }
 
@@ -335,6 +409,7 @@ impl DialogListViewModel {
     pub(crate) fn on_query_changed(&self, query: String) {
         let (previous, filters) = self.query.value();
         if previous != query {
+            self.on_clear_search_row();
             self.places.borrow_mut().remove(&ChatList::Search);
             // Public searches always require an explicit action for the new text.
             let filters = if filters.peers == SearchPeers::PublicPosts {
@@ -349,6 +424,7 @@ impl DialogListViewModel {
     pub(crate) fn on_filters(&self, filters: GlobalFilters) {
         let (text, previous) = self.query.value();
         if previous != filters && filters.dates.valid() {
+            self.on_clear_search_row();
             self.places.borrow_mut().remove(&ChatList::Search);
             self.query.set((text, filters));
         }

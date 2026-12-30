@@ -668,7 +668,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
         {
             tabs.push(FolderTab {
                 id: rule.id(),
-                title: rule.title().to_owned(),
+                title: rule.tab_title(),
                 unread_count: 0,
             });
             c.dialog_filters.push(rule);
@@ -744,7 +744,7 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
             .count() as u32;
         tabs.push(FolderTab {
             id: rule.id(),
-            title: rule.title().to_owned(),
+            title: rule.tab_title(),
             unread_count,
         });
     }

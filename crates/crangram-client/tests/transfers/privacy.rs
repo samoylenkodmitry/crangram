@@ -84,6 +84,7 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
         if let Ok(req) = GetPrivacy::from_bytes(data) {
             let kind = match req.key {
                 enums::InputPrivacyKey::PhoneNumber(_) => PrivacySettingKind::PhoneNumber,
+                enums::InputPrivacyKey::AddedByPhone(_) => PrivacySettingKind::PhoneDiscovery,
                 enums::InputPrivacyKey::StatusTimestamp(_) => PrivacySettingKind::LastSeen,
                 enums::InputPrivacyKey::PhoneCall(_) => PrivacySettingKind::Calls,
                 enums::InputPrivacyKey::ChatInvite(_) => PrivacySettingKind::Invites,
@@ -126,6 +127,7 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
         if let Ok(req) = SetPrivacy::from_bytes(data) {
             let kind = match req.key {
                 enums::InputPrivacyKey::PhoneNumber(_) => PrivacySettingKind::PhoneNumber,
+                enums::InputPrivacyKey::AddedByPhone(_) => PrivacySettingKind::PhoneDiscovery,
                 enums::InputPrivacyKey::StatusTimestamp(_) => PrivacySettingKind::LastSeen,
                 enums::InputPrivacyKey::PhoneCall(_) => PrivacySettingKind::Calls,
                 enums::InputPrivacyKey::ChatInvite(_) => PrivacySettingKind::Invites,
@@ -185,14 +187,14 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
         Reply::Silence
     });
 
-    // 1. Load all seven categories.
+    // 1. Load all categories.
     app.client.dispatch(ClientCommand::LoadPrivacySettings);
     app.client.tick();
     assert!(app.tick_until(|c| {
         let s = &c.snapshot_ref().privacy_settings;
         !s.loading && s.entries.iter().all(|(_, v)| v.loaded)
     }));
-    assert_eq!(lock(&loaded_keys).len(), 7);
+    assert_eq!(lock(&loaded_keys).len(), PrivacySettingKind::ALL.len());
     let phone = Arc::new(
         app.client
             .snapshot_ref()
@@ -270,7 +272,10 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
     assert!(app.client.snapshot_ref().privacy_settings.error.is_some());
 
     for kind in PrivacySettingKind::ALL {
-        if kind == PrivacySettingKind::PhoneNumber {
+        if matches!(
+            kind,
+            PrivacySettingKind::PhoneNumber | PrivacySettingKind::PhoneDiscovery
+        ) {
             continue;
         }
         let original = app
@@ -311,7 +316,8 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
         assert_eq!(updated.always_allow_users[0].id, 901);
         assert_eq!(updated.never_allow_chats[0].id, 555);
     }
-    assert_eq!(lock(&saved_rules).len(), PrivacySettingKind::ALL.len());
+    // Phone discovery has its own two-choice test. It permits no exceptions.
+    assert_eq!(lock(&saved_rules).len(), PrivacySettingKind::ALL.len() - 1);
 }
 
 #[test]
@@ -337,4 +343,92 @@ fn privacy_cannot_overwrite_an_unloaded_category() {
     let state = &app.client.snapshot_ref().privacy_settings;
     assert!(state.error.is_some());
     assert!(!state.saving);
+}
+
+#[test]
+fn phone_discovery_updates_only_the_add_by_phone_rule() {
+    let key = enums::PrivacyKey::AddedByPhone(types::PrivacyKeyAddedByPhone);
+    let kind = PrivacySettingKind::from_tl(&key).expect("phone discovery");
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&writes);
+    let mut app = SignedIn::new(move |body| {
+        let response = |rule| {
+            Reply::Result(
+                types::account::PrivacyRules {
+                    rules: vec![rule],
+                    chats: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            )
+        };
+        if let Ok(req) = GetPrivacy::from_bytes(body) {
+            return match req.key {
+                enums::InputPrivacyKey::PhoneNumber(_) => response(
+                    enums::PrivacyRule::PrivacyValueDisallowAll(types::PrivacyValueDisallowAll),
+                ),
+                _ => response(enums::PrivacyRule::PrivacyValueAllowAll(
+                    types::PrivacyValueAllowAll,
+                )),
+            };
+        }
+        if let Ok(req) = SetPrivacy::from_bytes(body) {
+            lock(&log).push(req);
+            return response(enums::PrivacyRule::PrivacyValueAllowContacts(
+                types::PrivacyValueAllowContacts,
+            ));
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadPrivacySettings);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .privacy_settings
+            .rule(kind)
+            .is_some_and(|r| r.loaded)
+    }));
+    let state = &app.client.snapshot_ref().privacy_settings;
+    let original = state.rule(kind).expect("discovery rule");
+    assert_eq!(original.audience, PrivacyAudience::Everybody);
+    let mut edit = PrivacyRuleUpdate {
+        kind,
+        original: Arc::new(original.clone()),
+        audience: PrivacyAudience::Nobody,
+        always_allow_users: vec![],
+        never_allow_users: vec![],
+        always_allow_chats: vec![],
+        never_allow_chats: vec![],
+    };
+    app.client
+        .dispatch(ClientCommand::SetPrivacySetting(edit.clone()));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().privacy_settings.error.is_some());
+    assert!(lock(&writes).is_empty());
+    edit.audience = PrivacyAudience::MyContacts;
+    app.client.dispatch(ClientCommand::SetPrivacySetting(edit));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .privacy_settings
+            .rule(kind)
+            .is_some_and(|r| r.audience == PrivacyAudience::MyContacts)
+    }));
+    let saved = lock(&writes);
+    assert_eq!(saved.len(), 1);
+    assert!(matches!(
+        saved[0].key,
+        enums::InputPrivacyKey::AddedByPhone(_)
+    ));
+    assert!(matches!(
+        saved[0].rules.as_slice(),
+        [enums::InputPrivacyRule::InputPrivacyValueAllowContacts(_)]
+    ));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .privacy_settings
+            .rule(PrivacySettingKind::PhoneNumber)
+            .expect("number visibility")
+            .audience,
+        PrivacyAudience::Nobody
+    );
 }

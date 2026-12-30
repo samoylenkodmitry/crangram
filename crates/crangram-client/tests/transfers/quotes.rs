@@ -165,6 +165,10 @@ fn editing_and_sending_a_quote_keep_the_flag_on_the_outgoing_rpc() {
 }
 
 fn quoted_post(source: i64) -> Vec<u8> {
+    quoted_message(enums::Peer::User(types::PeerUser { user_id: source }), 7)
+}
+
+fn quoted_message(peer: enums::Peer, id: i32) -> Vec<u8> {
     let mut result = page();
     let enums::Message::Message(post) = &mut result.messages[0] else {
         panic!("post")
@@ -172,8 +176,8 @@ fn quoted_post(source: i64) -> Vec<u8> {
     let mut header = crangram_tl::TlWriter::new();
     header.write_u32(types::MessageReplyHeader::CONSTRUCTOR_ID);
     header.write_u32(1 | (1 << 4) | (1 << 6) | (1 << 9));
-    header.write_i32(7);
-    types::PeerUser { user_id: source }.serialize_boxed(&mut header);
+    header.write_i32(id);
+    peer.serialize_boxed(&mut header);
     header.write_str("Original excerpt");
     post.reply_to = Some(enums::MessageReplyHeader::from_bytes(header.as_slice()).expect("quote"));
     post.message = "A response".into();
@@ -365,4 +369,75 @@ fn a_deleted_cross_chat_reply_cannot_pull_the_reader_into_another_chat() {
     assert_eq!(state.active_messages[0].text, "Next message");
     assert!(state.jump_target_message_id.is_none());
     assert!(state.status_banner.is_none());
+}
+
+#[test]
+fn a_forum_quote_opens_its_thread_at_the_post_even_before_the_topic_index_arrives() {
+    use crangram_client::{ChatId, ClientCommand, TopicHistory};
+    use functions::messages::{GetDialogs, GetHistory, GetReplies};
+
+    use super::{
+        dialogs::{forum_dialogs, forum_peer},
+        forum::{FORUM, message},
+    };
+
+    for root in [Some(42), None] {
+        let topic = root.unwrap_or(TopicHistory::GENERAL);
+        let mut app = SignedIn::new(move |query| {
+            if let Ok(req) = GetDialogs::from_bytes(query)
+                && req.folder_id != Some(1)
+            {
+                let mut data = forum_dialogs();
+                if let enums::Dialog::Dialog(d) = &mut data.dialogs[0] {
+                    d.folder_id = None;
+                }
+                return Reply::Result(data.to_bytes());
+            }
+            let original = || {
+                let mut row = message(84, 84, "Original post", root);
+                if let enums::Message::Message(m) = &mut row
+                    && let Some(enums::MessageReplyHeader::MessageReplyHeader(h)) = &mut m.reply_to
+                {
+                    h.reply_to_top_id = root;
+                    h.reply_to_msg_id = Some(76);
+                }
+                row
+            };
+            if let Ok(req) = GetHistory::from_bytes(query) {
+                match req.peer {
+                    enums::InputPeer::User(user) if user.user_id == 77 => {
+                        return Reply::Result(quoted_message(forum_peer(), 84));
+                    }
+                    enums::InputPeer::Channel(channel) if channel.channel_id == FORUM => {
+                        let mut window = page();
+                        window.messages = vec![message(85, 85, "Sibling", Some(56)), original()];
+                        return Reply::Result(window.to_bytes());
+                    }
+                    _ => {}
+                }
+            }
+            if let Ok(req) = GetReplies::from_bytes(query) {
+                assert_eq!((req.msg_id, req.offset_id), (topic, 85));
+                let mut thread = page();
+                thread.messages = vec![original()];
+                return Reply::Result(thread.to_bytes());
+            }
+            Reply::Silence
+        });
+        let forum = ChatId::Channel(FORUM);
+        assert!(app.tick_until(|c| {
+            let state = c.snapshot_ref();
+            state.dialogs.iter().any(|d| d.id == forum) && !state.active_messages.is_empty()
+        }));
+        app.client.dispatch(ClientCommand::OpenQuotedMessage {
+            chat: CHAT,
+            message_id: 7,
+        });
+        assert!(app.tick_until(|c| c.snapshot_ref().jump_target_message_id == Some(84)));
+        let state = app.client.snapshot_ref();
+        assert_eq!(state.active_chat, Some(forum));
+        assert_eq!(state.active_forum_topic_id, Some(topic));
+        assert_eq!(state.active_messages.len(), 1);
+        assert_eq!(state.active_messages[0].text, "Original post");
+    }
 }

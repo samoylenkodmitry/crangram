@@ -580,24 +580,37 @@ fn public_posts_require_an_explicit_tap_then_slot_consent_for_this_query_only() 
     robot.find_by_tag("global-posts").assert_exists();
 }
 
-#[test]
-fn search_submission_opens_only_the_first_current_match() {
+type OpenedResults = Rc<RefCell<Vec<(crangram_client::ChatId, Option<i64>)>>>;
+
+struct KeyboardSearch {
+    robot: support::Robot,
+    time: Rc<TestScheduler>,
+    updates: MutableStateFlow<crangram_client::AppSnapshot>,
+    opened: OpenedResults,
+}
+
+fn keyboard_search(ids: impl IntoIterator<Item = i64>) -> KeyboardSearch {
     use crangram_client::GlobalHit;
-    use cranpose::prelude::{ImeAction, Key, KeyEvent};
 
     let mut snap = conversation();
     snap.active_chat = None;
-    let chat = snap.dialogs[0].id;
     snap.dialogs[0].title = "Comet club".into();
     snap.dialog_search.query = "Comet".into();
     snap.search_results = snap.dialogs.clone();
     let mut dialog = snap.dialogs[0].clone();
     dialog.draft = None;
-    dialog.preview = "Comet entry".into();
-    snap.dialog_search.hits = std::sync::Arc::new(vec![GlobalHit {
-        dialog,
-        message_id: 19,
-    }]);
+    snap.dialog_search.hits = ids
+        .into_iter()
+        .map(|message_id| {
+            let mut hit = dialog.clone();
+            hit.preview = format!("Comet result {message_id}");
+            GlobalHit {
+                dialog: hit,
+                message_id,
+            }
+        })
+        .collect::<Vec<_>>()
+        .into();
     let opened = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&opened);
     let updates = MutableStateFlow::new(snap.clone());
@@ -612,10 +625,31 @@ fn search_submission_opens_only_the_first_current_match() {
     let time = Rc::new(TestScheduler::new());
     let mut robot = render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
     robot.set_viewport(320, 568);
+    robot.shell_mut().set_semantics_enabled(true);
     open_search(&mut robot);
     assert!(robot.shell_mut().on_paste("Comet"));
     time.advance_until_idle();
     robot.wait_for_motion();
+    KeyboardSearch {
+        robot,
+        time,
+        updates,
+        opened,
+    }
+}
+
+#[test]
+fn search_submission_opens_only_the_first_current_match() {
+    use cranpose::prelude::{ImeAction, Key, KeyEvent};
+
+    let KeyboardSearch {
+        mut robot,
+        time,
+        updates,
+        opened,
+    } = keyboard_search([19]);
+    let mut snap = updates.value();
+    let chat = snap.dialogs[0].id;
     robot.find_by_text("Comet club").assert_exists();
     robot
         .shell_mut()
@@ -626,7 +660,7 @@ fn search_submission_opens_only_the_first_current_match() {
     updates.set(snap);
     time.run_current();
     robot.wait_for_motion();
-    robot.find_by_text("Comet entry").assert_exists();
+    robot.find_by_text("Comet result 19").assert_exists();
     assert!(robot.shell_mut().on_ime_action(ImeAction::Search));
     time.run_current();
     assert_eq!(&*opened.borrow(), &[(chat, None), (chat, Some(19))]);
@@ -639,4 +673,69 @@ fn search_submission_opens_only_the_first_current_match() {
     robot.shell_mut().on_ime_action(ImeAction::Search);
     time.run_current();
     assert_eq!(opened.borrow().len(), 2, "a stale match must not open");
+}
+
+#[test]
+fn keyboard_search_keeps_the_chosen_message_visible_and_stable_across_result_updates() {
+    use cranpose::prelude::{ImeAction, Key, KeyEvent};
+
+    let KeyboardSearch {
+        mut robot,
+        time,
+        updates,
+        opened,
+    } = keyboard_search(1..=15);
+    let mut snap = updates.value();
+    let chat = snap.dialogs[0].id;
+    let tag = format!("global-hit-{}-14", chat.stable_key());
+    assert!(!robot.find_by_tag(&tag).exists());
+    for _ in 0..16 {
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::DirectionDown, ""));
+        time.run_current();
+        robot.wait_for_motion();
+    }
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::DirectionUp, ""));
+    time.run_current();
+    robot.wait_for_motion();
+    let result = robot.find_by_tag(&tag).bounds().expect("chosen message");
+    let field = robot
+        .find_by_tag("dialog-search-input")
+        .bounds()
+        .expect("field");
+    assert!(result.y >= field.y + field.height && result.y + result.height <= 568.0);
+    let tree = cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+    assert_eq!(tree.find_by_tag(&tag).expect("hit").selected, Some(true));
+    assert!(opened.borrow().is_empty());
+    snap.search_results.clear();
+    updates.set(snap.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Search));
+    time.run_current();
+    assert_eq!(&*opened.borrow(), &[(chat, Some(14))]);
+    std::sync::Arc::make_mut(&mut snap.dialog_search.hits).retain(|hit| hit.message_id != 14);
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::Enter, ""));
+    time.run_current();
+    assert_eq!(
+        opened.borrow().len(),
+        1,
+        "a replacement must not inherit selection"
+    );
+    assert!(robot.shell_mut().on_paste(" club"));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::NumPadEnter, ""));
+    time.run_current();
+    assert_eq!(&*opened.borrow(), &[(chat, Some(14)), (chat, None)]);
 }

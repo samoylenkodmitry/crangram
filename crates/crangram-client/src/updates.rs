@@ -246,6 +246,8 @@ pub enum DialogFilterRule {
         id: i32,
         /// Display tab title.
         title: String,
+        /// Folder icon and server tag settings.
+        appearance: crate::FolderAppearance,
         /// Include contacts.
         contacts: bool,
         /// Include non-contacts.
@@ -275,6 +277,8 @@ pub enum DialogFilterRule {
         id: i32,
         /// Display tab title.
         title: String,
+        /// Folder icon and server tag settings.
+        appearance: crate::FolderAppearance,
         /// Explicitly pinned peer IDs.
         pinned_peers: Vec<ChatId>,
         /// Explicitly included peer IDs.
@@ -297,6 +301,16 @@ impl DialogFilterRule {
         match self {
             Self::Filter { title, .. } | Self::Chatlist { title, .. } => title,
         }
+    }
+
+    pub(crate) fn appearance(&self) -> &crate::FolderAppearance {
+        match self {
+            Self::Filter { appearance, .. } | Self::Chatlist { appearance, .. } => appearance,
+        }
+    }
+
+    pub(crate) fn tab_title(&self) -> String {
+        crate::folders::tab_title(self.title(), self.appearance().icon.as_deref())
     }
 
     /// Explicit peer IDs (`pinned_peers` + `include_peers`) declared by this folder filter.
@@ -1142,12 +1156,12 @@ pub fn extract_folder_tab(filter: &enums::DialogFilter) -> Option<FolderTab> {
     match filter {
         enums::DialogFilter::DialogFilter(f) => Some(FolderTab {
             id: f.id,
-            title: f.title.text.clone(),
+            title: crate::folders::tab_title(&f.title.text, f.emoticon.as_deref()),
             unread_count: 0,
         }),
         enums::DialogFilter::Chatlist(f) => Some(FolderTab {
             id: f.id,
-            title: f.title.text.clone(),
+            title: crate::folders::tab_title(&f.title.text, f.emoticon.as_deref()),
             unread_count: 0,
         }),
         enums::DialogFilter::Default(_) => Some(FolderTab {
@@ -1168,6 +1182,13 @@ pub fn extract_dialog_filter_rule(
         enums::DialogFilter::DialogFilter(f) => Some(DialogFilterRule::Filter {
             id: f.id,
             title: f.title.text.clone(),
+            appearance: crate::FolderAppearance {
+                icon: f.emoticon.clone(),
+                title_noanimate: f.title_noanimate,
+                tag_color: f.color,
+                title_entities: parse_entities(&f.title.text, &f.title.entities),
+                has_my_invites: false,
+            },
             contacts: f.contacts,
             non_contacts: f.non_contacts,
             groups: f.groups,
@@ -1195,6 +1216,13 @@ pub fn extract_dialog_filter_rule(
         enums::DialogFilter::Chatlist(f) => Some(DialogFilterRule::Chatlist {
             id: f.id,
             title: f.title.text.clone(),
+            appearance: crate::FolderAppearance {
+                icon: f.emoticon.clone(),
+                title_noanimate: f.title_noanimate,
+                tag_color: f.color,
+                title_entities: parse_entities(&f.title.text, &f.title.entities),
+                has_my_invites: f.has_my_invites,
+            },
             pinned_peers: f
                 .pinned_peers
                 .iter()

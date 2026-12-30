@@ -102,6 +102,27 @@ pub(crate) fn handle_set_privacy(c: &mut TelegramClient, update: PrivacyRuleUpda
         return;
     };
 
+    if update.kind == PrivacySettingKind::PhoneDiscovery
+        && (!c.privacy_settings.offers(update.kind)
+            || update.audience == PrivacyAudience::Nobody
+            || !update.always_allow_users.is_empty()
+            || !update.never_allow_users.is_empty()
+            || !update.always_allow_chats.is_empty()
+            || !update.never_allow_chats.is_empty()
+            || *previous
+                != (PrivacyRuleView {
+                    loaded: true,
+                    audience: previous.audience,
+                    ..PrivacyRuleView::default()
+                }))
+    {
+        c.privacy_settings.error = Some(
+            "Check number visibility and choose Everybody or My Contacts for phone lookup.".into(),
+        );
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    }
+
     let allow_users = match resolve_users(c, &update.always_allow_users) {
         Ok(users) => users,
         Err(missing_id) => {

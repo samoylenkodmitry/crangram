@@ -53,6 +53,7 @@ pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
     };
     rule.id = id;
     if let Some(existing) = c.dialog_filters.iter().find(|f| f.id() == id) {
+        rule.preserve_appearance(existing);
         rule.is_chatlist = matches!(existing, crate::updates::DialogFilterRule::Chatlist { .. });
         rule.normalize();
     }
@@ -353,7 +354,7 @@ fn rebuild_folder_tabs(c: &mut TelegramClient) {
         if rule.id() != 0 {
             tabs.push(crate::FolderTab {
                 id: rule.id(),
-                title: rule.title().to_owned(),
+                title: rule.tab_title(),
                 unread_count: 0,
             });
         }

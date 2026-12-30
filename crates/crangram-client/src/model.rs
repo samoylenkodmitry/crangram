@@ -3306,7 +3306,7 @@ pub enum ClientCommand {
     LoadSavedContacts,
     /// Deletes all previously synced phone contacts from Telegram's servers (`contacts.resetSaved`).
     DeleteSyncedContacts,
-    /// Loads all seven account privacy categories (`account.getPrivacy`).
+    /// Loads all account privacy categories (`account.getPrivacy`).
     LoadPrivacySettings,
     /// Refreshes one account privacy category (`account.getPrivacy`).
     LoadPrivacySetting(crate::PrivacySettingKind),

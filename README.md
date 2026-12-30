@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **589 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.20](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.20). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **591 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.20](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.20). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -160,7 +160,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Load audience rules | Tested | The client loads rules for phone, presence, calls, invitations, profile photos, forwards and voice messages. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
 | Save individual privacy exceptions | Tested | The editor waits for server data and preserves exceptions outside the first page. | [UI](crates/crangram-ui/tests/privacy.rs) |
 | Reach all privacy choices on short screens | In v0.1.20 | Short settings screens scroll to the last choice. Back returns to the previous screen. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
-| Set separate phone discoverability | Unverified | Check who can find an account by number independently of number visibility. | — |
+| Set separate phone discoverability | Later PR | A hidden phone number reveals a separate [lookup rule](https://core.telegram.org/constructor/inputPrivacyKeyAddedByPhone). Everybody and My Contacts change lookup independently of visibility. | [UI](crates/crangram-ui/tests/privacy.rs) · [Client](crates/crangram-client/tests/transfers/privacy.rs) |
 | Hide read time and last seen independently | In v0.1.20 | The private read time switch changes the read timestamp setting. The request preserves the other privacy fields. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) · [Client](crates/crangram-client/tests/transfers/archive_snooze.rs) |
 | Restrict forwarding in a private chat | Unverified | Verify consent, disable sharing and reversal on eligible accounts. | — |
 | Prevent copying protected excerpts | Tested | The message and selection menus both reject copying and quoting. | [UI](crates/crangram-ui/tests/composer.rs) |
@@ -227,7 +227,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Preview a shared folder | Tested | The preview lets a user join selected chats. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
 | Manage folder invitation links | Tested | The shared folder panel handles sharing and revocation. | [UI](crates/crangram-ui/tests/shared_folders.rs) · [Client](crates/crangram-client/tests/transfers/shared_folders.rs) |
 | Review additions to a shared list | Tested | The banner offers updates and selective leave. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
-| Assign a folder icon and color | Unverified | Check picker availability and account restrictions. | — |
+| Assign a folder icon and color | Partial | The editor adds, replaces or clears an emoji. Regular and shared folders retain tag colors and custom emoji when the title changes. The [account rules for tag colors](https://core.telegram.org/api/folders) still need a color picker. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
 | Choose the default folder at launch | Unverified | Check entitlement and restoration on restart. | — |
 
 </details>
@@ -235,7 +235,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 ### Search and discovery
 
 <details>
-<summary>18 checks · S01–S07 D11</summary>
+<summary>19 checks · S01–S07 D11</summary>
 
 [Search](https://core.telegram.org/api/search) · [Mentions](https://core.telegram.org/api/mentions) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Public posts](https://telegram.org/blog/post-search-story-albums-and-more)
 
@@ -256,7 +256,8 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Search public posts by keyword | Eligibility | Confirm the account quota and any charge prompt before expanding a search. | [Client](crates/crangram-client/tests/transfers/global_search.rs) |
 | Jump to a day in chat history | Tested | The date divider opens a calendar with marked days and retry. | [UI](crates/crangram-ui/tests/chat_menu.rs) · [Client](crates/crangram-client/tests/transfers/calendar.rs) |
 | Jump to an unread reaction or mention | Tested | Separate floating controls navigate and allow clearing all. | [UI](crates/crangram-ui/tests/unread_alerts.rs) |
-| Open a result with Enter or the Search key | Later PR | Search opens the first matching chat or the first message when no chat matches. A change to the field invalidates the previous result. Invitations still require review. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Open a result with Enter or the Search key | Later PR | Search defaults to the first matching chat or the first message when no chat matches. A change to the field invalidates the previous result. Invitations still require review. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Move through global search with the arrow keys | Later PR | Up and Down move the highlight between chats and messages. Enter opens the selected result. A refresh preserves its identity and removal prevents an accidental open. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Dictate a search query | Unverified | Check voice input permissions and an editable transcript. | — |
 | Search for related channels from a result | Unverified | Compare global recommendations with the profile suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
 
@@ -329,7 +330,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 ### Selection and replies
 
 <details>
-<summary>13 checks · M03 M18 M23</summary>
+<summary>14 checks · M03 M18 M23</summary>
 
 [Replies and quotes](https://telegram.org/blog/reply-revolution) · [Threads](https://core.telegram.org/api/threads) · [Content protection](https://core.telegram.org/api/content-protection)
 
@@ -342,6 +343,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Drag selection handles through a long post | Device | Check auto-scroll and one visible toolbar near the keyboard on a phone. | [UI](crates/crangram-ui/tests/composer.rs) · [UI](crates/crangram-ui/tests/discussion.rs) |
 | Dismiss a reply while writing | Tested | The draft stays in the field. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Open a quote from another chat | Tested | The client resolves the original peer and loads the message window. | [Client](crates/crangram-client/tests/transfers/quotes.rs) |
+| Follow a quote into a forum | Later PR | The verified original opens in its named topic or General before the topic list loads. The client keeps nearby posts from other topics out of that view. | [Client](crates/crangram-client/tests/transfers/quotes.rs) · [Telegram reply headers](https://core.telegram.org/constructor/messageReplyHeader) |
 | Disambiguate matching message numbers | Tested | A cross-chat quote opens the source instead of seeking local audio. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Reply with selected text in another chat | In v0.1.20 | The destination picker checks whether the new chat allows a reply. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
 | Reply to a comment in another chat | In v0.1.20 | The destination picker carries the excerpt and preserves both drafts. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |

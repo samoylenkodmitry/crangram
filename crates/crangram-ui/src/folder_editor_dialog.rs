@@ -217,7 +217,7 @@ fn FolderListSection(
     let count = rules.len();
     for (idx, rule) in rules.iter().enumerate() {
         let id = rule.id;
-        let title = rule.title.clone();
+        let title = rule.tab_title();
         let summary = rule_summary(rule);
         let rule_edit = rule.clone();
         let edit_row = std::rc::Rc::clone(&edit_cb);
@@ -337,6 +337,48 @@ fn FolderListSection(
 }
 
 #[composable]
+fn FolderIcon(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalette) {
+    let expanded = rememberMutableStateOf(|| false);
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(6.0),
+        move || {
+            let icon = draft.read(|rule| rule.appearance.icon.clone());
+            let has_icon = icon.is_some();
+            PillButton(
+                icon.unwrap_or_else(|| "Add icon".into()),
+                palette.accent_soft,
+                palette.accent_text,
+                Modifier::empty()
+                    .test_tag("folder-icon")
+                    .content_description("Choose folder icon"),
+                move || expanded.update(|open| *open = !*open),
+            );
+            if has_icon {
+                PillButton(
+                    "Remove icon".into(),
+                    palette.surface,
+                    palette.text_secondary,
+                    Modifier::empty().test_tag("folder-icon-clear"),
+                    move || {
+                        draft.update(|rule| rule.appearance.icon = None);
+                        expanded.set(false);
+                    },
+                );
+            }
+        },
+    );
+    if expanded.get() {
+        crate::expression_picker::EmojiGrid(palette, move |glyph| {
+            draft.update(|rule| rule.appearance.icon = Some(glyph.to_owned()));
+            expanded.set(false);
+        });
+    }
+}
+
+#[composable]
 fn FolderEditorForm(
     initial: FolderRule,
     dialogs: Arc<[DialogSummary]>,
@@ -371,6 +413,7 @@ fn FolderEditorForm(
         palette,
     );
 
+    FolderIcon(draft, palette);
     if !current.is_chatlist {
         Text(
             "Include chat types",
