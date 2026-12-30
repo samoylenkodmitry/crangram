@@ -9,8 +9,8 @@ use crangram_client::{
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, FileFilter, FilePickerOptions,
-        LinearArrangement, Modifier, MutableState, Row, RowSpec, ScrollState, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
+        LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, ScrollState, Text,
+        TextFieldState, TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
         rememberMutableStateOf, rememberOpenFileLauncher,
     },
     text::FontWeight,
@@ -20,10 +20,11 @@ use cranpose_coroflow::{Handle, rememberCoroutineScope};
 use crate::{
     list_actions::ActionDialog,
     presentation::ChatViewModel,
+    sticker_cutout_panel::{PickedStickerFile, StickerCutoutControls, StickerCutoutPanel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, GlassHairline, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-        glass_modal_modifier, single_line_options,
+        Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
+        PillButtonEnabled, StyledTextField, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -39,7 +40,9 @@ struct CreatePackForm {
     title: TextFieldState,
     short_name: TextFieldState,
     emoji: TextFieldState,
-    picked_file: MutableState<Option<(String, Arc<[u8]>)>>,
+    next_pick_id: MutableState<u64>,
+    picked_file: MutableState<Option<PickedStickerFile>>,
+    cutout: StickerCutoutControls,
     error: MutableState<Option<String>>,
 }
 
@@ -49,7 +52,9 @@ impl CreatePackForm {
             title: TextFieldState::new(""),
             short_name: TextFieldState::new(""),
             emoji: TextFieldState::new("🦀"),
+            next_pick_id: mutableStateOf(0),
             picked_file: mutableStateOf(None),
+            cutout: StickerCutoutControls::new(),
             error: mutableStateOf(None),
         }
     }
@@ -78,12 +83,14 @@ pub(crate) fn StickerPackManagerDialog(
             glass_modal_modifier(
                 place
                     .padding(14.0)
-                    .width_in(0.0, 380.0)
-                    .height_in(0.0, 520.0)
+                    .width_in(300.0, 380.0)
+                    .height_in(320.0, 560.0)
                     .test_tag("sticker-pack-manager-dialog"),
                 22.0,
                 palette,
             )
+            .clip_to_bounds()
+            .clickable(|_: Point| {})
             .padding(14.0),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
             move || {
@@ -160,32 +167,54 @@ pub(crate) fn StickerPackManagerDialog(
 
                 let picker_body = Arc::clone(&picker);
                 let catalog_body = Arc::clone(&catalog);
-                Column(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .weight(1.0)
-                        .vertical_scroll(scroll, false),
-                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
-                    move || match active_tab {
-                        PackDialogTab::Installed => {
-                            InstalledPacksSection(
-                                Arc::clone(&picker_body),
-                                catalog_body.mutating_packs,
-                                palette,
-                                vm,
-                            );
-                        }
-                        PackDialogTab::Discover => {
-                            DiscoverPacksSection(
-                                Arc::clone(&catalog_body),
-                                search_state,
-                                palette,
-                                vm,
-                            );
-                        }
-                        PackDialogTab::Create => {
-                            CreatePackSection(form, catalog_body.mutating_packs, palette, vm);
-                        }
+                Box(
+                    Modifier::empty().fill_max_width().weight(1.0),
+                    BoxSpec::new(),
+                    move || {
+                        let picker_inner = Arc::clone(&picker_body);
+                        let catalog_inner = Arc::clone(&catalog_body);
+                        Column(
+                            Modifier::empty()
+                                .fill_max_size()
+                                .vertical_scroll(scroll, false)
+                                .padding_each(0.0, 0.0, 10.0, 0.0)
+                                .test_tag("sticker-pack-scroll-body"),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                            move || match active_tab {
+                                PackDialogTab::Installed => {
+                                    InstalledPacksSection(
+                                        Arc::clone(&picker_inner),
+                                        catalog_inner.mutating_packs,
+                                        palette,
+                                        vm,
+                                    );
+                                }
+                                PackDialogTab::Discover => {
+                                    DiscoverPacksSection(
+                                        Arc::clone(&catalog_inner),
+                                        search_state,
+                                        palette,
+                                        vm,
+                                    );
+                                }
+                                PackDialogTab::Create => {
+                                    CreatePackSection(
+                                        form,
+                                        catalog_inner.mutating_packs,
+                                        palette,
+                                        vm,
+                                    );
+                                }
+                            },
+                        );
+                        CrangramVerticalScrollbar(
+                            scroll,
+                            palette,
+                            Modifier::empty()
+                                .align(Alignment::CENTER_END)
+                                .fill_max_height(),
+                        );
                     },
                 );
             },
@@ -430,6 +459,7 @@ fn CreatePackSection(
         let Ok(Some(handle)) = picked else {
             return;
         };
+        let next_id_state = form.next_pick_id;
         let picked_state = form.picked_file;
         let err_state = form.error;
         scope.get().launch(async move {
@@ -441,7 +471,13 @@ fn CreatePackSection(
             };
             match handle.read_all().await {
                 Ok(bytes) => {
-                    picked_state.set(Some((name, Arc::from(bytes))));
+                    let id = next_id_state.get_non_reactive().saturating_add(1);
+                    next_id_state.set(id);
+                    picked_state.set(Some(PickedStickerFile {
+                        id,
+                        name,
+                        bytes: Arc::from(bytes),
+                    }));
                     err_state.set(None);
                 }
                 Err(err) => {
@@ -476,6 +512,7 @@ fn CreatePackSection(
         palette,
     );
     let current_file = form.picked_file.get();
+    let cutout_file = current_file.clone();
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()
@@ -501,13 +538,15 @@ fn CreatePackSection(
             Text(
                 current_file.as_ref().map_or_else(
                     || "No image attached".into(),
-                    |(n, b)| format!("{n} ({} B)", b.len()),
+                    |f| format!("{} ({} B)", f.name, f.bytes.len()),
                 ),
                 Modifier::empty().weight(1.0),
                 text_style(12.0, FontWeight::NORMAL, palette.text_muted),
             );
         },
     );
+    let cutout_busy = form.cutout.is_busy_for(cutout_file.as_ref());
+    StickerCutoutPanel(cutout_file, form.cutout, palette);
     if let Some(err) = form.error.get() {
         Text(
             err,
@@ -516,18 +555,26 @@ fn CreatePackSection(
         );
     }
     PillButtonEnabled(
-        "Create Sticker Pack".into(),
+        if cutout_busy {
+            "Cutting Out Subject…"
+        } else {
+            "Create Sticker Pack"
+        }
+        .into(),
         palette.accent,
         palette.text_on_accent,
-        !busy,
+        !busy && !cutout_busy,
         Modifier::empty()
             .fill_max_width()
             .test_tag("sticker-create-submit-btn"),
         move || {
-            let (file_name, bytes) = form
-                .picked_file
-                .get()
-                .map_or_else(|| (String::new(), Vec::new()), |(n, b)| (n, b.to_vec()));
+            let (file_name, bytes) = match form.cutout.resolve_upload(form.picked_file.get()) {
+                Ok(out) => out,
+                Err(msg) => {
+                    form.error.set(Some(format!("Photo cutout failed: {msg}")));
+                    return;
+                }
+            };
             let draft = CreateStickerPackDraft {
                 title: form.title.text(),
                 short_name: form.short_name.text(),

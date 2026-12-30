@@ -264,6 +264,7 @@ pub mod scheduled;
 mod search;
 pub mod send_as;
 pub mod shared_folders;
+pub mod sticker_cutout;
 pub use shared_folders::{
     ExportedFolderInvite, FolderInvitePreview, FolderUpdatePeers, LeaveFolderSuggestions,
     MAX_SHARED_FOLDER_INVITE_TITLE_CHARS, SharedFolderPeerSummary, SharedFoldersState,
@@ -387,6 +388,10 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use send_as::{SendAsOption, SendAsState};
+pub use sticker_cutout::{
+    MAX_STICKER_DIMENSION, MAX_STICKER_OUTLINE_PX, StickerCutoutOptions, StickerCutoutResult,
+    cutout_sticker_png, cutout_sticker_rgba,
+};
 pub use two_step::{
     MAX_TWO_STEP_HINT_CHARS, MIN_TWO_STEP_PASSWORD_CHARS, SensitiveText, TwoStepPasswordDraft,
     TwoStepState, validate_new_password, validate_recovery_email,
