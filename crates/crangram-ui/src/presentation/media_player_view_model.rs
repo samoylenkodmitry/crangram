@@ -2,7 +2,10 @@
 
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
+use coroflow::{
+    FlowExt, MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, SharingStarted, StateFlow,
+    combine3,
+};
 use crangram_client::{
     AudioQueueState, AudioQueueTrack, AudioStepTrigger, MediaStream, load_audio_queue,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
@@ -201,17 +204,54 @@ impl MediaPlaybackState {
 
 type VideoKey = (ChatId, i64, u64, i32);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SaveActions {
+    pub(crate) audio: Option<(ChatId, i64)>,
+    pub(crate) video: Option<(ChatId, i64)>,
+}
+
 pub(crate) struct MediaPlayerViewModel {
     // Session-local metadata only. No stream or media bytes survive player dismissal.
     positions: RefCell<HashMap<VideoKey, Duration>>,
     telegram: TelegramRepository,
     state: MutableStateFlow<MediaPlaybackState>,
+    save_actions: StateFlow<SaveActions>,
+    comment_jumps: MutableSharedFlow<(ChatId, i64)>,
     _scope: MainScope,
 }
 
 impl MediaPlayerViewModel {
     pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
         let state = MutableStateFlow::new(MediaPlaybackState::default());
+
+        let save_actions = combine3(
+            state.as_state_flow(),
+            telegram.messages(),
+            telegram.discussion(),
+            |player, messages, discussion| {
+                let source = |stream: &MediaStream| {
+                    let key = (stream.chat(), stream.message_id());
+                    find_message(messages, discussion.as_deref(), key.0, key.1)
+                        .filter(|message| message.can_save_attachment())
+                        .map(|_| key)
+                };
+                SaveActions {
+                    audio: player
+                        .active_audio
+                        .as_ref()
+                        .and_then(|item| source(&item.stream)),
+                    video: player
+                        .active_video
+                        .as_ref()
+                        .and_then(|item| source(&item.stream)),
+                }
+            },
+        )
+        .state_in(
+            &scope,
+            SharingStarted::while_subscribed(Duration::ZERO),
+            SaveActions::default(),
+        );
 
         let queue_state = state.clone();
         let profile_updates = telegram.clone();
@@ -278,6 +318,8 @@ impl MediaPlayerViewModel {
 
         Self {
             positions: RefCell::default(),
+            save_actions,
+            comment_jumps: MutableSharedFlow::new(0, 1),
             telegram,
             state,
             _scope: scope,
@@ -557,6 +599,33 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
+    pub(crate) fn comment_jumps(&self) -> SharedFlow<(ChatId, i64)> {
+        self.comment_jumps.as_shared_flow()
+    }
+
+    pub(crate) fn on_open_audio_source(&self, chat: ChatId, message_id: i64) {
+        let current = self.state.value();
+        if !current
+            .active_audio
+            .as_ref()
+            .is_some_and(|audio| audio.stream.is_of(chat, message_id))
+        {
+            return;
+        }
+        if self.telegram.discussion().value().is_some_and(|thread| {
+            thread.group_chat == Some(chat)
+                && thread.messages.iter().any(|row| {
+                    row.id == message_id
+                        && matches!(row.attachment, Some(MessageAttachment::Audio { .. }))
+                })
+        }) {
+            let _ = self.comment_jumps.try_emit((chat, message_id));
+            return;
+        }
+        self.telegram
+            .dispatch(ClientCommand::OpenAudioSource { chat, message_id });
+    }
+
     pub(crate) fn on_audio_next(&self, trigger: AudioStepTrigger) {
         let mut next = self.state.value();
         let Some(track) = next.audio_queue.step_next(trigger).cloned() else {
@@ -751,7 +820,19 @@ impl MediaPlayerViewModel {
         }
     }
 
+    pub(crate) fn save_actions(&self) -> StateFlow<SaveActions> {
+        self.save_actions.clone()
+    }
+
     pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {
+        if self
+            .message(chat, message_id, |msg| {
+                msg.can_save_attachment().then_some(())
+            })
+            .is_none()
+        {
+            return;
+        }
         self.telegram
             .dispatch(ClientCommand::RequestExportMedia { chat, message_id });
     }

@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **581 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **584 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -142,7 +142,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Report spam or an entire peer | Tested | The profile offers a separate report path. | [UI](crates/crangram-ui/tests/reporting.rs) · [Client](crates/crangram-client/tests/transfers/reporting.rs) |
 | Require local unlock on resume | Tested | The app checks ownership after loss of focus and restart. | [UI](crates/crangram-ui/tests/device_lock.rs) |
 | Unlock with a device credential | Device | Check biometrics, fallback, cancellation and idle time on each device. | [UI](crates/crangram-ui/tests/device_lock.rs) |
-| Set an application-only passcode | Gap | The lock uses device authentication. A separate local PIN editor is missing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Set an application-only passcode | Tested | A local PIN works without device biometrics. The app restores the lock after restart. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) |
 | Protect the app switcher and clipboard | Device | Check background snapshots and copied text after lock. | [UI](crates/crangram-ui/tests/device_lock.rs) |
 
 </details>
@@ -150,7 +150,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 ### Privacy and Secret Chats
 
 <details>
-<summary>19 checks · A06 A11 A13 A14</summary>
+<summary>22 checks · A06 A11 A13 A14</summary>
 
 [Privacy](https://core.telegram.org/api/privacy) · [Content protection](https://core.telegram.org/api/content-protection) · [Secret Chats](https://core.telegram.org/api/end-to-end) · [End to end/pfs](https://core.telegram.org/api/end-to-end/pfs)
 
@@ -165,6 +165,9 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Prevent copying protected excerpts | Tested | The message and selection menus both reject copying and quoting. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Prevent restricted forwards | Tested | The chooser excludes protected, pending and secret messages. | [UI](crates/crangram-ui/tests/forwarding.rs) |
 | Recheck photo access before export | Tested | Gallery navigation revokes stale save and share actions. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Restrict downloads during audio playback | Tested | The queue removes Download when the chat protects the track. Playback remains available. | [Queue](crates/crangram-ui/tests/audio_queue.rs) |
+| Restrict saving from a video player | Tested | The player observes content protection while the video is open. | [Player](crates/crangram-ui/tests/media_playback.rs) |
+| Recheck a pending attachment save | Tested | A caption edit preserves the request. A replacement, content protection or app lock revokes it. | [Files](crates/crangram-client/tests/transfers/downloads.rs) · [Photos](crates/crangram-client/tests/transfers/photos.rs) |
 | Enforce protection in native share sheets | Device | Check permission changes during export and after backgrounding. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
 | Start a device-specific secret conversation | Partial | The core supports secret chats. Verify the invitation lifecycle on paired devices. | [Client](crates/crangram-client/tests/transfers/secret_expiry.rs) |
 | Compare the secret chat verification image | Device | The UI displays an identicon and fingerprint. Check that paired devices agree after re-entry. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/secret_sheet.rs#L73) |
@@ -599,7 +602,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Change repeat mode | Tested | The player cycles repeat options. | [UI](crates/crangram-ui/tests/audio_queue.rs) · [Client](crates/crangram-client/tests/audio_queue.rs) |
 | Restore the playback queue | Tested | The client covers persistence and excludes private secret history. | [Client](crates/crangram-client/tests/audio_queue.rs) |
 | Use previous and next on a small phone | Later PR | The queue sheet keeps transport actions separate from its scrolling list. The narrow test reaches track 12 and removes an entry. | [#135](https://github.com/samoylenkodmitry/crangram/pull/135) · [UI](crates/crangram-ui/tests/audio_queue.rs) |
-| Jump from the current track to its source | Unverified | Check a tap on the title after switching chats. | — |
+| Jump from the current track to its source | Tested | A tap on the player title opens the current track’s message after a chat switch or a skip. A playing comment stays in its thread. Missing messages leave the current chat open. | [Player](crates/crangram-ui/tests/audio_queue.rs) · [Comments](crates/crangram-ui/tests/discussion.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Show album art in system media controls | Unverified | Verify embedded covers and a neutral fallback for missing metadata. | — |
 | Continue audio with the screen locked | Device | Cranpose receives metadata and a background work request. Verify interruption and recovery. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L63) |
 | Lock a voice recording hands free | Tested | The bar supports lock, pause and resume. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |

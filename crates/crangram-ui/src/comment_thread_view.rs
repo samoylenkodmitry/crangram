@@ -514,6 +514,18 @@ fn DiscussionPane(
         }
     });
 
+    let track_jump = on_jump_to_reply.clone();
+    CollectFlow(
+        (view.target, group_chat),
+        deps.media_vm.get().comment_jumps(),
+        move |(chat, id)| {
+            if chat == group_chat {
+                vm.get().on_close_search(group_chat);
+                track_jump.call(id);
+            }
+        },
+    );
+
     let focus = view.search_focus.filter(|_| searching);
     let focus_jump = on_jump_to_reply.clone();
     LaunchedEffect(focus, async move |_| {

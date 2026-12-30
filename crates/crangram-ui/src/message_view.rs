@@ -2885,6 +2885,7 @@ fn MessageItemRowContent(
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
                                     AttachmentContext {
+                                        can_save: msg_body.can_save_attachment(),
                                         chat: chat_id,
                                         message_id: msg_id,
                                         sent_date: i64::from(msg_body.date),

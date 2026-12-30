@@ -1108,12 +1108,12 @@ impl TelegramRepository {
         self.inner.downloads.as_state_flow()
     }
 
-    pub(crate) fn can_export_photo(&self, photo: &crangram_client::model::GalleryPhoto) -> bool {
+    pub(crate) fn can_export(&self, export: &MediaExport) -> bool {
         self.inner
             .client
             .borrow()
             .as_ref()
-            .is_some_and(|client| client.can_export_photo(photo))
+            .is_some_and(|client| client.can_export(export))
     }
 
     pub(crate) fn exports(&self) -> SharedFlow<MediaExport> {

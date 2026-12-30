@@ -919,6 +919,7 @@ pub(crate) fn SelectableMessageText(
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct AttachmentContext {
+    pub(crate) can_save: bool,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) sent_date: i64,
@@ -975,6 +976,7 @@ pub(crate) fn AttachmentView(
             spoiler,
         } => VideoAttachment(
             VideoViewData {
+                can_save: ctx.can_save,
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 file_name,
@@ -1005,6 +1007,7 @@ pub(crate) fn AttachmentView(
             downloading,
         } => AudioAttachment(
             AudioViewData {
+                can_save: ctx.can_save,
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 title,
@@ -1050,6 +1053,7 @@ pub(crate) fn AttachmentView(
             downloading,
         } => DocumentAttachment(
             DocumentViewData {
+                can_save: ctx.can_save,
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 file_name,
@@ -1637,6 +1641,7 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct DocumentViewData {
+    pub(crate) can_save: bool,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) file_name: String,
@@ -1661,6 +1666,7 @@ pub(crate) fn DocumentAttachment(
     let status = match percent {
         Some(percent) => format!("{percent} %"),
         None if data.downloading => "Downloading…".to_owned(),
+        None if data.downloaded && !data.can_save => "Protected content".to_owned(),
         None if data.downloaded => "Save copy".to_owned(),
         None => "Download".to_owned(),
     };
@@ -1704,14 +1710,18 @@ pub(crate) fn DocumentAttachment(
             .background(card_bg)
             .rounded_corners(10.0)
             .test_tag(format!("document-card-{message_id}"))
-            .clickable(move |_: Point| {
-                if downloading {
-                    vm.get().on_stop_download(chat, message_id);
-                } else if downloaded {
-                    vm.get().on_export_media(chat, message_id);
-                } else {
-                    vm.get().on_download_document(chat, message_id);
-                }
+            .then(if downloaded && !data.can_save && !downloading {
+                Modifier::empty()
+            } else {
+                Modifier::empty().clickable(move |_: Point| {
+                    if downloading {
+                        vm.get().on_stop_download(chat, message_id);
+                    } else if downloaded {
+                        vm.get().on_export_media(chat, message_id);
+                    } else {
+                        vm.get().on_download_document(chat, message_id);
+                    }
+                })
             })
             .padding(8.0),
         RowSpec::new()

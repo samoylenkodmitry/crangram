@@ -19,7 +19,7 @@ use crate::{
     MediaStream,
     media::{MAX_FILE_BYTES, PartsFor},
     model::{
-        ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent, MediaExport,
+        ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent,
         MessageAttachment, SendDeliveryMode, SharedBytes, TextSpan,
     },
     rich_text::parse_markdown,
@@ -624,10 +624,12 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
     };
     match data {
         Ok(Some(bytes)) => {
-            c.pending_export = Some(MediaExport {
+            super::media_export::queue(
+                c,
                 file_name,
-                content: ExportContent::Bytes(bytes),
-            });
+                ExportContent::Bytes(bytes),
+                Some((chat, message_id)),
+            );
         }
         Ok(None) => match downloads::start(c, (chat, message_id), Some(file_name)) {
             Ok(()) if c.pending_export.is_none() => {

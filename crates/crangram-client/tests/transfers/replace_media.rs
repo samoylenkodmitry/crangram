@@ -9,7 +9,7 @@ use std::sync::{
 use crangram_client::{
     AttachmentKind, ChatId, ClientCommand, ExportContent, MessageAttachment,
     ReplaceMessageMediaDraft,
-    storage::{load_media, message_media_cache_key},
+    storage::{load_media, message_media_cache_key, save_media},
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -627,7 +627,7 @@ fn replace_media_evicts_disk_cache_drops_late_old_media_and_plays_exports_new_at
         Reply::Silence
     });
 
-    // Warm up disk caches for GIF 201 (auto-downloaded whole blob) and video 203 (thumb + stream),
+    // Warm up disk caches for GIF 201 (stream) and video 203 (thumb + stream),
     // while keeping photo 202's old download in flight (held on the server).
     assert!(app.tick_until(|c| {
         old_photo_held.load(Ordering::SeqCst)
@@ -650,7 +650,14 @@ fn replace_media_evicts_disk_cache_drops_late_old_media_and_plays_exports_new_at
                     )
             })
     }));
+    let old_animation = cinema::stream(&mut app, 201, OLD_GIF.len());
+    assert_eq!(
+        cinema::read(&mut app, &old_animation, 0, OLD_GIF.len()).expect("old animation"),
+        OLD_GIF
+    );
+    // An upgrade may leave a legacy message-keyed blob alongside the current stream.
     let gif_cache_key = message_media_cache_key(CHAT, 201);
+    save_media(&gif_cache_key, OLD_GIF).expect("legacy animation cache");
     let vid_thumb_key = format!("cloud_thumb_{}_203", CHAT.stable_key());
     assert_eq!(
         load_media(&gif_cache_key).ok().flatten(),
@@ -759,8 +766,8 @@ fn replace_media_evicts_disk_cache_drops_late_old_media_and_plays_exports_new_at
     }));
     assert!(lock(&requested_ids).contains(&(8202, false)));
     assert_eq!(
-        load_media(&gif_cache_key).ok().flatten(),
-        Some(NEW_GIF.to_vec())
+        load_media(&gif_cache_key).expect("legacy animation lookup"),
+        None
     );
     let new_gif_stream = cinema::stream(&mut app, 201, NEW_GIF.len());
     assert_eq!(
@@ -778,10 +785,7 @@ fn replace_media_evicts_disk_cache_drops_late_old_media_and_plays_exports_new_at
         .pending_export
         .clone()
         .expect("exported gif");
-    assert!(matches!(
-        gif_export.content,
-        ExportContent::Bytes(bytes) if bytes.as_slice() == NEW_GIF
-    ));
+    assert_stream_export(gif_export.content, NEW_GIF);
     app.client.dispatch(ClientCommand::ClearPendingExport);
 
     // 3. Replace warmed-up streaming video 203: old message-keyed thumbnail on disk must be
@@ -833,16 +837,20 @@ fn replace_media_evicts_disk_cache_drops_late_old_media_and_plays_exports_new_at
         .pending_export
         .clone()
         .expect("exported video");
-    let ExportContent::File(media) = vid_export.content else {
-        panic!("expected document-cached file export for replaced video");
+    assert_stream_export(vid_export.content, NEW_VID);
+}
+
+fn assert_stream_export(content: ExportContent, expected: &[u8]) {
+    let ExportContent::File(media) = content else {
+        panic!("expected a file export for streamed media");
     };
-    let mut exported = vec![0u8; NEW_VID.len()];
+    let mut exported = vec![0u8; expected.len()];
     let read = cranpose_services::MediaByteSource::read_at(
         &media,
         0,
         &mut exported,
-        std::time::Duration::from_secs(5),
+        std::time::Duration::ZERO,
     )
-    .expect("read exported video");
-    assert_eq!(&exported[..read], NEW_VID);
+    .expect("read complete export");
+    assert_eq!(&exported[..read], expected);
 }

@@ -11,7 +11,7 @@ use crate::{
     media::{DOWNLOAD_PART_BYTES, DownloadTarget, MediaQueue},
     model::{
         ChatId, ChatMessage, DeliveryState, DirtySlices, DownloadAction, DownloadBatch,
-        DownloadStatus, ExportContent, FileProgress, MediaExport, MessageAttachment,
+        DownloadStatus, ExportContent, FileProgress, MessageAttachment,
     },
     storage::{self, OGG_MIME, media_blob_key, playable_mime},
     stream_queue::PartsFor,
@@ -440,10 +440,12 @@ fn finish(c: &mut TelegramClient, file: FileDownload) {
     }
     if let Some(file_name) = file.export_as {
         if current && exportable(c, file.chat, file.message_id).is_some() {
-            c.pending_export = Some(MediaExport {
+            super::media_export::queue(
+                c,
                 file_name,
-                content: ExportContent::File(download.media().clone()),
-            });
+                ExportContent::File(download.media().clone()),
+                Some((file.chat, file.message_id)),
+            );
             c.status_banner = None;
         } else {
             c.status_banner = Some(SAVE_UNAVAILABLE.to_owned());
@@ -648,6 +650,20 @@ pub(super) fn cloud_message(
         .or_else(|| discussion::find_message(c, chat, message_id))
 }
 
+pub(super) fn media_message(
+    c: &TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+) -> Option<&ChatMessage> {
+    match chat {
+        ChatId::Secret(id) => c
+            .secret_messages
+            .get(&id)
+            .and_then(|rows| rows.iter().find(|message| message.id == message_id)),
+        cloud => cloud_message(c, cloud, message_id),
+    }
+}
+
 /// The attachment of a message whose file may leave the app now.
 ///
 /// A file on the disk can outlive its message or a change to the permissions of the chat.
@@ -656,14 +672,8 @@ pub(super) fn exportable(
     chat: ChatId,
     message_id: i64,
 ) -> Option<&MessageAttachment> {
-    let message = match chat {
-        ChatId::Secret(id) => c
-            .secret_messages
-            .get(&id)
-            .and_then(|rows| rows.iter().find(|message| message.id == message_id)),
-        cloud => cloud_message(c, cloud, message_id),
-    }?;
-    if message.protected || chat_protected(chat, &c.chats) {
+    let message = media_message(c, chat, message_id)?;
+    if !message.can_save_attachment() || chat_protected(chat, &c.chats) {
         return None;
     }
     message.attachment.as_ref()

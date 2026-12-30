@@ -14,7 +14,7 @@ use super::{PendingRpc, TelegramClient, format_rpc_error, tracked_rpc};
 use crate::{
     AccountExportFormat, AccountExportOptions, ChatId, DataPortabilityState, DirtySlices,
     ExportContent, ExportJobPhase, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
-    MediaExport, SharedBytes, extract_import_head, html_escape, json_escape,
+    SharedBytes, extract_import_head, html_escape, json_escape,
     media::{NewUpload, UploadPayload},
 };
 
@@ -144,10 +144,12 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
     let bytes = output.into_bytes();
     let bytes_len = bytes.len();
     let file_name = job.options.format.file_name().to_owned();
-    c.pending_export = Some(MediaExport {
-        file_name: file_name.clone(),
-        content: ExportContent::Bytes(SharedBytes::from(bytes)),
-    });
+    super::media_export::queue(
+        c,
+        file_name.clone(),
+        ExportContent::Bytes(SharedBytes::from(bytes)),
+        None,
+    );
     c.data_portability.state.export_phase = ExportJobPhase::Completed {
         file_name: file_name.clone(),
         bytes_len,

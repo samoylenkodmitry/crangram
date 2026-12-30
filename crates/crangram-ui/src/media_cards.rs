@@ -35,6 +35,7 @@ use crate::{
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct VideoViewData {
+    pub(crate) can_save: bool,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) file_name: String,
@@ -70,6 +71,7 @@ pub(crate) struct InfoCardViewData {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct AudioViewData {
+    pub(crate) can_save: bool,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) title: String,
@@ -470,7 +472,7 @@ pub(crate) fn VideoAttachment(
                 },
             );
 
-            if downloaded && !data.is_round {
+            if downloaded && data.can_save && !data.is_round {
                 Box(
                     Modifier::empty()
                         .align(Alignment::BOTTOM_END)
@@ -651,7 +653,7 @@ pub(crate) fn AudioAttachment(
                     );
                 },
             );
-            if downloaded {
+            if downloaded && data.can_save {
                 Box(
                     Modifier::empty().test_tag(format!("audio-save-{message_id}")),
                     BoxSpec::new(),
