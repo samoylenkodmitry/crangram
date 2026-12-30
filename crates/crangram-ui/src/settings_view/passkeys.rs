@@ -11,6 +11,10 @@ use cranpose::{
     widgets::{CircularProgressIndicator, DialogSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
+use cranpose_services::{
+    PasskeyAvailability, PasskeyError, base64url_encode, register_passkey,
+    rememberPasskeyAvailability,
+};
 
 use crate::{
     data::AppServices,
@@ -329,6 +333,50 @@ fn PasskeyRegistrationPanel(
     palette: CrangramPalette,
     vm: Handle<PasskeysViewModel>,
 ) {
+    let availability = rememberPasskeyAvailability();
+    let platform_trigger = rememberMutableStateOf(|| 0u64);
+    let platform_running = rememberMutableStateOf(|| false);
+    let options_for_effect = challenge.options_json.clone();
+    let seq = platform_trigger.get();
+    LaunchedEffect(seq, move |_| async move {
+        if seq == 0 {
+            return;
+        }
+        platform_running.set(true);
+        let outcome = register_passkey(&options_for_effect).await;
+        platform_running.set(false);
+        match outcome {
+            Ok(resp) => {
+                let raw_id = if resp.raw_id.is_empty() {
+                    resp.id.clone()
+                } else {
+                    base64url_encode(&resp.raw_id)
+                };
+                fields.local_error.set(None);
+                vm.get().on_register(PasskeyRegistrationCredential {
+                    id: resp.id,
+                    raw_id,
+                    client_data_json: resp.client_data_json,
+                    attestation_data: resp.attestation_object,
+                });
+            }
+            Err(PasskeyError::Cancelled) => {
+                fields
+                    .local_error
+                    .set(Some("Platform passkey prompt cancelled.".to_owned()));
+            }
+            Err(PasskeyError::Unsupported) => {
+                fields.local_error.set(Some(
+                    "Platform passkeys are unavailable on this device; enter credentials manually below."
+                        .to_owned(),
+                ));
+            }
+            Err(err) => {
+                fields.local_error.set(Some(err.to_string()));
+            }
+        }
+    });
+
     let rp_label = challenge.rp_id.as_deref().map_or_else(
         || "Relying party: telegram.org".to_owned(),
         |rp| format!("Relying party: {rp}"),
@@ -338,6 +386,8 @@ fn PasskeyRegistrationPanel(
     } else {
         "Challenge JSON received"
     };
+    let can_prompt_platform = availability == PasskeyAvailability::Available;
+    let prompt_busy = busy || platform_running.get();
     Column(
         Modifier::empty()
             .fill_max_width()
@@ -352,6 +402,25 @@ fn PasskeyRegistrationPanel(
                 Modifier::empty(),
                 text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
             );
+            if can_prompt_platform {
+                PillButtonEnabled(
+                    if platform_running.get() {
+                        "Waiting for Platform Passkey…".into()
+                    } else {
+                        "Use Platform Passkey".into()
+                    },
+                    palette.accent,
+                    palette.text_on_accent,
+                    !prompt_busy,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("passkey-reg-platform-btn"),
+                    move || {
+                        fields.local_error.set(None);
+                        platform_trigger.set(platform_trigger.get_non_reactive().wrapping_add(1));
+                    },
+                );
+            }
             StyledTextField(
                 fields.cred_id,
                 InputFieldSpec::single_line("Credential ID"),

@@ -197,6 +197,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         chat_peek: None,
         venue_search: crangram_client::VenueSearchState::default(),
         accounts: crangram_client::AccountsState::default(),
+        watch_companion: crangram_client::WatchCompanionState::default(),
     }
 }
 

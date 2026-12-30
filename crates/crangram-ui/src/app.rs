@@ -263,6 +263,7 @@ fn AuthorizedShell(
     });
 
     let show_settings = rememberMutableStateOf(|| initial_overlays.show_settings);
+    crate::watch_companion_effects::WatchCompanionEffects(services);
     let show_new_chat = rememberMutableStateOf(|| None::<crate::presentation::NewChatStart>);
     let show_secret_sheet = rememberMutableStateOf(|| initial_overlays.show_secret_sheet);
     let pending_search = rememberMutableStateOf(|| None::<String>);
@@ -328,6 +329,18 @@ fn AuthorizedShell(
 
     SaveExportedFiles(services);
     crate::platform_effects::AppPrivacyAndBadgeEffects(services);
+    crate::live_location_effects::LiveLocationEffects(services);
+    crate::contacts_sync_effects::ContactsSyncEffects(services);
+    CollectEvents(
+        cranpose_services::rememberCallUiEvents(),
+        (),
+        move |event| {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::HandleCallUiEvent(event));
+        },
+    );
     let file_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
         if drop_gate.get().take_handled() {
