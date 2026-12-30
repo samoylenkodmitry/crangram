@@ -1305,6 +1305,9 @@ pub(crate) struct ActiveCall {
     pub(crate) local_video_active: bool,
     pub(crate) camera_started: bool,
     pub(crate) last_camera_seq: u64,
+    pub(crate) screen_share_active: bool,
+    pub(crate) screen_stream_started: bool,
+    pub(crate) last_screen_seq: u64,
     pub(crate) last_video_tx_ms: u64,
     pub(crate) pending_signaling: Vec<Vec<u8>>,
     pub(crate) peer_name: String,
@@ -2607,6 +2610,7 @@ impl TelegramClient {
                 voip::handle_trigger_network_handoff(self);
             }
             ClientCommand::ToggleCallVideo => voip::handle_toggle_call_video(self),
+            ClientCommand::ToggleCallScreenShare => voip::handle_toggle_call_screen_share(self),
             ClientCommand::LoadCallHistory { filter, page } => {
                 call_history::handle_load_call_history(self, filter, page);
             }
@@ -7071,6 +7075,7 @@ impl TelegramClient {
                     speaker: m.speaker,
                     peer_muted,
                     local_video_active: call.local_video_active,
+                    local_screen_share_active: call.screen_share_active,
                     peer_video_active,
                     peer_video_rotation_deg,
                     remote_video: call

@@ -1,0 +1,516 @@
+//! Headless UI integration tests for Cranpose-backed services in CranGram:
+//! - Live geographic location picker & automatic background updates (`README.md:728`)
+//! - Live device address-book observation & incremental sync (`README.md:674`)
+//! - 1:1 private call screen sharing controls (`README.md:858`)
+//! - System Picture-in-Picture controller handoff & OS exit sync (`README.md:623`)
+
+#![cfg(feature = "preview")]
+
+#[path = "support/call.rs"]
+mod call;
+#[path = "support/scroll.rs"]
+mod scroll;
+mod support;
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use coroflow::MutableStateFlow;
+use crangram_client::{
+    ChatMessage, ClientCommand, DeliveryState, LiveLocationAction, MessageAttachment,
+};
+use crangram_ui::PreviewCommands;
+use crangram_voip::protocol::CallState;
+use cranpose_services::{
+    ContactsError, ContactsPermission, ContactsProvider, DeviceContact, LocationAccuracy,
+    LocationError, LocationFix, LocationPermission, LocationProvider, LocationReading,
+    LocationStatus, clear_platform_contacts, clear_platform_location, publish_contacts,
+    publish_location, set_platform_contacts, set_platform_location, unix_time_ms,
+};
+use scroll::scroll_to;
+use support::{CHAT, conversation, render, render_commands};
+
+struct StubLocationProvider {
+    starts: AtomicUsize,
+    stops: AtomicUsize,
+}
+
+impl StubLocationProvider {
+    fn new() -> Self {
+        Self {
+            starts: AtomicUsize::new(0),
+            stops: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl LocationProvider for StubLocationProvider {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn permission(&self) -> LocationPermission {
+        LocationPermission::Granted
+    }
+
+    fn request_permission(&self) {}
+
+    fn start(&self, _accuracy: LocationAccuracy) -> Result<(), LocationError> {
+        self.starts.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.stops.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+struct LocationGuard;
+impl Drop for LocationGuard {
+    fn drop(&mut self) {
+        clear_platform_location();
+    }
+}
+
+struct StubContactsProvider {
+    starts: AtomicUsize,
+    refreshes: AtomicUsize,
+}
+
+impl StubContactsProvider {
+    fn new() -> Self {
+        Self {
+            starts: AtomicUsize::new(0),
+            refreshes: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ContactsProvider for StubContactsProvider {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn permission(&self) -> ContactsPermission {
+        ContactsPermission::Granted
+    }
+
+    fn request_permission(&self) {}
+
+    fn start_watching(&self) -> Result<(), ContactsError> {
+        self.starts.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn stop_watching(&self) {}
+
+    fn refresh(&self) -> Result<(), ContactsError> {
+        self.refreshes.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+struct ContactsGuard;
+impl Drop for ContactsGuard {
+    fn drop(&mut self) {
+        clear_platform_contacts();
+    }
+}
+
+fn live_location_msg(id: i64, now_secs: i32) -> ChatMessage {
+    ChatMessage {
+        protected: false,
+        comments: None,
+        id,
+        sender_id: None,
+        sender_name: "Me".into(),
+        outgoing: true,
+        text: String::new(),
+        entities: vec![],
+        date: now_secs,
+        time_label: "12:00".into(),
+        edited: false,
+        pinned: false,
+        forwarded_from: None,
+        forwarded_from_chat: None,
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Sent,
+        reactions: vec![],
+        attachment: Some(MessageAttachment::GeoLive {
+            lat: 45.2671,
+            lon: 19.8335,
+            period_secs: 3_600,
+        }),
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+        fact_check: None,
+    }
+}
+
+#[test]
+fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fixes() {
+    let provider = Arc::new(StubLocationProvider::new());
+    set_platform_location(Arc::clone(&provider) as _);
+    let _guard = LocationGuard;
+
+    let now_ms = unix_time_ms();
+    let now_secs = i32::try_from(now_ms / 1_000).unwrap_or(i32::MAX);
+    let mut snap = conversation();
+    snap.active_chat = Some(CHAT);
+    snap.active_messages = vec![live_location_msg(701, now_secs)];
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.wait_for_motion();
+
+    // LiveLocationEffects started location tracking for the outgoing GeoLive message.
+    assert!(provider.starts.load(Ordering::Acquire) >= 1);
+
+    // First fix dispatches UpdateLiveLocation immediately.
+    publish_location(LocationReading {
+        status: LocationStatus::Live,
+        fix: Some(LocationFix {
+            latitude: 45.2680,
+            longitude: 19.8340,
+            horizontal_accuracy_m: Some(5.0),
+            altitude_m: None,
+            heading_deg: Some(90.0),
+            speed_mps: None,
+            timestamp_ms: now_ms,
+        }),
+    });
+    robot.wait_for_motion();
+
+    let count_after_first = sent
+        .borrow()
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                ClientCommand::UpdateLiveLocation {
+                    chat,
+                    message_id: 701,
+                    action: LiveLocationAction::Update { heading: Some(90), .. },
+                } if *chat == CHAT
+            )
+        })
+        .count();
+    assert_eq!(count_after_first, 1);
+
+    // Tiny move (< 15 m) 2 seconds later is throttled.
+    publish_location(LocationReading {
+        status: LocationStatus::Live,
+        fix: Some(LocationFix {
+            latitude: 45.26801,
+            longitude: 19.83401,
+            horizontal_accuracy_m: Some(5.0),
+            altitude_m: None,
+            heading_deg: Some(95.0),
+            speed_mps: None,
+            timestamp_ms: now_ms + 2_000,
+        }),
+    });
+    robot.wait_for_motion();
+    let count_after_tiny = sent
+        .borrow()
+        .iter()
+        .filter(|c| matches!(c, ClientCommand::UpdateLiveLocation { .. }))
+        .count();
+    assert_eq!(count_after_tiny, 1);
+
+    // Larger move (>= 15 m) dispatches a fresh update.
+    publish_location(LocationReading {
+        status: LocationStatus::Live,
+        fix: Some(LocationFix {
+            latitude: 45.2695,
+            longitude: 19.8355,
+            horizontal_accuracy_m: Some(5.0),
+            altitude_m: None,
+            heading_deg: Some(180.0),
+            speed_mps: None,
+            timestamp_ms: now_ms + 4_000,
+        }),
+    });
+    robot.wait_for_motion();
+    let count_after_move = sent
+        .borrow()
+        .iter()
+        .filter(|c| matches!(c, ClientCommand::UpdateLiveLocation { .. }))
+        .count();
+    assert_eq!(count_after_move, 2);
+
+    // Opening LocationPickerDialog and clicking "Use My Location" populates coordinates.
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-location").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("location-use-current-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("location-send-submit").click());
+    robot.wait_for_motion();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::SendLocation { .. })),
+        "Use My Location must populate valid coordinates so Submit sends SendLocation"
+    );
+}
+
+#[test]
+fn device_contacts_live_sync_dispatches_import_on_initial_load_and_edits() {
+    let provider = Arc::new(StubContactsProvider::new());
+    set_platform_contacts(Arc::clone(&provider) as _);
+    let _guard = ContactsGuard;
+
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.contacts_sync.sync_enabled = true;
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.wait_for_motion();
+
+    assert!(provider.starts.load(Ordering::Acquire) >= 1);
+
+    publish_contacts(vec![DeviceContact {
+        id: "c1".into(),
+        first_name: "Ada".into(),
+        last_name: "Lovelace".into(),
+        phones: vec!["+1 (555) 100-2000".into()],
+    }]);
+    robot.wait_for_motion();
+
+    let imports_1: Vec<_> = sent
+        .borrow()
+        .iter()
+        .filter_map(|c| match c {
+            ClientCommand::ImportAddressBook(list) => Some(list.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(imports_1.len(), 1);
+    assert_eq!(imports_1[0][0].phone, "+15551002000");
+    assert_eq!(imports_1[0][0].first_name, "Ada");
+
+    // A later device edit publishes a higher revision -> automatic re-sync.
+    publish_contacts(vec![
+        DeviceContact {
+            id: "c1".into(),
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            phones: vec!["+15551002000".into()],
+        },
+        DeviceContact {
+            id: "c2".into(),
+            first_name: "Grace".into(),
+            last_name: "Hopper".into(),
+            phones: vec!["+15553004000".into()],
+        },
+    ]);
+    robot.wait_for_motion();
+
+    let imports_2: Vec<_> = sent
+        .borrow()
+        .iter()
+        .filter_map(|c| match c {
+            ClientCommand::ImportAddressBook(list) => Some(list.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(imports_2.len(), 2);
+    assert_eq!(imports_2[1].len(), 2);
+
+    // Settings card shows live device status and triggers refresh_contacts.
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-contacts-sync-now-btn", 600.0);
+    robot
+        .find_by_tag("settings-contacts-device-status")
+        .assert_exists();
+    assert!(robot.find_by_tag("settings-contacts-sync-now-btn").click());
+    robot.wait_for_motion();
+    assert!(provider.refreshes.load(Ordering::Acquire) >= 1);
+}
+
+#[test]
+fn private_call_screen_share_button_dispatches_command_and_shows_sharing_badge() {
+    let mut active = call::incoming();
+    active.state = CallState::Active;
+
+    let mut snap = conversation();
+    snap.active_call = Some(active.clone());
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&sent);
+    let snapshots = MutableStateFlow::new(snap.clone());
+    let commands = PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(snapshots.as_state_flow());
+    let mut robot = render_commands(snap.clone(), commands, None);
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("call-screen-share-btn").click());
+    robot.wait_for_motion();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::ToggleCallScreenShare)),
+        "expected ToggleCallScreenShare command"
+    );
+
+    active.local_video_active = true;
+    active.local_screen_share_active = true;
+    snap.active_call = Some(active);
+    snapshots.set(snap);
+    robot.wait_for_motion();
+
+    robot.find_by_tag("call-video-status-badge").assert_exists();
+    assert!(robot.find_by_text("Sharing Screen").exists());
+}
+
+#[cfg(feature = "video")]
+mod system_pip_tests {
+    use cranpose::{
+        DisplayModeError, PlayerDisplayCapabilities, PlayerDisplayController, PlayerDisplayMode,
+        clear_platform_player_display_controller, publish_player_display_mode,
+        set_platform_player_display_controller,
+    };
+
+    use super::*;
+
+    struct StubDisplayController {
+        requests: Mutex<Vec<PlayerDisplayMode>>,
+    }
+
+    impl StubDisplayController {
+        fn new() -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PlayerDisplayController for StubDisplayController {
+        fn capabilities(&self) -> PlayerDisplayCapabilities {
+            PlayerDisplayCapabilities {
+                fullscreen: true,
+                picture_in_picture: true,
+            }
+        }
+
+        fn request_mode(&self, mode: PlayerDisplayMode) -> Result<(), DisplayModeError> {
+            self.requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(mode);
+            publish_player_display_mode(mode);
+            Ok(())
+        }
+    }
+
+    struct DisplayControllerGuard;
+    impl Drop for DisplayControllerGuard {
+        fn drop(&mut self) {
+            clear_platform_player_display_controller();
+        }
+    }
+
+    #[test]
+    fn system_pip_controller_enters_and_recovers_on_os_exit() {
+        let controller = Arc::new(StubDisplayController::new());
+        set_platform_player_display_controller(Arc::clone(&controller) as _);
+        let _guard = DisplayControllerGuard;
+
+        let mut snap = conversation();
+        snap.active_chat = Some(CHAT);
+        snap.active_messages = vec![ChatMessage {
+            protected: false,
+            comments: None,
+            id: 95,
+            sender_id: None,
+            sender_name: "Alice".into(),
+            outgoing: false,
+            text: String::new(),
+            entities: vec![],
+            date: 1_760_000_000,
+            time_label: "12:00".into(),
+            edited: false,
+            pinned: false,
+            forwarded_from: None,
+            forwarded_from_chat: None,
+            reply_to_id: None,
+            reply_preview: None,
+            delivery: DeliveryState::Sent,
+            reactions: vec![],
+            attachment: Some(MessageAttachment::Video {
+                file_name: "demo.mp4".into(),
+                mime_type: "video/mp4".into(),
+                duration_secs: 30,
+                width: 1280,
+                height: 720,
+                is_gif: false,
+                is_round: false,
+                size_bytes: 256_000,
+                thumb_bytes: None,
+                downloaded: true,
+                downloading: false,
+                spoiler: false,
+            }),
+            ttl_seconds: 0,
+            ttl_remaining_secs: None,
+            is_service: false,
+            views: None,
+            post_author: None,
+            grouped_id: None,
+            fact_check: None,
+        }];
+
+        let mut robot = render(snap, |_| {});
+        robot.wait_for_motion();
+
+        assert!(robot.find_by_tag("video-card-95").click());
+        for _ in 0..30 {
+            robot.advance_time(16_666_667);
+        }
+        robot.wait_for_idle();
+
+        robot.find_by_tag("video-player-modal").assert_exists();
+        assert!(robot.find_by_tag("video-pip-btn").click());
+        for _ in 0..30 {
+            robot.advance_time(16_666_667);
+        }
+        robot.wait_for_idle();
+
+        assert!(
+            controller
+                .requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&PlayerDisplayMode::PictureInPicture),
+            "clicking PiP must drive platform PlayerDisplayController"
+        );
+        robot
+            .find_by_tag("video-system-pip-surface")
+            .assert_exists();
+
+        // OS-initiated PiP exit returns VideoPlayerSlot cleanly to the full modal.
+        publish_player_display_mode(PlayerDisplayMode::Normal);
+        for _ in 0..30 {
+            robot.advance_time(16_666_667);
+        }
+        robot.wait_for_idle();
+        robot.find_by_tag("video-player-modal").assert_exists();
+    }
+}

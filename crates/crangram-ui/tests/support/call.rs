@@ -18,6 +18,7 @@ pub(super) fn incoming() -> VoipCallView {
         speaker: false,
         peer_muted: false,
         local_video_active: false,
+        local_screen_share_active: false,
         peer_video_active: false,
         peer_video_rotation_deg: 0,
         remote_video: None,

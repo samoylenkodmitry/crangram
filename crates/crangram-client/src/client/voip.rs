@@ -23,9 +23,11 @@ use crangram_voip::{
 use cranpose_services::{
     AccessUnit, CameraError, CameraFrame, CameraState, DecodeOrder, DecodedFrames, DecoderConfig,
     DecoderOutput, EncodeFrame, EncoderConfig, EncoderError, EncoderInputFormat, FrameFormat,
-    KeyframeRequest, LensFacing, UdpSocketHandle, VideoCodec, VideoDecoder, VideoEncoder,
-    VideoRotation, acquire_background_work, camera, camera_lenses, camera_state, fill_random,
-    latest_camera_frame, sockets, start_camera, stop_camera, unix_time_ms,
+    KeyframeRequest, LensFacing, ScreenCaptureConfig, ScreenCaptureError, UdpSocketHandle,
+    VideoCodec, VideoDecoder, VideoEncoder, VideoRotation, acquire_background_work, camera,
+    camera_lenses, camera_state, fill_random, latest_camera_frame, latest_screen_frame, sockets,
+    start_camera, start_screen_capture_stream, stop_camera, stop_screen_capture_stream,
+    unix_time_ms,
 };
 use zeroize::Zeroize;
 
@@ -285,6 +287,7 @@ pub(crate) struct CallUiState {
     muted: bool,
     peer_muted: bool,
     local_video_active: bool,
+    screen_share_active: bool,
     peer_video_active: bool,
     peer_video_rotation: i32,
     active_endpoint: Option<EndpointKind>,
@@ -483,7 +486,12 @@ pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
         let Some(ref mut call) = c.active_call else {
             return;
         };
-        let next = !call.local_video_active;
+        let next = !call.local_video_active || call.screen_share_active;
+        if call.screen_stream_started {
+            let _ = stop_screen_capture_stream();
+            call.screen_stream_started = false;
+        }
+        call.screen_share_active = false;
         call.local_video_active = next;
         let mut error_banner = None;
         if next {
@@ -496,6 +504,70 @@ pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
             tg.set_local_video_active(call.local_video_active);
         }
         error_banner
+    };
+    if let Some(msg) = banner {
+        c.status_banner = Some(msg);
+    }
+    c.mark_dirty();
+}
+
+fn format_screen_capture_error(err: &ScreenCaptureError) -> String {
+    match err {
+        ScreenCaptureError::Unsupported => {
+            "Live screen sharing is not available on this device.".to_owned()
+        }
+        ScreenCaptureError::Busy => "Another screen capture request is already active.".to_owned(),
+        ScreenCaptureError::NotRecording | ScreenCaptureError::NotStreaming => {
+            "Screen sharing is not active.".to_owned()
+        }
+        ScreenCaptureError::Failed(msg) => format!("Screen sharing unavailable: {msg}"),
+    }
+}
+
+pub(crate) fn handle_toggle_call_screen_share(c: &mut TelegramClient) {
+    let banner = {
+        let Some(ref mut call) = c.active_call else {
+            return;
+        };
+        if call.screen_share_active {
+            if call.screen_stream_started {
+                let _ = stop_screen_capture_stream();
+                call.screen_stream_started = false;
+            }
+            call.screen_share_active = false;
+            call.local_video_active = false;
+            if let Some(ref mut tg) = call.tgcalls {
+                tg.set_local_video_active(false);
+            }
+            None
+        } else {
+            if call.camera_started {
+                stop_camera();
+                call.camera_started = false;
+            }
+            match start_screen_capture_stream(ScreenCaptureConfig::default()) {
+                Ok(()) => {
+                    call.screen_stream_started = true;
+                    call.screen_share_active = true;
+                    call.local_video_active = true;
+                    call.last_screen_seq = 0;
+                    if let Some(ref mut tg) = call.tgcalls {
+                        tg.set_local_video_active(true);
+                    }
+                    None
+                }
+                Err(err) => {
+                    log::warn!("call screen sharing unavailable: {err}");
+                    call.screen_stream_started = false;
+                    call.screen_share_active = false;
+                    call.local_video_active = false;
+                    if let Some(ref mut tg) = call.tgcalls {
+                        tg.set_local_video_active(false);
+                    }
+                    Some(format_screen_capture_error(&err))
+                }
+            }
+        }
     };
     if let Some(msg) = banner {
         c.status_banner = Some(msg);
@@ -556,6 +628,9 @@ fn begin_outgoing_call(
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
+        screen_share_active: false,
+        screen_stream_started: false,
+        last_screen_seq: 0,
         last_video_tx_ms: 0,
         pending_signaling: Vec::new(),
         peer_name,
@@ -631,6 +706,9 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
+        screen_share_active: false,
+        screen_stream_started: false,
+        last_screen_seq: 0,
         last_video_tx_ms: 0,
         pending_signaling: Vec::new(),
         peer_name,
@@ -1074,6 +1152,11 @@ fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: O
             stop_camera();
             call.camera_started = false;
         }
+        if call.screen_stream_started {
+            let _ = stop_screen_capture_stream();
+            call.screen_stream_started = false;
+        }
+        call.screen_share_active = false;
         call.local_video_active = false;
         call.video.reset();
         call.udp = None;
@@ -1092,10 +1175,13 @@ fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: O
 fn clear_call(c: &mut TelegramClient) {
     c.audio.stop_capture();
     c.audio.stop_playback();
-    if let Some(ref call) = c.active_call
-        && call.camera_started
-    {
-        stop_camera();
+    if let Some(ref call) = c.active_call {
+        if call.camera_started {
+            stop_camera();
+        }
+        if call.screen_stream_started {
+            let _ = stop_screen_capture_stream();
+        }
     }
     c.active_call = None;
     c.call_ended_at_ms = None;
@@ -1179,12 +1265,30 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
             if call.local_video_active
                 && tg.is_connected()
                 && now_ms.saturating_sub(call.last_video_tx_ms) >= VIDEO_TX_INTERVAL_MS
-                && let Some(cam_frame) = latest_camera_frame()
-                && cam_frame.sequence != call.last_camera_seq
             {
-                call.last_camera_seq = cam_frame.sequence;
-                call.last_video_tx_ms = now_ms;
-                call.video.send_tx(tg, &cam_frame, now_ms);
+                if call.screen_share_active {
+                    if let Some(screen) = latest_screen_frame()
+                        && screen.sequence != call.last_screen_seq
+                    {
+                        call.last_screen_seq = screen.sequence;
+                        call.last_video_tx_ms = now_ms;
+                        let screen_as_cam = CameraFrame {
+                            sequence: screen.sequence,
+                            width: screen.width,
+                            height: screen.height,
+                            format: screen.format,
+                            rotation_degrees: 0,
+                            bytes: screen.bytes.clone(),
+                        };
+                        call.video.send_tx(tg, &screen_as_cam, now_ms);
+                    }
+                } else if let Some(cam_frame) = latest_camera_frame()
+                    && cam_frame.sequence != call.last_camera_seq
+                {
+                    call.last_camera_seq = cam_frame.sequence;
+                    call.last_video_tx_ms = now_ms;
+                    call.video.send_tx(tg, &cam_frame, now_ms);
+                }
             }
             tg.tick(now_ms);
             send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
@@ -1217,6 +1321,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 muted: metrics.muted,
                 peer_muted: tg.is_peer_muted(),
                 local_video_active: call.local_video_active,
+                screen_share_active: call.screen_share_active,
                 peer_video_active: tg.is_peer_video_active(),
                 peer_video_rotation: tg.peer_video_rotation(),
                 active_endpoint: if connected {
@@ -1287,6 +1392,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 muted: metrics.muted,
                 peer_muted: call.session.is_peer_muted(),
                 local_video_active: call.local_video_active,
+                screen_share_active: call.screen_share_active,
                 peer_video_active: false,
                 peer_video_rotation: 0,
                 active_endpoint: metrics.active_endpoint,

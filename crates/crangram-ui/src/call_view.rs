@@ -291,17 +291,25 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                             );
                                         },
                                     );
-                                    if call.peer_video_active || call.local_video_active {
-                                        let video_badge =
-                                            match (call.peer_video_active, call.local_video_active)
-                                            {
-                                                (true, true) => "Video 2-Way",
-                                                (true, false) => "Remote Video",
-                                                (false, true) => "Camera On",
-                                                (false, false) => "",
-                                            };
+                                    if call.peer_video_active
+                                        || call.local_video_active
+                                        || call.local_screen_share_active
+                                    {
+                                        let video_badge = match (
+                                            call.peer_video_active,
+                                            call.local_screen_share_active,
+                                            call.local_video_active,
+                                        ) {
+                                            (true, true, _) => "Screen + Remote",
+                                            (false, true, _) => "Sharing Screen",
+                                            (true, false, true) => "Video 2-Way",
+                                            (true, false, false) => "Remote Video",
+                                            (false, false, true) => "Camera On",
+                                            (false, false, false) => "",
+                                        };
                                         Box(
                                             Modifier::empty()
+                                                .test_tag("call-video-status-badge")
                                                 .background(Color::from_rgba_u8(
                                                     0x2E, 0xBD, 0x54, 0x48,
                                                 ))
@@ -491,7 +499,9 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                             state: call_col.state,
                                             muted: call_col.muted,
                                             speaker: call_col.speaker,
-                                            video_active: call_col.local_video_active,
+                                            video_active: call_col.local_video_active
+                                                && !call_col.local_screen_share_active,
+                                            screen_share_active: call_col.local_screen_share_active,
                                         },
                                         palette,
                                         vm,
@@ -1025,25 +1035,29 @@ fn LabeledCallButton(
     label: &'static str,
     bg: Color,
     size: f32,
+    tag: &'static str,
     on_click: impl Fn() + 'static,
 ) {
     let white = Color::from_rgb_u8(255, 255, 255);
     let label_color = Color::from_rgb_u8(206, 222, 238);
     let click = Rc::new(on_click);
     Column(
-        Modifier::empty().width(76.0),
+        Modifier::empty().width(68.0),
         ColumnSpec::new()
-            .vertical_arrangement(LinearArrangement::SpacedBy(8.0))
+            .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             let click_inner = Rc::clone(&click);
-            AccentIconButton(icon, IconButtonSpec::round(bg, white, size), move || {
-                click_inner();
+            Box(Modifier::empty().test_tag(tag), BoxSpec::new(), move || {
+                let click_btn = Rc::clone(&click_inner);
+                AccentIconButton(icon, IconButtonSpec::round(bg, white, size), move || {
+                    click_btn();
+                });
             });
             Text(
                 label,
                 Modifier::empty(),
-                text_style(12.0, FontWeight::MEDIUM, label_color),
+                text_style(11.5, FontWeight::MEDIUM, label_color),
             );
         },
     );
@@ -1055,6 +1069,7 @@ struct CallControlsState {
     muted: bool,
     speaker: bool,
     video_active: bool,
+    screen_share_active: bool,
 }
 
 #[composable]
@@ -1066,7 +1081,7 @@ fn CallActionButtons(
     Row(
         Modifier::empty(),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(18.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
             .vertical_alignment(VerticalAlignment::Top),
         move || {
             if controls.state == CallState::IncomingRinging {
@@ -1075,6 +1090,7 @@ fn CallActionButtons(
                     "Decline",
                     palette.danger_red,
                     60.0,
+                    "call-decline-btn",
                     move || vm.get().on_hangup(),
                 );
                 LabeledCallButton(
@@ -1082,6 +1098,7 @@ fn CallActionButtons(
                     "Accept",
                     palette.secret_green,
                     60.0,
+                    "call-accept-btn",
                     move || vm.get().on_accept(),
                 );
             } else {
@@ -1097,7 +1114,8 @@ fn CallActionButtons(
                     } else {
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
-                    56.0,
+                    52.0,
+                    "call-mute-btn",
                     move || vm.get().on_toggle_mute(),
                 );
                 LabeledCallButton(
@@ -1112,8 +1130,25 @@ fn CallActionButtons(
                     } else {
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
-                    56.0,
+                    52.0,
+                    "call-camera-btn",
                     move || vm.get().on_toggle_video(),
+                );
+                LabeledCallButton(
+                    IconKind::Share,
+                    if controls.screen_share_active {
+                        "Stop Share"
+                    } else {
+                        "Screen"
+                    },
+                    if controls.screen_share_active {
+                        palette.accent
+                    } else {
+                        Color::from_rgba_u8(255, 255, 255, 36)
+                    },
+                    52.0,
+                    "call-screen-share-btn",
+                    move || vm.get().on_toggle_screen_share(),
                 );
                 LabeledCallButton(
                     IconKind::Speaker,
@@ -1123,14 +1158,16 @@ fn CallActionButtons(
                     } else {
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
-                    56.0,
+                    52.0,
+                    "call-speaker-btn",
                     move || vm.get().on_toggle_speaker(),
                 );
                 LabeledCallButton(
                     IconKind::PhoneHangup,
                     "End",
                     palette.danger_red,
-                    56.0,
+                    52.0,
+                    "call-end-btn",
                     move || vm.get().on_hangup(),
                 );
             }

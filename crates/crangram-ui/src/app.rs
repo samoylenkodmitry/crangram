@@ -328,6 +328,8 @@ fn AuthorizedShell(
 
     SaveExportedFiles(services);
     crate::platform_effects::AppPrivacyAndBadgeEffects(services);
+    crate::live_location_effects::LiveLocationEffects(services);
+    crate::contacts_sync_effects::ContactsSyncEffects(services);
     let file_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
         if drop_gate.get().take_handled() {

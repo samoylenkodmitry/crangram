@@ -1226,6 +1226,8 @@ pub struct VoipCallView {
     pub peer_muted: bool,
     /// Whether local camera capture and H.264 transmission are active.
     pub local_video_active: bool,
+    /// Whether local screen capture streaming is active on this 1:1 call (`README.md:858`).
+    pub local_screen_share_active: bool,
     /// Whether the remote peer signaled an active video stream.
     pub peer_video_active: bool,
     /// Clockwise rotation in degrees (`0`, `90`, `180`, `270`) reported by the remote peer.
@@ -2545,6 +2547,8 @@ pub enum ClientCommand {
     TriggerCallNetworkHandoff,
     /// Toggles local camera video transmission during an active call.
     ToggleCallVideo,
+    /// Toggles local 1:1 screen-sharing stream during an active call (`README.md:858`).
+    ToggleCallScreenShare,
     /// Loads 1:1 call history with `All` or `Missed` filter (`messages.search`, `C03`).
     LoadCallHistory {
         /// Whether to load all 1:1 calls or missed calls only.

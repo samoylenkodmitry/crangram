@@ -8,6 +8,10 @@ fn main() {
         Use::device_auth("Unlock CranGram with your device screen lock."),
         Use::microphone("Record voice messages and place Telegram voice and video calls."),
         Use::camera("Share live camera video during Telegram video calls."),
+        Use::location("Share your current and live location in Telegram chats."),
+        Use::contacts("Sync your device address book with your Telegram contacts."),
+        Use::screen_capture(),
+        Use::picture_in_picture(),
         Use::notifications(),
         Use::background(),
     ])
