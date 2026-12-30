@@ -315,7 +315,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Edit complex rich text visually | Unverified | Check headings, tables, lists, embedded media and undo after paste. | [UI](crates/crangram-ui/tests/rich_documents.rs) |
 | Display an unsupported-message update prompt | Unverified | Check the fallback and its official update link on older schemas. | — |
 | Edit without losing a draft | Tested | Cancelling, submitting or leaving an edit restores the previous composer text. | [UI](crates/crangram-ui/tests/composer.rs) |
-| Replace an attachment on a sent message | Done | Cloud photos, videos, documents, and audio can be replaced in place via `messages.editMessage` from the message action menu or edit banner using Cranpose's file picker, with stale media cache invalidation. | [Client](crates/crangram-client/tests/transfers/replace_media.rs) · [UI](crates/crangram-ui/tests/replace_sent_media.rs) |
+| Replace an attachment on a sent message | Later PR | The file picker replaces media on a sent cloud message. A replacement cancels a pending save. A caption edit keeps the interrupted download. | [#166](https://github.com/samoylenkodmitry/crangram/pull/166) · [UI](crates/crangram-ui/tests/replace_sent_media.rs) · [Client](crates/crangram-client/tests/transfers/replace_media.rs) · [Downloads](crates/crangram-client/tests/transfers/downloads.rs) |
 | Send silently once | Tested | The composer clears silent mode after submission. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
 | Choose a posting identity | Tested | The picker hides a single choice and ignores an unavailable paid identity. | [UI](crates/crangram-ui/tests/send_as.rs) |
 
