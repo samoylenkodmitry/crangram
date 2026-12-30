@@ -58,6 +58,7 @@ fn photo_message(id: i64, caption: &str) -> ChatMessage {
             height: 180,
             caption: String::new(),
             downloading: false,
+            spoiler: false,
         }),
         ttl_seconds: 0,
         ttl_remaining_secs: None,

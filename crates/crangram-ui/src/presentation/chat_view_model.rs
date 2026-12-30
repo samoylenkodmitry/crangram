@@ -2117,6 +2117,11 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_inline_emoji_visible(&self, chat: ChatId, documents: Vec<i64>) {
+        self.telegram
+            .dispatch(ClientCommand::LoadInlineEmoji { chat, documents });
+    }
+
     pub(crate) fn on_load_custom_emoji_packs(&self) {
         self.telegram.dispatch(ClientCommand::LoadCustomEmojiPacks);
     }

@@ -1317,6 +1317,7 @@ fn extract_secret_media(
                     height: p.h,
                     caption: p.caption.clone(),
                     downloading,
+                    spoiler: false,
                 }),
                 target,
             )

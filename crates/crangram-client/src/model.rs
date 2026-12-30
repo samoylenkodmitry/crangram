@@ -582,6 +582,11 @@ pub enum TextStyleKind {
         /// Display format flags.
         format: FormattedDateFormat,
     },
+    /// Telegram inline custom emoji entity (`messageEntityCustomEmoji`).
+    CustomEmoji {
+        /// Telegram custom emoji sticker document ID.
+        document_id: i64,
+    },
 }
 
 /// Display format flags for [`TextStyleKind::FormattedDate`].
@@ -722,6 +727,8 @@ pub enum MessageAttachment {
         caption: String,
         /// Whether the full image is currently downloading.
         downloading: bool,
+        /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
+        spoiler: bool,
     },
     /// Video clip, round video note, or looping GIF animation preview.
     Video {
@@ -747,6 +754,8 @@ pub enum MessageAttachment {
         downloaded: bool,
         /// Whether the full video file is currently downloading.
         downloading: bool,
+        /// Whether Telegram marked this video/GIF with a tap-to-reveal spoiler veil.
+        spoiler: bool,
     },
     /// Music or audio file attachment (distinct from voice notes).
     Audio {
@@ -4042,6 +4051,13 @@ pub enum ClientCommand {
         emoticon: String,
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
+    },
+    /// Resolve the custom emoji in a visible cloud message.
+    LoadInlineEmoji {
+        /// Chat that contains the message.
+        chat: ChatId,
+        /// Telegram document IDs from visible emoji spans.
+        documents: Vec<i64>,
     },
     /// Loads installed and featured custom emoji packs (`C08`).
     LoadCustomEmojiPacks,

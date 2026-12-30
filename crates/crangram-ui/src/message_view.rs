@@ -3551,6 +3551,11 @@ pub(crate) fn MessageActionsDialog(
                                         );
                                     }
                                     if can_check_read_by {
+                                        let read_label = if matches!(chat_id, ChatId::User(_)) {
+                                            "Read time"
+                                        } else {
+                                            "Seen by"
+                                        };
                                         GlassHairline(palette, 10.0, 10.0);
                                         Box(
                                             Modifier::empty().test_tag("msg-action-seen-by"),
@@ -3558,7 +3563,7 @@ pub(crate) fn MessageActionsDialog(
                                             move || {
                                                 ActionChip(
                                                     IconKind::DoubleCheck,
-                                                    "Seen by",
+                                                    read_label,
                                                     palette.accent_text,
                                                     move || {
                                                         vm.get().on_load_message_read_by(
@@ -3654,8 +3659,13 @@ pub(crate) fn MessageActionsDialog(
                                                 ),
                                             );
                                         } else {
+                                            let header = if matches!(chat_id, ChatId::User(_)) {
+                                                "Read time".to_owned()
+                                            } else {
+                                                format!("Seen by ({})", rb.readers.len())
+                                            };
                                             Text(
-                                                format!("Seen by ({})", rb.readers.len()),
+                                                header,
                                                 Modifier::empty(),
                                                 text_style(
                                                     12.0,
@@ -3821,9 +3831,13 @@ fn ActionPreview(message: Rc<ChatMessage>, palette: CrangramPalette) {
 
 fn outgoing_group_read_by_supported(chat_id: ChatId, msg: &ChatMessage) -> bool {
     msg.outgoing
-        && matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_))
         && msg.id > 0
         && msg.id <= i64::from(i32::MAX)
+        && match chat_id {
+            ChatId::Group(_) | ChatId::Channel(_) => true,
+            ChatId::User(_) => msg.delivery == DeliveryState::Read,
+            ChatId::Secret(_) => false,
+        }
 }
 
 /// One emoji of the quick strip. It hops in after the one before it and grows under the finger.
