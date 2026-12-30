@@ -7,20 +7,25 @@ use crangram_client::{
     mini_app_display_host,
 };
 use cranpose::{
-    WebView, WebViewEvent,
+    WebViewEvent, WebViewWithController,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
         ScrollState, Text, VerticalAlignment, composable, key, local_uri_handler, remember,
-        rememberMutableStateOf,
+        rememberMutableStateOf, rememberWebViewController,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
+use cranpose_services::local_haptics;
 
 use crate::{
     data::AppServices,
-    icons::{IconButtonSpec, IconKind, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
+    mini_app_bridge::{
+        MiniAppBridgeEvent, MiniAppMainButton, MiniAppViewport, TELEGRAM_WEBVIEW_INIT_SCRIPT,
+        parse_bridge_message, simple_event_js, theme_changed_js, viewport_changed_js,
+    },
     presentation::MiniAppsViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -208,6 +213,14 @@ enum WebViewLoadState {
     Failed(String),
 }
 
+fn mini_app_viewport(is_expanded: bool) -> MiniAppViewport {
+    MiniAppViewport {
+        height: if is_expanded { 420.0 } else { 280.0 },
+        is_expanded,
+        is_state_stable: true,
+    }
+}
+
 #[composable]
 fn ActiveMiniAppDialog(
     session: ActiveMiniAppSession,
@@ -218,6 +231,11 @@ fn ActiveMiniAppDialog(
 ) {
     let host = mini_app_display_host(&session.url);
     let web_state = rememberMutableStateOf(|| WebViewLoadState::Loading);
+    let controller = rememberWebViewController();
+    let expanded = rememberMutableStateOf(|| session.fullsize || session.fullscreen);
+    let back_visible = rememberMutableStateOf(|| false);
+    let main_button = rememberMutableStateOf(MiniAppMainButton::default);
+    let bridge_ready = rememberMutableStateOf(|| false);
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| vm.get().on_request_close(),
@@ -226,6 +244,7 @@ fn ActiveMiniAppDialog(
             let status_message = status_message.clone();
             let error = error.clone();
             let host = host.clone();
+            let controller = controller.clone();
             Box(
                 glass_modal_modifier(
                     Modifier::empty()
@@ -247,21 +266,58 @@ fn ActiveMiniAppDialog(
                     let pending_close = session.close_confirmation_pending;
                     let status_message = status_message.clone();
                     let error = error.clone();
+                    let controller = controller.clone();
                     Column(
                         Modifier::empty().fill_max_width().padding(20.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
                             let hdr_title = title.clone();
+                            let back_ctrl = controller.clone();
                             Row(
                                 Modifier::empty().fill_max_width(),
                                 RowSpec::new()
                                     .horizontal_arrangement(LinearArrangement::SpaceBetween)
                                     .vertical_alignment(VerticalAlignment::CenterVertically),
                                 move || {
-                                    Text(
-                                        hdr_title.clone(),
+                                    let row_title = hdr_title.clone();
+                                    let ctrl = back_ctrl.clone();
+                                    Row(
                                         Modifier::empty().weight(1.0),
-                                        text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                                        RowSpec::new()
+                                            .horizontal_arrangement(LinearArrangement::SpacedBy(
+                                                8.0,
+                                            ))
+                                            .vertical_alignment(
+                                                VerticalAlignment::CenterVertically,
+                                            ),
+                                        move || {
+                                            if back_visible.get() {
+                                                let ctrl_click = ctrl.clone();
+                                                VectorIconButtonWithModifier(
+                                                    IconKind::Back,
+                                                    IconButtonSpec::round(
+                                                        palette.surface,
+                                                        palette.text_primary,
+                                                        32.0,
+                                                    ),
+                                                    Modifier::empty().test_tag("mini-app-back-btn"),
+                                                    move || {
+                                                        ctrl_click.eval_js(simple_event_js(
+                                                            "back_button_pressed",
+                                                        ));
+                                                    },
+                                                );
+                                            }
+                                            Text(
+                                                row_title.clone(),
+                                                Modifier::empty().weight(1.0),
+                                                text_style(
+                                                    17.0,
+                                                    FontWeight::BOLD,
+                                                    palette.text_primary,
+                                                ),
+                                            );
+                                        },
                                     );
                                     VectorIconButton(
                                         IconKind::Close,
@@ -293,11 +349,9 @@ fn ActiveMiniAppDialog(
                                 );
                             }
                             let url_box = url.clone();
-                            let webview_height = if session.fullsize || session.fullscreen {
-                                360.0
-                            } else {
-                                280.0
-                            };
+                            let is_expanded = expanded.get();
+                            let webview_height = if is_expanded { 420.0 } else { 280.0 };
+                            let box_controller = controller.clone();
                             Box(
                                 Modifier::empty()
                                     .fill_max_width()
@@ -309,14 +363,20 @@ fn ActiveMiniAppDialog(
                                     let url_display = url_box.clone();
                                     let url_open = url_box.clone();
                                     let url_webview = url_box.clone();
+                                    let col_controller = box_controller.clone();
                                     Column(
                                         Modifier::empty().fill_max_width(),
                                         ColumnSpec::new()
                                             .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                                         move || {
                                             if !pending_close {
-                                                WebView(
+                                                let event_ctrl = col_controller.clone();
+                                                let uri_bridge = local_uri_handler().current();
+                                                let haptics = local_haptics().current();
+                                                WebViewWithController(
                                                     &url_webview,
+                                                    &col_controller,
+                                                    TELEGRAM_WEBVIEW_INIT_SCRIPT,
                                                     Modifier::empty()
                                                         .fill_max_width()
                                                         .height(webview_height)
@@ -328,11 +388,124 @@ fn ActiveMiniAppDialog(
                                                                     loaded_url,
                                                                 ),
                                                             );
+                                                            let exp = expanded.get_non_reactive();
+                                                            event_ctrl
+                                                                .eval_js(theme_changed_js(palette));
+                                                            event_ctrl.eval_js(
+                                                                viewport_changed_js(
+                                                                    mini_app_viewport(exp),
+                                                                ),
+                                                            );
                                                         }
                                                         WebViewEvent::Failed(reason) => {
                                                             web_state.set(
                                                                 WebViewLoadState::Failed(reason),
                                                             );
+                                                        }
+                                                        WebViewEvent::Message(payload) => {
+                                                            if let Some(msg) =
+                                                                parse_bridge_message(&payload)
+                                                            {
+                                                                match msg {
+                                                                    MiniAppBridgeEvent::Ready => {
+                                                                        bridge_ready.set(true);
+                                                                        let exp = expanded
+                                                                            .get_non_reactive();
+                                                                        event_ctrl.eval_js(
+                                                                            theme_changed_js(
+                                                                                palette,
+                                                                            ),
+                                                                        );
+                                                                        event_ctrl.eval_js(
+                                                                            viewport_changed_js(
+                                                                                mini_app_viewport(
+                                                                                    exp,
+                                                                                ),
+                                                                            ),
+                                                                        );
+                                                                    }
+                                                                    MiniAppBridgeEvent::Expand => {
+                                                                        expanded.set(true);
+                                                                        event_ctrl.eval_js(
+                                                                            viewport_changed_js(
+                                                                                mini_app_viewport(
+                                                                                    true,
+                                                                                ),
+                                                                            ),
+                                                                        );
+                                                                    }
+                                                                    MiniAppBridgeEvent::Close => {
+                                                                        vm.get().on_request_close();
+                                                                    }
+                                                                    MiniAppBridgeEvent::SetupClosingBehavior {
+                                                                        need_confirmation,
+                                                                    } => {
+                                                                        vm.get().on_set_close_guard(
+                                                                            if need_confirmation {
+                                                                                MiniAppCloseGuard::RequireConfirm
+                                                                            } else {
+                                                                                MiniAppCloseGuard::AllowImmediate
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                    MiniAppBridgeEvent::SetupBackButton {
+                                                                        is_visible,
+                                                                    } => {
+                                                                        back_visible
+                                                                            .set(is_visible);
+                                                                    }
+                                                                    MiniAppBridgeEvent::SetupMainButton(
+                                                                        btn,
+                                                                    ) => {
+                                                                        main_button.set(btn);
+                                                                    }
+                                                                    MiniAppBridgeEvent::TriggerHaptic(
+                                                                        feedback,
+                                                                    ) => {
+                                                                        haptics.perform(feedback);
+                                                                    }
+                                                                    MiniAppBridgeEvent::OpenLink {
+                                                                        url,
+                                                                    } => {
+                                                                        if let Err(err) =
+                                                                            uri_bridge
+                                                                                .open_uri(&url)
+                                                                        {
+                                                                            log::warn!(
+                                                                                "Mini App open_link failed: {err}"
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                    MiniAppBridgeEvent::OpenTgLink {
+                                                                        path_full,
+                                                                    } => {
+                                                                        vm.get()
+                                                                            .on_open_tg_link(
+                                                                                &path_full,
+                                                                            );
+                                                                    }
+                                                                    MiniAppBridgeEvent::RequestTheme => {
+                                                                        event_ctrl.eval_js(
+                                                                            theme_changed_js(
+                                                                                palette,
+                                                                            ),
+                                                                        );
+                                                                    }
+                                                                    MiniAppBridgeEvent::RequestViewport => {
+                                                                        let exp = expanded
+                                                                            .get_non_reactive();
+                                                                        event_ctrl.eval_js(
+                                                                            viewport_changed_js(
+                                                                                mini_app_viewport(
+                                                                                    exp,
+                                                                                ),
+                                                                            ),
+                                                                        );
+                                                                    }
+                                                                    MiniAppBridgeEvent::Unknown => {
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     },
                                                 );
@@ -341,10 +514,17 @@ fn ActiveMiniAppDialog(
                                                         "Embedded WebView loading…".to_owned()
                                                     }
                                                     WebViewLoadState::Loaded(loaded) => {
-                                                        format!(
-                                                            "Embedded · {}",
-                                                            mini_app_display_host(&loaded)
-                                                        )
+                                                        if bridge_ready.get() {
+                                                            format!(
+                                                                "Ready · {}",
+                                                                mini_app_display_host(&loaded)
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "Embedded · {}",
+                                                                mini_app_display_host(&loaded)
+                                                            )
+                                                        }
                                                     }
                                                     WebViewLoadState::Failed(reason) => {
                                                         format!(
@@ -362,6 +542,28 @@ fn ActiveMiniAppDialog(
                                                         palette.text_secondary,
                                                     ),
                                                 );
+                                                let current_main = main_button.get();
+                                                if current_main.is_visible {
+                                                    let main_ctrl = col_controller.clone();
+                                                    PillButtonEnabled(
+                                                        current_main.text.clone(),
+                                                        current_main
+                                                            .color
+                                                            .unwrap_or(palette.accent),
+                                                        current_main
+                                                            .text_color
+                                                            .unwrap_or(palette.text_on_accent),
+                                                        current_main.is_active,
+                                                        Modifier::empty()
+                                                            .fill_max_width()
+                                                            .test_tag("mini-app-main-btn"),
+                                                        move || {
+                                                            main_ctrl.eval_js(simple_event_js(
+                                                                "main_button_pressed",
+                                                            ));
+                                                        },
+                                                    );
+                                                }
                                             }
                                             Text(
                                                 url_display.clone(),
