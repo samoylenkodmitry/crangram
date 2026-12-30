@@ -127,23 +127,26 @@ impl ReplyTrail {
         });
     }
 
+    /// Only a direct jump should highlight the destination. A return restores a reading position.
     pub(crate) fn page_loaded(
         self,
         id: i64,
         row: usize,
         locate: impl FnOnce(u64) -> Option<usize>,
-    ) {
+    ) -> bool {
         let Some(request) = self
             .state
             .update(|trail| trail.page.take_if(|p| p.id == id))
         else {
-            return;
+            return false;
         };
         if let Some(anchor) = request.restore {
             self.list
                 .scroll_to_item(locate(anchor.key).unwrap_or(row), anchor.offset);
+            false
         } else {
             self.loaded(id, row);
+            true
         }
     }
 

@@ -1071,6 +1071,10 @@ fn a_remote_reply_reloads_the_reading_position_after_the_window_changes() {
     updates.set(snapshot.clone());
     robot.wait_for_motion();
     robot.find_by_text("Comment 48").assert_exists();
+    assert!(
+        !robot.get_all_text().iter().any(|label| label == "1"),
+        "page replacement created an unread badge"
+    );
     assert!(robot.find_by_tag("scroll-to-newest").click());
     robot.wait_for_motion();
     assert!(
@@ -1085,7 +1089,7 @@ fn a_remote_reply_reloads_the_reading_position_after_the_window_changes() {
     let view = thread(&mut snapshot);
     view.messages = page(100..140);
     reply_to(&mut view.messages, 102, 48);
-    updates.set(snapshot);
+    updates.set(snapshot.clone());
     robot.wait_for_motion();
     let after = robot
         .find_by_text(label)
@@ -1093,6 +1097,21 @@ fn a_remote_reply_reloads_the_reading_position_after_the_window_changes() {
         .expect("back at the quote");
     assert!((after.y - y).abs() < 1.0, "from {y} to {after:?}");
     assert_eq!(actions.borrow().len(), 2);
+    assert!(
+        !robot
+            .get_all_text()
+            .iter()
+            .any(|text| text == "1" || text == "2"),
+        "returning to the original page created an unread badge"
+    );
+
+    thread(&mut snapshot).messages.extend(page(140..141));
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    assert!(
+        robot.get_all_text().iter().any(|text| text == "1"),
+        "an incoming comment should count while the reader is away from the end"
+    );
 }
 
 #[test]
@@ -1130,4 +1149,28 @@ fn a_failed_remote_quote_can_be_retried_from_the_same_excerpt() {
     updates.set(snapshot);
     robot.wait_for_motion();
     robot.find_by_text("Comment 48").assert_exists();
+}
+
+#[test]
+fn a_narrow_discussion_keeps_the_full_comment_count_between_the_actions() {
+    let mut snapshot = with_comments(DiscussionStatus::Ready);
+    thread(&mut snapshot).total = 200;
+    let (mut robot, _, _) = live(&snapshot);
+    let mut width = |w| {
+        robot.set_viewport(w, 640);
+        robot.wait_for_motion();
+        let title = robot.find_by_text("200 comments").bounds().expect("count");
+        let search = robot
+            .find_by_tag("discussion-search")
+            .bounds()
+            .expect("search");
+        assert!(title.x + title.width <= search.x);
+        title.width
+    };
+    let natural = width(480);
+    let narrow = width(320);
+    assert!(
+        narrow >= natural - 1.0,
+        "the count shrank from {natural} to {narrow}"
+    );
 }

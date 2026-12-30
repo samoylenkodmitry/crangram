@@ -16,13 +16,14 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
-        Alignment, AnimateScroll, AnimatedVisibility, Box, BoxSpec, CollectEvents, Column,
-        ColumnSpec, DragAndDropTarget, DragHover, DroppedData, Key, KeyEventType, LazyColumn,
-        LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues,
-        Point, Row, RowSpec, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
-        VerticalAlignment, composable, fade_in, fade_out, key, remember, rememberClipboardPastes,
-        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
-        slide_in_horizontally, slide_out_horizontally, unix_time_secs, window_insets,
+        Alignment, AnimateScroll, AnimatedVisibility, Box, BoxSpec, BoxWithConstraints,
+        BoxWithConstraintsScope, CollectEvents, Column, ColumnSpec, DragAndDropTarget, DragHover,
+        DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec, Text, TextFieldState,
+        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
+        remember, rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
+        rememberMutableStateOf, slide_in_horizontally, slide_out_horizontally, unix_time_secs,
+        window_insets,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -298,6 +299,8 @@ fn DiscussionPane(
     let last_tail_id = rememberMutableStateOf(|| None::<i64>);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
+    let trail = rememberReplyTrail(view.target, list_state);
+    let page_target = trail.page_target();
     let drop_scope = rememberCoroutineScope();
     let global_drag_hover = rememberDragAndDropHover().value();
 
@@ -315,7 +318,7 @@ fn DiscussionPane(
         .map(|message| arrivals.borrow().first_id(message.id));
     // The rest of a history comes page by page. Its messages did not arrive now.
     let paging = remember(|| Rc::new(Cell::new(has_newer))).with(Rc::clone);
-    let from_page = paging.replace(has_newer);
+    let from_page = paging.replace(has_newer) || page_target.is_some();
     LaunchedEffect(tail, async move |_| {
         let prev = last_tail_id.get_non_reactive();
         last_tail_id.set(tail);
@@ -465,8 +468,6 @@ fn DiscussionPane(
             }
         },
     );
-    let trail = rememberReplyTrail(view.target, list_state);
-    let page_target = trail.page_target();
     let on_newest = Rc::new(move || {
         if has_newer {
             to_newest.set(true);
@@ -525,14 +526,16 @@ fn DiscussionPane(
         async move |_| {
             let Some(id) = page_target else { return };
             if let Some(row) = page_row {
-                trail.page_loaded(id, row, |key| {
+                let highlight = trail.page_loaded(id, row, |key| {
                     let keys = page_keys.borrow();
                     page_entries
                         .iter()
                         .position(|item| item.stable_key(&keys) == key)
                         .map(|pos| order.swap(pos, total_items))
                 });
-                vm.get().on_highlight_message(id);
+                if highlight {
+                    vm.get().on_highlight_message(id);
+                }
             } else if !busy && trail.begin_page(id) {
                 discussion_vm
                     .get()
@@ -1350,49 +1353,74 @@ fn DiscussionHeader(
                     vm.get().on_open_chat_info(group_chat);
                 });
             }
-            Row(
-                info_mod,
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    Avatar(
-                        av_name.clone(),
-                        AvatarSpec {
-                            color_index: avatar_color,
-                            size: 36.0,
-                            online: false,
-                            is_secret: false,
-                            ring_color: palette.sidebar_bg,
-                            cache_key: Some(format!("disc-avatar-{}", group_chat.stable_key())),
-                            image_bytes: av_bytes.clone(),
-                        },
-                        palette,
+            BoxWithConstraints(info_mod, move |scope| {
+                const AVATAR: f32 = 36.0;
+                const GAP: f32 = 10.0;
+                let show_avatar = !is_thread || {
+                    let count = cranpose::text::measure_text(
+                        &cranpose::text::AnnotatedString::from(hdr_title.as_str()),
+                        &text_style(15.5, FontWeight::BOLD, palette.text_primary),
                     );
-                    let t_col = hdr_title.clone();
-                    let s_col = hdr_sub.clone();
-                    Column(
-                        Modifier::empty().weight(1.0),
-                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
-                        move || {
-                            TextWithOptions(
-                                t_col.clone(),
-                                Modifier::empty(),
-                                text_style(15.5, FontWeight::BOLD, palette.text_primary),
-                                single_line_options(),
+                    count.width.ceil() + AVATAR + GAP <= scope.max_width().0
+                };
+                let hdr_title = hdr_title.clone();
+                let hdr_sub = hdr_sub.clone();
+                let av_name = av_name.clone();
+                let av_bytes = av_bytes.clone();
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(GAP))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        if show_avatar {
+                            Avatar(
+                                av_name.clone(),
+                                AvatarSpec {
+                                    color_index: avatar_color,
+                                    size: AVATAR,
+                                    online: false,
+                                    is_secret: false,
+                                    ring_color: palette.sidebar_bg,
+                                    cache_key: Some(format!(
+                                        "disc-avatar-{}",
+                                        group_chat.stable_key()
+                                    )),
+                                    image_bytes: av_bytes.clone(),
+                                },
+                                palette,
                             );
-                            if !s_col.is_empty() {
+                        }
+                        let t_col = hdr_title.clone();
+                        let s_col = hdr_sub.clone();
+                        Column(
+                            Modifier::empty().weight(1.0),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
+                            move || {
                                 TextWithOptions(
-                                    s_col.clone(),
+                                    t_col.clone(),
                                     Modifier::empty(),
-                                    text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
+                                    text_style(15.5, FontWeight::BOLD, palette.text_primary),
                                     single_line_options(),
                                 );
-                            }
-                        },
-                    );
-                },
-            );
+                                if !s_col.is_empty() {
+                                    TextWithOptions(
+                                        s_col.clone(),
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.0,
+                                            FontWeight::MEDIUM,
+                                            palette.text_secondary,
+                                        ),
+                                        single_line_options(),
+                                    );
+                                }
+                            },
+                        );
+                    },
+                );
+            });
             if view.root_id.is_some() && is_thread {
                 crate::icons::VectorIconButtonWithModifier(
                     IconKind::Search,

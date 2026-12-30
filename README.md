@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **585 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **587 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -802,7 +802,7 @@ This audit compares **585 individual behaviors** in [Telegram’s official apps]
 ### Channels and comments
 
 <details>
-<summary>18 checks · G08–G12</summary>
+<summary>20 checks · G08–G12</summary>
 
 [Discussion](https://core.telegram.org/api/discussion) · [Threads](https://core.telegram.org/api/threads) · [Channel inbox](https://core.telegram.org/api/monoforum) · [Suggested posts](https://core.telegram.org/api/suggested-posts) · [Stats](https://core.telegram.org/api/stats) · [Recommend](https://core.telegram.org/api/recommend)
 
@@ -814,6 +814,8 @@ This audit compares **585 individual behaviors** in [Telegram’s official apps]
 | Join before commenting | Tested | The thread shows Join when required and hides input in read-only mode. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Return to the original channel post | Tested | Only a post thread offers the original-post action. | [UI](crates/crangram-ui/tests/discussion.rs) · [Client](crates/crangram-client/tests/transfers/comments.rs) |
 | Search one comment thread | Tested | Thread results stay separate from the channel query. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Read the comment count on a narrow screen | Later PR | The header measures the count before it reserves room for the avatar. The full count fits between the actions at 320 dp with 200 comments. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Count new comments during a reply jump | Later PR | The arrow shows no new arrivals when a quote changes the page or the reader returns. The next incoming comment adds one while the reader is away from the end. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Read older or newer comments | Tested | Retry preserves the original target. The latest button opens the newest page. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Play attachments in a comment | Tested | The thread displays media cards and dispatches playback. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Keep post permissions independent | Tested | Identical comment and channel message numbers cannot share rights. | [UI](crates/crangram-ui/tests/discussion.rs) |
