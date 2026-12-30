@@ -357,26 +357,37 @@ fn a_stopped_download_goes_on_from_its_last_part() {
         matches!(&**downloads, [file] if (20..90).contains(&file.percent))
     }));
 
-    // Nothing new leaves the client, and the parts on the way still come to an open file.
+    // A pause stops new requests. The open stream still receives parts already in flight.
     let stream = stream(&mut app, FILM, size);
     app.client.dispatch(ClientCommand::PauseDownload {
         chat: CHAT,
         message_id: i64::from(FILM),
     });
-    settle(&mut app);
+    assert!(app.tick_until(|client| {
+        let downloads = &client.snapshot_ref().downloads;
+        if !matches!(&**downloads, [file] if file.status == DownloadStatus::Paused && file.percent > 0) {
+            return false;
+        }
+        // The cache writes each received part asynchronously, even after Pause.
+        let requested = (lock(&asked).len() * PART).min(size);
+        requested > 0 && client.storage_scan().measure().total_bytes() == requested as u64
+    }));
     let before = lock(&asked).len();
-    settle(&mut app);
+    // Reading the first byte needs no further request and keeps the stream open.
+    assert_eq!(
+        read(&mut app, &stream, 0, 1).expect("paused byte"),
+        film(0..1)
+    );
     assert_eq!(lock(&asked).len(), before);
     let state = &app.client.snapshot_ref().downloads;
-    assert!(
-        matches!(&**state, [file] if file.status == DownloadStatus::Paused && file.percent > 0)
-    );
     let document_id = state[0].document_id;
     let paused = app.client.storage_scan().measure();
     app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
     let usage = app.client.storage_scan().measure();
     assert_eq!(usage, paused);
     assert!(usage.total_bytes() > 0 && usage.total_bytes() < size as u64);
+    assert_eq!(usage.total_bytes(), (before * PART) as u64);
+    assert_eq!(lock(&asked).len(), before);
     assert_eq!(usage.total_bytes(), usage.chats[0].bytes);
     wait_for_film(&mut app);
     drop(stream);
