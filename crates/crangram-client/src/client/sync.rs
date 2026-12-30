@@ -1133,11 +1133,19 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 matches!(chat, ChatId::User(_) | ChatId::Group(_))
                     && u.messages.contains(&(id as i32))
             });
+            let mut touched_chats = Vec::new();
             for (&chat_key, list) in &mut c.messages {
                 // A channel has its own message IDs and its own deletion update.
                 if chat_key > -ChatId::CHANNEL_OFFSET {
+                    let before = list.len();
                     list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                    if list.len() != before {
+                        touched_chats.push(chat_key);
+                    }
                 }
+            }
+            for chat_key in touched_chats {
+                super::history_cleanup::refresh_cloud_dialog_preview(c, chat_key);
             }
             for &mid in &u.messages {
                 if let Some(active) = c.active_chat
@@ -1160,8 +1168,14 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             record_channel_pts(c, u.channel_id, u.pts);
             let chat = ChatId::Channel(u.channel_id);
             let key = chat.stable_key();
+            let mut shrank = false;
             if let Some(list) = c.messages.get_mut(&key) {
+                let before = list.len();
                 list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                shrank = list.len() != before;
+            }
+            if shrank {
+                super::history_cleanup::refresh_cloud_dialog_preview(c, key);
             }
             let mut evicted = false;
             for &mid in &u.messages {

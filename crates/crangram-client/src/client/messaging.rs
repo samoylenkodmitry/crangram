@@ -1132,6 +1132,7 @@ pub(crate) fn append_message(
         active.include(msg.id);
     }
     let preview = message_preview(&msg);
+    let preview_thumb_bytes = crate::updates::message_preview_thumb(&msg);
     let date = msg.date;
     let time_label = msg.time_label.clone();
     let viewing = c.viewing_message(chat, topic, msg.id);
@@ -1160,6 +1161,7 @@ pub(crate) fn append_message(
         dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
+            dialog.preview_thumb_bytes = preview_thumb_bytes;
             dialog.last_date = date;
             dialog.time_label = time_label;
         }
@@ -1177,6 +1179,7 @@ pub(crate) fn append_message(
                 title,
                 username: None,
                 preview,
+                preview_thumb_bytes,
                 time_label,
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
@@ -1244,8 +1247,16 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
     }
     super::effect_playback::forget(c, chat, message_ids);
     super::discussion::on_local_delete(c, chat, message_ids);
-    if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
+    let key = chat.stable_key();
+    let removed = if let Some(list) = c.messages.get_mut(&key) {
+        let before = list.len();
         list.retain(|m| !message_ids.contains(&m.id));
+        list.len() != before
+    } else {
+        false
+    };
+    if removed {
+        super::history_cleanup::refresh_cloud_dialog_preview(c, key);
         c.mark_dirty();
     }
 }
