@@ -58,6 +58,7 @@ use crate::{
         DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
         send_dropped_items,
     },
+    effects_dice_emoji_ui::EffectPickerSource,
     expression_picker::ExpressionPickerPanel,
     forum_topics::{CoveredEdges, ForumTopicsModel, ForumTopicsPage},
     icons::{
@@ -3997,7 +3998,10 @@ pub(crate) fn ComposerArea(
     let show_location_picker = rememberMutableStateOf(|| false);
     let show_contact_picker = rememberMutableStateOf(|| false);
     let show_checklist_composer = rememberMutableStateOf(|| false);
-    let show_effects_dice_picker = rememberMutableStateOf(|| false);
+    let effect_picker = rememberMutableStateOf(|| None::<EffectPickerSource>);
+    let can_pick_effect = matches!(chat_id, ChatId::User(_))
+        && send_override.is_none()
+        && !matches!(composer_mode, ComposerMode::Edit { .. });
     let can_create_poll = schedule_enabled && !chat_id.is_secret();
     let active_topic_id = vm
         .get()
@@ -4019,7 +4023,9 @@ pub(crate) fn ComposerArea(
             Callback::new(move || show_poll_composer.set(false)),
         );
     }
-    if show_effects_dice_picker.get() && !chat_id.is_secret() {
+    if let Some(source) = effect_picker.get()
+        && !chat_id.is_secret()
+    {
         let c08_state = vm
             .get()
             .effects_dice_emoji()
@@ -4027,10 +4033,11 @@ pub(crate) fn ComposerArea(
             .get();
         crate::effects_dice_emoji_ui::EffectsDiceEmojiSheet(
             chat_id,
+            source,
             c08_state,
             palette,
             vm,
-            Callback::new(move || show_effects_dice_picker.set(false)),
+            Callback::new(move || effect_picker.set(None)),
         );
     }
     if show_location_picker.get() && can_create_poll {
@@ -4364,7 +4371,8 @@ pub(crate) fn ComposerArea(
                                                 palette.text_primary,
                                                 move || {
                                                     show_attach.set(false);
-                                                    show_effects_dice_picker.set(true);
+                                                    effect_picker
+                                                        .set(Some(EffectPickerSource::Attachment));
                                                 },
                                             );
                                         },
@@ -4472,6 +4480,14 @@ pub(crate) fn ComposerArea(
                     on_up_empty: on_up_empty.clone(),
                     send_cb: send_cb.clone(),
                     can_submit: !offline && !pending,
+                    choose_effect: can_pick_effect.then(|| {
+                        Callback::new(move || {
+                            show_attach.set(false);
+                            show_emojis.set(false);
+                            vm.get().on_load_message_effects();
+                            effect_picker.set(Some(EffectPickerSource::Send));
+                        })
+                    }),
                     show_emojis,
                     show_attach,
                     send_as: send_as_for_slot,
@@ -4606,6 +4622,7 @@ struct ComposerInputSlot {
     on_up_empty: Callback,
     send_cb: Callback,
     can_submit: bool,
+    choose_effect: Option<Callback>,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
     send_as: Option<crangram_client::SendAsState>,
@@ -4735,23 +4752,24 @@ fn ComposerInputOrRecordingSlot(
             } else {
                 IconButtonSpec::round(palette.surface, palette.text_muted, 42.0)
             };
-            crate::icons::AccentIconButtonEnabled(
-                kind,
-                spec,
-                Modifier::empty().test_tag(if has_text {
-                    "composer-send-btn"
+            let mut button = Modifier::empty().test_tag(if has_text {
+                "composer-send-btn"
+            } else {
+                "composer-mic-btn"
+            });
+            if enabled
+                && has_text
+                && let Some(choose) = slot.choose_effect.clone()
+            {
+                button = button.on_long_press("Choose a message effect", move || choose.call());
+            }
+            crate::icons::AccentIconButtonEnabled(kind, spec, button, enabled, move || {
+                if has_text {
+                    send.call();
                 } else {
-                    "composer-mic-btn"
-                }),
-                enabled,
-                move || {
-                    if has_text {
-                        send.call();
-                    } else {
-                        vm.get().on_start_voice_recording();
-                    }
-                },
-            );
+                    vm.get().on_start_voice_recording();
+                }
+            });
         },
     );
 }

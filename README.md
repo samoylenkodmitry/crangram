@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **573 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **575 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -474,7 +474,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 ### Reactions and effects
 
 <details>
-<summary>12 checks · M06 C08</summary>
+<summary>14 checks · M06 C08</summary>
 
 [Reactions](https://core.telegram.org/api/reactions) · [Effects](https://core.telegram.org/api/effects) · [Animated emojis](https://core.telegram.org/api/animated-emojis) · [Dice](https://core.telegram.org/api/dice) · [Free and Premium effects](https://telegram.org/blog/message-effects-and-more)
 
@@ -486,7 +486,9 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Double tap a bubble for a quick reaction | Gap | The existing path uses the menu and reaction buttons. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Animate the reaction above a bubble | Partial | A transient badge displays an emoji. The full animation is missing. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L214) |
 | Attach an eligible effect to a private message | Tested | The picker arms a selection. The client checks the free or Premium flag. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
-| Choose effects by holding Send | Unverified | Check the shortcut with a typed message and an attachment. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L406) |
+| Choose effects by holding Send | Later PR | A long press opens Effects for a private text draft. A choice returns to the composer. The user taps Send separately. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Telegram](https://telegram.org/blog/message-effects-and-more) |
+| Send a photo or video with a message effect | Gap | The private media editor sends the caption without an effect. The upload must retain its own selection through completion. | [Telegram](https://core.telegram.org/method/messages.sendMedia) · [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/transfers.rs#L1450) |
+| Send a private album with a message effect | Gap | The album request omits the effect. The album needs its own choice independent of the text draft. | [Telegram](https://core.telegram.org/method/messages.sendMultiMedia) · [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-client/src/client/album_composer.rs#L530) |
 | Watch an effect when opening a chat | Later PR | The first read of new private messages plays the newest incoming effect. Old history stays quiet. The sender sees the effect on immediate send. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Replay a received effect | Later PR | The icon beside the time replays the Telegram animation. Reduced motion skips the download. Real-device rendering still needs a check. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Play synchronized interactive emoji | Unverified | Check both participants, reduced motion and repeated taps. | — |
