@@ -1,6 +1,56 @@
 //! Pure poll creation drafts, validation, and voter-list view models.
 
-use crate::model::{ChatId, PollOptionView, SharedBytes};
+use crate::{
+    media::MAX_FILE_BYTES,
+    model::{ChatId, PollOptionView, SharedBytes},
+};
+
+/// One media file attached to a poll question, answer option, or quiz explanation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollMediaDraft {
+    /// Original filename (for example `"chart.png"` or `"clip.mp4"`).
+    pub file_name: String,
+    /// MIME type (for example `"image/png"` or `"video/mp4"`).
+    pub mime_type: String,
+    /// Raw media payload bytes.
+    pub bytes: SharedBytes,
+}
+
+impl PollMediaDraft {
+    /// Returns `true` when this media should be uploaded as a photo (`InputMediaUploadedPhoto`).
+    #[must_use]
+    pub fn is_photo(&self) -> bool {
+        self.mime_type.starts_with("image/") && self.mime_type != "image/gif"
+    }
+}
+
+/// Identifies which slot of a poll receives an uploaded media attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PollMediaSlot {
+    /// Media attached to the poll question (`inputMediaPoll.attached_media`).
+    Question,
+    /// Media attached to one answer option (`inputPollAnswer.media`).
+    Option(usize),
+    /// Media attached to the quiz explanation (`inputMediaPoll.solution_media`).
+    Solution,
+}
+
+/// Upload metadata carried by [`crate::media::UploadPayload::PollMedia`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollMediaUploadSpec {
+    /// Unique poll creation upload batch ID.
+    pub batch_id: u64,
+    /// Destination cloud chat.
+    pub chat: ChatId,
+    /// Slot of the poll that receives this uploaded media.
+    pub slot: PollMediaSlot,
+    /// Original filename.
+    pub file_name: String,
+    /// MIME type.
+    pub mime_type: String,
+    /// Whether to upload as `InputMediaUploadedPhoto` rather than a document.
+    pub is_photo: bool,
+}
 
 /// Maximum UTF-8 characters allowed in a Telegram poll question.
 pub const MAX_POLL_QUESTION_CHARS: usize = 255;
@@ -56,6 +106,12 @@ pub struct PollDraft {
     pub open_answers: bool,
     /// Hide vote counts and percentages until the poll closes.
     pub hide_results_until_close: bool,
+    /// Optional media attached to the poll question (`inputMediaPoll.attached_media`).
+    pub question_media: Option<PollMediaDraft>,
+    /// Optional media attached to individual answer options, aligned by index with `options`.
+    pub option_media: Vec<Option<PollMediaDraft>>,
+    /// Optional media attached to the quiz explanation (`inputMediaPoll.solution_media`).
+    pub solution_media: Option<PollMediaDraft>,
 }
 
 /// Validation failure returned before sending a poll creation RPC.
@@ -91,6 +147,12 @@ pub enum PollValidationError {
     /// Auto-close timer below Telegram's minimum duration.
     #[error("Time limit must be at least {MIN_POLL_CLOSE_PERIOD_SECS} seconds")]
     InvalidClosePeriod,
+    /// Attached poll media file was empty.
+    #[error("Attached poll media cannot be empty")]
+    EmptyMedia,
+    /// Attached poll media exceeded the client upload budget.
+    #[error("Attached poll media exceeds the maximum upload size")]
+    MediaTooLarge,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +172,19 @@ pub(crate) struct ValidatedPollDraft {
     pub(crate) revoting_disabled: bool,
     pub(crate) open_answers: bool,
     pub(crate) hide_results_until_close: bool,
+    pub(crate) question_media: Option<PollMediaDraft>,
+    pub(crate) option_media: Vec<Option<PollMediaDraft>>,
+    pub(crate) solution_media: Option<PollMediaDraft>,
+}
+
+fn validate_poll_media(media: &PollMediaDraft) -> Result<(), PollValidationError> {
+    if media.bytes.is_empty() {
+        return Err(PollValidationError::EmptyMedia);
+    }
+    if media.bytes.len() > MAX_FILE_BYTES {
+        return Err(PollValidationError::MediaTooLarge);
+    }
+    Ok(())
 }
 
 impl PollDraft {
@@ -132,6 +207,9 @@ impl PollDraft {
             revoting_disabled: false,
             open_answers: false,
             hide_results_until_close: false,
+            question_media: None,
+            option_media: Vec::new(),
+            solution_media: None,
         }
     }
 
@@ -163,7 +241,12 @@ impl PollDraft {
             return Err(PollValidationError::InvalidClosePeriod);
         }
 
+        if let Some(ref media) = self.question_media {
+            validate_poll_media(media)?;
+        }
+
         let mut options = Vec::with_capacity(self.options.len());
+        let mut option_media = Vec::with_capacity(self.options.len());
         let mut remapped_correct = Vec::new();
         for (idx, raw) in self.options.iter().enumerate() {
             let trimmed = raw.trim();
@@ -173,10 +256,15 @@ impl PollDraft {
             if trimmed.chars().count() > MAX_POLL_OPTION_CHARS {
                 return Err(PollValidationError::OptionTooLong);
             }
+            let attached = self.option_media.get(idx).and_then(Clone::clone);
+            if let Some(ref media) = attached {
+                validate_poll_media(media)?;
+            }
             if self.correct_options.contains(&idx) {
                 remapped_correct.push(options.len());
             }
             options.push(trimmed.to_owned());
+            option_media.push(attached);
         }
         if options.len() < MIN_POLL_OPTIONS {
             return Err(PollValidationError::TooFewOptions);
@@ -201,6 +289,14 @@ impl PollDraft {
         } else {
             None
         };
+        let solution_media = if self.quiz {
+            if let Some(ref media) = self.solution_media {
+                validate_poll_media(media)?;
+            }
+            self.solution_media.clone()
+        } else {
+            None
+        };
         let multiple_choice = if self.quiz {
             correct_options.len() > 1
         } else {
@@ -222,6 +318,9 @@ impl PollDraft {
             revoting_disabled: self.revoting_disabled,
             open_answers: !self.quiz && self.open_answers,
             hide_results_until_close: self.hide_results_until_close,
+            question_media: self.question_media.clone(),
+            option_media,
+            solution_media,
         })
     }
 }

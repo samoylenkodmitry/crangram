@@ -1,24 +1,28 @@
 // Rich message attachment cards: stickers, videos/GIFs, audio tracks, web previews, polls, contacts, and maps.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc, time::Duration};
 
-use crangram_client::model::{ChatId, PollOptionView, SharedBytes, TextSpan, TextStyleKind};
+use coroflow::{Dispatchers, with_context};
+use crangram_client::{
+    decode_webm_sticker, is_webm_payload,
+    model::{ChatId, PollOptionView, SharedBytes, TextSpan, TextStyleKind},
+};
 use cranpose::{
     AsyncImage, LottieAnimation, LottieAnimationAtProgress, LottiePlaybackConfig,
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
-        ContentScale, CornerRadii, ImageRequest, LinearArrangement, LinkedText, Modifier, Point,
-        Rect, Row, RowSpec, Size, Text, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, expand_horizontally, fade_in, fade_out, key,
-        local_uri_handler, rememberLottieComposition, rememberMutableStateOf, scale_in, scale_out,
-        shrink_horizontally,
+        ContentScale, CornerRadii, ImageBitmap, ImageRequest, LaunchedEffect, LinearArrangement,
+        LinkedText, Modifier, Point, Rect, Row, RowSpec, Size, Text, TextFieldState, TextOptions,
+        TextOverflow, TextWithOptions, VerticalAlignment, composable, expand_horizontally, fade_in,
+        fade_out, key, local_uri_handler, remember, rememberLottieComposition,
+        rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
     },
     text::{AnnotatedString, FontWeight, LinkAnnotation},
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
 use cranpose_animation::{animateColorAsState, animateFloatAsState};
-use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner};
 
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
@@ -28,8 +32,8 @@ use crate::{
     presentation::{AudioPlayRequest, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, link_style, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, PillButton, content_image_key, format_bytes,
-        format_compact_u32, format_duration, single_line_options,
+        Avatar, AvatarSpec, Callback, InputFieldSpec, PillButton, StyledTextField,
+        content_image_key, format_bytes, format_compact_u32, format_duration, single_line_options,
     },
 };
 
@@ -113,19 +117,139 @@ pub(crate) struct PollViewData {
     pub(crate) multiple_choice: bool,
     pub(crate) revoting_disabled: bool,
     pub(crate) hide_results_until_close: bool,
+    pub(crate) open_answers: bool,
     pub(crate) creator: bool,
     pub(crate) solution: Option<String>,
     pub(crate) solution_entities: Vec<TextSpan>,
+    pub(crate) attached_media: Option<crangram_client::model::PollEmbeddedMedia>,
+    pub(crate) solution_media: Option<crangram_client::model::PollEmbeddedMedia>,
     pub(crate) outgoing: bool,
 }
 
-fn is_lottie_payload(bytes: &[u8]) -> bool {
+pub(crate) fn is_lottie_payload(bytes: &[u8]) -> bool {
     (bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
         || bytes
             .iter()
             .copied()
             .find(|b| !b.is_ascii_whitespace())
             .is_some_and(|b| b == b'{')
+}
+
+#[derive(Clone)]
+struct WebmStickerBitmaps {
+    key: String,
+    frames: Arc<[(u32, ImageBitmap)]>,
+}
+
+impl PartialEq for WebmStickerBitmaps {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.frames.len() == other.frames.len()
+    }
+}
+
+#[composable]
+pub(crate) fn WebmStickerCanvas(
+    raw: SharedBytes,
+    alt: String,
+    fallback_size: f32,
+    palette: CrangramPalette,
+) {
+    let payload_key = content_image_key("webm", &raw);
+    let decoded = rememberMutableStateOf(|| None::<WebmStickerBitmaps>);
+    let frame_idx = rememberMutableStateOf(|| 0usize);
+    let raw_for_decode = raw.to_arc();
+    let effect_key = payload_key.clone();
+
+    LaunchedEffect(payload_key.clone(), move |_| async move {
+        if decoded
+            .get_non_reactive()
+            .as_ref()
+            .is_some_and(|ready| ready.key == effect_key)
+        {
+            return;
+        }
+        let outcome = with_context(&Dispatchers::default_pool(), async move {
+            decode_webm_sticker(&raw_for_decode)
+        })
+        .await;
+        if let Ok(Ok(sticker)) = outcome {
+            let bitmaps: Vec<(u32, ImageBitmap)> = sticker
+                .frames
+                .into_iter()
+                .filter_map(|frame| {
+                    ImageBitmap::from_rgba8(sticker.width, sticker.height, frame.rgba.to_vec())
+                        .ok()
+                        .map(|bmp| (frame.duration_ms, bmp))
+                })
+                .collect();
+            if !bitmaps.is_empty() {
+                frame_idx.set(0);
+                decoded.set(Some(WebmStickerBitmaps {
+                    key: effect_key,
+                    frames: Arc::from(bitmaps),
+                }));
+            }
+        }
+    });
+
+    let active = decoded.get().filter(|ready| ready.key == payload_key);
+    let Some(ready) = active else {
+        Text(
+            alt,
+            Modifier::empty(),
+            text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
+        );
+        return;
+    };
+
+    let pause_video_sticker =
+        crate::motion::is_motion_reduced() || !crate::motion::is_video_autoplay_allowed();
+    if ready.frames.len() > 1 && !pause_video_sticker {
+        let durations: Arc<[u32]> = ready.frames.iter().map(|(ms, _)| *ms).collect();
+        CollectFlow(
+            (payload_key, ready.frames.len()),
+            coroflow::flow(async move |emitter| {
+                let mut idx = 0usize;
+                loop {
+                    let wait_ms = u64::from(durations[idx].max(16));
+                    coroflow::delay(Duration::from_millis(wait_ms)).await;
+                    idx = (idx + 1) % durations.len();
+                    emitter.emit(idx).await;
+                }
+            }),
+            move |next| frame_idx.set(next),
+        );
+    }
+
+    let chosen = if pause_video_sticker {
+        0
+    } else {
+        frame_idx.get() % ready.frames.len()
+    };
+    let bitmap = ready.frames[chosen].1.clone();
+    Canvas(
+        Modifier::empty()
+            .size_points(148.0, 148.0)
+            .test_tag("animated-sticker-webm")
+            .content_description(format!("Animated video sticker {alt}")),
+        move |scope| {
+            let sz = scope.size();
+            let bw = bitmap.width() as f32;
+            let bh = bitmap.height() as f32;
+            if sz.width <= 0.0 || sz.height <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+                return;
+            }
+            let scale = (sz.width / bw).min(sz.height / bh);
+            let dw = bw * scale;
+            let dh = bh * scale;
+            let dst = Rect::from_origin_size(
+                Point::new((sz.width - dw) * 0.5, (sz.height - dh) * 0.5),
+                Size::new(dw, dh),
+            );
+            let src = Rect::from_origin_size(Point::ZERO, Size::new(bw, bh));
+            scope.draw_image_src(bitmap.clone(), src, dst, 1.0, None);
+        },
+    );
 }
 
 #[composable]
@@ -147,12 +271,12 @@ pub(crate) fn StickerAttachment(
         Modifier::empty().padding(4.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
         move || {
-            let mut rendered_live_lottie = false;
+            let mut rendered_live_sticker = false;
             if let Some(raw) = bytes.clone().filter(|b| !b.is_empty()) {
                 if is_lottie_payload(raw.as_slice())
                     && let Ok(composition) = rememberLottieComposition(raw.as_slice())
                 {
-                    rendered_live_lottie = true;
+                    rendered_live_sticker = true;
                     let sticker_mod = Modifier::empty()
                         .size_points(148.0, 148.0)
                         .test_tag("animated-sticker-lottie")
@@ -162,6 +286,9 @@ pub(crate) fn StickerAttachment(
                     } else {
                         LottieAnimation(composition, sticker_mod, LottiePlaybackConfig::default());
                     }
+                } else if is_webm_payload(raw.as_slice()) {
+                    rendered_live_sticker = true;
+                    WebmStickerCanvas(raw, alt.clone(), fallback_size, palette);
                 } else {
                     let prefix = format!("sticker-{}-{message_id}", chat.stable_key());
                     let key = content_image_key(&prefix, &raw);
@@ -196,7 +323,7 @@ pub(crate) fn StickerAttachment(
                     text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
                 );
             }
-            if animated && !rendered_live_lottie {
+            if animated && !rendered_live_sticker {
                 Text(
                     "ANIMATED",
                     Modifier::empty()
@@ -341,7 +468,10 @@ pub(crate) fn VideoAttachment(
         None
     };
     let progressive = cfg!(feature = "video") && loads && !chat.is_secret();
-    let inline_gif = data.is_gif && !veiled && (downloaded || progressive);
+    let inline_gif = data.is_gif
+        && !veiled
+        && (downloaded || progressive)
+        && crate::motion::is_gif_autoplay_allowed();
     let badge = if data.is_round {
         format!(
             "VIDEO NOTE · {}",
@@ -837,6 +967,7 @@ pub(crate) fn PollAttachment(
 ) {
     let pending_multi = rememberMutableStateOf(Vec::<Vec<u8>>::new);
     let confirm_close = rememberMutableStateOf(|| false);
+    let new_option_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let has_voted = data.options.iter().any(|o| o.chosen);
     let kind_label = match (
         data.closed,
@@ -873,16 +1004,29 @@ pub(crate) fn PollAttachment(
     let closed = data.closed;
     let public_voters = data.public_voters;
     let quiz = data.quiz;
+    let open_answers = data.open_answers && !closed && !quiz;
     let can_close = !closed && (data.outgoing || data.creator);
     let question_entities = data.question_entities.clone();
     let solution = data.solution.clone();
     let solution_entities = data.solution_entities.clone();
+    let attached_media = data.attached_media.clone();
+    let solution_media = data.solution_media.clone();
 
     Column(
         Modifier::empty().width_in(220.0, 320.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             let pending_list = pending_multi.get();
+            if let Some(ref media) = attached_media {
+                PollEmbeddedMediaPreview(
+                    chat,
+                    message_id,
+                    "q",
+                    media,
+                    "poll-attached-media",
+                    palette,
+                );
+            }
             PollRichText(
                 data.question.clone(),
                 question_entities.clone(),
@@ -906,6 +1050,7 @@ pub(crate) fn PollAttachment(
                 let opt_bytes = opt.option.clone();
                 let opt_text = opt.text.clone();
                 let opt_entities = opt.entities.clone();
+                let opt_media = opt.media.clone();
                 let chosen = opt.chosen;
                 let correct = opt.correct;
                 let picked_multi = multi_pick_mode && pending_list.iter().any(|o| o == &opt_bytes);
@@ -965,6 +1110,7 @@ pub(crate) fn PollAttachment(
                     move || {
                         let lbl = opt_text.clone();
                         let lbl_entities = opt_entities.clone();
+                        let row_media = opt_media.clone();
                         Row(
                             Modifier::empty().fill_max_width(),
                             RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
@@ -985,6 +1131,17 @@ pub(crate) fn PollAttachment(
                                         );
                                     },
                                 );
+                                if let Some(media) = row_media.clone() {
+                                    Box(
+                                        Modifier::empty().padding_each(0.0, 0.0, 8.0, 0.0),
+                                        BoxSpec::new(),
+                                        move || {
+                                            PollOptionMediaThumb(
+                                                chat, message_id, opt_idx, &media, palette,
+                                            );
+                                        },
+                                    );
+                                }
                                 PollRichText(
                                     lbl.clone(),
                                     lbl_entities.clone(),
@@ -1052,6 +1209,39 @@ pub(crate) fn PollAttachment(
                             vm.get().on_vote_poll(chat, message_id, chosen);
                             pending_multi.set(Vec::new());
                         }
+                    },
+                );
+            }
+            if open_answers {
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("poll-add-option-row"),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        StyledTextField(
+                            new_option_field,
+                            InputFieldSpec::single_line("Add an option..."),
+                            Modifier::empty()
+                                .weight(1.0)
+                                .test_tag("poll-add-option-input"),
+                            palette,
+                        );
+                        PillButton(
+                            "Add".to_owned(),
+                            palette.accent_soft,
+                            palette.accent_text,
+                            Modifier::empty().test_tag("poll-add-option-btn"),
+                            move || {
+                                let text = new_option_field.text();
+                                if !text.trim().is_empty() {
+                                    vm.get().on_add_poll_answer(chat, message_id, text);
+                                    new_option_field.set_text("");
+                                }
+                            },
+                        );
                     },
                 );
             }
@@ -1124,11 +1314,10 @@ pub(crate) fn PollAttachment(
                     },
                 );
             }
-            if show_results
-                && quiz
-                && let Some(expl) = solution.clone()
-            {
+            if show_results && quiz && (solution.is_some() || solution_media.is_some()) {
+                let expl = solution.clone();
                 let expl_entities = solution_entities.clone();
+                let expl_media = solution_media.clone();
                 Column(
                     Modifier::empty()
                         .fill_max_width()
@@ -1136,27 +1325,154 @@ pub(crate) fn PollAttachment(
                         .rounded_corners(8.0)
                         .padding_symmetric(9.0, 6.0)
                         .test_tag("poll-quiz-solution"),
-                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
                     move || {
                         Text(
                             "Explanation",
                             Modifier::empty(),
                             text_style(11.0, FontWeight::BOLD, palette.accent_text),
                         );
-                        PollRichText(
-                            expl.clone(),
-                            expl_entities.clone(),
-                            PollTextInteraction::InteractiveLinks,
-                            Modifier::empty(),
-                            text_style(12.0, FontWeight::NORMAL, palette.text_primary),
-                            palette,
-                            vm,
-                        );
+                        if let Some(ref text) = expl {
+                            PollRichText(
+                                text.clone(),
+                                expl_entities.clone(),
+                                PollTextInteraction::InteractiveLinks,
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::NORMAL, palette.text_primary),
+                                palette,
+                                vm,
+                            );
+                        }
+                        if let Some(ref media) = expl_media {
+                            PollEmbeddedMediaPreview(
+                                chat,
+                                message_id,
+                                "sol",
+                                media,
+                                "poll-solution-media",
+                                palette,
+                            );
+                        }
                     },
                 );
             }
         },
     );
+}
+
+#[composable]
+fn PollEmbeddedMediaPreview(
+    chat: ChatId,
+    message_id: i64,
+    slot_key: &'static str,
+    media: &crangram_client::model::PollEmbeddedMedia,
+    test_tag: &'static str,
+    palette: CrangramPalette,
+) {
+    let label = media.file_name.as_deref().map_or_else(
+        || media.kind_label.clone(),
+        |name| format!("{} · {name}", media.kind_label),
+    );
+    if let Some(ref bytes) = media.preview_bytes
+        && !bytes.is_empty()
+    {
+        let prefix = format!("poll-{slot_key}-{}-{message_id}", chat.stable_key());
+        let request = ImageRequest::bytes(content_image_key(&prefix, bytes), bytes.to_arc());
+        let alt = label;
+        Column(
+            Modifier::empty()
+                .fill_max_width()
+                .background(palette.surface)
+                .rounded_corners(10.0)
+                .clip_to_bounds()
+                .test_tag(test_tag),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+            move || {
+                AsyncImage(
+                    request.clone(),
+                    Some(alt.clone()),
+                    Modifier::empty().fill_max_width().height(124.0),
+                    ContentScale::Crop,
+                    || {},
+                    |_| {},
+                );
+                Text(
+                    alt.clone(),
+                    Modifier::empty().padding_symmetric(8.0, 4.0),
+                    text_style(11.0, FontWeight::MEDIUM, palette.text_secondary),
+                );
+            },
+        );
+    } else {
+        Row(
+            Modifier::empty()
+                .fill_max_width()
+                .background(palette.surface)
+                .rounded_corners(8.0)
+                .padding_symmetric(8.0, 6.0)
+                .test_tag(test_tag),
+            RowSpec::new()
+                .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                .vertical_alignment(VerticalAlignment::CenterVertically),
+            move || {
+                VectorIcon(IconKind::Photo, palette.accent_text, 14.0);
+                Text(
+                    label.clone(),
+                    Modifier::empty().weight(1.0),
+                    text_style(11.5, FontWeight::MEDIUM, palette.text_primary),
+                );
+            },
+        );
+    }
+}
+
+#[composable]
+fn PollOptionMediaThumb(
+    chat: ChatId,
+    message_id: i64,
+    opt_idx: usize,
+    media: &crangram_client::model::PollEmbeddedMedia,
+    palette: CrangramPalette,
+) {
+    let tag = format!("poll-option-media-{opt_idx}");
+    let label = media
+        .file_name
+        .clone()
+        .unwrap_or_else(|| media.kind_label.clone());
+    if let Some(ref bytes) = media.preview_bytes
+        && !bytes.is_empty()
+    {
+        let prefix = format!("poll-opt-{opt_idx}-{}-{message_id}", chat.stable_key());
+        let request = ImageRequest::bytes(content_image_key(&prefix, bytes), bytes.to_arc());
+        Box(
+            Modifier::empty()
+                .size_points(34.0, 34.0)
+                .rounded_corners(6.0)
+                .clip_to_bounds()
+                .test_tag(tag),
+            BoxSpec::new(),
+            move || {
+                AsyncImage(
+                    request.clone(),
+                    Some(label.clone()),
+                    Modifier::empty().fill_max_size(),
+                    ContentScale::Crop,
+                    || {},
+                    |_| {},
+                );
+            },
+        );
+    } else {
+        Text(
+            label,
+            Modifier::empty()
+                .background(palette.accent_soft)
+                .rounded_corners(6.0)
+                .padding_symmetric(6.0, 2.0)
+                .test_tag(tag),
+            text_style(10.5, FontWeight::MEDIUM, palette.accent_text),
+        );
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1443,7 +1759,7 @@ fn rememberLiveShareActive(deadline: Option<i64>) -> bool {
         coroflow::flow(async move |emitter| {
             let remaining = end.saturating_sub(cranpose_services::unix_time_ms());
             if remaining > 0 {
-                coroflow::delay(std::time::Duration::from_millis(remaining)).await;
+                coroflow::delay(Duration::from_millis(remaining)).await;
             }
             emitter.emit(false).await;
         })

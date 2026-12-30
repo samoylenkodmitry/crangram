@@ -2,15 +2,26 @@
 
 #![cfg(feature = "preview")]
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 mod support;
 
 use crangram_client::{
     AccountProfile, ChatId, ClientCommand, MessageAttachment, PollOptionView, PollVoterEntry,
-    PollVotersState, SendDeliveryMode, TextSpan, TextStyleKind,
+    PollVotersState, SendDeliveryMode, TextSpan, TextStyleKind, model::PollEmbeddedMedia,
 };
 use cranpose::prelude::ImeAction;
+use cranpose_services::{
+    BytesContent, ContentFolderRef, ContentHandle, ContentMetadata, FilePicker, FilePickerError,
+    FilePickerOptions, PickerFuture, clear_platform_file_picker, set_platform_file_picker,
+};
 use support::{CHAT, conversation, render};
 
 #[test]
@@ -79,6 +90,7 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
                 voters: None,
                 chosen: false,
                 correct: false,
+                media: None,
             },
             PollOptionView {
                 text: "WGSL".into(),
@@ -87,6 +99,7 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
                 voters: None,
                 chosen: false,
                 correct: false,
+                media: None,
             },
         ],
         total_voters: 0,
@@ -96,10 +109,13 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
         multiple_choice: true,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: true,
         poll_hash: 42,
         solution: None,
         solution_entities: vec![],
+        attached_media: None,
+        solution_media: None,
     });
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -136,6 +152,7 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
             voters: Some(5),
             chosen: true,
             correct: true,
+            media: None,
         }],
         total_voters: 5,
         closed: false,
@@ -144,6 +161,7 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
         multiple_choice: false,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: true,
         poll_hash: 55,
         solution: Some("Basic arithmetic!".into()),
@@ -152,6 +170,8 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
             end: 5,
             kind: TextStyleKind::Bold,
         }],
+        attached_media: None,
+        solution_media: None,
     });
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -315,6 +335,7 @@ fn poll_voters_dialog_filters_paginates_and_opens_voter_profile() {
                 voters: Some(2),
                 chosen: true,
                 correct: false,
+                media: None,
             },
             PollOptionView {
                 text: "Later".into(),
@@ -323,6 +344,7 @@ fn poll_voters_dialog_filters_paginates_and_opens_voter_profile() {
                 voters: Some(1),
                 chosen: false,
                 correct: false,
+                media: None,
             },
         ],
         selected_option: None,
@@ -426,6 +448,7 @@ fn multi_correct_quiz_selects_multiple_answers_before_submitting() {
                 voters: None,
                 chosen: false,
                 correct: false,
+                media: None,
             },
             PollOptionView {
                 text: "4".into(),
@@ -434,6 +457,7 @@ fn multi_correct_quiz_selects_multiple_answers_before_submitting() {
                 voters: None,
                 chosen: false,
                 correct: false,
+                media: None,
             },
             PollOptionView {
                 text: "5".into(),
@@ -442,6 +466,7 @@ fn multi_correct_quiz_selects_multiple_answers_before_submitting() {
                 voters: None,
                 chosen: false,
                 correct: false,
+                media: None,
             },
         ],
         total_voters: 0,
@@ -451,10 +476,13 @@ fn multi_correct_quiz_selects_multiple_answers_before_submitting() {
         multiple_choice: true,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: false,
         poll_hash: 88,
         solution: None,
         solution_entities: vec![],
+        attached_media: None,
+        solution_media: None,
     });
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -501,6 +529,7 @@ fn revoting_disabled_and_hide_results_until_close_enforce_poll_policies() {
                 voters: Some(3),
                 chosen: true,
                 correct: false,
+                media: None,
             },
             PollOptionView {
                 text: "No".into(),
@@ -509,6 +538,7 @@ fn revoting_disabled_and_hide_results_until_close_enforce_poll_policies() {
                 voters: Some(1),
                 chosen: false,
                 correct: false,
+                media: None,
             },
         ],
         total_voters: 4,
@@ -518,10 +548,13 @@ fn revoting_disabled_and_hide_results_until_close_enforce_poll_policies() {
         multiple_choice: false,
         revoting_disabled: true,
         hide_results_until_close: true,
+        open_answers: false,
         creator: false,
         poll_hash: 91,
         solution: None,
         solution_entities: vec![],
+        attached_media: None,
+        solution_media: None,
     });
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -558,4 +591,246 @@ fn revoting_disabled_and_hide_results_until_close_enforce_poll_policies() {
     assert!(closed_robot.find_by_text("75%").exists());
     assert!(closed_robot.find_by_tag("poll-voters-btn").exists());
     assert!(!closed_robot.find_by_tag("poll-retract-vote").exists());
+}
+
+struct SequenceMediaPicker {
+    files: Vec<(&'static str, &'static str, Vec<u8>)>,
+    next: AtomicUsize,
+}
+
+impl FilePicker for SequenceMediaPicker {
+    fn pick_file(
+        &self,
+        _options: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+        let idx = self.next.fetch_add(1, Ordering::Relaxed);
+        let entry = self.files.get(idx).cloned();
+        Box::pin(async move {
+            let Some((name, mime, bytes)) = entry else {
+                return Ok(None);
+            };
+            let mut meta = ContentMetadata::named(name);
+            meta.mime_type = Some(mime.to_owned());
+            Ok(Some(BytesContent::new(meta, bytes).handle()))
+        })
+    }
+
+    fn pick_folder(
+        &self,
+        _options: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentFolderRef>, FilePickerError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+static PICKER_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_renders_them() {
+    let _guard = PICKER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set_platform_file_picker(Rc::new(SequenceMediaPicker {
+        files: vec![
+            ("question.png", "image/png", vec![0x89, b'P', b'N', b'G']),
+            ("choice0.mp4", "video/mp4", vec![0, 0, 0, 1]),
+            ("explain.jpg", "image/jpeg", vec![0xFF, 0xD8, 0xFF, 0xD9]),
+        ],
+        next: AtomicUsize::new(0),
+    }));
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(600, 960);
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-poll").click());
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("poll-question-input").click());
+    assert!(robot.shell_mut().on_paste("Pick the clip"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-attach-question-media").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("poll-question-media-chip")
+        .assert_exists();
+
+    assert!(robot.find_by_tag("poll-option-input-0").click());
+    assert!(robot.shell_mut().on_paste("Clip A"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-attach-option-media-0").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("poll-option-media-chip-0")
+        .assert_exists();
+
+    assert!(robot.find_by_tag("poll-option-input-1").click());
+    assert!(robot.shell_mut().on_paste("Clip B"));
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("poll-toggle-quiz").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-correct-0").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-attach-solution-media").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("poll-solution-media-chip")
+        .assert_exists();
+
+    assert!(robot.find_by_tag("poll-create-submit").click());
+    robot.wait_for_motion();
+    clear_platform_file_picker();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::CreatePoll(draft)
+            if draft.question_media.as_ref().is_some_and(|m| m.file_name == "question.png")
+                && draft.option_media.first().and_then(Option::as_ref).is_some_and(|m| m.file_name == "choice0.mp4")
+                && draft.solution_media.as_ref().is_some_and(|m| m.file_name == "explain.jpg")
+    )));
+    drop(robot);
+
+    // Verify rendered poll card displays question media, per-option media, and quiz explanation media.
+    let mut snap = conversation();
+    snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 91,
+        question: "Pick the clip".into(),
+        question_entities: vec![],
+        options: vec![
+            PollOptionView {
+                text: "Clip A".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: Some(3),
+                chosen: true,
+                correct: true,
+                media: Some(PollEmbeddedMedia {
+                    kind_label: "Video".into(),
+                    file_name: Some("choice0.mp4".into()),
+                    mime_type: Some("video/mp4".into()),
+                    preview_bytes: None,
+                    width: 320,
+                    height: 240,
+                }),
+            },
+            PollOptionView {
+                text: "Clip B".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: Some(1),
+                chosen: false,
+                correct: false,
+                media: None,
+            },
+        ],
+        total_voters: 4,
+        closed: false,
+        public_voters: false,
+        quiz: true,
+        multiple_choice: false,
+        revoting_disabled: false,
+        hide_results_until_close: false,
+        open_answers: false,
+        creator: true,
+        poll_hash: 1,
+        solution: Some("Clip A wins.".into()),
+        solution_entities: vec![],
+        attached_media: Some(Box::new(PollEmbeddedMedia {
+            kind_label: "Photo".into(),
+            file_name: Some("question.png".into()),
+            mime_type: Some("image/png".into()),
+            preview_bytes: None,
+            width: 640,
+            height: 480,
+        })),
+        solution_media: Some(Box::new(PollEmbeddedMedia {
+            kind_label: "Photo".into(),
+            file_name: Some("explain.jpg".into()),
+            mime_type: Some("image/jpeg".into()),
+            preview_bytes: None,
+            width: 640,
+            height: 480,
+        })),
+    });
+    let mut view_robot = render(snap, |_| {});
+    view_robot
+        .find_by_tag("poll-attached-media")
+        .assert_exists();
+    view_robot
+        .find_by_tag("poll-option-media-0")
+        .assert_exists();
+    view_robot
+        .find_by_tag("poll-solution-media")
+        .assert_exists();
+}
+
+#[test]
+fn open_answers_poll_allows_adding_new_choice_from_poll_card() {
+    let mut snap = conversation();
+    snap.active_messages[0].text.clear();
+    snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 909,
+        question: "Favorite language?".into(),
+        question_entities: vec![],
+        options: vec![
+            PollOptionView {
+                text: "Rust".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+                media: None,
+            },
+            PollOptionView {
+                text: "Gleam".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+                media: None,
+            },
+        ],
+        total_voters: 0,
+        closed: false,
+        public_voters: true,
+        quiz: false,
+        multiple_choice: false,
+        revoting_disabled: false,
+        hide_results_until_close: false,
+        open_answers: true,
+        creator: false,
+        poll_hash: 1,
+        solution: None,
+        solution_entities: vec![],
+        attached_media: None,
+        solution_media: None,
+    });
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    robot.find_by_tag("poll-add-option-row").assert_exists();
+    assert!(robot.find_by_tag("poll-add-option-input").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("Zig"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-add-option-btn").click());
+    robot.wait_for_motion();
+
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::AddPollAnswer {
+            chat: CHAT,
+            message_id: 1,
+            text,
+        } if text == "Zig"
+    )));
 }

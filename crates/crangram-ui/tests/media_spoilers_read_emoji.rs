@@ -201,3 +201,106 @@ fn inline_custom_emoji_entity_renders_via_cranpose_inline_content() {
         text[..offset].encode_utf16().count()
     );
 }
+
+#[test]
+fn hidden_text_spoiler_renders_animated_particle_cover_and_tapping_reveals_text() {
+    let text = "The ending is secret plot twist today.";
+    let start = text.find("secret plot twist").expect("spoiler start");
+    let end = start + "secret plot twist".len();
+
+    let mut snap = conversation();
+    snap.active_messages[0] = ChatMessage {
+        id: 612,
+        text: text.into(),
+        entities: vec![TextSpan {
+            start,
+            end,
+            kind: TextStyleKind::Spoiler,
+        }],
+        ..snap.active_messages[0].clone()
+    };
+
+    let mut reduced = snap.clone();
+    reduced.appearance_prefs.reduce_motion = true;
+    // Reduced motion renders the particle cover without starting an infinite animation clock.
+    let mut reduced_robot = render(reduced, |_| {});
+    reduced_robot
+        .find_by_tag("text-spoiler-particles-612")
+        .assert_exists();
+    drop(reduced_robot);
+
+    let store = cranpose_coroflow::ViewModelStore::default();
+    store.put((), crangram_ui::PreviewCommands::new(|_| {}));
+    let mut robot = cranpose_testing::create_headless_robot_test(480, 800, move || {
+        cranpose_coroflow::ProvideViewModelStore(store.clone(), || {
+            crangram_ui::CrangramPreview(snap.clone(), crangram_ui::PreviewOverlays::default());
+        });
+    });
+    robot.wait_for_idle();
+    robot
+        .find_by_tag("text-spoiler-particles-612")
+        .assert_exists();
+    robot.advance_time(16_666_667);
+    assert!(
+        robot.shell_mut().has_active_animations(),
+        "unrevealed text spoiler must animate through Cranpose infinite transition"
+    );
+    assert!(robot.find_by_tag("text-spoiler-particles-612").click());
+    robot.wait_for_motion();
+    assert!(
+        !robot.find_by_tag("text-spoiler-particles-612").exists(),
+        "tapping the animated particle cover must reveal the text spoiler"
+    );
+}
+
+#[test]
+fn inline_custom_emoji_renders_live_lottie_and_webm_animations_inside_text() {
+    let text = "✨ and 🎬";
+    let spark_start = text.find('✨').expect("spark start");
+    let spark_end = spark_start + '✨'.len_utf8();
+    let film_start = text.find('🎬').expect("film start");
+    let film_end = film_start + '🎬'.len_utf8();
+    let lottie_doc_id = 5_368_000_000_000_000_001i64;
+    let webm_doc_id = 5_368_000_000_000_000_002i64;
+
+    let lottie_json = br#"{"v":"5.7.4","fr":30,"ip":0,"op":30,"w":64,"h":64,"nm":"ce","ddd":0,"assets":[],"layers":[]}"#;
+    let webm_bytes =
+        include_bytes!("../../crangram-client/tests/fixtures/transparent_sticker.webm");
+
+    let mut snap = conversation();
+    snap.active_messages[0].text = text.into();
+    snap.active_messages[0].entities = vec![
+        TextSpan {
+            start: spark_start,
+            end: spark_end,
+            kind: TextStyleKind::CustomEmoji {
+                document_id: lottie_doc_id,
+            },
+        },
+        TextSpan {
+            start: film_start,
+            end: film_end,
+            kind: TextStyleKind::CustomEmoji {
+                document_id: webm_doc_id,
+            },
+        },
+    ];
+    let thumbs = std::sync::Arc::make_mut(&mut snap.effects_dice_emoji.inline_thumbnails);
+    thumbs.insert(lottie_doc_id, SharedBytes::from(lottie_json.to_vec()));
+    thumbs.insert(webm_doc_id, SharedBytes::from(webm_bytes.to_vec()));
+
+    let store = cranpose_coroflow::ViewModelStore::default();
+    store.put((), crangram_ui::PreviewCommands::new(|_| {}));
+    let mut robot = cranpose_testing::create_headless_robot_test(480, 800, move || {
+        cranpose_coroflow::ProvideViewModelStore(store.clone(), || {
+            crangram_ui::CrangramPreview(snap.clone(), crangram_ui::PreviewOverlays::default());
+        });
+    });
+    robot.wait_for_idle();
+    robot
+        .find_by_tag(&format!("custom-emoji-lottie-{lottie_doc_id}"))
+        .assert_exists();
+    robot
+        .find_by_tag(&format!("custom-emoji-webm-{webm_doc_id}"))
+        .assert_exists();
+}

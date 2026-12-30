@@ -157,6 +157,7 @@ fn profile() -> crangram_client::AppSnapshot {
         shared_items: vec![SharedMediaItem {
             forward_id: None,
             message_id: 1,
+            date: 0,
             sender_name: "Alice".into(),
             title: "Design spec".into(),
             subtitle: "application/pdf".into(),

@@ -235,6 +235,7 @@ fn send_edited_media_crops_rotates_draws_scales_and_sets_spoiler_and_invert_medi
             caption_placement: CaptionPlacement::Above,
             quality: MediaQuality::Compact,
             delivery: MediaDeliveryFormat::CompressedPhoto,
+            ..MediaEditSpec::default()
         },
         delivery: crangram_client::SendDeliveryMode::Normal,
         reply: None,
@@ -366,6 +367,7 @@ fn send_edited_media_as_original_file_preserves_bytes_and_sets_force_file() {
             caption_placement: CaptionPlacement::Below,
             quality: MediaQuality::Original,
             delivery: MediaDeliveryFormat::OriginalFile,
+            ..MediaEditSpec::default()
         },
         delivery: crangram_client::SendDeliveryMode::Normal,
         reply: None,
@@ -638,5 +640,272 @@ fn muted_gif_rejects_unsupported_input_without_exposing_the_original() {
     assert!(
         crangram_client::process_media_bytes(b"bad clip", "clip.mp4", "video/mp4", None, &spec)
             .is_err()
+    );
+}
+
+fn synthetic_multi_keyframe_mp4(frame_count: usize, step_ms: u64, w: u32, h: u32) -> Vec<u8> {
+    let frames: Vec<crangram_client::CapturedRgbaFrame> = (0..frame_count)
+        .map(|idx| {
+            let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+            let r = ((idx * 41) % 255) as u8;
+            let g = ((idx * 73 + 40) % 255) as u8;
+            let b = ((idx * 109 + 80) % 255) as u8;
+            for px in rgba.as_chunks_mut::<4>().0 {
+                *px = [r, g, b, 255];
+            }
+            crangram_client::CapturedRgbaFrame::new(w, h, rgba, (idx as u64) * step_ms)
+                .expect("valid captured frame")
+        })
+        .collect();
+    crangram_client::recompress_rgba_video(&frames, MediaQuality::Original)
+        .expect("encode multi-keyframe mp4")
+}
+
+#[test]
+fn video_trim_and_recompress_clips_keyframes_reduces_size_and_scales_rgba() {
+    let source = synthetic_multi_keyframe_mp4(6, 500, 64, 64);
+    let probe = crangram_client::probe_video_mp4(&source).expect("probe mp4");
+    assert_eq!(probe.width, 64);
+    assert_eq!(probe.height, 64);
+    assert_eq!(probe.sample_count, 6);
+    assert!(
+        probe.duration_ms >= 2500,
+        "duration_ms={}",
+        probe.duration_ms
+    );
+    assert_eq!(probe.keyframe_ms.len(), 6);
+
+    // Keyframe-aligned trim to [500ms, 1500ms) keeps 2 samples (500ms and 1000ms).
+    let trimmed = crangram_client::process_media_bytes(
+        &source,
+        "demo.mp4",
+        "video/mp4",
+        None,
+        &MediaEditSpec {
+            quality: MediaQuality::Original,
+            video_trim: crangram_client::VideoTrimRange {
+                start_ms: 500,
+                end_ms: 1500,
+            },
+            ..MediaEditSpec::default()
+        },
+    )
+    .expect("trim video");
+    let trimmed_probe = crangram_client::probe_video_mp4(&trimmed.bytes).expect("probe trimmed");
+    assert_eq!(trimmed_probe.sample_count, 2);
+    assert!(trimmed_probe.duration_ms < probe.duration_ms);
+    assert!(trimmed.bytes.len() < source.len());
+
+    // Compact recompression decimates multi-IDR stream while preserving total clip duration.
+    let recompressed = crangram_client::process_media_bytes(
+        &source,
+        "demo.mp4",
+        "video/mp4",
+        None,
+        &MediaEditSpec {
+            quality: MediaQuality::Compact,
+            ..MediaEditSpec::default()
+        },
+    )
+    .expect("recompress video");
+    let compact_probe =
+        crangram_client::probe_video_mp4(&recompressed.bytes).expect("probe compact");
+    assert!(
+        compact_probe.sample_count < probe.sample_count,
+        "compact recompress must thin frames ({} vs {})",
+        compact_probe.sample_count,
+        probe.sample_count
+    );
+    assert!(
+        recompressed.bytes.len() < source.len(),
+        "compact recompress must shrink MP4 bytes ({} vs {})",
+        recompressed.bytes.len(),
+        source.len()
+    );
+
+    // Spatial RGBA recompression scales 640x480 down to <= 480px on Compact quality.
+    let big_frames = vec![
+        crangram_client::CapturedRgbaFrame::new(640, 480, vec![90u8; 640 * 480 * 4], 0)
+            .expect("frame 0"),
+        crangram_client::CapturedRgbaFrame::new(640, 480, vec![160u8; 640 * 480 * 4], 500)
+            .expect("frame 1"),
+    ];
+    let scaled_mp4 = crangram_client::recompress_rgba_video(&big_frames, MediaQuality::Compact)
+        .expect("recompress scaled mp4");
+    let scaled_probe = crangram_client::probe_video_mp4(&scaled_mp4).expect("probe scaled");
+    assert_eq!(scaled_probe.width, 480);
+    assert_eq!(scaled_probe.height, 368);
+}
+
+#[test]
+fn send_edited_video_with_trim_and_custom_cover_uploads_cover_and_sets_video_cover_and_timestamp() {
+    let upload_media_calls = Arc::new(Mutex::new(0usize));
+    let upload_media_c = Arc::clone(&upload_media_calls);
+    let observed_doc = Arc::new(Mutex::new(
+        None::<(Option<i64>, Option<i32>, bool, bool, bool, f64, Option<i64>)>,
+    ));
+    let observed_c = Arc::clone(&observed_doc);
+
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        chats: vec![],
+                        users: vec![],
+                        topics: None,
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return dialogs_reply();
+        }
+        if GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![peer_user(PEER_USER_ID, PEER_ACCESS_HASH)],
+                }))
+                .to_bytes(),
+            );
+        }
+        if SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if crangram_tl::api::functions::messages::UploadMedia::from_bytes(body).is_ok() {
+            *lock(&upload_media_c) += 1;
+            let media = enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                spoiler: false,
+                live_photo: false,
+                photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+                    has_stickers: false,
+                    id: 9001,
+                    access_hash: 777,
+                    file_reference: vec![1, 2, 3],
+                    date: 1_700_000_000,
+                    sizes: vec![],
+                    video_sizes: None,
+                    dc_id: 2,
+                }))),
+                video: None,
+                ttl_seconds: None,
+            });
+            return Reply::Result(media.to_bytes());
+        }
+        if let Ok(send) = SendMedia::from_bytes(body) {
+            if let enums::InputMedia::UploadedDocument(doc) = send.media {
+                let cover_id = match doc.video_cover {
+                    Some(enums::InputPhoto::InputPhoto(p)) => Some(p.id),
+                    _ => None,
+                };
+                let (has_streaming, dur) = doc
+                    .attributes
+                    .iter()
+                    .find_map(|a| match a {
+                        enums::DocumentAttribute::Video(v) => {
+                            Some((v.supports_streaming, v.duration))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or((false, 0.0));
+                *lock(&observed_c) = Some((
+                    cover_id,
+                    doc.video_timestamp,
+                    doc.thumb.is_some(),
+                    doc.nosound_video,
+                    has_streaming,
+                    dur,
+                    send.effect,
+                ));
+            }
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::MessageId(types::UpdateMessageId {
+                        id: 503,
+                        random_id: send.random_id,
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_203,
+                    seq: 4,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+
+    let video_bytes = synthetic_multi_keyframe_mp4(6, 500, 64, 64);
+    let cover_png = test_rgba_png(32, 32);
+    let request = EditedMediaRequest {
+        effect_id: None,
+        file_name: "trip.mp4".to_owned(),
+        mime_type: "video/mp4".to_owned(),
+        bytes: video_bytes,
+        decoded_rgba: None,
+        caption: "Trimmed highlight".to_owned(),
+        spec: MediaEditSpec {
+            quality: MediaQuality::Original,
+            delivery: MediaDeliveryFormat::CompressedPhoto,
+            video_trim: crangram_client::VideoTrimRange {
+                start_ms: 500,
+                end_ms: 2500,
+            },
+            video_cover: crangram_client::VideoCoverSelection::CustomImage {
+                bytes: cover_png,
+                timestamp_ms: Some(1500),
+            },
+            ..MediaEditSpec::default()
+        },
+        delivery: crangram_client::SendDeliveryMode::Normal,
+        reply: None,
+    };
+
+    app.client.dispatch(ClientCommand::SendEditedMedia {
+        target: DraftTarget {
+            chat,
+            topic_id: None,
+        },
+        request: Box::new(request),
+    });
+
+    assert!(app.tick_until(|_| lock(&observed_doc).is_some()));
+    assert_eq!(
+        *lock(&upload_media_calls),
+        1,
+        "custom video cover must upload through messages.uploadMedia"
+    );
+    let (cover_id, video_ts, has_thumb, nosound, supports_streaming, duration, _effect) =
+        lock(&observed_doc).expect("SendMedia observed");
+    assert_eq!(
+        cover_id,
+        Some(9001),
+        "video_cover must carry uploaded InputPhoto"
+    );
+    assert_eq!(
+        video_ts,
+        Some(1),
+        "video_timestamp must be shifted relative to trimmed start (1500ms - 500ms = 1s)"
+    );
+    assert!(
+        has_thumb,
+        "custom video cover must also attach thumb InputFile"
+    );
+    assert!(!nosound, "normal trimmed video must keep sound enabled");
+    assert!(
+        supports_streaming,
+        "trimmed MP4 must set supports_streaming"
+    );
+    assert!(
+        (duration - 2.0).abs() < 0.25,
+        "trimmed duration should be ~2.0s, got {duration}"
     );
 }

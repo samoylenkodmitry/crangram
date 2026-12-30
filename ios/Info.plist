@@ -34,6 +34,8 @@
 	<string>Share live camera video during Telegram video calls.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record voice messages and place Telegram voice and video calls.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Dictate search queries and messages using speech recognition.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose photos and videos to send in Telegram chats.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

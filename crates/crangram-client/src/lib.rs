@@ -44,6 +44,22 @@ pub use passkeys::{
     PasskeyChallengeView, PasskeyEntry, PasskeyLoginAssertion, PasskeyRegistrationCredential,
     PasskeysState, parse_passkey_challenge,
 };
+mod passport;
+pub use passport::{
+    PassportAuthFormView, PassportAuthRequest, PassportFieldValues, PassportRequiredItem,
+    PassportState, PassportValueKind, PassportVaultEntry, build_credentials_json,
+    parse_passport_deep_link,
+};
+pub mod webm_sticker;
+pub use webm_sticker::{
+    DecodedWebmSticker, WebmStickerError, WebmStickerFrame, decode_webm_sticker, is_webm_payload,
+};
+pub mod camera_capture;
+pub use camera_capture::{
+    CameraCaptureError, CapturedRgbaFrame, DualCameraPipCorner, EncodedCameraVideo,
+    MAX_CAPTURED_VIDEO_FRAMES, ROUND_VIDEO_EDGE_PX, composite_dual_camera_png,
+    composite_dual_camera_rgba, encode_round_video_mp4, encode_story_video_mp4,
+};
 mod watch_companion;
 pub use watch_companion::{
     DEFAULT_WATCH_QUICK_REPLIES, MAX_WATCH_CHATS, MAX_WATCH_QUICK_REPLIES,
@@ -212,7 +228,7 @@ pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
 mod media_editor;
 mod media_editor_effects;
-mod muted_gif;
+mod video_editor;
 pub use media_editor::{
     CaptionPlacement, CropPreset, CropRect, DrawPoint, DrawStroke, DrawStrokeColor,
     EditedMediaRequest, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
@@ -223,6 +239,10 @@ pub use media_editor::{
 pub use media_editor_effects::{
     CropHandle, MAX_BLUR_RADIUS, MediaOverlay, PhotoAdjustments, StickerBadgeKind,
     adjust_crop_rect, apply_photo_adjustments, rasterize_overlay,
+};
+pub use video_editor::{
+    ProcessedVideo, VideoCoverSelection, VideoProbe, VideoTrimRange, probe_video_mp4,
+    recompress_rgba_video,
 };
 mod voice_recorder;
 pub use voice_recorder::{
@@ -391,7 +411,8 @@ pub use notify_settings::{
 };
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
-    MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,
+    MIN_POLL_OPTIONS, PollDraft, PollMediaDraft, PollMediaSlot, PollMediaUploadSpec,
+    PollValidationError, PollVoterEntry, PollVotersState,
 };
 pub use privacy::{
     PrivacyAudience, PrivacyPeerEntry, PrivacyRuleUpdate, PrivacyRuleView, PrivacySettingKind,

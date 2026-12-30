@@ -344,6 +344,21 @@ pub(super) fn manage(
     if expected.is_some_and(|status| status != file.status()) {
         return;
     }
+    if action == DownloadAction::MoveToTop {
+        if at > 0 {
+            c.file_downloads[..=at].rotate_right(1);
+            restore::save(c);
+            c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+        }
+        if let Some(target) = c
+            .pending_doc_downloads
+            .get(&(chat.stable_key(), message_id))
+            .cloned()
+        {
+            c.media.prioritize_parts(&target);
+        }
+        return;
+    }
     if action != DownloadAction::Cancel {
         match (&file.transfer, action) {
             (Transfer::Interrupted, DownloadAction::Resume) => return restore::request(c, at),

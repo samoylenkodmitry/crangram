@@ -1,23 +1,27 @@
 //! Liquid Glass poll/quiz creation modal and paginated public poll voter list modal.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crangram_client::{
-    ChatId, ClientCommand, MAX_POLL_OPTIONS, MIN_POLL_OPTIONS, PollDraft, PollOptionView,
-    PollVoterEntry, PollVotersState,
+    ChatId, ClientCommand, MAX_POLL_OPTIONS, MIN_POLL_OPTIONS, PollDraft, PollMediaDraft,
+    PollOptionView, PollVoterEntry, PollVotersState, SharedBytes,
 };
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
         Alignment, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Column, ColumnSpec,
-        LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Point,
-        Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, key, remember, rememberLazyListState, rememberMutableStateOf,
+        FileFilter, FilePickerOptions, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text, TextFieldState,
+        TextWithOptions, VerticalAlignment, composable, key, remember, rememberLazyListState,
+        rememberMutableStateOf, rememberOpenFileLauncher,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{Handle, StateFlowCollect, rememberCoroutineScope};
 
 use crate::{
     data::AppServices,
@@ -84,6 +88,37 @@ impl Default for PollSettings {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PollPickTarget {
+    Question,
+    Option(u32),
+    Solution,
+}
+
+fn infer_poll_media_mime(name: &str, declared: Option<&str>) -> String {
+    if let Some(mime) = declared.filter(|m| !m.trim().is_empty()) {
+        return mime.to_owned();
+    }
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "mp4" | "mov" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+    .to_owned()
+}
+
+fn poll_media_picker_options() -> FilePickerOptions {
+    FilePickerOptions::default().with_filter(FileFilter::new(
+        "Media",
+        &["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "webm"],
+    ))
+}
+
 #[composable]
 pub(crate) fn PollComposerDialog(
     chat: ChatId,
@@ -92,6 +127,7 @@ pub(crate) fn PollComposerDialog(
     palette: CrangramPalette,
     on_close: Callback,
 ) {
+    let scope = rememberCoroutineScope();
     let question_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let description_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let solution_field = remember(|| TextFieldState::new("")).with(|s| *s);
@@ -104,14 +140,64 @@ pub(crate) fn PollComposerDialog(
     let next_option_id = rememberMutableStateOf(|| 2u32);
     let settings = rememberMutableStateOf(PollSettings::default);
     let correct_options = rememberMutableStateOf(BTreeSet::<usize>::new);
+    let question_media = rememberMutableStateOf(|| None::<PollMediaDraft>);
+    let option_media_map = rememberMutableStateOf(BTreeMap::<u32, PollMediaDraft>::new);
+    let solution_media = rememberMutableStateOf(|| None::<PollMediaDraft>);
+    let pick_target = rememberMutableStateOf(|| None::<PollPickTarget>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+
+    let media_launcher = rememberOpenFileLauncher("crangram.poll-media", move |picked| {
+        let Some(target) = pick_target.get_non_reactive() else {
+            return;
+        };
+        let Ok(Some(handle)) = picked else {
+            return;
+        };
+        scope.get().launch(async move {
+            let meta = handle.metadata();
+            let file_name = if meta.name.trim().is_empty() {
+                "poll-media.bin".to_owned()
+            } else {
+                meta.name.clone()
+            };
+            let mime_type = infer_poll_media_mime(&file_name, meta.mime_type.as_deref());
+            let Ok(bytes) = handle.read_all().await else {
+                return;
+            };
+            if bytes.is_empty() {
+                return;
+            }
+            let attached = PollMediaDraft {
+                file_name,
+                mime_type,
+                bytes: SharedBytes::from(bytes),
+            };
+            match target {
+                PollPickTarget::Question => question_media.set(Some(attached)),
+                PollPickTarget::Option(id) => {
+                    let mut next = option_media_map.get_non_reactive();
+                    next.insert(id, attached);
+                    option_media_map.set(next);
+                }
+                PollPickTarget::Solution => solution_media.set(Some(attached)),
+            }
+        });
+    });
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let on_close = on_close.clone();
+        let launcher_outer = media_launcher.clone();
         LiquidTheme(palette.liquid_theme(), move || {
             let fields = option_fields.get();
             let cfg = settings.get();
             let chosen_correct = correct_options.get();
+            let q_media = question_media.get();
+            let opt_media_by_id = option_media_map.get();
+            let sol_media = solution_media.get();
+            let option_media_list: Vec<Option<PollMediaDraft>> = fields
+                .iter()
+                .map(|(id, _)| opt_media_by_id.get(id).cloned())
+                .collect();
             let draft = PollDraft {
                 chat,
                 topic_id,
@@ -132,12 +218,16 @@ pub(crate) fn PollComposerDialog(
                 revoting_disabled: cfg.revoting_disabled,
                 open_answers: !cfg.quiz && cfg.open_answers,
                 hide_results_until_close: cfg.hide_results_until_close,
+                question_media: q_media.clone(),
+                option_media: option_media_list,
+                solution_media: if cfg.quiz { sol_media.clone() } else { None },
             };
             let validation = draft.validate();
             let can_create = validation.is_ok();
             let close_hdr = on_close.clone();
             let close_submit = on_close.clone();
             let is_quiz = cfg.quiz;
+            let launcher_box = launcher_outer.clone();
 
             BoxWithConstraints(place, move |outer| {
                 let max_h = outer.constraints().max_height;
@@ -160,6 +250,10 @@ pub(crate) fn PollComposerDialog(
                 let draft = draft.clone();
                 let close_hdr = close_hdr.clone();
                 let close_submit = close_submit.clone();
+                let q_media = q_media.clone();
+                let opt_media_by_id = opt_media_by_id.clone();
+                let sol_media = sol_media.clone();
+                let launcher_box = launcher_box.clone();
 
                 Column(
                     dialog_mod
@@ -200,6 +294,10 @@ pub(crate) fn PollComposerDialog(
 
                         let body_fields = fields.clone();
                         let body_correct = chosen_correct.clone();
+                        let body_q_media = q_media.clone();
+                        let body_opt_media = opt_media_by_id.clone();
+                        let body_sol_media = sol_media.clone();
+                        let body_launcher = launcher_box.clone();
                         Column(
                             Modifier::empty()
                                 .fill_max_width()
@@ -222,6 +320,28 @@ pub(crate) fn PollComposerDialog(
                                         .test_tag("poll-question-input"),
                                     palette,
                                 );
+                                let q_launcher = body_launcher.clone();
+                                if let Some(ref attached) = body_q_media {
+                                    let label = format!("Media: {} ×", attached.file_name);
+                                    PillButton(
+                                        label,
+                                        palette.accent_soft,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("poll-question-media-chip"),
+                                        move || question_media.set(None),
+                                    );
+                                } else {
+                                    PillButton(
+                                        "+ Attach Question Media".to_owned(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("poll-attach-question-media"),
+                                        move || {
+                                            pick_target.set(Some(PollPickTarget::Question));
+                                            q_launcher.launch(poll_media_picker_options());
+                                        },
+                                    );
+                                }
 
                                 Text(
                                     "Description (optional)",
@@ -250,86 +370,161 @@ pub(crate) fn PollComposerDialog(
                                 let option_count = body_fields.len();
                                 for (idx, (id, field)) in body_fields.iter().copied().enumerate() {
                                     let is_correct = is_quiz && body_correct.contains(&idx);
+                                    let opt_attached = body_opt_media.get(&id).cloned();
+                                    let opt_launcher = body_launcher.clone();
                                     key(id, move || {
-                                        Row(
+                                        Column(
                                             Modifier::empty().fill_max_width(),
-                                            RowSpec::new()
-                                                .horizontal_arrangement(
-                                                    LinearArrangement::SpacedBy(6.0),
-                                                )
-                                                .vertical_alignment(
-                                                    VerticalAlignment::CenterVertically,
-                                                ),
+                                            ColumnSpec::new().vertical_arrangement(
+                                                LinearArrangement::SpacedBy(4.0),
+                                            ),
                                             move || {
-                                                if is_quiz {
-                                                    let bg = if is_correct {
-                                                        palette.accent_soft
-                                                    } else {
-                                                        palette.surface
-                                                    };
-                                                    let fg = if is_correct {
-                                                        palette.accent_text
-                                                    } else {
-                                                        palette.text_muted
-                                                    };
-                                                    VectorIconButtonWithModifier(
-                                                        IconKind::Check,
-                                                        IconButtonSpec::round(bg, fg, 34.0),
-                                                        Modifier::empty().test_tag(format!(
-                                                            "poll-correct-{idx}"
-                                                        )),
-                                                        move || {
-                                                            let mut next =
-                                                                correct_options.get_non_reactive();
-                                                            if !next.remove(&idx) {
-                                                                next.insert(idx);
-                                                            }
-                                                            correct_options.set(next);
-                                                        },
-                                                    );
-                                                }
-                                                StyledTextField(
-                                                    field,
-                                                    InputFieldSpec::single_line("Option text"),
-                                                    Modifier::empty().weight(1.0).test_tag(
-                                                        format!("poll-option-input-{idx}"),
-                                                    ),
-                                                    palette,
-                                                );
-                                                if option_count > MIN_POLL_OPTIONS {
-                                                    VectorIconButtonWithModifier(
-                                                        IconKind::Trash,
-                                                        IconButtonSpec::round(
-                                                            palette.surface,
-                                                            palette.text_secondary,
-                                                            32.0,
+                                                let row_launcher = opt_launcher.clone();
+                                                let has_opt_media = opt_attached.is_some();
+                                                Row(
+                                                    Modifier::empty().fill_max_width(),
+                                                    RowSpec::new()
+                                                        .horizontal_arrangement(
+                                                            LinearArrangement::SpacedBy(6.0),
+                                                        )
+                                                        .vertical_alignment(
+                                                            VerticalAlignment::CenterVertically,
                                                         ),
+                                                    move || {
+                                                        if is_quiz {
+                                                            let bg = if is_correct {
+                                                                palette.accent_soft
+                                                            } else {
+                                                                palette.surface
+                                                            };
+                                                            let fg = if is_correct {
+                                                                palette.accent_text
+                                                            } else {
+                                                                palette.text_muted
+                                                            };
+                                                            VectorIconButtonWithModifier(
+                                                                IconKind::Check,
+                                                                IconButtonSpec::round(bg, fg, 34.0),
+                                                                Modifier::empty().test_tag(
+                                                                    format!("poll-correct-{idx}"),
+                                                                ),
+                                                                move || {
+                                                                    let mut next = correct_options
+                                                                        .get_non_reactive();
+                                                                    if !next.remove(&idx) {
+                                                                        next.insert(idx);
+                                                                    }
+                                                                    correct_options.set(next);
+                                                                },
+                                                            );
+                                                        }
+                                                        StyledTextField(
+                                                            field,
+                                                            InputFieldSpec::single_line(
+                                                                "Option text",
+                                                            ),
+                                                            Modifier::empty().weight(1.0).test_tag(
+                                                                format!("poll-option-input-{idx}"),
+                                                            ),
+                                                            palette,
+                                                        );
+                                                        let attach_launcher = row_launcher.clone();
+                                                        VectorIconButtonWithModifier(
+                                                            IconKind::Photo,
+                                                            IconButtonSpec::round(
+                                                                if has_opt_media {
+                                                                    palette.accent_soft
+                                                                } else {
+                                                                    palette.surface
+                                                                },
+                                                                if has_opt_media {
+                                                                    palette.accent_text
+                                                                } else {
+                                                                    palette.text_secondary
+                                                                },
+                                                                32.0,
+                                                            ),
+                                                            Modifier::empty().test_tag(format!(
+                                                                "poll-attach-option-media-{idx}"
+                                                            )),
+                                                            move || {
+                                                                pick_target.set(Some(
+                                                                    PollPickTarget::Option(id),
+                                                                ));
+                                                                attach_launcher.launch(
+                                                                    poll_media_picker_options(),
+                                                                );
+                                                            },
+                                                        );
+                                                        if option_count > MIN_POLL_OPTIONS {
+                                                            VectorIconButtonWithModifier(
+                                                                IconKind::Trash,
+                                                                IconButtonSpec::round(
+                                                                    palette.surface,
+                                                                    palette.text_secondary,
+                                                                    32.0,
+                                                                ),
+                                                                Modifier::empty().test_tag(
+                                                                    format!(
+                                                                        "poll-remove-option-{idx}"
+                                                                    ),
+                                                                ),
+                                                                move || {
+                                                                    let mut next = option_fields
+                                                                        .get_non_reactive();
+                                                                    if idx < next.len()
+                                                                        && next.len()
+                                                                            > MIN_POLL_OPTIONS
+                                                                    {
+                                                                        let (removed_id, _) =
+                                                                            next.remove(idx);
+                                                                        option_fields.set(next);
+                                                                        let mut next_media =
+                                                                            option_media_map
+                                                                                .get_non_reactive();
+                                                                        next_media
+                                                                            .remove(&removed_id);
+                                                                        option_media_map
+                                                                            .set(next_media);
+                                                                        let adjusted =
+                                                                            correct_options
+                                                                                .get_non_reactive()
+                                                                                .into_iter()
+                                                                                .filter_map(|c| {
+                                                                                    if c == idx {
+                                                                                        None
+                                                                                    } else if c
+                                                                                        > idx
+                                                                                    {
+                                                                                        Some(c - 1)
+                                                                                    } else {
+                                                                                        Some(c)
+                                                                                    }
+                                                                                })
+                                                                                .collect();
+                                                                        correct_options
+                                                                            .set(adjusted);
+                                                                    }
+                                                                },
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                                if let Some(ref attached) = opt_attached {
+                                                    let label =
+                                                        format!("Media: {} ×", attached.file_name);
+                                                    PillButton(
+                                                        label,
+                                                        palette.accent_soft,
+                                                        palette.accent_text,
                                                         Modifier::empty().test_tag(format!(
-                                                            "poll-remove-option-{idx}"
+                                                            "poll-option-media-chip-{idx}"
                                                         )),
                                                         move || {
                                                             let mut next =
-                                                                option_fields.get_non_reactive();
-                                                            if idx < next.len()
-                                                                && next.len() > MIN_POLL_OPTIONS
-                                                            {
-                                                                next.remove(idx);
-                                                                option_fields.set(next);
-                                                                let adjusted = correct_options
-                                                                    .get_non_reactive()
-                                                                    .into_iter()
-                                                                    .filter_map(|c| {
-                                                                        if c == idx {
-                                                                            None
-                                                                        } else if c > idx {
-                                                                            Some(c - 1)
-                                                                        } else {
-                                                                            Some(c)
-                                                                        }
-                                                                    })
-                                                                    .collect();
-                                                                correct_options.set(adjusted);
-                                                            }
+                                                                option_media_map.get_non_reactive();
+                                                            next.remove(&id);
+                                                            option_media_map.set(next);
                                                         },
                                                     );
                                                 }
@@ -378,6 +573,30 @@ pub(crate) fn PollComposerDialog(
                                             .test_tag("poll-solution-input"),
                                         palette,
                                     );
+                                    let sol_launcher = body_launcher.clone();
+                                    if let Some(ref attached) = body_sol_media {
+                                        let label =
+                                            format!("Explanation media: {} ×", attached.file_name);
+                                        PillButton(
+                                            label,
+                                            palette.accent_soft,
+                                            palette.accent_text,
+                                            Modifier::empty().test_tag("poll-solution-media-chip"),
+                                            move || solution_media.set(None),
+                                        );
+                                    } else {
+                                        PillButton(
+                                            "+ Attach Explanation Media".to_owned(),
+                                            palette.surface,
+                                            palette.accent_text,
+                                            Modifier::empty()
+                                                .test_tag("poll-attach-solution-media"),
+                                            move || {
+                                                pick_target.set(Some(PollPickTarget::Solution));
+                                                sol_launcher.launch(poll_media_picker_options());
+                                            },
+                                        );
+                                    }
                                 }
                             },
                         );

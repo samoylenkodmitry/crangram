@@ -610,6 +610,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         | UploadPayload::RoundVideo {
             chat, random_id, ..
         } => (chat, random_id),
+        UploadPayload::EditedVideoCover { upload_id, .. } => {
+            super::media_editor::on_cover_upload_failed(c, upload_id, None);
+            return;
+        }
         UploadPayload::ProfileMedia { .. } => {
             super::profile_media::on_upload_media_failed(c);
             return;
@@ -620,6 +624,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         }
         UploadPayload::AlbumItem(spec) => {
             super::album_composer::on_upload_failed(c, spec.batch_id);
+            return;
+        }
+        UploadPayload::PollMedia(spec) => {
+            super::polls::on_upload_failed(c, spec.batch_id);
             return;
         }
         UploadPayload::ReplaceMessageMedia(_) => {
@@ -1084,6 +1092,15 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         target @ DownloadTarget::EffectSticker { .. } => {
             super::effect_playback::complete(c, &target, Some(done.bytes))
         }
+        DownloadTarget::CustomEmojiAsset { doc_id, .. } => {
+            if !done.bytes.is_empty() {
+                std::sync::Arc::make_mut(&mut c.effects_dice_emoji.state.inline_thumbnails)
+                    .insert(doc_id, SharedBytes::from(done.bytes));
+                DirtySlices::EFFECTS_DICE_EMOJI
+            } else {
+                DirtySlices::NONE
+            }
+        }
         DownloadTarget::PeerAvatar { chat, .. } => {
             let shared = SharedBytes::from(done.bytes);
             super::sync::apply_peer_avatar(c, chat, &shared);
@@ -1382,6 +1399,7 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
         target @ DownloadTarget::EffectSticker { .. } => {
             dirty.insert(super::effect_playback::complete(c, &target, None));
         }
+        DownloadTarget::CustomEmojiAsset { .. } => {}
     }
     dirty
 }
@@ -1560,12 +1578,27 @@ fn send_uploaded_cloud_media(
             delivery,
             spoiler,
             caption_placement,
-            animation,
+            video_attr,
+            muted_gif,
+            video_thumb,
+            video_cover,
+            video_timestamp,
             ..
         } => (
             chat,
             super::media_editor::build_edited_cloud_media(
-                input_file, file_name, mime_type, delivery, spoiler, animation,
+                input_file,
+                super::media_editor::EditedCloudMediaSpec {
+                    file_name,
+                    mime_type,
+                    delivery,
+                    spoiler,
+                    video_attr,
+                    muted_gif,
+                    video_thumb,
+                    video_cover,
+                    video_timestamp,
+                },
             ),
             caption,
             random_id,
@@ -1573,6 +1606,10 @@ fn send_uploaded_cloud_media(
             false,
             caption_placement.is_inverted(),
         ),
+        UploadPayload::EditedVideoCover { upload_id, .. } => {
+            super::media_editor::on_cover_file_uploaded(c, input_file, upload_id);
+            return;
+        }
         UploadPayload::RoundVideo {
             chat,
             file_name,
@@ -1608,6 +1645,10 @@ fn send_uploaded_cloud_media(
         }
         UploadPayload::AlbumItem(spec) => {
             super::album_composer::on_file_uploaded(c, input_file, *spec);
+            return;
+        }
+        UploadPayload::PollMedia(spec) => {
+            super::polls::on_file_uploaded(c, input_file, *spec);
             return;
         }
         UploadPayload::ReplaceMessageMedia(spec) => {

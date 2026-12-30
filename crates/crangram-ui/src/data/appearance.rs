@@ -196,12 +196,169 @@ impl ChatSwipeAction {
     }
 }
 
+/// How the app switches automatically between day and night palettes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AutoNightMode {
+    /// Follow Cranpose's OS system theme (`isSystemInDarkTheme`).
+    #[default]
+    System,
+    /// Switch to dark between `night_start_hour` and `night_end_hour`.
+    Scheduled,
+    /// Always use the daytime palette.
+    Light,
+    /// Always use the nighttime palette.
+    Dark,
+}
+
+impl AutoNightMode {
+    pub(crate) const ALL: [Self; 4] = [Self::System, Self::Scheduled, Self::Light, Self::Dark];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Scheduled => "Scheduled",
+            Self::Light => "Day",
+            Self::Dark => "Night",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Scheduled => "scheduled",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub(crate) fn resolve_dark(
+        self,
+        unix_secs: i64,
+        night_start_hour: u8,
+        night_end_hour: u8,
+    ) -> Option<bool> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(false),
+            Self::Dark => Some(true),
+            Self::Scheduled => {
+                let hour = (unix_secs.rem_euclid(86_400) / 3_600) as u8;
+                let start = night_start_hour % 24;
+                let end = night_end_hour % 24;
+                let is_night = if start < end {
+                    hour >= start && hour < end
+                } else if start > end {
+                    hour >= start || hour < end
+                } else {
+                    false
+                };
+                Some(is_night)
+            }
+        }
+    }
+}
+
+/// Battery threshold at which Power Saving Mode engages automatically via Cranpose `power`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PowerSavingThreshold {
+    #[default]
+    Off,
+    Battery10,
+    Battery20,
+    Battery30,
+    Always,
+}
+
+impl PowerSavingThreshold {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Battery10,
+        Self::Battery20,
+        Self::Battery30,
+        Self::Always,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Battery10 => "10%",
+            Self::Battery20 => "20%",
+            Self::Battery30 => "30%",
+            Self::Always => "Always",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Battery10 => "10",
+            Self::Battery20 => "20",
+            Self::Battery30 => "30",
+            Self::Always => "always",
+        }
+    }
+
+    pub(crate) const fn battery_percent(self) -> Option<u8> {
+        match self {
+            Self::Battery10 => Some(10),
+            Self::Battery20 => Some(20),
+            Self::Battery30 => Some(30),
+            Self::Off | Self::Always => None,
+        }
+    }
+}
+
+/// Granular Power Saving Mode rules evaluated against Cranpose [`cranpose_services::PowerState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PowerSavingPrefs {
+    pub(crate) threshold: PowerSavingThreshold,
+    pub(crate) disable_animations: bool,
+    pub(crate) disable_autoplay_gifs: bool,
+    pub(crate) disable_autoplay_videos: bool,
+}
+
+impl Default for PowerSavingPrefs {
+    fn default() -> Self {
+        Self {
+            threshold: PowerSavingThreshold::Off,
+            disable_animations: true,
+            disable_autoplay_gifs: true,
+            disable_autoplay_videos: true,
+        }
+    }
+}
+
+impl PowerSavingPrefs {
+    pub(crate) fn is_active(self, power: cranpose_services::PowerState) -> bool {
+        match self.threshold {
+            PowerSavingThreshold::Off => false,
+            PowerSavingThreshold::Always => true,
+            threshold => {
+                if power.should_pause_work() {
+                    return true;
+                }
+                if let (Some(limit), cranpose_services::PowerReading::Known(battery)) =
+                    (threshold.battery_percent(), power.battery)
+                {
+                    !battery.charging && battery.percent <= limit
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Appearance {
     pub(crate) backdrop: Backdrop,
     pub(crate) tint: GlassTint,
     pub(crate) swipe_right: ChatSwipeAction,
     pub(crate) swipe_left: ChatSwipeAction,
+    pub(crate) night_mode: AutoNightMode,
+    pub(crate) night_start_hour: u8,
+    pub(crate) night_end_hour: u8,
+    pub(crate) power_saving: PowerSavingPrefs,
 }
 
 impl Default for Appearance {
@@ -211,6 +368,10 @@ impl Default for Appearance {
             tint: GlassTint::default(),
             swipe_right: ChatSwipeAction::ReadUnread,
             swipe_left: ChatSwipeAction::Archive,
+            night_mode: AutoNightMode::System,
+            night_start_hour: 22,
+            night_end_hour: 7,
+            power_saving: PowerSavingPrefs::default(),
         }
     }
 }
@@ -218,11 +379,18 @@ impl Default for Appearance {
 impl Appearance {
     fn to_text(self) -> String {
         format!(
-            "backdrop = {}\ntint = {}\nswipe_right = {}\nswipe_left = {}\n",
+            "backdrop = {}\ntint = {}\nswipe_right = {}\nswipe_left = {}\nnight_mode = {}\nnight_start_hour = {}\nnight_end_hour = {}\npower_threshold = {}\npower_animations = {}\npower_gifs = {}\npower_videos = {}\n",
             self.backdrop.key(),
             self.tint.key(),
             self.swipe_right.key(),
             self.swipe_left.key(),
+            self.night_mode.key(),
+            self.night_start_hour % 24,
+            self.night_end_hour % 24,
+            self.power_saving.threshold.key(),
+            self.power_saving.disable_animations,
+            self.power_saving.disable_autoplay_gifs,
+            self.power_saving.disable_autoplay_videos,
         )
     }
 
@@ -257,6 +425,47 @@ impl Appearance {
                         .find(|known| known.key() == value)
                     {
                         read.swipe_left = known;
+                    }
+                }
+                "night_mode" => {
+                    if let Some(known) = AutoNightMode::ALL
+                        .into_iter()
+                        .find(|known| known.key() == value)
+                    {
+                        read.night_mode = known;
+                    }
+                }
+                "night_start_hour" => {
+                    if let Ok(hour) = value.parse::<u8>() {
+                        read.night_start_hour = hour % 24;
+                    }
+                }
+                "night_end_hour" => {
+                    if let Ok(hour) = value.parse::<u8>() {
+                        read.night_end_hour = hour % 24;
+                    }
+                }
+                "power_threshold" => {
+                    if let Some(known) = PowerSavingThreshold::ALL
+                        .into_iter()
+                        .find(|known| known.key() == value)
+                    {
+                        read.power_saving.threshold = known;
+                    }
+                }
+                "power_animations" => {
+                    if let Ok(flag) = value.parse::<bool>() {
+                        read.power_saving.disable_animations = flag;
+                    }
+                }
+                "power_gifs" => {
+                    if let Ok(flag) = value.parse::<bool>() {
+                        read.power_saving.disable_autoplay_gifs = flag;
+                    }
+                }
+                "power_videos" => {
+                    if let Ok(flag) = value.parse::<bool>() {
+                        read.power_saving.disable_autoplay_videos = flag;
                     }
                 }
                 _ => {}

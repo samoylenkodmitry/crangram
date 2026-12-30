@@ -71,6 +71,7 @@ mod notifications;
 mod notify_settings;
 mod outgoing;
 mod passkeys;
+mod passport;
 mod pinned;
 mod polls;
 mod privacy;
@@ -604,6 +605,17 @@ pub(crate) enum PendingRpc {
     FinishPasskeyLogin {
         assertion: Box<crate::PasskeyLoginAssertion>,
     },
+    GetAllSecureValues,
+    SaveSecureValue {
+        kind: crate::PassportValueKind,
+        fields: Box<crate::PassportFieldValues>,
+        value_secret: Option<[u8; 32]>,
+    },
+    DeleteSecureValue {
+        kind: crate::PassportValueKind,
+    },
+    GetPassportAuthForm(Box<crate::PassportAuthRequest>),
+    AcceptPassportAuthorization,
     GetRichMessage {
         chat: ChatId,
         message_id: i64,
@@ -617,6 +629,14 @@ pub(crate) enum PendingRpc {
         batch_id: u64,
         item_id: u64,
         spoiler: crate::AlbumSpoilerMode,
+    },
+    UploadPollMedia {
+        batch_id: u64,
+        slot: crate::PollMediaSlot,
+    },
+    UploadEditedVideoCover {
+        upload_id: u64,
+        thumb_file: Box<enums::InputFile>,
     },
     SendAlbum {
         batch_id: u64,
@@ -750,6 +770,7 @@ pub(crate) enum PendingRpc {
     },
     VotePoll,
     ClosePoll,
+    AddPollAnswer,
     GetPollResults,
     GetPollVotes {
         request_id: u64,
@@ -1529,8 +1550,14 @@ pub struct TelegramClient {
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
     pub(crate) passkeys: crate::PasskeysState,
+    pub(crate) passport: crate::PassportState,
+    pub(crate) passport_master_secret: Option<[u8; 32]>,
+    pub(crate) passport_value_secrets: HashMap<crate::PassportValueKind, [u8; 32]>,
+    pub(crate) passport_raw_values: Vec<types::SecureValue>,
     pub(crate) rich_docs: rich_documents::RichDocumentsStore,
     pub(crate) album_store: album_composer::AlbumComposerStore,
+    pub(crate) poll_uploads: polls::PollUploadStore,
+    pub(crate) edited_video_covers: media_editor::EditedVideoCoverStore,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
     pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
     pub(crate) venue_search: crate::VenueSearchState,
@@ -1961,8 +1988,14 @@ impl TelegramClient {
             localization,
             mini_apps: crate::MiniAppsState::default(),
             passkeys: crate::PasskeysState::default(),
+            passport: crate::PassportState::default(),
+            passport_master_secret: None,
+            passport_value_secrets: HashMap::new(),
+            passport_raw_values: Vec::new(),
             rich_docs: rich_documents::RichDocumentsStore::default(),
             album_store: album_composer::AlbumComposerStore::default(),
+            poll_uploads: polls::PollUploadStore::default(),
+            edited_video_covers: media_editor::EditedVideoCoverStore::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
             group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
             venue_search: crate::VenueSearchState::default(),
@@ -2734,9 +2767,16 @@ impl TelegramClient {
                 message_id,
                 options,
             } => messaging::handle_vote_poll(self, chat, message_id, options),
-            ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, draft),
+            ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, *draft),
             ClientCommand::ClosePoll { chat, message_id } => {
                 polls::handle_close_poll(self, chat, message_id);
+            }
+            ClientCommand::AddPollAnswer {
+                chat,
+                message_id,
+                text,
+            } => {
+                polls::handle_add_poll_answer(self, chat, message_id, text);
             }
             ClientCommand::RefreshPollResults { chat, message_id } => {
                 polls::handle_refresh_poll_results(self, chat, message_id);
@@ -3904,6 +3944,30 @@ impl TelegramClient {
             ClientCommand::CancelPasskeyLogin => {
                 passkeys::cancel_login(self);
             }
+            ClientCommand::OpenPassport => {
+                passport::handle_open(self);
+            }
+            ClientCommand::ClosePassport => {
+                passport::handle_close(self);
+            }
+            ClientCommand::UnlockPassport { password } => {
+                passport::handle_unlock(self, password);
+            }
+            ClientCommand::SavePassportValue { kind, fields } => {
+                passport::handle_save_value(self, kind, *fields);
+            }
+            ClientCommand::DeletePassportValue { kind } => {
+                passport::handle_delete_value(self, kind);
+            }
+            ClientCommand::OpenPassportAuthRequest(request) => {
+                passport::handle_open_auth_request(self, *request);
+            }
+            ClientCommand::AcceptPassportAuthorization => {
+                passport::handle_accept_authorization(self);
+            }
+            ClientCommand::DismissPassportAuthForm => {
+                passport::handle_dismiss_auth_form(self);
+            }
             ClientCommand::OpenRichDocument { chat, message_id } => {
                 rich_documents::open_reader(self, chat, message_id);
             }
@@ -4590,6 +4654,21 @@ impl TelegramClient {
             PendingRpc::DeletePasskey { id } => passkeys::on_passkey_deleted(self, id, body),
             PendingRpc::InitPasskeyLogin => passkeys::on_login_options(self, body),
             PendingRpc::FinishPasskeyLogin { .. } => passkeys::on_login_finished(self, body),
+            PendingRpc::GetAllSecureValues => passport::on_all_secure_values(self, body),
+            PendingRpc::SaveSecureValue {
+                kind,
+                fields,
+                value_secret,
+            } => passport::on_secure_value_saved(self, kind, *fields, value_secret, body),
+            PendingRpc::DeleteSecureValue { kind } => {
+                passport::on_secure_value_deleted(self, kind, body);
+            }
+            PendingRpc::GetPassportAuthForm(request) => {
+                passport::on_authorization_form(self, *request, body);
+            }
+            PendingRpc::AcceptPassportAuthorization => {
+                passport::on_authorization_accepted(self, body);
+            }
             PendingRpc::GetRichMessage { chat, message_id } => {
                 rich_documents::on_rich_message_loaded(self, chat, message_id, body);
             }
@@ -4605,6 +4684,15 @@ impl TelegramClient {
                 spoiler,
             } => {
                 album_composer::on_upload_media_result(self, batch_id, item_id, spoiler, body);
+            }
+            PendingRpc::UploadPollMedia { batch_id, slot } => {
+                polls::on_upload_media_result(self, batch_id, slot, body);
+            }
+            PendingRpc::UploadEditedVideoCover {
+                upload_id,
+                thumb_file,
+            } => {
+                media_editor::on_cover_media_uploaded(self, upload_id, *thumb_file, body);
             }
             PendingRpc::SendAlbum { batch_id } => {
                 album_composer::on_send_album_result(self, batch_id, body, now_ms);
@@ -4803,7 +4891,7 @@ impl TelegramClient {
                 fact_check::on_fact_check_result(self, chat, &requests, body);
             }
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
-            PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
+            PendingRpc::ClosePoll | PendingRpc::AddPollAnswer | PendingRpc::GetPollResults => {
                 polls::on_poll_updates(self, body, now_ms);
             }
             PendingRpc::GetPollVotes { request_id, mode } => {
@@ -5847,6 +5935,10 @@ impl TelegramClient {
                 polls::on_poll_action_error(self, "Close poll", &error);
                 return;
             }
+            PendingRpc::AddPollAnswer => {
+                polls::on_poll_action_error(self, "Add poll option", &error);
+                return;
+            }
             PendingRpc::GetPollResults => {
                 polls::on_poll_action_error(self, "Refresh poll results", &error);
                 return;
@@ -6334,6 +6426,18 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetAllSecureValues
+            | PendingRpc::SaveSecureValue { .. }
+            | PendingRpc::DeleteSecureValue { .. }
+            | PendingRpc::GetPassportAuthForm(_)
+            | PendingRpc::AcceptPassportAuthorization => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    passport::on_rpc_error(self, &error);
+                }
+                return;
+            }
             PendingRpc::GetRichMessage { .. }
             | PendingRpc::SendRichDocument
             | PendingRpc::EditRichDocument { .. } => {
@@ -6349,6 +6453,22 @@ impl TelegramClient {
                     auth::handle_migration_error(self, &pending, target_dc);
                 } else {
                     album_composer::on_rpc_error(self, batch_id, &error);
+                }
+                return;
+            }
+            PendingRpc::UploadEditedVideoCover { upload_id, .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    media_editor::on_cover_upload_failed(self, upload_id, Some(&error));
+                }
+                return;
+            }
+            PendingRpc::UploadPollMedia { batch_id, .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    polls::on_upload_rpc_error(self, batch_id, &error);
                 }
                 return;
             }
@@ -7262,6 +7382,7 @@ impl TelegramClient {
                 .clone_from(&self.localization);
             self.cached_snapshot.mini_apps.clone_from(&self.mini_apps);
             self.cached_snapshot.passkeys.clone_from(&self.passkeys);
+            self.cached_snapshot.passport.clone_from(&self.passport);
             self.cached_snapshot.accounts.clone_from(&self.accounts);
         }
 
@@ -7481,6 +7602,7 @@ fn empty_snapshot() -> AppSnapshot {
         localization: crate::LocalizationState::default(),
         mini_apps: crate::MiniAppsState::default(),
         passkeys: crate::PasskeysState::default(),
+        passport: crate::PassportState::default(),
         rich_documents: crate::RichDocumentsState::default(),
         album_composer: crate::AlbumComposerState::default(),
         channel_direct_messages: crate::ChannelDirectMessagesState::default(),

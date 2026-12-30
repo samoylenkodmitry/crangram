@@ -8,8 +8,8 @@ use crangram_client::model::{DownloadAction, DownloadBatch, DownloadStatus, File
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions, composable,
-        rememberLazyListState,
+        LinearArrangement, Modifier, PointerEventKind, Row, RowSpec, Text, TextWithOptions,
+        composable, rememberLazyListState,
     },
     text::FontWeight,
 };
@@ -58,7 +58,7 @@ pub(super) fn DownloadsDialog(vm: Handle<SettingsViewModel>, palette: CrangramPa
                         key.finish()
                     }),
                     move |i| {
-                        DownloadRow(items[i].clone(), vm, palette);
+                        DownloadRow(i, items[i].clone(), vm, palette);
                     },
                 );
             },
@@ -106,7 +106,12 @@ fn BatchControls(
 }
 
 #[composable]
-fn DownloadRow(file: FileProgress, vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
+fn DownloadRow(
+    index: usize,
+    file: FileProgress,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+) {
     let (status, label, action) = match file.status {
         DownloadStatus::Loading => ("Downloading", "Pause", DownloadAction::Pause),
         DownloadStatus::Paused => ("Paused", "Resume", DownloadAction::Resume),
@@ -116,10 +121,50 @@ fn DownloadRow(file: FileProgress, vm: Handle<SettingsViewModel>, palette: Crang
     };
     let (chat, message_id, document_id) = (file.chat, file.message_id, file.document_id);
     let submit = move |op| vm.get().on_download(chat, message_id, document_id, op);
+    let row_mod = Modifier::empty()
+        .fill_max_width()
+        .padding_symmetric(2.0, 8.0)
+        .test_tag(format!("download-row-{document_id}"))
+        .then(if index > 0 {
+            Modifier::empty().pointer_input(
+                ("download-drag-top", document_id),
+                move |scope| async move {
+                    scope
+                        .await_pointer_event_scope(|await_scope| async move {
+                            let mut drag_start_y = None::<f32>;
+                            let mut promoted = false;
+                            loop {
+                                let ev = await_scope.await_pointer_event().await;
+                                match ev.kind {
+                                    PointerEventKind::Down => {
+                                        drag_start_y = Some(ev.position.y);
+                                        promoted = false;
+                                    }
+                                    PointerEventKind::Move if !promoted => {
+                                        if let Some(start_y) = drag_start_y
+                                            && start_y - ev.position.y >= 24.0
+                                        {
+                                            promoted = true;
+                                            submit(DownloadAction::MoveToTop);
+                                            ev.consume();
+                                        }
+                                    }
+                                    PointerEventKind::Up | PointerEventKind::Cancel => {
+                                        drag_start_y = None;
+                                        promoted = false;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        })
+                        .await;
+                },
+            )
+        } else {
+            Modifier::empty()
+        });
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(2.0, 8.0),
+        row_mod,
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             TextWithOptions(
@@ -147,6 +192,17 @@ fn DownloadRow(file: FileProgress, vm: Handle<SettingsViewModel>, palette: Crang
                             .content_description(format!("{label} {name}")),
                         move || submit(action),
                     );
+                    if index > 0 {
+                        PillButton(
+                            "Top".into(),
+                            palette.surface,
+                            palette.accent_text,
+                            Modifier::empty()
+                                .test_tag(format!("download-prioritize-{document_id}"))
+                                .content_description(format!("Move {name} to top")),
+                            move || submit(DownloadAction::MoveToTop),
+                        );
+                    }
                     PillButton(
                         "Cancel".into(),
                         palette.surface,

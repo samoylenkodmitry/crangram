@@ -159,6 +159,19 @@ pub enum DownloadTarget {
         /// Compressed size declared by the catalog.
         size: usize,
     },
+    /// Animated (`.tgs` Lottie or `.webm` VP9+alpha) or static inline custom emoji document (`README.md:525`).
+    CustomEmojiAsset {
+        /// Telegram custom emoji document ID.
+        doc_id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Current Telegram document reference.
+        file_reference: Vec<u8>,
+        /// Storage data center.
+        dc_id: i16,
+        /// Declared document byte size.
+        size: usize,
+    },
     /// Small dialog/profile avatar (`InputPeerPhotoFileLocation`).
     PeerAvatar {
         /// Owning chat.
@@ -190,7 +203,9 @@ impl DownloadTarget {
                 message_id,
                 ..
             } => Some((ChatId::Secret(chat_id), message_id)),
-            Self::EffectSticker { .. } | Self::PeerAvatar { .. } => None,
+            Self::EffectSticker { .. }
+            | Self::CustomEmojiAsset { .. }
+            | Self::PeerAvatar { .. } => None,
         }
     }
 
@@ -220,6 +235,7 @@ impl DownloadTarget {
             Self::CloudPhoto { dc_id, .. }
             | Self::CloudDocument { dc_id, .. }
             | Self::EffectSticker { dc_id, .. }
+            | Self::CustomEmojiAsset { dc_id, .. }
             | Self::CloudDocumentThumb { dc_id, .. }
             | Self::SecretFile { dc_id, .. }
             | Self::PeerAvatar { dc_id, .. } => *dc_id,
@@ -237,7 +253,9 @@ impl DownloadTarget {
 
     fn byte_limit(&self) -> usize {
         match self {
-            Self::EffectSticker { size, .. } => (*size).min(MAX_FILE_BYTES),
+            Self::EffectSticker { size, .. } | Self::CustomEmojiAsset { size, .. } => {
+                (*size).min(MAX_FILE_BYTES)
+            }
             _ => MAX_FILE_BYTES,
         }
     }
@@ -263,6 +281,12 @@ impl DownloadTarget {
                 },
             )),
             Self::EffectSticker {
+                doc_id,
+                access_hash,
+                file_reference,
+                ..
+            }
+            | Self::CustomEmojiAsset {
                 doc_id,
                 access_hash,
                 file_reference,
@@ -432,6 +456,8 @@ pub enum UploadPayload {
     StoryMedia(Box<crate::StoryPublishUpload>),
     /// One photo or video item inside an outgoing multi-media album (`M01`).
     AlbumItem(Box<crate::AlbumUploadSpec>),
+    /// Media attached to a poll question, answer option, or quiz explanation.
+    PollMedia(Box<crate::PollMediaUploadSpec>),
     /// Replacement media for an existing sent cloud message (`messages.editMessage`).
     ReplaceMessageMedia(Box<ReplaceMediaUpload>),
     /// Secret Chat encrypted photo.
@@ -502,7 +528,7 @@ pub enum UploadPayload {
         /// Audio MIME type (e.g. `audio/mpeg`).
         mime_type: String,
     },
-    /// Pre-send edited photo/file with spoiler and caption placement options (`M02`).
+    /// Pre-send edited photo/video/file with spoiler, caption, trim, and cover options (`M02`).
     EditedMedia {
         /// Target chat.
         chat: ChatId,
@@ -518,14 +544,31 @@ pub enum UploadPayload {
         random_id: i64,
         /// Message effect captured at the start of this upload.
         effect_id: Option<i64>,
-        /// Animation metadata derived from the video-only MP4.
-        animation: Option<types::DocumentAttributeVideo>,
+        /// Video attribute derived from an edited video or muted GIF MP4.
+        video_attr: Option<types::DocumentAttributeVideo>,
+        /// Whether the video is a muted looping GIF (`nosound_video` + `DocumentAttributeAnimated`).
+        muted_gif: bool,
+        /// Uploaded custom video thumbnail (`InputFile`) paired with `video_cover`.
+        video_thumb: Option<enums::InputFile>,
+        /// Uploaded custom cover photo (`InputPhoto`) obtained via `messages.uploadMedia`.
+        video_cover: Option<enums::InputPhoto>,
+        /// Cover frame timestamp in seconds (`InputMediaUploadedDocument.video_timestamp`).
+        video_timestamp: Option<i32>,
         /// Compressed media or an original file.
         delivery: crate::MediaDeliveryFormat,
         /// Spoiler veil setting.
         spoiler: crate::MediaSpoilerMode,
         /// Caption below vs above media (`invert_media`).
         caption_placement: crate::CaptionPlacement,
+    },
+    /// First-stage custom cover image upload for an edited video (`README.md:562`).
+    EditedVideoCover {
+        /// Correlation ID into `TelegramClient::edited_video_covers`.
+        upload_id: u64,
+        /// Target chat (for failure attribution).
+        chat: ChatId,
+        /// Client random correlation ID (for optimistic message failure attribution).
+        random_id: i64,
     },
     /// Circular Telegram round video note upload (`M14`).
     RoundVideo {
@@ -885,6 +928,11 @@ impl MediaQueue {
         reader: PartsFor,
     ) {
         self.streams.open(self.ids.next(), media, target, reader);
+    }
+
+    /// Moves a queued background download ahead of other downloads while keeping active playback first.
+    pub(crate) fn prioritize_parts(&mut self, target: &DownloadTarget) {
+        self.streams.prioritize(target);
     }
 
     /// Returns the next stream that waits for a new file reference, with its old target.
@@ -1386,6 +1434,7 @@ impl MediaQueue {
             | DownloadTarget::CloudDocument { .. }
             | DownloadTarget::CloudDocumentThumb { .. }
             | DownloadTarget::EffectSticker { .. }
+            | DownloadTarget::CustomEmojiAsset { .. }
             | DownloadTarget::PeerAvatar { .. } => finished.data,
         };
         if finished.persist_to_disk
@@ -1472,10 +1521,12 @@ impl MediaQueue {
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
             | UploadPayload::AlbumItem(_)
+            | UploadPayload::PollMedia(_)
             | UploadPayload::CreateStickerPack { .. }
             | UploadPayload::HistoryImport { .. }
             | UploadPayload::Ringtone { .. }
             | UploadPayload::EditedMedia { .. }
+            | UploadPayload::EditedVideoCover { .. }
             | UploadPayload::RoundVideo { .. }
             | UploadPayload::ReplaceMessageMedia(_) => {
                 let input_file = if finished.is_big {

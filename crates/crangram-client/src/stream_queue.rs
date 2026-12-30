@@ -61,6 +61,7 @@ pub(crate) struct StreamQueue {
 
 struct StreamJob {
     id: u64,
+    reader: PartsFor,
     demand: MediaDemand,
     target: DownloadTarget,
     dc_id: i16,
@@ -114,6 +115,7 @@ impl StreamQueue {
             .position(|job| job.target.is_same_document(&target));
         if let Some(at) = known {
             if reader == PartsFor::Playback {
+                self.jobs[at].reader = PartsFor::Playback;
                 self.jobs[at..].rotate_left(1);
             }
             return;
@@ -128,6 +130,7 @@ impl StreamQueue {
         }
         let job = StreamJob {
             id,
+            reader,
             demand,
             dc_id: target.dc_id().max(1),
             target,
@@ -140,6 +143,30 @@ impl StreamQueue {
         match reader {
             PartsFor::Playback => self.jobs.push(job),
             PartsFor::Download => self.jobs.insert(0, job),
+        }
+    }
+
+    /// Promotes a queued download job to the highest priority among background downloads
+    /// (served first by `next_part`'s reverse scan while keeping active playback strictly ahead).
+    pub(crate) fn prioritize(&mut self, target: &DownloadTarget) {
+        self.drop_closed();
+        let Some(at) = self
+            .jobs
+            .iter()
+            .position(|job| job.target.is_same_document(target))
+        else {
+            return;
+        };
+        if self.jobs[at].reader == PartsFor::Playback {
+            return;
+        }
+        let playback_start = self
+            .jobs
+            .iter()
+            .position(|job| job.reader == PartsFor::Playback)
+            .unwrap_or(self.jobs.len());
+        if at + 1 < playback_start {
+            self.jobs[at..playback_start].rotate_left(1);
         }
     }
 

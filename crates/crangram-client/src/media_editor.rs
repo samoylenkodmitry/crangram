@@ -42,6 +42,12 @@ pub enum MediaEditError {
     /// The client could not create a video-only Telegram animation.
     #[error("Mute as GIF needs an H.264 MP4 clip without photo edits.")]
     UnsupportedAnimation,
+    /// Video container or codec could not be trimmed or recompressed.
+    #[error("Video trim and recompress need a non-fragmented MP4 video clip.")]
+    UnsupportedVideoEdit,
+    /// Trim start/end bounds were inverted or outside the video duration.
+    #[error("Video trim start must be earlier than the trim end inside the clip duration.")]
+    InvalidVideoTrim,
     /// PNG bitstream was malformed or failed checksum verification.
     #[error("Invalid PNG image: {0}")]
     InvalidPng(&'static str),
@@ -457,18 +463,27 @@ pub struct MediaEditSpec {
     pub quality: MediaQuality,
     /// Inline photo vs uncompressed file vs muted GIF delivery.
     pub delivery: MediaDeliveryFormat,
+    /// Optional keyframe-aligned start/end trim range for outgoing videos (`README.md:560`).
+    pub video_trim: crate::VideoTrimRange,
+    /// Optional cover frame timestamp or custom cover image for outgoing videos (`README.md:562`).
+    pub video_cover: crate::VideoCoverSelection,
 }
 
 impl MediaEditSpec {
-    /// Returns `true` when pixel processing (crop, rotate, adjust, draw, overlay, or resize) is required.
+    /// Returns `true` when photo-specific pixel edits (crop, rotate, adjust, draw, or overlay) are set.
     #[must_use]
-    pub fn has_pixel_edits(&self) -> bool {
+    pub fn has_image_only_edits(&self) -> bool {
         !self.crop.is_full()
             || self.rotation != MediaRotation::Deg0
             || !self.adjustments.is_identity()
             || !self.strokes.is_empty()
             || !self.overlays.is_empty()
-            || self.quality != MediaQuality::Original
+    }
+
+    /// Returns `true` when pixel processing (crop, rotate, adjust, draw, overlay, or resize) is required.
+    #[must_use]
+    pub fn has_pixel_edits(&self) -> bool {
+        self.has_image_only_edits() || self.quality != MediaQuality::Original
     }
 }
 
@@ -546,8 +561,8 @@ pub struct EditedMediaRequest {
 /// Result of running the pre-send media edit pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessedMedia {
-    /// Playback time of an animation after removing the audio track.
-    pub animation_duration: Option<std::time::Duration>,
+    /// Processed video metadata (duration, muted GIF mode, cover frame timestamp/image) for video clips.
+    pub video: Option<crate::ProcessedVideo>,
     /// Final encoded bytes ready for upload.
     pub bytes: Vec<u8>,
     /// Output filename (updated to `.png` when re-encoded).
@@ -574,11 +589,16 @@ pub fn process_media_bytes(
     if original_bytes.len() > crate::media::MAX_FILE_BYTES {
         return Err(MediaEditError::TooLarge);
     }
-    if spec.delivery == MediaDeliveryFormat::MutedGif {
-        if spec.has_pixel_edits() || !mime_type.starts_with("video/") {
-            return Err(MediaEditError::UnsupportedAnimation);
-        }
-        return crate::muted_gif::prepare(original_bytes, file_name);
+    if spec.delivery == MediaDeliveryFormat::MutedGif && !mime_type.starts_with("video/") {
+        return Err(MediaEditError::UnsupportedAnimation);
+    }
+    if mime_type.starts_with("video/")
+        && (spec.delivery != MediaDeliveryFormat::OriginalFile
+            || spec.video_trim != crate::VideoTrimRange::FULL
+            || spec.quality != MediaQuality::Original
+            || spec.video_cover != crate::VideoCoverSelection::DefaultFrame)
+    {
+        return crate::video_editor::prepare_video(original_bytes, file_name, mime_type, spec);
     }
     if !spec.has_pixel_edits() {
         let (width, height) = decoded_rgba
@@ -586,7 +606,7 @@ pub fn process_media_bytes(
             .or_else(|| png_dimensions(original_bytes))
             .unwrap_or((0, 0));
         return Ok(ProcessedMedia {
-            animation_duration: None,
+            video: None,
             bytes: original_bytes.to_vec(),
             file_name: file_name.to_owned(),
             mime_type: mime_type.to_owned(),
@@ -609,7 +629,7 @@ pub fn process_media_bytes(
         return Err(MediaEditError::TooLarge);
     }
     Ok(ProcessedMedia {
-        animation_duration: None,
+        video: None,
         bytes: encoded,
         file_name: replace_extension_png(file_name),
         mime_type: "image/png".to_owned(),
@@ -814,7 +834,7 @@ fn blend_pixel(dst: &mut [u8], src: [u8; 4]) {
     dst[3] = (alpha + (u16::from(dst[3]) * inv) / 255).min(255) as u8;
 }
 
-fn scaled_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+pub(crate) fn scaled_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     if width >= height {
         let new_h = ((u64::from(height) * u64::from(max_edge)) / u64::from(width.max(1)))
             .max(1)
@@ -828,7 +848,7 @@ fn scaled_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     }
 }
 
-fn resize_bilinear(image: &RgbaImage, out_w: u32, out_h: u32) -> RgbaImage {
+pub(crate) fn resize_bilinear(image: &RgbaImage, out_w: u32, out_h: u32) -> RgbaImage {
     let mut pixels = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
     let src_w = image.width;
     let src_h = image.height;

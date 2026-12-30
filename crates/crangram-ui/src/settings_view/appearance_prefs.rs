@@ -102,6 +102,8 @@ pub(crate) fn AppearancePrefsDialog(
                             AccentThemeSection(vm, state.accent_theme, palette);
                             TextScaleSection(vm, state.text_scale_percent, palette);
                             AccessibilitySection(vm, &state, palette);
+                            super::power_night_prefs::AutoNightModeSection(services, palette);
+                            super::power_night_prefs::PowerSavingSection(services, palette);
                             crate::chat_swipe_prefs::ChatSwipeSettingsSection(services, palette);
                             PerChatWallpapersSummarySection(vm, &state, &dialogs.dialogs, palette);
                         },

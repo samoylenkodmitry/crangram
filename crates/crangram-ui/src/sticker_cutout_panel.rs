@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use coroflow::{Dispatchers, with_context};
-use crangram_client::{StickerCutoutOptions, StickerCutoutResult, cutout_sticker_png};
+use crangram_client::{
+    RgbaImage, StickerCutoutOptions, StickerCutoutResult, cutout_sticker_png, cutout_sticker_rgba,
+};
 use cranpose::{
     LaunchedEffect,
     prelude::{
@@ -15,6 +17,7 @@ use cranpose::{
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
+use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
 
 use crate::{
     theme::{CrangramPalette, text_style},
@@ -172,19 +175,52 @@ pub(crate) fn StickerCutoutPanel(
     let active = controls.enabled.get();
     let tol = controls.tolerance.get();
     let outline = controls.outline_px.get();
+    // Decode any picked photo format (PNG, JPEG, WebP, BMP, GIF, platform HEIC) via Cranpose's
+    // unified image loader so cutout works uniformly across all formats without platform crutches.
+    let (decoded_rgba, decode_err): (Option<Arc<RgbaImage>>, Option<String>) = picked_file
+        .as_ref()
+        .filter(|_| active)
+        .map(|file| {
+            let state = rememberAsyncImage(ImageRequest::bytes(
+                format!("sticker-cutout-src-{}", file.id),
+                Arc::clone(&file.bytes),
+            ))
+            .value();
+            match state {
+                ImageLoadState::Ready(bitmap) => match RgbaImage::new(
+                    bitmap.width(),
+                    bitmap.height(),
+                    bitmap.rgba8_pixels().into_owned(),
+                ) {
+                    Ok(img) => (Some(Arc::new(img)), None),
+                    Err(err) => (None, Some(err.to_string())),
+                },
+                ImageLoadState::Failed(err) => (None, Some(err.to_string())),
+                ImageLoadState::Loading => (None, None),
+            }
+        })
+        .unwrap_or((None, None));
+    let decode_phase = if decoded_rgba.is_some() {
+        1u8
+    } else if decode_err.is_some() {
+        2u8
+    } else {
+        0u8
+    };
     let effect_key = picked_file
         .as_ref()
         .filter(|_| active)
-        .map(|f| (f.id, tol, outline));
+        .map(|f| (f.id, tol, outline, decode_phase));
     let effect_bytes = picked_file.as_ref().map(|f| Arc::clone(&f.bytes));
 
     LaunchedEffect(effect_key, move |_| async move {
-        let Some(key @ (_, tol, outline)) = effect_key else {
+        let Some((file_id, tol, outline, _)) = effect_key else {
             if controls.job.get_non_reactive() != CutoutJobState::Idle {
                 controls.job.set(CutoutJobState::Idle);
             }
             return;
         };
+        let key = (file_id, tol, outline);
         if matches!(
             controls.job.get_non_reactive(),
             CutoutJobState::Ready { key: k, .. } if k == key
@@ -195,6 +231,16 @@ pub(crate) fn StickerCutoutPanel(
             controls.job.set(CutoutJobState::Idle);
             return;
         };
+        let is_png = bytes.len() >= 8 && bytes[..8] == [137, 80, 78, 71, 13, 10, 26, 10];
+        if decoded_rgba.is_none() && !is_png {
+            if let Some(error) = decode_err {
+                controls.job.set(CutoutJobState::Failed { key, error });
+            } else {
+                // Wait for Cranpose's async image decoder to finish decoding JPEG/WebP/HEIC.
+                controls.job.set(CutoutJobState::Running { key });
+            }
+            return;
+        }
         controls.job.set(CutoutJobState::Running { key });
         let opts = StickerCutoutOptions {
             remove_background: true,
@@ -203,7 +249,11 @@ pub(crate) fn StickerCutoutPanel(
             ..StickerCutoutOptions::default()
         };
         let outcome = with_context(&Dispatchers::default_pool(), async move {
-            cutout_sticker_png(&bytes, opts)
+            if let Some(rgba) = decoded_rgba {
+                cutout_sticker_rgba(&rgba, opts)
+            } else {
+                cutout_sticker_png(&bytes, opts)
+            }
         })
         .await;
         match outcome {

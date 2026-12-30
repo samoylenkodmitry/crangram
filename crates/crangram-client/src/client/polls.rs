@@ -1,6 +1,8 @@
 //! Telegram Layer 237 poll and quiz RPC handlers: creation, closing, results refresh,
 //! and paginated public voter inspection.
 
+use std::collections::HashMap;
+
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
     TlDeserialize,
@@ -11,13 +13,29 @@ use cranpose_services::unix_time_secs;
 use super::{messaging, random_i64, sync};
 use crate::{
     client::{PendingRpc, TelegramClient},
+    media::{NewUpload, UploadPayload},
     model::{ChatId, DirtySlices, MessageAttachment, PollOptionView},
-    polls::{PollDraft, PollVoterEntry, PollVotersState},
+    polls::{
+        PollDraft, PollMediaSlot, PollMediaUploadSpec, PollVoterEntry, PollVotersState,
+        ValidatedPollDraft,
+    },
     rich_text::{encode_entities, parse_markdown},
-    updates::{format_time_label, peer_to_chat_id},
+    updates::{format_rpc_error, format_time_label, peer_to_chat_id},
 };
 
 const VOTERS_PAGE_LIMIT: i32 = 50;
+
+struct InFlightPoll {
+    draft: ValidatedPollDraft,
+    expected_uploads: usize,
+    resolved_media: HashMap<PollMediaSlot, enums::InputMedia>,
+}
+
+#[derive(Default)]
+pub(crate) struct PollUploadStore {
+    next_batch_id: u64,
+    in_flight: HashMap<u64, InFlightPoll>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoterLoadMode {
@@ -37,6 +55,7 @@ struct PollSnapshot {
     multiple_choice: bool,
     revoting_disabled: bool,
     hide_results_until_close: bool,
+    open_answers: bool,
     creator: bool,
     poll_hash: i64,
     outgoing: bool,
@@ -65,12 +84,240 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
         return;
     };
 
+    let mut pending_uploads = Vec::new();
+    if let Some(ref media) = validated.question_media {
+        pending_uploads.push((PollMediaSlot::Question, media.clone()));
+    }
+    for (idx, item) in validated.option_media.iter().enumerate() {
+        if let Some(media) = item {
+            pending_uploads.push((PollMediaSlot::Option(idx), media.clone()));
+        }
+    }
+    if let Some(ref media) = validated.solution_media {
+        pending_uploads.push((PollMediaSlot::Solution, media.clone()));
+    }
+
+    if pending_uploads.is_empty() {
+        dispatch_poll_send_media(c, peer, validated, &HashMap::new());
+        return;
+    }
+
+    c.poll_uploads.next_batch_id = c.poll_uploads.next_batch_id.wrapping_add(1).max(1);
+    let batch_id = c.poll_uploads.next_batch_id;
+    let chat = validated.chat;
+    c.poll_uploads.in_flight.insert(
+        batch_id,
+        InFlightPoll {
+            draft: validated,
+            expected_uploads: pending_uploads.len(),
+            resolved_media: HashMap::with_capacity(pending_uploads.len()),
+        },
+    );
+
+    for (slot, media) in pending_uploads {
+        let spec = PollMediaUploadSpec {
+            batch_id,
+            chat,
+            slot,
+            file_name: media.file_name.clone(),
+            mime_type: media.mime_type.clone(),
+            is_photo: media.is_photo(),
+        };
+        if let Err(err) = c.media.enqueue_upload(NewUpload {
+            file_name: media.file_name,
+            bytes: media.bytes.as_slice().to_vec(),
+            payload: UploadPayload::PollMedia(Box::new(spec)),
+        }) {
+            c.poll_uploads.in_flight.remove(&batch_id);
+            c.status_banner = Some(format!("Failed to queue poll media: {err}"));
+            c.mark_dirty();
+            return;
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn on_file_uploaded(
+    c: &mut TelegramClient,
+    input_file: enums::InputFile,
+    spec: PollMediaUploadSpec,
+) {
+    let Some(batch) = c.poll_uploads.in_flight.get(&spec.batch_id) else {
+        return;
+    };
+    let Some(peer) = c.input_peer_for(batch.draft.chat) else {
+        c.poll_uploads.in_flight.remove(&spec.batch_id);
+        c.status_banner = Some("Unable to resolve chat for poll media upload".into());
+        c.mark_dirty();
+        return;
+    };
+    let media = if spec.is_photo {
+        enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
+            spoiler: false,
+            live_photo: false,
+            file: input_file,
+            stickers: None,
+            ttl_seconds: None,
+            video: None,
+        }))
+    } else {
+        let mut attributes = vec![enums::DocumentAttribute::Filename(
+            types::DocumentAttributeFilename {
+                file_name: spec.file_name,
+            },
+        )];
+        if spec.mime_type.starts_with("video/") {
+            attributes.push(enums::DocumentAttribute::Video(Box::new(
+                types::DocumentAttributeVideo {
+                    round_message: false,
+                    supports_streaming: true,
+                    nosound: false,
+                    duration: 0.0,
+                    w: 0,
+                    h: 0,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                },
+            )));
+        }
+        enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+            nosound_video: false,
+            force_file: false,
+            spoiler: false,
+            file: input_file,
+            thumb: None,
+            mime_type: spec.mime_type,
+            attributes,
+            stickers: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+        }))
+    };
+    let req = functions::messages::UploadMedia {
+        business_connection_id: None,
+        peer,
+        media,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::UploadPollMedia {
+            batch_id: spec.batch_id,
+            slot: spec.slot,
+        },
+    );
+}
+
+pub(crate) fn on_upload_media_result(
+    c: &mut TelegramClient,
+    batch_id: u64,
+    slot: PollMediaSlot,
+    body: &[u8],
+) {
+    if !c.poll_uploads.in_flight.contains_key(&batch_id) {
+        return;
+    }
+    let resolved = match enums::MessageMedia::from_bytes(body) {
+        Ok(enums::MessageMedia::Photo(p)) => match p.photo {
+            Some(enums::Photo::Photo(photo)) => enums::InputMedia::Photo(types::InputMediaPhoto {
+                spoiler: false,
+                live_photo: false,
+                id: enums::InputPhoto::InputPhoto(types::InputPhoto {
+                    id: photo.id,
+                    access_hash: photo.access_hash,
+                    file_reference: photo.file_reference,
+                }),
+                ttl_seconds: None,
+                video: None,
+            }),
+            _ => {
+                fail_poll_upload(
+                    c,
+                    batch_id,
+                    "Telegram returned an empty photo for poll media",
+                );
+                return;
+            }
+        },
+        Ok(enums::MessageMedia::Document(d)) => match d.document {
+            Some(enums::Document::Document(doc)) => {
+                enums::InputMedia::Document(Box::new(types::InputMediaDocument {
+                    spoiler: false,
+                    id: enums::InputDocument::InputDocument(types::InputDocument {
+                        id: doc.id,
+                        access_hash: doc.access_hash,
+                        file_reference: doc.file_reference,
+                    }),
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                    query: None,
+                }))
+            }
+            _ => {
+                fail_poll_upload(
+                    c,
+                    batch_id,
+                    "Telegram returned an empty document for poll media",
+                );
+                return;
+            }
+        },
+        _ => {
+            fail_poll_upload(
+                c,
+                batch_id,
+                "Unexpected uploadMedia response for poll media",
+            );
+            return;
+        }
+    };
+    let ready = if let Some(batch) = c.poll_uploads.in_flight.get_mut(&batch_id) {
+        batch.resolved_media.insert(slot, resolved);
+        batch.resolved_media.len() >= batch.expected_uploads
+    } else {
+        false
+    };
+    if ready && let Some(batch) = c.poll_uploads.in_flight.remove(&batch_id) {
+        let Some(peer) = c.input_peer_for(batch.draft.chat) else {
+            c.status_banner = Some("Unable to resolve chat for poll".into());
+            c.mark_dirty();
+            return;
+        };
+        dispatch_poll_send_media(c, peer, batch.draft, &batch.resolved_media);
+    }
+}
+
+pub(crate) fn on_upload_failed(c: &mut TelegramClient, batch_id: u64) {
+    fail_poll_upload(c, batch_id, "Failed to upload poll media attachment");
+}
+
+pub(crate) fn on_upload_rpc_error(c: &mut TelegramClient, batch_id: u64, error: &RpcErrorInfo) {
+    let msg = format!("Poll media upload failed: {}", format_rpc_error(error));
+    fail_poll_upload(c, batch_id, &msg);
+}
+
+fn fail_poll_upload(c: &mut TelegramClient, batch_id: u64, message: &str) {
+    if c.poll_uploads.in_flight.remove(&batch_id).is_some() {
+        c.status_banner = Some(message.to_owned());
+        c.mark_dirty();
+    }
+}
+
+fn dispatch_poll_send_media(
+    c: &mut TelegramClient,
+    peer: enums::InputPeer,
+    validated: ValidatedPollDraft,
+    resolved_media: &HashMap<PollMediaSlot, enums::InputMedia>,
+) {
     let parsed_question = parse_markdown(&validated.question);
     let question_entities = encode_entities(&parsed_question.text, &parsed_question.entities);
     let answers = validated
         .options
         .iter()
-        .map(|raw| {
+        .enumerate()
+        .map(|(idx, raw)| {
             let parsed = parse_markdown(raw);
             let entities = encode_entities(&parsed.text, &parsed.entities);
             enums::PollAnswer::InputPollAnswer(types::InputPollAnswer {
@@ -78,7 +325,7 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
                     text: parsed.text,
                     entities,
                 },
-                media: None,
+                media: resolved_media.get(&PollMediaSlot::Option(idx)).cloned(),
             })
         })
         .collect();
@@ -135,10 +382,16 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
     let media = enums::InputMedia::Poll(Box::new(types::InputMediaPoll {
         poll,
         correct_answers,
-        attached_media: None,
+        attached_media: resolved_media
+            .get(&PollMediaSlot::Question)
+            .cloned()
+            .map(Box::new),
         solution,
         solution_entities,
-        solution_media: None,
+        solution_media: resolved_media
+            .get(&PollMediaSlot::Solution)
+            .cloned()
+            .map(Box::new),
     }));
 
     let reply_to = validated.topic_id.filter(|&id| id > 0).map(|top_id| {
@@ -236,7 +489,7 @@ pub(crate) fn handle_close_poll(c: &mut TelegramClient, chat: ChatId, message_id
         public_voters: poll_info.public_voters,
         multiple_choice: poll_info.multiple_choice,
         quiz: poll_info.quiz,
-        open_answers: false,
+        open_answers: poll_info.open_answers,
         revoting_disabled: poll_info.revoting_disabled,
         shuffle_answers: false,
         hide_results_until_close: poll_info.hide_results_until_close,
@@ -275,6 +528,63 @@ pub(crate) fn handle_close_poll(c: &mut TelegramClient, chat: ChatId, message_id
         rich_message: None,
     };
     c.send_rpc_tracked(&req, PendingRpc::ClosePoll);
+}
+
+pub(crate) fn handle_add_poll_answer(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    text: String,
+) {
+    if chat.is_secret() {
+        c.status_banner = Some("Polls are not supported in secret chats".into());
+        c.mark_dirty();
+        return;
+    }
+    let Some(poll_info) = find_poll(c, chat, message_id) else {
+        return;
+    };
+    if poll_info.closed {
+        c.status_banner = Some("This poll is already closed".into());
+        c.mark_dirty();
+        return;
+    }
+    if poll_info.quiz || !poll_info.open_answers {
+        c.status_banner = Some("This poll does not allow adding new choices".into());
+        c.mark_dirty();
+        return;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        c.status_banner = Some("Enter an answer choice first".into());
+        c.mark_dirty();
+        return;
+    }
+    let parsed = parse_markdown(trimmed);
+    if parsed.text.trim().is_empty() || parsed.text.chars().count() > crate::MAX_POLL_OPTION_CHARS {
+        c.status_banner = Some(format!(
+            "Poll options must be 1..={} characters",
+            crate::MAX_POLL_OPTION_CHARS
+        ));
+        c.mark_dirty();
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let entities = encode_entities(&parsed.text, &parsed.entities);
+    let req = functions::messages::AddPollAnswer {
+        peer,
+        msg_id: message_id as i32,
+        answer: enums::PollAnswer::InputPollAnswer(types::InputPollAnswer {
+            text: types::TextWithEntities {
+                text: parsed.text,
+                entities,
+            },
+            media: None,
+        }),
+    };
+    c.send_rpc_tracked(&req, PendingRpc::AddPollAnswer);
 }
 
 pub(crate) fn handle_refresh_poll_results(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
@@ -541,6 +851,7 @@ fn poll_from_message(msg: &crate::model::ChatMessage) -> Option<PollSnapshot> {
         multiple_choice,
         revoting_disabled,
         hide_results_until_close,
+        open_answers,
         creator,
         poll_hash,
         ..
@@ -559,6 +870,7 @@ fn poll_from_message(msg: &crate::model::ChatMessage) -> Option<PollSnapshot> {
         multiple_choice: *multiple_choice,
         revoting_disabled: *revoting_disabled,
         hide_results_until_close: *hide_results_until_close,
+        open_answers: *open_answers,
         creator: *creator,
         poll_hash: *poll_hash,
         outgoing: msg.outgoing,
