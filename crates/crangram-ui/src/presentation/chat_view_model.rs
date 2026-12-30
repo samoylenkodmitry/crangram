@@ -819,7 +819,21 @@ impl ChatViewModel {
             }
             _ => None,
         };
-        (target, crangram_client::AttachmentOptions { kind, reply })
+        let delivery = if chat.is_secret()
+            || matches!(self.composer_mode.value(), ComposerMode::Edit { .. })
+        {
+            SendDeliveryMode::Normal
+        } else {
+            self.delivery_mode.value()
+        };
+        (
+            target,
+            crangram_client::AttachmentOptions {
+                kind,
+                reply,
+                delivery,
+            },
+        )
     }
 
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {

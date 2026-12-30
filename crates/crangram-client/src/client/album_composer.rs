@@ -374,6 +374,7 @@ pub(super) fn send_album(c: &mut TelegramClient) {
     }
 
     let options = crate::AttachmentOptions {
+        delivery: crate::SendDeliveryMode::Normal,
         kind: crate::AttachmentKind::Media,
         reply: c.album_store.state.reply.clone(),
     };

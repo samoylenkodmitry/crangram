@@ -274,7 +274,10 @@ fn original_file_preserves_the_selected_jpeg_and_never_clears_a_text_draft() {
                 chat: CHAT,
                 topic_id: None,
             },
-            options: AttachmentOptions { kind, reply: None },
+            options: AttachmentOptions {
+                kind,
+                ..AttachmentOptions::default()
+            },
             file_name: "cover.jpg".into(),
             mime_type: "image/jpeg".into(),
             bytes: b"unchanged image payload".to_vec(),
@@ -347,6 +350,7 @@ fn a_picker_uses_the_original_topic_and_the_quote_survives_upload() {
             topic_id: Some(42),
         },
         options: AttachmentOptions {
+            delivery: crangram_client::SendDeliveryMode::Normal,
             kind: AttachmentKind::File,
             reply: Some(AttachmentReply {
                 message_id: 77,
@@ -382,4 +386,151 @@ fn a_picker_uses_the_original_topic_and_the_quote_survives_upload() {
         .expect("delivered");
     assert_eq!(row.reply_to_id, Some(77));
     assert_eq!(row.reply_preview.as_deref(), Some("notes"));
+}
+
+#[test]
+fn scheduled_attachments_confirm_only_the_original_topic_without_entering_live_history() {
+    use crangram_client::{
+        AttachmentKind, AttachmentReply, ChatId, MessageQuote, ScheduledSend, SendDeliveryMode,
+        schedule_now,
+    };
+    use crangram_tl::api::{
+        enums::{InputMedia, InputReplyTo, Update},
+        types,
+    };
+
+    use super::super::{
+        forum::{FORUM, message},
+        topic_actions::forum_with,
+    };
+
+    let chat = ChatId::Channel(FORUM);
+    let at = i32::try_from(schedule_now() + 3600).expect("future schedule");
+    for (kind, ack_topic) in [(AttachmentKind::File, 42), (AttachmentKind::Media, 91)] {
+        let mut app = forum_with(move |query| {
+            if SaveFilePart::from_bytes(query).is_ok() {
+                return Reply::Result(true.to_bytes());
+            }
+            let Ok(req) = SendMedia::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            assert_eq!(req.schedule_date, Some(at));
+            assert!(!req.clear_draft);
+            assert_eq!(req.message, "notes");
+            assert!(matches!(
+                (kind, req.media),
+                (AttachmentKind::File, InputMedia::UploadedDocument(_))
+                    | (AttachmentKind::Media, InputMedia::UploadedPhoto(_))
+            ));
+            let Some(InputReplyTo::Message(header)) = req.reply_to else {
+                panic!("missing quote")
+            };
+            assert_eq!((header.top_msg_id, header.reply_to_msg_id), (Some(42), 77));
+            assert_eq!(header.quote_text.as_deref(), Some("notes"));
+            assert_eq!(header.quote_offset, Some(3));
+            Reply::Result(
+                types::UpdateShort {
+                    update: Update::NewScheduledMessage(types::UpdateNewScheduledMessage {
+                        message: message(22, at, "notes", Some(ack_topic)),
+                    }),
+                    date: at,
+                }
+                .to_bytes(),
+            )
+        });
+        app.client.dispatch(ClientCommand::SelectForumTopic {
+            chat,
+            topic_id: Some(42),
+        });
+        app.client.dispatch(ClientCommand::SendAttachment {
+            target: DraftTarget {
+                chat,
+                topic_id: Some(42),
+            },
+            options: AttachmentOptions {
+                kind,
+                delivery: SendDeliveryMode::Scheduled(at),
+                reply: Some(AttachmentReply {
+                    message_id: 77,
+                    quote: MessageQuote::selected("🦀 notes", &[], 5, 10),
+                }),
+            },
+            file_name: "cover.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            bytes: vec![b'x'; UPLOAD_PART_BYTES + 1],
+            caption: "notes".into(),
+        });
+        app.client.tick();
+        assert!(
+            !app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|m| m.text == "notes")
+        );
+        app.client.dispatch(ClientCommand::SelectForumTopic {
+            chat,
+            topic_id: Some(91),
+        });
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .status_banner
+                .as_deref()
+                .is_some_and(|msg| {
+                    if ack_topic == 42 {
+                        msg == "Attachment scheduled"
+                    } else {
+                        msg.contains("did not confirm")
+                    }
+                })
+        }));
+        let snap = app.client.snapshot_ref();
+        assert!(!snap.active_messages.iter().any(|m| m.text == "notes"));
+        assert_eq!(snap.scheduled_send, ScheduledSend::Idle);
+    }
+}
+
+#[test]
+fn a_stale_or_forbidden_file_schedule_cannot_upload_or_send_immediately() {
+    use crangram_client::{SendDeliveryMode, schedule_now};
+    let mut app = SignedIn::new(|data| {
+        assert!(SaveFilePart::from_bytes(data).is_err());
+        assert!(SendMedia::from_bytes(data).is_err());
+        Reply::Silence
+    });
+    for delivery in [
+        SendDeliveryMode::Scheduled(i32::try_from(schedule_now() - 1).expect("expired")),
+        SendDeliveryMode::WhenOnline,
+    ] {
+        let mut cmd = send_document();
+        if let ClientCommand::SendAttachment { options, .. } = &mut cmd {
+            options.delivery = delivery;
+        }
+        app.client.dispatch(cmd);
+        app.client.tick();
+        assert!(app.client.snapshot_ref().status_banner.is_some());
+        assert!(app.client.snapshot_ref().active_messages.is_empty());
+    }
+}
+
+#[test]
+fn a_silent_file_keeps_the_delivery_choice_through_the_upload() {
+    let mut app = SignedIn::new(|query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = SendMedia::from_bytes(query) {
+            assert!(req.silent);
+            assert!(!req.clear_draft);
+            assert_eq!(req.schedule_date, None);
+            return accepted();
+        }
+        Reply::Silence
+    });
+    let mut cmd = send_document();
+    if let ClientCommand::SendAttachment { options, .. } = &mut cmd {
+        options.delivery = crangram_client::SendDeliveryMode::Silent;
+    }
+    app.client.dispatch(cmd);
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
 }

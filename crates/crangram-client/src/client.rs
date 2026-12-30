@@ -197,6 +197,7 @@ pub(crate) enum PendingRpc {
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
     ScheduledChange,
+    ScheduleAttachment(DraftTarget),
     ScheduleText {
         target: DraftTarget,
         text: String,
@@ -4059,6 +4060,9 @@ impl TelegramClient {
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
             PendingRpc::ScheduledChange => scheduled::on_change(self, req_msg_id, body, now_ms),
+            PendingRpc::ScheduleAttachment(target) => {
+                scheduled::on_attachment_result(self, target, body, now_ms);
+            }
             PendingRpc::ScheduleText { target, text } => {
                 scheduled_text::on_result(self, target, &text, body, now_ms);
             }
@@ -5279,6 +5283,11 @@ impl TelegramClient {
             }
             PendingRpc::ScheduledHistory | PendingRpc::ScheduledChange => {
                 scheduled::fail(self, req_msg_id, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::ScheduleAttachment(_) => {
+                self.status_banner = Some(format_rpc_error(&error));
+                self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
             }
             PendingRpc::ScheduleText { target, .. } => {

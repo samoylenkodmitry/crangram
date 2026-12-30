@@ -47,6 +47,7 @@ pub(crate) fn handle_send_edited_media(
         AttachmentKind::Media
     };
     let options = AttachmentOptions {
+        delivery: crate::SendDeliveryMode::Normal,
         kind,
         reply: request.reply,
     };
