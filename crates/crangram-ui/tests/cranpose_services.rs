@@ -11,6 +11,8 @@ mod call;
 #[path = "support/scroll.rs"]
 mod scroll;
 mod support;
+#[path = "support/virtual_clock.rs"]
+mod virtual_clock;
 
 use std::{
     cell::RefCell,
@@ -41,6 +43,8 @@ use cranpose_services::{
 };
 use scroll::scroll_to;
 use support::{CHAT, conversation, render, render_commands};
+
+static LOCATION_TEST: Mutex<()> = Mutex::new(());
 
 struct StubLocationProvider {
     starts: AtomicUsize,
@@ -166,6 +170,9 @@ fn live_location_msg(id: i64, now_secs: i32) -> ChatMessage {
 
 #[test]
 fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fixes() {
+    let _serial = LOCATION_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let provider = Arc::new(StubLocationProvider::new());
     set_platform_location(Arc::clone(&provider) as _);
     let _guard = LocationGuard;
@@ -271,6 +278,85 @@ fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fix
             .iter()
             .any(|c| matches!(c, ClientCommand::SendLocation { .. })),
         "Use My Location must populate valid coordinates so Submit sends SendLocation"
+    );
+}
+
+#[test]
+fn the_last_live_share_releases_the_provider_at_expiry_without_another_fix() {
+    use std::time::Duration;
+    let _serial = LOCATION_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    struct ClockGuard;
+    impl Drop for ClockGuard {
+        fn drop(&mut self) {
+            cranpose_services::clear_platform_clock();
+        }
+    }
+    let _clock = ClockGuard;
+    let time = Rc::new(coroflow::TestScheduler::new());
+    cranpose_services::set_platform_clock(Arc::new(virtual_clock::VirtualClock(Arc::clone(
+        time.dispatcher().clock(),
+    ))));
+    let provider = Arc::new(StubLocationProvider::new());
+    set_platform_location(Arc::clone(&provider) as _);
+    let _guard = LocationGuard;
+    let mut snapshot = conversation();
+    snapshot.active_chat = Some(CHAT);
+    snapshot.active_messages = vec![live_location_msg(710, 0), live_location_msg(711, 60)];
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let commands = PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = render_commands(snapshot.clone(), commands, Some(Rc::clone(&time)));
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(provider.starts.load(Ordering::Acquire) > 0);
+
+    snapshot.active_chat = None;
+    snapshot.active_messages.clear();
+    updates.set(snapshot.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    time.advance_time_by(Duration::from_secs(3_600));
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(
+        provider.stops.load(Ordering::Acquire),
+        0,
+        "a second share remains active"
+    );
+    time.advance_time_by(Duration::from_secs(60));
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(
+        provider.stops.load(Ordering::Acquire),
+        1,
+        "expiry must release the provider without a position update"
+    );
+
+    snapshot.active_chat = Some(CHAT);
+    snapshot.active_messages = vec![live_location_msg(712, 3_660)];
+    updates.set(snapshot.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(provider.starts.load(Ordering::Acquire), 2);
+    snapshot.history_loading = true;
+    snapshot.active_messages.clear();
+    updates.set(snapshot.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(
+        provider.stops.load(Ordering::Acquire),
+        1,
+        "loading is not a deletion"
+    );
+    snapshot.history_loading = false;
+    updates.set(snapshot);
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(
+        provider.stops.load(Ordering::Acquire),
+        2,
+        "deleting the last share stops tracking"
     );
 }
 

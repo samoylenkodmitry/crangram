@@ -1,11 +1,13 @@
 // Automatic background live-location updates backed by Cranpose's `rememberLocation`
 // and `acquire_background_work` services (`README.md:728`).
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use crangram_client::{ChatId, ClientCommand, LiveLocationAction, MessageAttachment};
-use cranpose::prelude::{DisposableEffect, LaunchedEffect, composable, rememberMutableStateOf};
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose::prelude::{
+    DisposableEffect, LaunchedEffect, composable, key, rememberMutableStateOf,
+};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
 use cranpose_services::{
     LocationAccuracy, LocationStatus, acquire_background_work, rememberLocation, unix_time_ms,
 };
@@ -28,13 +30,19 @@ struct TrackedLiveShare {
 
 #[composable]
 pub(crate) fn LiveLocationEffects(services: Handle<AppServices>) {
-    let tracked = rememberMutableStateOf(HashMap::<(ChatId, i64), TrackedLiveShare>::new);
-    let active_chat = services
+    let account = services
         .get()
         .telegram
-        .active_chat()
+        .accounts()
         .collectAsStateWithLifecycle()
-        .get();
+        .get()
+        .active_account;
+    key(account, move || AccountShares(services));
+}
+
+#[composable]
+fn AccountShares(services: Handle<AppServices>) {
+    let tracked = rememberMutableStateOf(HashMap::<(ChatId, i64), TrackedLiveShare>::new);
     let messages_slice = services
         .get()
         .telegram
@@ -43,12 +51,12 @@ pub(crate) fn LiveLocationEffects(services: Handle<AppServices>) {
         .get();
 
     let now_secs = i64::try_from(unix_time_ms() / 1_000).unwrap_or(i64::MAX);
-    if let Some(chat) = active_chat {
+    if let Some(chat) = messages_slice.source {
         let mut current = tracked.get_non_reactive();
         let mut changed = false;
         let mut active_ids_in_chat = Vec::new();
         for msg in messages_slice.active_messages.iter() {
-            if !msg.outgoing {
+            if !msg.outgoing || msg.id <= 0 {
                 continue;
             }
             if let Some(MessageAttachment::GeoLive {
@@ -83,6 +91,9 @@ pub(crate) fn LiveLocationEffects(services: Handle<AppServices>) {
                             changed = true;
                         }
                     }
+                } else if current.remove(&(chat, msg.id)).is_some() {
+                    // A confirmed stop is authoritative even within a filtered topic.
+                    changed = true;
                 }
             }
         }
@@ -91,13 +102,12 @@ pub(crate) fn LiveLocationEffects(services: Handle<AppServices>) {
             if entry.expires_at_secs <= now_secs {
                 return false;
             }
-            if entry_chat == chat
-                && !messages_slice.active_messages.is_empty()
-                && !active_ids_in_chat.contains(&msg_id)
-            {
-                return false;
-            }
-            true
+            entry_chat != chat
+                || messages_slice.history_loading
+                || messages_slice.history_error.is_some()
+                || messages_slice.active_forum_topic_id.is_some()
+                || messages_slice.has_discussion
+                || active_ids_in_chat.contains(&msg_id)
         });
         if current.len() != before {
             changed = true;
@@ -107,8 +117,23 @@ pub(crate) fn LiveLocationEffects(services: Handle<AppServices>) {
         }
     }
 
-    let shares = tracked.get();
-    if !shares.is_empty() {
+    let next = tracked.read(|shares| shares.values().map(|share| share.expires_at_secs).min());
+    if let Some(expiry) = next {
+        // A stationary device may never emit another position. Schedule only the nearest deadline.
+        CollectFlow(
+            expiry,
+            coroflow::flow(async move |emitter| {
+                let deadline_ms = expiry.unsigned_abs().saturating_mul(1_000);
+                coroflow::delay(Duration::from_millis(
+                    deadline_ms.saturating_sub(unix_time_ms()),
+                ))
+                .await;
+                emitter.emit(expiry).await;
+            }),
+            move |elapsed| {
+                tracked.update(|shares| shares.retain(|_, share| share.expires_at_secs > elapsed));
+            },
+        );
         ActiveLiveLocationTracker(services, tracked);
     }
 }

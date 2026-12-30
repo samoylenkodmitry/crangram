@@ -75,13 +75,16 @@ pub(crate) async fn refresh_watch_peers_async(services: Handle<AppServices>) {
         Err(WearableError::Unavailable) => (WatchLinkAvailability::Unavailable, Vec::new()),
         Err(WearableError::Failed(_)) => (WatchLinkAvailability::Available, Vec::new()),
     };
-    services
-        .get()
-        .telegram
-        .dispatch(ClientCommand::UpdateWatchCompanionPeers {
-            availability,
-            peers,
-        });
+    let current = services.get().telegram.watch_companion().value();
+    if current.availability != availability || current.peers != peers || current.error.is_some() {
+        services
+            .get()
+            .telegram
+            .dispatch(ClientCommand::UpdateWatchCompanionPeers {
+                availability,
+                peers,
+            });
+    }
 }
 
 /// Delivers `payload_bytes` to `target_peer` (or all connected peers with the watch
