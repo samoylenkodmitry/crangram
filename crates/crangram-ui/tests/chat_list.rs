@@ -119,6 +119,34 @@ fn the_rows_run_under_the_header_and_to_the_bottom_of_the_screen() {
 }
 
 #[test]
+fn large_text_keeps_the_centered_name_clear_of_the_search_button() {
+    for connection in [ConnectionStatus::Connected, ConnectionStatus::Connecting] {
+        let mut snapshot = many_chats();
+        snapshot.connection = connection;
+        snapshot.appearance_prefs.text_scale_percent = 130;
+        let mut robot = render(snapshot, |_| {});
+        robot.set_viewport(320, 568);
+        robot.wait_for_motion();
+        let name = robot
+            .find_by_tag("dialog-list-title")
+            .bounds()
+            .expect("name");
+        let search = robot
+            .find_by_tag("open-search-btn")
+            .bounds()
+            .expect("search");
+        assert!(
+            name.x >= search.x + search.width,
+            "title {name:?} overlaps search {search:?}"
+        );
+        assert!((name.x + name.width * 0.5 - 160.0).abs() < 1.0);
+        assert!(robot.find_by_tag("open-search-btn").click());
+        robot.wait_for_motion();
+        robot.find_by_tag("close-search-btn").assert_exists();
+    }
+}
+
+#[test]
 fn the_name_lies_in_the_middle_of_the_header() {
     for connection in [ConnectionStatus::Connected, ConnectionStatus::Connecting] {
         let mut snapshot = many_chats();
