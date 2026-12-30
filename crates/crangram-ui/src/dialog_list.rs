@@ -69,7 +69,6 @@ pub(crate) fn DialogListPane(
     });
     let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
-    let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
     let selected_chats = rememberMutableStateOf(BTreeSet::<ChatId>::new);
     let shared_folder_modal = rememberMutableStateOf(|| None::<Option<i32>>);
@@ -139,10 +138,19 @@ pub(crate) fn DialogListPane(
         SidebarEdgeMode::FullScreen => insets.safe_area.bottom.max(insets.ime.bottom),
     };
     let top_inset = insets.safe_area.top;
+    let empty_search = search.open.get() && !state.showing_search;
+    let frequent = if empty_search {
+        let peers = vm.get().top_peers().collectAsStateWithLifecycle();
+        peers
+            .read(|p| p.enabled && !p.peers.is_empty())
+            .then_some(peers)
+    } else {
+        None
+    };
+    let suggestions = empty_search && (frequent.is_some() || !state.recent_searches.is_empty());
     // The first frame has no measured header. A list at its end would come back in a wrong place
     // when the room over it changes, so the first frame starts from the usual height.
-    let recent = search.open.get() && !state.showing_search && !state.recent_searches.is_empty();
-    let has_tabs = !state.folders.is_empty() && !state.showing_search && !recent;
+    let has_tabs = !state.folders.is_empty() && !state.showing_search && !suggestions;
     let header_size = rememberMutableStateOf(|| {
         let tabs = if has_tabs { TABS_HEIGHT } else { 0.0 };
         Size::new(0.0, top_inset + HEADER_HEIGHT + tabs)
@@ -202,8 +210,12 @@ pub(crate) fn DialogListPane(
             );
         } else if state.showing_search {
             DialogRows(found_chats(&state), rows);
-        } else if recent {
-            crate::recent_searches::RecentSearches(Arc::clone(&state.recent_searches), rows);
+        } else if suggestions {
+            crate::recent_searches::RecentSearches(
+                Arc::clone(&state.recent_searches),
+                frequent,
+                rows,
+            );
         } else {
             FolderPager(state.clone(), turn, rows);
         }
@@ -214,7 +226,6 @@ pub(crate) fn DialogListPane(
         }
 
         let state = state.clone();
-        let top_peers = top_peers.clone();
         let search = search.clone();
         Column(
             Modifier::empty()
@@ -234,7 +245,6 @@ pub(crate) fn DialogListPane(
                 if state.showing_search {
                     if state.link.is_none() {
                         crate::global_filters::GlobalFiltersBar(state.filters, palette, vm);
-                        crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
                     }
                     if matches!(
                         state.search_phase,
@@ -244,7 +254,7 @@ pub(crate) fn DialogListPane(
                     }
                     return;
                 }
-                if recent {
+                if suggestions {
                     return;
                 }
                 if !state.folders.is_empty() {
@@ -266,7 +276,6 @@ pub(crate) fn DialogListPane(
                     ArchivedFolderBanner(palette, vm);
                 } else {
                     crate::stories_ui::StoryTrayBar(services, palette);
-                    crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
                 }
                 if state.active_folder_id > ARCHIVE
                     && state

@@ -596,9 +596,9 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
-    pub(crate) fn on_toggle_audio_queue_panel(&self) {
+    pub(crate) fn on_audio_queue_panel(&self, open: bool) {
         let mut next = self.state.value();
-        next.audio_queue_open = !next.audio_queue_open;
+        next.audio_queue_open = open && next.active_audio.is_some();
         self.state.set(next);
     }
 
