@@ -326,7 +326,7 @@ fn VideoPlayerModalBody(
     let (chat, message_id) = (video.stream.chat(), video.stream.message_id());
     let spec = VideoPlayerSpec {
         stated_duration: seconds(video.duration_secs),
-        ..VideoPlayerSpec::new(video.title.clone())
+        ..VideoPlayerSpec::new(video.title.clone()).with_scrub_preview(!video.is_gif)
     };
     let angle = rotation.degrees();
     Box(player_background(), BoxSpec::new(), move || {
