@@ -895,13 +895,24 @@ fn storage_clear_confirms_one_chat_and_remeasures_after_dispatch() {
     tap_setting(&mut robot, "settings-storage");
     time.run_current();
     robot.wait_for_motion();
-    assert!(robot.find_by_text("Study group").click());
+    assert!(
+        robot
+            .find_by_tag(&format!("storage-chat-{}", chat.stable_key()))
+            .click()
+    );
+    time.run_current();
     robot.wait_for_motion();
     robot.find_by_tag("chat-cache-confirmation").assert_exists();
     assert!(robot.find_by_tag("chat-cache-cancel").click());
+    time.run_current();
     robot.wait_for_motion();
     assert!(events.borrow().is_empty());
-    assert!(robot.find_by_text("Study group").click());
+    assert!(
+        robot
+            .find_by_tag(&format!("storage-chat-{}", chat.stable_key()))
+            .click()
+    );
+    time.run_current();
     robot.wait_for_motion();
     assert!(robot.find_by_tag("chat-cache-remove").click());
     time.run_current();

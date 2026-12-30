@@ -38,7 +38,7 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
         .get();
     let dialogs = vm.get().dialogs_slice().collectAsStateWithLifecycle().get();
     let selected_kind = rememberMutableStateOf(|| None::<PrivacySettingKind>);
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let categories = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     crate::list_actions::ActionDialog(
         crate::widgets::Callback::new(move || vm.get().on_close_privacy()),
@@ -46,6 +46,10 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
             let state = privacy.clone();
             let dialogs_snap = dialogs.clone();
             let active = selected_kind.get();
+            let scroll = match active {
+                None => categories,
+                Some(kind) => key(kind, || remember(|| ScrollState::new(0.0)).with(|s| *s)),
+            };
             Box(
                 glass_modal_modifier(
                     place
