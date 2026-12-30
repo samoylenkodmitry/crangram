@@ -1,6 +1,8 @@
 //! Durable session, Secret Chat, and media cache persistence via `cranpose_services::blob_store`.
 
 pub(crate) mod downloads;
+mod draft_cache;
+pub(crate) use draft_cache::{DraftCache, DraftSync};
 pub(crate) mod recent_searches;
 
 use core::fmt;
@@ -795,16 +797,16 @@ pub fn clear_all_secret_messages() -> Result<(), ClientError> {
 
 /// Loads persisted chat drafts in the original CGDR format.
 pub fn load_drafts() -> Result<HashMap<i64, String>, ClientError> {
-    load_drafts_at_key(&scoped_key_for_active(DRAFTS_KEY))
+    load_drafts_at_key(&scoped_key_for_active(DRAFTS_KEY)).map(|cache| cache.texts)
 }
 
 pub(crate) fn load_drafts_for_session(
     session: &SessionRecord,
-) -> Result<HashMap<i64, String>, ClientError> {
+) -> Result<DraftCache<i64>, ClientError> {
     load_drafts_at_key(&scoped_key_for_session(session, DRAFTS_KEY))
 }
 
-fn load_drafts_at_key(key: &str) -> Result<HashMap<i64, String>, ClientError> {
+fn load_drafts_at_key(key: &str) -> Result<DraftCache<i64>, ClientError> {
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "SliceReader::i64 alone fixes the buffer lifetime before the blob is read"
@@ -814,18 +816,26 @@ fn load_drafts_at_key(key: &str) -> Result<HashMap<i64, String>, ClientError> {
 
 /// Persists chat drafts without touching forum topics.
 pub fn save_drafts(drafts: &HashMap<i64, String>) -> Result<(), ClientError> {
-    save_drafts_at_key(&scoped_key_for_active(DRAFTS_KEY), drafts)
+    save_drafts_at_key(&scoped_key_for_active(DRAFTS_KEY), drafts, &HashMap::new())
 }
 
 pub(crate) fn save_drafts_for_session(
     session: &SessionRecord,
-    drafts: &HashMap<i64, String>,
+    drafts: &DraftCache<i64>,
 ) -> Result<(), ClientError> {
-    save_drafts_at_key(&scoped_key_for_session(session, DRAFTS_KEY), drafts)
+    save_drafts_at_key(
+        &scoped_key_for_session(session, DRAFTS_KEY),
+        &drafts.texts,
+        &drafts.sync,
+    )
 }
 
-fn save_drafts_at_key(key: &str, drafts: &HashMap<i64, String>) -> Result<(), ClientError> {
-    save_draft_map(key, DRAFTS_MAGIC, drafts, |out, chat| {
+fn save_drafts_at_key(
+    key: &str,
+    drafts: &HashMap<i64, String>,
+    sync: &HashMap<i64, DraftSync>,
+) -> Result<(), ClientError> {
+    save_draft_map(key, DRAFTS_MAGIC, drafts, sync, |out, chat| {
         out.extend_from_slice(&chat.to_le_bytes());
     })
 }
@@ -835,36 +845,54 @@ pub type TopicDrafts = HashMap<(i64, i32), String>;
 
 /// Loads forum drafts independently of chat drafts.
 pub fn load_topic_drafts() -> Result<TopicDrafts, ClientError> {
-    load_topic_drafts_at_key(&scoped_key_for_active(TOPIC_DRAFTS_KEY))
+    load_topic_drafts_at_key(&scoped_key_for_active(TOPIC_DRAFTS_KEY)).map(|cache| cache.texts)
 }
 
 pub(crate) fn load_topic_drafts_for_session(
     session: &SessionRecord,
-) -> Result<TopicDrafts, ClientError> {
+) -> Result<DraftCache<(i64, i32)>, ClientError> {
     load_topic_drafts_at_key(&scoped_key_for_session(session, TOPIC_DRAFTS_KEY))
 }
 
-fn load_topic_drafts_at_key(key: &str) -> Result<TopicDrafts, ClientError> {
+fn load_topic_drafts_at_key(key: &str) -> Result<DraftCache<(i64, i32)>, ClientError> {
     load_draft_map(key, TOPIC_DRAFTS_MAGIC, |r| Ok((r.i64()?, r.i32()?)))
 }
 
 /// Persists the exact text of unsent forum messages.
 pub fn save_topic_drafts(drafts: &TopicDrafts) -> Result<(), ClientError> {
-    save_topic_drafts_at_key(&scoped_key_for_active(TOPIC_DRAFTS_KEY), drafts)
+    save_topic_drafts_at_key(
+        &scoped_key_for_active(TOPIC_DRAFTS_KEY),
+        drafts,
+        &HashMap::new(),
+    )
 }
 
 pub(crate) fn save_topic_drafts_for_session(
     session: &SessionRecord,
-    drafts: &TopicDrafts,
+    drafts: &DraftCache<(i64, i32)>,
 ) -> Result<(), ClientError> {
-    save_topic_drafts_at_key(&scoped_key_for_session(session, TOPIC_DRAFTS_KEY), drafts)
+    save_topic_drafts_at_key(
+        &scoped_key_for_session(session, TOPIC_DRAFTS_KEY),
+        &drafts.texts,
+        &drafts.sync,
+    )
 }
 
-fn save_topic_drafts_at_key(key: &str, drafts: &TopicDrafts) -> Result<(), ClientError> {
-    save_draft_map(key, TOPIC_DRAFTS_MAGIC, drafts, |out, (chat, topic)| {
-        out.extend_from_slice(&chat.to_le_bytes());
-        out.extend_from_slice(&topic.to_le_bytes());
-    })
+fn save_topic_drafts_at_key(
+    key: &str,
+    drafts: &TopicDrafts,
+    sync: &HashMap<(i64, i32), DraftSync>,
+) -> Result<(), ClientError> {
+    save_draft_map(
+        key,
+        TOPIC_DRAFTS_MAGIC,
+        drafts,
+        sync,
+        |out, (chat, topic)| {
+            out.extend_from_slice(&chat.to_le_bytes());
+            out.extend_from_slice(&topic.to_le_bytes());
+        },
+    )
 }
 
 /// Removes persisted chat and forum drafts on logout.
@@ -1705,9 +1733,10 @@ fn save_draft_map<K>(
     key: &str,
     magic: [u8; 4],
     drafts: &HashMap<K, String>,
+    sync: &HashMap<K, DraftSync>,
     write_key: impl Fn(&mut Vec<u8>, &K),
 ) -> Result<(), ClientError> {
-    if drafts.is_empty() {
+    if drafts.is_empty() && sync.is_empty() {
         return remove_and_flush(key);
     }
     if drafts.len() > MAX_STORED_ITEMS {
@@ -1726,6 +1755,7 @@ fn save_draft_map<K>(
         write_key(&mut out, target);
         write_string(&mut out, text);
     }
+    draft_cache::write_sync(&mut out, sync, write_key)?;
     write_and_flush(key, &out)
 }
 
@@ -1733,9 +1763,12 @@ fn load_draft_map<K: Eq + core::hash::Hash>(
     key: &str,
     magic: [u8; 4],
     read_key: impl Fn(&mut SliceReader<'_>) -> Result<K, ClientError>,
-) -> Result<HashMap<K, String>, ClientError> {
+) -> Result<DraftCache<K>, ClientError> {
     let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
-        return Ok(HashMap::new());
+        return Ok(DraftCache {
+            texts: HashMap::new(),
+            sync: HashMap::new(),
+        });
     };
     let mut r = SliceReader::new(&bytes);
     if r.fixed::<4>()? != magic || r.u8()? != DRAFTS_VERSION {
@@ -1754,7 +1787,10 @@ fn load_draft_map<K: Eq + core::hash::Hash>(
             map.insert(target, text);
         }
     }
-    Ok(map)
+    Ok(DraftCache {
+        texts: map,
+        sync: draft_cache::read_sync(&mut r, read_key)?,
+    })
 }
 
 fn encode_secret_messages(items: &[StoredSecretMessage]) -> Vec<u8> {

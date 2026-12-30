@@ -751,3 +751,161 @@ fn a_restarted_client_restores_only_a_matching_cloud_reply() {
         );
     }
 }
+
+#[test]
+fn a_restart_preserves_the_last_acknowledgement_during_a_conflicting_edit() {
+    for accepted in [false, true] {
+        let mut app = open(Some(accepted));
+        app.client.dispatch(ClientCommand::SaveDraft {
+            chat: CHAT,
+            text: "local edit".into(),
+        });
+        app.client.tick();
+        assert_eq!(draft(&app), Some("local edit"));
+        app.client = crangram_client::TelegramClient::new();
+        assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+        deliver_draft(&mut app, incoming(6, Some("newer"), None));
+        assert_eq!(
+            draft(&app),
+            Some(if accepted { "newer" } else { "local edit" }),
+            "local save accepted: {accepted}"
+        );
+    }
+}
+
+#[test]
+fn an_unconfirmed_clear_survives_restart_and_a_stale_dialog_page() {
+    let mut app = open_with_draft(Some(false), Some(incoming(1, Some("older"), None).draft));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    assert_eq!(draft(&app), Some("older"));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: CHAT,
+        text: String::new(),
+    });
+    app.client.tick();
+    assert_eq!(draft(&app), None);
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    assert_eq!(
+        draft(&app),
+        None,
+        "old dialog page restored a cleared draft"
+    );
+}
+
+#[test]
+fn a_topic_clear_survives_a_restart_without_erasing_the_general_draft() {
+    use super::forum::{page, topic};
+    let general = crangram_client::TopicHistory::GENERAL;
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(unarchived_forum());
+        }
+        if calls::<messages::GetForumTopics>(query) {
+            let mut stale = topic(42, "Projects", 90, 0);
+            if let enums::ForumTopic::ForumTopic(body) = &mut stale {
+                body.draft = Some(incoming(1, Some("stale"), Some(42)).draft);
+            }
+            return Reply::Result(
+                page(2, vec![topic(general, "General", 70, 0), stale]).to_bytes(),
+            );
+        }
+        if calls::<messages::SaveDraft>(query) {
+            return Reply::Result(false.to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| c.snapshot_ref().forum_topics.len() == 2));
+    assert_eq!(topic_text(&app, 42), Some("stale"));
+    for (topic_id, text) in [(general, "private edit"), (42, "")] {
+        app.client.dispatch(ClientCommand::SaveTopicDraft {
+            chat: CHAT,
+            topic_id,
+            text: text.into(),
+        });
+        app.client.tick();
+    }
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| c.snapshot_ref().forum_topics.len() == 2));
+    assert_eq!(topic_text(&app, general), Some("private edit"));
+    assert_eq!(topic_text(&app, 42), None);
+    deliver_draft(&mut app, incoming(2, Some("delayed"), Some(42)));
+    assert_eq!(topic_text(&app, 42), None);
+    deliver_draft(&mut app, incoming(3, None, Some(42)));
+    deliver_draft(&mut app, incoming(4, Some("new"), Some(42)));
+    assert_eq!(topic_text(&app, 42), Some("new"));
+    assert_eq!(topic_text(&app, general), Some("private edit"));
+}
+
+fn topic_text(app: &SignedIn, topic: i32) -> Option<&str> {
+    app.client
+        .snapshot_ref()
+        .forum_topics
+        .iter()
+        .find(|t| t.id == topic)
+        .expect("topic")
+        .draft
+        .as_deref()
+}
+
+#[test]
+fn restarting_keeps_the_last_server_date_even_when_a_dialog_has_no_draft() {
+    let mut app = open(None);
+    deliver_draft(&mut app, incoming(5, Some("first"), None));
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    deliver_draft(&mut app, incoming(4, Some("older"), None));
+    assert_eq!(draft(&app), Some("first"));
+    deliver_draft(&mut app, incoming(6, Some("newer"), None));
+    assert_eq!(draft(&app), Some("newer"));
+}
+
+#[test]
+fn an_offline_preview_edit_retains_the_cloud_text_when_the_list_is_empty_after_restart() {
+    use crangram_client::{DraftPreviewPreference, client::DraftTarget};
+    let mut first_page = true;
+    let url = "https://example.org/guide";
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut page = forum_dialogs();
+            if let enums::Dialog::Dialog(d) = &mut page.dialogs[0] {
+                d.folder_id = None;
+                if std::mem::take(&mut first_page) {
+                    d.draft = Some(incoming(4, Some(url), None).draft);
+                }
+            }
+            return Reply::Result(page.to_bytes());
+        }
+        if calls::<messages::SaveDraft>(query) {
+            return Reply::Result(false.to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    assert_eq!(draft(&app), Some(url));
+    let target = DraftTarget {
+        chat: CHAT,
+        topic_id: None,
+    };
+    app.client
+        .dispatch(ClientCommand::SetDraftPreviewPreference {
+            target,
+            preference: DraftPreviewPreference::Disabled,
+        });
+    app.client.tick();
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    assert_eq!(draft(&app), Some(url));
+    assert_eq!(
+        app.client.draft_preview_preference(target),
+        DraftPreviewPreference::Disabled
+    );
+}

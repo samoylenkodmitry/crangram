@@ -603,7 +603,9 @@ fn ingest_dialog_entries(
             if let Some(cached) = c.avatar_cache.get(&key) {
                 summary.avatar_bytes = Some(cached.clone());
             }
-            if let Some(local_draft) = c.drafts.get(&key) {
+            if c.drafts.pending_clear(&key) {
+                summary.draft = None;
+            } else if let Some(local_draft) = c.drafts.get(&key) {
                 summary.draft = Some(local_draft.clone());
             }
             super::DraftTarget {
