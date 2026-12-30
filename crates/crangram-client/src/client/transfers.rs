@@ -619,6 +619,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
             super::album_composer::on_upload_failed(c, spec.batch_id);
             return;
         }
+        UploadPayload::PollMedia(spec) => {
+            super::polls::on_upload_failed(c, spec.batch_id);
+            return;
+        }
         UploadPayload::ReplaceMessageMedia(_) => {
             c.status_banner = Some("Failed to upload replacement media".into());
             c.mark_dirty_slices(DirtySlices::BANNER);
@@ -1605,6 +1609,10 @@ fn send_uploaded_cloud_media(
         }
         UploadPayload::AlbumItem(spec) => {
             super::album_composer::on_file_uploaded(c, input_file, *spec);
+            return;
+        }
+        UploadPayload::PollMedia(spec) => {
+            super::polls::on_file_uploaded(c, input_file, *spec);
             return;
         }
         UploadPayload::ReplaceMessageMedia(spec) => {

@@ -196,6 +196,8 @@ fn sent_media_shows_replace_in_action_menu_and_edit_banner_while_poll_hides_it()
                 poll_hash: 0,
                 solution: None,
                 solution_entities: vec![],
+                attached_media: None,
+                solution_media: None,
             }),
         ),
         msg(

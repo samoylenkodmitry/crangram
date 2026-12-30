@@ -1122,6 +1122,8 @@ pub(crate) fn AttachmentView(
             creator,
             solution,
             solution_entities,
+            attached_media,
+            solution_media,
             ..
         } => PollAttachment(
             PollViewData {
@@ -1140,6 +1142,8 @@ pub(crate) fn AttachmentView(
                 creator,
                 solution,
                 solution_entities,
+                attached_media,
+                solution_media,
                 outgoing: ctx.outgoing,
             },
             palette,

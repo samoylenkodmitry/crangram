@@ -432,6 +432,8 @@ pub enum UploadPayload {
     StoryMedia(Box<crate::StoryPublishUpload>),
     /// One photo or video item inside an outgoing multi-media album (`M01`).
     AlbumItem(Box<crate::AlbumUploadSpec>),
+    /// Media attached to a poll question, answer option, or quiz explanation.
+    PollMedia(Box<crate::PollMediaUploadSpec>),
     /// Replacement media for an existing sent cloud message (`messages.editMessage`).
     ReplaceMessageMedia(Box<ReplaceMediaUpload>),
     /// Secret Chat encrypted photo.
@@ -1449,6 +1451,7 @@ impl MediaQueue {
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
             | UploadPayload::AlbumItem(_)
+            | UploadPayload::PollMedia(_)
             | UploadPayload::CreateStickerPack { .. }
             | UploadPayload::HistoryImport { .. }
             | UploadPayload::Ringtone { .. }

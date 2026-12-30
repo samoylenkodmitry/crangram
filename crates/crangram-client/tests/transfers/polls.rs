@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     ChatId, ClientCommand, DiscussionAction, DiscussionTarget, MessageAttachment, PollDraft,
-    TextStyleKind,
+    PollMediaDraft, SharedBytes, TextStyleKind,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize, TlWriter,
@@ -1087,4 +1087,293 @@ fn poll_actions_reject_other_chat_discussion_ids_and_non_poll_targets() {
     }));
     assert_eq!(*refreshes_sent.lock().expect("lock"), vec![99]);
     assert_eq!(*votes_sent.lock().expect("lock"), vec![99]);
+}
+
+#[test]
+fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incoming() {
+    let uploaded_media_count = Arc::new(Mutex::new(0usize));
+    let sent_poll = Arc::new(Mutex::new(None::<types::InputMediaPoll>));
+
+    let uploaded_log = Arc::clone(&uploaded_media_count);
+    let sent_log = Arc::clone(&sent_poll);
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(history(&[]));
+        }
+        if functions::upload::SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = functions::messages::UploadMedia::from_bytes(body) {
+            let idx = {
+                let mut count = uploaded_log.lock().expect("lock");
+                *count += 1;
+                *count as i64
+            };
+            let reply_media = match req.media {
+                enums::InputMedia::UploadedPhoto(_) => {
+                    enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                        spoiler: false,
+                        live_photo: false,
+                        photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+                            has_stickers: false,
+                            id: 9_000 + idx,
+                            access_hash: 777 + idx,
+                            file_reference: vec![1, 2, 3],
+                            date: 1_770_000_000,
+                            sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                                r#type: "m".into(),
+                                w: 320,
+                                h: 240,
+                                size: 4_096,
+                            }))],
+                            video_sizes: None,
+                            dc_id: 2,
+                        }))),
+                        ttl_seconds: None,
+                        video: None,
+                    })
+                }
+                enums::InputMedia::UploadedDocument(doc) => {
+                    enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+                        nopremium: false,
+                        spoiler: false,
+                        video: doc.mime_type.starts_with("video/"),
+                        round: false,
+                        voice: false,
+                        document: Some(enums::Document::Document(Box::new(types::Document {
+                            id: 8_000 + idx,
+                            access_hash: 555 + idx,
+                            file_reference: vec![4, 5, 6],
+                            date: 1_770_000_000,
+                            mime_type: doc.mime_type,
+                            size: 128,
+                            thumbs: None,
+                            video_thumbs: None,
+                            dc_id: 2,
+                            attributes: doc.attributes,
+                        }))),
+                        alt_documents: None,
+                        video_cover: None,
+                        video_timestamp: None,
+                        ttl_seconds: None,
+                    }))
+                }
+                other => panic!("unexpected uploadMedia payload: {other:?}"),
+            };
+            return Reply::Result(reply_media.to_bytes());
+        }
+        if let Ok(req) = functions::messages::SendMedia::from_bytes(body)
+            && let enums::InputMedia::Poll(poll_media) = req.media
+        {
+            *sent_log.lock().expect("lock") = Some((*poll_media).clone());
+
+            let answer_photo = enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                spoiler: false,
+                live_photo: false,
+                photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+                    has_stickers: false,
+                    id: 9_001,
+                    access_hash: 778,
+                    file_reference: vec![1, 2, 3],
+                    date: 1_770_000_000,
+                    sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                        r#type: "m".into(),
+                        w: 640,
+                        h: 480,
+                        size: 4_096,
+                    }))],
+                    video_sizes: None,
+                    dc_id: 2,
+                }))),
+                ttl_seconds: None,
+                video: None,
+            });
+            let answer_doc =
+                enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+                    nopremium: false,
+                    spoiler: false,
+                    video: true,
+                    round: false,
+                    voice: false,
+                    document: Some(enums::Document::Document(Box::new(types::Document {
+                        id: 8_002,
+                        access_hash: 557,
+                        file_reference: vec![4, 5, 6],
+                        date: 1_770_000_000,
+                        mime_type: "video/mp4".into(),
+                        size: 128,
+                        thumbs: None,
+                        video_thumbs: None,
+                        dc_id: 2,
+                        attributes: vec![
+                            enums::DocumentAttribute::Filename(types::DocumentAttributeFilename {
+                                file_name: "option-clip.mp4".into(),
+                            }),
+                            enums::DocumentAttribute::Video(Box::new(
+                                types::DocumentAttributeVideo {
+                                    round_message: false,
+                                    supports_streaming: true,
+                                    nosound: false,
+                                    duration: 3.0,
+                                    w: 320,
+                                    h: 240,
+                                    preload_prefix_size: None,
+                                    video_start_ts: None,
+                                    video_codec: None,
+                                },
+                            )),
+                        ],
+                    }))),
+                    alt_documents: None,
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                }));
+
+            let echoed_answers = poll_media
+                .poll
+                .answers
+                .iter()
+                .enumerate()
+                .map(|(i, ans)| {
+                    let text = match ans {
+                        enums::PollAnswer::InputPollAnswer(a) => a.text.clone(),
+                        enums::PollAnswer::PollAnswer(a) => a.text.clone(),
+                    };
+                    enums::PollAnswer::PollAnswer(Box::new(types::PollAnswer {
+                        text,
+                        option: vec![b'0' + i as u8],
+                        media: (i == 0).then(|| answer_doc.clone()),
+                        added_by: None,
+                        date: None,
+                    }))
+                })
+                .collect();
+            let echoed_poll = types::Poll {
+                id: 88_888,
+                answers: echoed_answers,
+                ..poll_media.poll
+            };
+            let results = types::PollResults {
+                min: false,
+                has_unread_votes: false,
+                can_view_stats: false,
+                results: None,
+                total_voters: Some(0),
+                recent_voters: None,
+                solution: poll_media.solution,
+                solution_entities: poll_media.solution_entities,
+                solution_media: Some(Box::new(answer_photo.clone())),
+            };
+            let mut msg = poll_message(250, true, echoed_poll, results);
+            if let enums::Message::Message(ref mut m) = msg
+                && let Some(enums::MessageMedia::Poll(ref mut p)) = m.media
+            {
+                p.attached_media = Some(Box::new(answer_photo));
+            }
+            let updates = enums::Updates::Updates(Box::new(types::Updates {
+                updates: vec![enums::Update::NewMessage(types::UpdateNewMessage {
+                    message: msg,
+                    pts: 10,
+                    pts_count: 1,
+                })],
+                users: vec![],
+                chats: vec![],
+                date: 1_770_000_050,
+                seq: 1,
+            }));
+            return Reply::Result(updates.to_bytes());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot().history_loading));
+
+    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
+        question: "Identify this diagram".into(),
+        options: vec!["Clip A".into(), "Option B".into()],
+        quiz: true,
+        correct_options: vec![0],
+        solution: "Clip A matches the chart.".into(),
+        question_media: Some(PollMediaDraft {
+            file_name: "diagram.png".into(),
+            mime_type: "image/png".into(),
+            bytes: SharedBytes::from(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4]),
+        }),
+        option_media: vec![
+            Some(PollMediaDraft {
+                file_name: "option-clip.mp4".into(),
+                mime_type: "video/mp4".into(),
+                bytes: SharedBytes::from(vec![0, 0, 0, 1, 0x67, 0x42]),
+            }),
+            None,
+        ],
+        solution_media: Some(PollMediaDraft {
+            file_name: "answer.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            bytes: SharedBytes::from(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+        }),
+        ..PollDraft::new(CHAT, None)
+    }));
+
+    assert!(
+        app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 250)),
+        "expected poll with media to upload and send"
+    );
+
+    assert_eq!(*uploaded_media_count.lock().expect("lock"), 3);
+    let sent = sent_poll
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("recorded InputMediaPoll");
+    assert!(matches!(
+        sent.attached_media.as_deref(),
+        Some(enums::InputMedia::Photo(_))
+    ));
+    assert!(matches!(
+        sent.solution_media.as_deref(),
+        Some(enums::InputMedia::Photo(_))
+    ));
+    assert_eq!(sent.poll.answers.len(), 2);
+    match &sent.poll.answers[0] {
+        enums::PollAnswer::InputPollAnswer(a) => {
+            assert!(matches!(a.media, Some(enums::InputMedia::Document(_))));
+        }
+        _ => panic!("expected InputPollAnswer"),
+    }
+    match &sent.poll.answers[1] {
+        enums::PollAnswer::InputPollAnswer(a) => assert!(a.media.is_none()),
+        _ => panic!("expected InputPollAnswer"),
+    }
+
+    let snap = app.client.snapshot();
+    let msg = snap
+        .active_messages
+        .iter()
+        .find(|m| m.id == 250)
+        .expect("echoed poll message");
+    let Some(MessageAttachment::Poll {
+        attached_media,
+        options,
+        solution_media,
+        ..
+    }) = &msg.attachment
+    else {
+        panic!("expected MessageAttachment::Poll");
+    };
+    assert_eq!(
+        attached_media.as_ref().map(|m| m.kind_label.as_str()),
+        Some("Photo")
+    );
+    assert_eq!(
+        options[0].media.as_ref().and_then(|m| m.file_name.as_deref()),
+        Some("option-clip.mp4")
+    );
+    assert!(options[1].media.is_none());
+    assert_eq!(
+        solution_media.as_ref().map(|m| m.kind_label.as_str()),
+        Some("Photo")
+    );
 }

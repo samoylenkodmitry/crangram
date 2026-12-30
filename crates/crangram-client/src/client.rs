@@ -615,6 +615,10 @@ pub(crate) enum PendingRpc {
         item_id: u64,
         spoiler: crate::AlbumSpoilerMode,
     },
+    UploadPollMedia {
+        batch_id: u64,
+        slot: crate::PollMediaSlot,
+    },
     SendAlbum {
         batch_id: u64,
     },
@@ -1516,6 +1520,7 @@ pub struct TelegramClient {
     pub(crate) passkeys: crate::PasskeysState,
     pub(crate) rich_docs: rich_documents::RichDocumentsStore,
     pub(crate) album_store: album_composer::AlbumComposerStore,
+    pub(crate) poll_uploads: polls::PollUploadStore,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
     pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
     pub(crate) venue_search: crate::VenueSearchState,
@@ -1946,6 +1951,7 @@ impl TelegramClient {
             passkeys: crate::PasskeysState::default(),
             rich_docs: rich_documents::RichDocumentsStore::default(),
             album_store: album_composer::AlbumComposerStore::default(),
+            poll_uploads: polls::PollUploadStore::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
             group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
             venue_search: crate::VenueSearchState::default(),
@@ -4550,6 +4556,9 @@ impl TelegramClient {
             } => {
                 album_composer::on_upload_media_result(self, batch_id, item_id, spoiler, body);
             }
+            PendingRpc::UploadPollMedia { batch_id, slot } => {
+                polls::on_upload_media_result(self, batch_id, slot, body);
+            }
             PendingRpc::SendAlbum { batch_id } => {
                 album_composer::on_send_album_result(self, batch_id, body, now_ms);
             }
@@ -6286,6 +6295,14 @@ impl TelegramClient {
                     auth::handle_migration_error(self, &pending, target_dc);
                 } else {
                     album_composer::on_rpc_error(self, batch_id, &error);
+                }
+                return;
+            }
+            PendingRpc::UploadPollMedia { batch_id, .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    polls::on_upload_rpc_error(self, batch_id, &error);
                 }
                 return;
             }

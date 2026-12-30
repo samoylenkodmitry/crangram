@@ -188,6 +188,7 @@ fn poll_forward_hides_author_and_caption_toggles() {
             voters: None,
             chosen: false,
             correct: false,
+            media: None,
         }],
         total_voters: 0,
         closed: false,
@@ -200,6 +201,8 @@ fn poll_forward_hides_author_and_caption_toggles() {
         poll_hash: 0,
         solution: None,
         solution_entities: Vec::new(),
+        attached_media: None,
+        solution_media: None,
     });
     let mut robot = render(snap, |_| {});
     tap(&mut robot, "12:00");

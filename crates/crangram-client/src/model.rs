@@ -679,6 +679,23 @@ impl MessageReaction {
     }
 }
 
+/// Media attached to a poll question, answer option, or quiz explanation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollEmbeddedMedia {
+    /// Human-readable media label (`"Photo"`, `"Video"`, `"Sticker"`, `"File"`, `"Location"`).
+    pub kind_label: String,
+    /// Original filename for document/video/audio media.
+    pub file_name: Option<String>,
+    /// MIME type when known.
+    pub mime_type: Option<String>,
+    /// Embedded thumbnail or cached preview image bytes, if available.
+    pub preview_bytes: Option<SharedBytes>,
+    /// Intrinsic width in pixels when known.
+    pub width: u32,
+    /// Intrinsic height in pixels when known.
+    pub height: u32,
+}
+
 /// One selectable option inside a Telegram poll message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PollOptionView {
@@ -694,6 +711,8 @@ pub struct PollOptionView {
     pub chosen: bool,
     /// Whether this option is the correct answer in a quiz poll.
     pub correct: bool,
+    /// Optional media attached directly to this answer option (`pollAnswer.media`).
+    pub media: Option<PollEmbeddedMedia>,
 }
 
 /// Author's choice of presentation for a new attachment.
@@ -874,6 +893,10 @@ pub enum MessageAttachment {
         solution: Option<String>,
         /// Rich formatting spans decoded from `PollResults.solution_entities`.
         solution_entities: Vec<TextSpan>,
+        /// Optional media attached to the poll question (`messageMediaPoll.attached_media`).
+        attached_media: Option<PollEmbeddedMedia>,
+        /// Optional media attached to the quiz explanation (`pollResults.solution_media`).
+        solution_media: Option<PollEmbeddedMedia>,
     },
     /// Collaborative checklist (`messageMediaToDo`, `B06`).
     Checklist {
