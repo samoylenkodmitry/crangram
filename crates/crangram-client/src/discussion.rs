@@ -61,6 +61,8 @@ pub enum DiscussionAction {
     MoreMatches(crate::ChatQuery),
     /// Open the surrounding comments for a current match.
     ShowMatch(i64),
+    /// Open the page around a quoted message inside this discussion.
+    ShowReply(i64),
     /// Fetch the page before the loaded messages.
     Older,
     /// Fetch the page after the loaded messages.

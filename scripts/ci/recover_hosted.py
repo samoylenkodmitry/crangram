@@ -1,8 +1,13 @@
-"""Retry CI only when GitHub could not allocate any of the unsuccessful jobs."""
+"""Retry CI or a release only when GitHub could not allocate any of the unsuccessful jobs."""
 
 import json
 import os
+import re
 import subprocess
+
+
+CI = ".github/workflows/ci.yml"
+RELEASE = ".github/workflows/release.yml"
 
 
 def api(path, method="GET"):
@@ -13,6 +18,14 @@ def api(path, method="GET"):
 
 def current(run, repo, request):
     head = run["head_sha"]
+    if run["path"] == RELEASE:
+        tag = run.get("head_branch") or ""
+        return (
+            run["event"] == "push"
+            and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) is not None
+            and request("releases/latest")["tag_name"] == tag
+            and request(f"commits/refs/tags/{tag}")["sha"] == head
+        )
     if run["event"] == "push":
         return run["head_branch"] == "main" and request("git/ref/heads/main")["object"]["sha"] == head
     if run["event"] != "pull_request" or len(run["pull_requests"]) != 1:
@@ -44,7 +57,7 @@ def recover(repo, run_id, attempt, limit, request=api):
     url = f"actions/runs/{run_id}"
     run = request(url)
     if (
-        run["path"] != ".github/workflows/ci.yml"
+        run["path"] not in (CI, RELEASE)
         or run["head_repository"]["full_name"] != repo
         or run["run_attempt"] != attempt
         or run["status"] != "completed"
@@ -55,7 +68,9 @@ def recover(repo, run_id, attempt, limit, request=api):
     page = request(f"{url}/jobs?filter=latest&per_page=100")
     if len(page["jobs"]) != page["total_count"]:
         return False
-    failed = [job for job in page["jobs"] if job["conclusion"] != "success"]
+    # A tag push skips the manual signing check. It needs no runner.
+    done = ("success", "skipped") if run["path"] == RELEASE else ("success",)
+    failed = [job for job in page["jobs"] if job["conclusion"] not in done]
     if not failed or not all(unassigned(job, request) for job in failed):
         return False
     if not current(run, repo, request):
@@ -74,4 +89,4 @@ if __name__ == "__main__":
         int(os.environ["ATTEMPT"]),
         int(os.environ["MAX_ATTEMPTS"]),
     )
-    print("GitHub accepted the retry." if restarted else "No CI retry was needed.")
+    print("GitHub accepted the retry." if restarted else "No retry was needed.")

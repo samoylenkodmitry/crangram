@@ -134,6 +134,14 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
     match action {
         DiscussionAction::Refresh => refresh(c, endpoint),
         DiscussionAction::Latest => load_page(c, endpoint, PageSpan::Latest),
+        DiscussionAction::ShowReply(id) => {
+            if let Ok(message) = i32::try_from(id)
+                && message > 0
+                && !session.view.messages.iter().any(|m| m.id == id)
+            {
+                load_page(c, endpoint, PageSpan::Around(message));
+            }
+        }
         DiscussionAction::Older if session.view.has_older => {
             if let Some(first) = cursor(session.view.messages.first()) {
                 load_page(c, endpoint, PageSpan::Before(first));
@@ -443,7 +451,14 @@ pub(super) fn on_result(c: &mut TelegramClient, kind: Request, body: &[u8], now_
                 let forwarded_root = result.messages.last().cloned();
                 resolve(c, endpoint, &result.chats, forwarded_root.as_ref())
             }),
-        Request::Page(span) => apply_page(c, body, span),
+        Request::Page(span) => {
+            let result = apply_page(c, body, span);
+            if result.is_none() && matches!(span, PageSpan::Around(_)) {
+                fail(c, "The quoted message is unavailable.".into());
+                return;
+            }
+            result
+        }
         Request::Send => {
             let Ok(updates) = enums::Updates::from_bytes(body) else {
                 fail(

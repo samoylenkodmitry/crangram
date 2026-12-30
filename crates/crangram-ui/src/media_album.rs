@@ -6,9 +6,8 @@ use crangram_client::model::{ChatId, ChatMessage, DeliveryState, MessageAttachme
 use cranpose::{
     AsyncImage, MutableState,
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ContentScale,
-        HorizontalAlignment, ImageRequest, LinearArrangement, Modifier, Point, RoundedCornerShape,
-        Row, RowSpec, Text, composable, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, ImageRequest,
+        LinearArrangement, Modifier, Point, Row, RowSpec, Text, composable, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -64,10 +63,9 @@ pub(crate) fn MediaAlbumBubble(
     } else {
         palette.text_muted
     };
-    let alignment = if outgoing {
-        LinearArrangement::End
-    } else {
-        LinearArrangement::Start
+    let layout = crate::glass::BubbleLayout {
+        outgoing,
+        grouped_with_prev: data.grouped_with_prev,
     };
     let delivery_icon = match last.delivery {
         DeliveryState::Pending => IconKind::Clock,
@@ -82,13 +80,6 @@ pub(crate) fn MediaAlbumBubble(
         palette.danger_red
     } else {
         meta_color
-    };
-    let bubble_shape = if outgoing {
-        let tr = if data.grouped_with_prev { 4.0 } else { 16.0 };
-        RoundedCornerShape::new(16.0, tr, 4.0, 16.0)
-    } else {
-        let tl = if data.grouped_with_prev { 4.0 } else { 16.0 };
-        RoundedCornerShape::new(tl, 16.0, 16.0, 4.0)
     };
 
     let album_width = (data.bubble_max_w - 20.0).clamp(210.0, 340.0);
@@ -136,7 +127,7 @@ pub(crate) fn MediaAlbumBubble(
 
     Row(
         Modifier::empty().fill_max_width(),
-        RowSpec::new().horizontal_arrangement(alignment),
+        RowSpec::new().horizontal_arrangement(layout.arrangement()),
         move || {
             let items_col = Arc::clone(&items_arc);
             let caption_col = caption_msg.clone();
@@ -151,11 +142,7 @@ pub(crate) fn MediaAlbumBubble(
                 Modifier::empty().width_in(180.0, data.bubble_max_w),
                 ColumnSpec::new()
                     .vertical_arrangement(LinearArrangement::SpacedBy(3.0))
-                    .horizontal_alignment(if outgoing {
-                        HorizontalAlignment::End
-                    } else {
-                        HorizontalAlignment::Start
-                    }),
+                    .horizontal_alignment(layout.alignment()),
                 move || {
                     let items_body = Arc::clone(&items_col);
                     let caption_body = caption_col.clone();
@@ -164,12 +151,9 @@ pub(crate) fn MediaAlbumBubble(
                     let fwd_body = fwd_col.clone();
                     let actions_meta = actions_col.clone();
 
-                    let mut bubble_mod =
-                        crate::glass::bubble(Modifier::empty(), bubble_shape, bubble_bg)
-                            .test_tag(format!("media-album-{first_id}"));
-                    if ring.3 > 0.01 {
-                        bubble_mod = bubble_mod.border(2.0, Brush::solid(ring), bubble_shape);
-                    }
+                    let bubble_mod = layout
+                        .surface(bubble_bg, ring)
+                        .test_tag(format!("media-album-{first_id}"));
                     Column(
                         bubble_mod.padding_symmetric(8.0, 6.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(5.0)),

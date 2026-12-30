@@ -635,3 +635,31 @@ fn a_comment_album_is_addressed_to_the_linked_group_and_the_forwarded_post() {
     assert_eq!(parent.top_msg_id, None);
     assert!(!req.clear_draft);
 }
+
+#[test]
+fn a_remote_reply_opens_only_its_thread_and_keeps_the_last_page_on_failure() {
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|c| view(c).status == DiscussionStatus::Ready));
+    let open = |id| ClientCommand::Discussion(THREAD, DiscussionAction::ShowReply(id));
+    app.client.dispatch(open(-1));
+    app.client.dispatch(open(i64::MAX));
+    app.client.dispatch(open(i64::from(ROOT + 2)));
+    app.client.dispatch(open(99));
+    assert!(app.tick_until(|c| ids(&view(c)).contains(&99)));
+    let loaded = view(&app.client);
+    assert!(loaded.has_older && loaded.has_newer);
+    assert!(loaded.search.is_none() && loaded.search_focus.is_none());
+    assert_eq!(lock(&log.pages).len(), 2);
+    assert_eq!(lock(&log.pages)[1], (99, -PAGE / 2));
+    assert!(lock(&log.searches).is_empty());
+    app.client.dispatch(open(200));
+    assert!(app.tick_until(|c| matches!(view(c).status, DiscussionStatus::Failed(_))));
+    assert_eq!(ids(&view(&app.client)), ids(&loaded));
+    app.client.dispatch(open(i64::from(ROOT + 2)));
+    assert!(app.tick_until(|c| ids(&view(c)).contains(&i64::from(ROOT + 2))));
+    assert_eq!(
+        app.client.snapshot_ref().active_chat,
+        Some(ChatId::Channel(CHANNEL))
+    );
+}

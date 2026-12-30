@@ -30,16 +30,16 @@ crangram-voip = { path = "crates/crangram-voip", version = "0.1.20" }
 crangram-client = { path = "crates/crangram-client", version = "0.1.20" }
 crangram-ui = { path = "crates/crangram-ui", version = "0.1.20" }
 
-cranpose = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823", default-features = false }
-cranpose-animation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-capabilities = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-services = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823", default-features = false }
-cranpose-audio = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823", default-features = false }
-coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-navigation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-ui-graphics = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
+cranpose = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3", default-features = false }
+cranpose-animation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-capabilities = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-services = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3", default-features = false }
+cranpose-audio = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3", default-features = false }
+coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-navigation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-ui-graphics = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
 naga = { package = "cranpose-naga", version = "31", default-features = false, features = ["wgsl-in", "glsl-out"] }
 
 thiserror = "2.0"
@@ -63,9 +63,9 @@ is = { version = "0.12", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "pem"] }
 
 [patch.crates-io]
-cranpose-wgpu = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-naga = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
-cranpose-tiny-skia = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "4394b1477009286b2ecde082a3ae6b96502aa823" }
+cranpose-wgpu = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-naga = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
+cranpose-tiny-skia = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "cc98aba04047d58b0d7570fa52342f4836041ab3" }
 
 # Copied from Cranpose workspace lints to keep the codebase strictly safe, clean, and fast.
 [workspace.lints.rust]

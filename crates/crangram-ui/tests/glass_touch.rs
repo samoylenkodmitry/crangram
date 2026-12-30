@@ -6,7 +6,7 @@
 mod glass;
 mod support;
 
-use crangram_client::model::FolderTab;
+use crangram_client::{MessageAttachment, model::FolderTab};
 use cranpose::{
     LayoutBox,
     prelude::{Point, PointerSource},
@@ -102,5 +102,51 @@ fn bars_bubbles_and_buttons_light_up_and_swell_under_a_finger() {
     for text in ["Work", SENT] {
         let at = robot.find_by_text(text).center().expect(text);
         assert_answers(&mut robot, at, text);
+    }
+}
+
+#[test]
+fn message_and_album_glass_follow_the_sender_side_of_the_group() {
+    let mut snapshot = conversation();
+    let template = snapshot.active_messages.remove(0);
+    for (id, text, outgoing, album) in [
+        (1, "Incoming", false, false),
+        (2, "Shared album", false, true),
+        (3, "", false, true),
+        (4, "First reply", true, false),
+        (5, "Second reply", true, false),
+    ] {
+        let mut message = template.clone();
+        message.id = id;
+        message.text = text.into();
+        message.outgoing = outgoing;
+        if album {
+            message.grouped_id = Some(1);
+            message.attachment = Some(MessageAttachment::Photo {
+                bytes: None,
+                width: 800,
+                height: 600,
+                caption: String::new(),
+                downloading: false,
+                spoiler: false,
+            });
+        }
+        snapshot.active_messages.push(message);
+    }
+    let mut robot = render(snapshot, |_| {});
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+    for (text, expected) in [
+        ("Incoming", [16.0, 16.0, 16.0, 4.0]),
+        ("Shared album", [4.0, 16.0, 16.0, 4.0]),
+        ("First reply", [16.0, 16.0, 4.0, 16.0]),
+        ("Second reply", [16.0, 4.0, 4.0, 16.0]),
+    ] {
+        let at = robot.find_by_text(text).center().expect(text);
+        let corners = glass::read_glass(&mut robot, at, |effect| {
+            let (_, shape) = effect.placeholder_outline()?;
+            Some(shape.radii().clockwise())
+        });
+        assert_eq!(corners, expected, "{text}");
     }
 }

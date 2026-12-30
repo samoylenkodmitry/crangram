@@ -1,0 +1,47 @@
+"""Check the published comparison as a reader sees it, without network access."""
+
+import re
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class ParityTable(unittest.TestCase):
+    def test_readme(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("\n## Feature Parity", 1)[1].split("\n## ", 1)[0]
+        intro, *areas = section.split("\n### ")
+        total = int(re.search(r"(\d+) individual behaviors", intro)[1])
+        statuses = set(re.findall(r"^\| ([^|]+?) \| ", intro, re.M)[2:])
+        links = re.findall(r"\]\(#([^)]+)\)", intro)
+        self.assertEqual(len(links), len(areas), "Check the area index")
+        self.assertEqual(len(links), len(set(links)), "Duplicate area link")
+
+        count = 0
+        for area in areas:
+            title = area.splitlines()[0]
+            self.assertIn(re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-"), links)
+            table = [line for line in area.splitlines() if line.startswith("| ")]
+            self.assertGreater(len(table), 2, title)
+            rows = table[2:]
+            summary = re.search(r"<summary>(\d+) checks?\b", area)
+            if summary:
+                self.assertEqual(int(summary[1]), len(rows), title)
+            for row in rows:
+                cells = [cell.strip() for cell in row.strip("|").split("|")]
+                self.assertEqual(len(cells), 4, row)
+                action, status, _, evidence = cells
+                self.assertTrue(all(cells), action)
+                self.assertIn(status, statuses, action)
+                if status in ("Tested", "Later PR") or status.startswith("In v"):
+                    self.assertIn("](", evidence, action)
+                for path in re.findall(r"\]\((crates/[^)#]+)", row):
+                    self.assertTrue((ROOT / path).is_file(), f"{action} links to {path}")
+            count += len(rows)
+        self.assertEqual(count, total, "Check the comparison total")
+
+
+if __name__ == "__main__":
+    unittest.main()
