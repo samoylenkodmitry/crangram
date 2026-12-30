@@ -277,6 +277,64 @@ fn selected_effects_are_visible_and_removable_without_reopening_the_picker() {
 }
 
 #[test]
+fn visible_effect_tiles_request_the_preview_and_keep_the_emoji_on_invalid_data() {
+    use crangram_client::{EffectPreview, model::SharedBytes};
+
+    let mut snap = selected_effect();
+    snap.effects_dice_emoji
+        .previews
+        .insert(41, EffectPreview::Available);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&requests);
+    let mut robot = render(snap.clone(), move |cmd| {
+        if let ClientCommand::LoadEffectPreview(id) = cmd {
+            log.borrow_mut().push(id);
+        }
+    });
+    assert!(requests.borrow().is_empty());
+    open_effects(&mut robot);
+    assert_eq!(*requests.borrow(), [41]);
+    drop(robot);
+
+    let animation = br#"{"v":"5.7","w":32,"h":32,"fr":30,"ip":0,"op":30,
+      "layers":[{"ty":4,"ind":1,"ip":0,"op":30,"shapes":[
+      {"ty":"el","p":{"k":[16,16]},"s":{"a":1,"k":[{"t":0,"s":[8,8]},{"t":30,"s":[24,24]}]}},
+      {"ty":"fl","c":{"k":[0.1,0.4,1,1]},"o":{"k":100}}]}]}"#;
+    for (bytes, valid) in [
+        (animation.as_slice(), true),
+        (b"incomplete".as_slice(), false),
+    ] {
+        snap.effects_dice_emoji
+            .previews
+            .insert(41, EffectPreview::Ready(SharedBytes::from(bytes.to_vec())));
+        let mut robot = render(snap.clone(), |cmd| {
+            assert!(!matches!(cmd, ClientCommand::LoadEffectPreview(_)));
+        });
+        open_effects(&mut robot);
+        assert_eq!(robot.find_by_tag("effect-animation-41").exists(), valid);
+        robot.find_by_text("🍀").assert_exists();
+        assert!(robot.find_by_tag("c08-effect-71").click());
+    }
+}
+
+#[test]
+fn reduced_motion_keeps_effects_selectable_without_fetching_animations() {
+    use crangram_client::EffectPreview;
+
+    let mut snap = selected_effect();
+    snap.appearance_prefs.reduce_motion = true;
+    snap.effects_dice_emoji
+        .previews
+        .insert(41, EffectPreview::Available);
+    let mut robot = render(snap, |cmd| {
+        assert!(!matches!(cmd, ClientCommand::LoadEffectPreview(_)));
+    });
+    open_effects(&mut robot);
+    robot.find_by_text("🍀").assert_exists();
+    assert!(robot.find_by_tag("c08-effect-71").click());
+}
+
+#[test]
 fn groups_never_offer_effects_from_another_conversation() {
     let mut snap = selected_effect();
     let group = crangram_client::ChatId::Group(4);

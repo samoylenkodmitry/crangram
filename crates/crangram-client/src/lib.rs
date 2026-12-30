@@ -133,8 +133,8 @@ pub use ephemeral_media::{
 mod effects_dice_emoji;
 pub use effects_dice_emoji::{
     ActiveEffectBurst, AnimatedReactionBurst, CustomEmojiMatch, CustomEmojiPackSummary,
-    DiceOutcome, EFFECT_BURST_DURATION_MS, EffectsDiceEmojiState, INTERACTIVE_DICE_EMOTICONS,
-    MessageEffectItem, decode_dice_outcome, is_supported_dice_emoticon,
+    DiceOutcome, EFFECT_BURST_DURATION_MS, EffectPreview, EffectsDiceEmojiState,
+    INTERACTIVE_DICE_EMOTICONS, MessageEffectItem, decode_dice_outcome, is_supported_dice_emoticon,
 };
 mod emoji_suggestions;
 pub use emoji_suggestions::{

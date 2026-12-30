@@ -182,6 +182,7 @@ pub(crate) fn record_completed_download(
 ) {
     let kind = match target {
         DownloadTarget::PeerAvatar { .. }
+        | DownloadTarget::EffectSticker { .. }
         | DownloadTarget::CloudPhoto { .. }
         | DownloadTarget::CloudDocumentThumb { .. } => MediaUsageKind::Photos,
         DownloadTarget::CloudDocument { kind, .. } => match kind {
