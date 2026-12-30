@@ -313,33 +313,26 @@ pub fn extract_music_track(doc: &enums::Document) -> Option<ProfileMusicTrack> {
     let enums::Document::Document(d) = doc else {
         return None;
     };
-    let mut title = None;
-    let mut performer = None;
-    let mut duration_secs = 0;
-    let mut file_name = None;
+    let mut audio = None;
+    let mut name = "";
     for attr in &d.attributes {
         match attr {
-            enums::DocumentAttribute::Audio(a) => {
-                duration_secs = a.duration;
-                title = a.title.clone().filter(|s| !s.trim().is_empty());
-                performer = a.performer.clone().filter(|s| !s.trim().is_empty());
-            }
+            enums::DocumentAttribute::Audio(a) => audio = Some(a.as_ref()),
             enums::DocumentAttribute::Filename(f) if !f.file_name.trim().is_empty() => {
-                file_name = Some(f.file_name.clone());
+                name = &f.file_name;
             }
             _ => {}
         }
     }
+    let track = crate::track_metadata::TrackMetadata::new(audio, name, &d.mime_type);
     Some(ProfileMusicTrack {
         doc_id: d.id,
         access_hash: d.access_hash,
         file_reference: d.file_reference.clone(),
-        title: title
-            .or(file_name)
-            .unwrap_or_else(|| format!("Track {}", d.id)),
-        performer,
-        duration_secs,
-        mime_type: d.mime_type.clone(),
+        title: track.title,
+        performer: track.performer,
+        duration_secs: audio.map_or(0, |a| a.duration),
+        mime_type: track.mime_type,
     })
 }
 

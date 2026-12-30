@@ -62,6 +62,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         folder_pages: vec![],
         dialog_batch: None,
         active_chat: Some(CHAT),
+        active_draft_preview: Default::default(),
         active_messages: vec![ChatMessage {
             protected: false,
             comments: None,

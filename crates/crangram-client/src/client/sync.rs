@@ -159,6 +159,7 @@ pub(super) fn open_chat(
     topic: Option<crate::TopicHistory>,
 ) {
     if c.active_chat != chat {
+        super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
@@ -603,6 +604,12 @@ fn ingest_dialog_entries(
             }
             if let Some(local_draft) = c.drafts.get(&key) {
                 summary.draft = Some(local_draft.clone());
+            } else {
+                super::DraftTarget {
+                    chat: chat_id,
+                    topic_id: None,
+                }
+                .seed_preview(c, raw.draft.as_ref());
             }
             if summary.last_date > 0
                 && let Some(peer) = c.input_peer_for(chat_id)
@@ -1720,8 +1727,6 @@ pub(crate) fn ingest_message(
                 extracted.chat,
                 extracted.message.id,
                 effect_id,
-                origin,
-                cranpose_services::unix_time_ms(),
             );
         }
         super::bot_interactions::ingest_message_markup(

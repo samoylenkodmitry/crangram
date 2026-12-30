@@ -53,6 +53,14 @@ pub fn auth_key_sha1(key: &[u8]) -> [u8; 20] {
     sha1(key)
 }
 
+/// Derives a 32-byte key from `password` and `salt` using PBKDF2-HMAC-SHA256.
+#[must_use]
+pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<Sha256>(password, salt, iterations.max(1), &mut out);
+    out
+}
+
 /// Compares two byte slices in constant time with respect to their contents.
 #[must_use]
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

@@ -234,10 +234,11 @@ pub(crate) fn handle_send_attachment_with_reply(
             downloading: false,
         }
     } else if is_audio {
+        let track = crate::track_metadata::TrackMetadata::new(None, &file_name, &mime_type);
         MessageAttachment::Audio {
-            title: file_name.clone(),
-            performer: None,
-            mime_type: mime_type.clone(),
+            title: track.title,
+            performer: track.performer,
+            mime_type: track.mime_type,
             duration_secs: 0,
             size_bytes: bytes.len() as i64,
             downloaded: true,
@@ -856,8 +857,13 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
 fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> DirtySlices {
     super::data_usage::record_completed_download(c, &done.target, done.bytes.len());
     match done.target {
-        DownloadTarget::EffectSticker { doc_id, .. } => {
-            super::effect_previews::loaded(c, doc_id, done.bytes)
+        DownloadTarget::EffectSticker {
+            file: crate::media::EffectFile::Preview,
+            doc_id,
+            ..
+        } => super::effect_previews::loaded(c, doc_id, done.bytes),
+        target @ DownloadTarget::EffectSticker { .. } => {
+            super::effect_playback::complete(c, &target, Some(done.bytes))
         }
         DownloadTarget::PeerAvatar { chat, .. } => {
             let shared = SharedBytes::from(done.bytes);
@@ -1154,8 +1160,10 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
             ..
         }
         | DownloadTarget::CloudDocumentThumb { .. }
-        | DownloadTarget::EffectSticker { .. }
         | DownloadTarget::PeerAvatar { .. } => {}
+        target @ DownloadTarget::EffectSticker { .. } => {
+            dirty.insert(super::effect_playback::complete(c, &target, None));
+        }
     }
     dirty
 }
@@ -1269,9 +1277,7 @@ fn send_uploaded_cloud_media(
             is_round_video,
         } => {
             let mut attributes = vec![enums::DocumentAttribute::Filename(
-                types::DocumentAttributeFilename {
-                    file_name: file_name.clone(),
-                },
+                types::DocumentAttributeFilename { file_name },
             )];
             if kind == crate::AttachmentKind::Media {
                 if mime_type == "image/gif" {
@@ -1297,7 +1303,7 @@ fn send_uploaded_cloud_media(
                         types::DocumentAttributeAudio {
                             voice: false,
                             duration: 0,
-                            title: Some(file_name),
+                            title: None,
                             performer: None,
                             waveform: None,
                         },

@@ -235,6 +235,7 @@ fn archive_settings_guards_unloaded_and_busy_and_preserves_untouched_privacy_fie
             archive_and_mute_new_noncontact_peers: true,
             keep_archived_unmuted: true,
             keep_archived_folders: true,
+            hide_read_marks: None,
         }));
     app.client.tick();
     assert!(!app.client.snapshot_ref().archive_settings.loaded);
@@ -260,12 +261,14 @@ fn archive_settings_guards_unloaded_and_busy_and_preserves_untouched_privacy_fie
             archive_and_mute_new_noncontact_peers: true,
             keep_archived_unmuted: false,
             keep_archived_folders: true,
+            hide_read_marks: None,
         }));
     app.client
         .dispatch(ClientCommand::UpdateArchiveSettings(ArchiveBehaviorPatch {
             archive_and_mute_new_noncontact_peers: false,
             keep_archived_unmuted: false,
             keep_archived_folders: false,
+            hide_read_marks: None,
         }));
     app.client.tick();
     assert!(app.tick_until(|c| !c.snapshot_ref().archive_settings.busy));
@@ -289,7 +292,28 @@ fn archive_settings_guards_unloaded_and_busy_and_preserves_untouched_privacy_fie
         wire.noncontact_peers_paid_stars,
         initial_privacy.noncontact_peers_paid_stars
     );
-    assert_eq!(wire.disallowed_gifts, initial_privacy.disallowed_gifts);
+    drop(sent);
+
+    // 4. Explicitly toggling hide_read_marks updates it on the wire while keeping all other fields.
+    assert!(app.client.snapshot_ref().archive_settings.hide_read_marks);
+    app.client
+        .dispatch(ClientCommand::UpdateArchiveSettings(ArchiveBehaviorPatch {
+            archive_and_mute_new_noncontact_peers: true,
+            keep_archived_unmuted: false,
+            keep_archived_folders: true,
+            hide_read_marks: Some(false),
+        }));
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().archive_settings.busy));
+    assert!(!app.client.snapshot_ref().archive_settings.hide_read_marks);
+    let sent = lock(&sent_updates);
+    assert_eq!(sent.len(), 2);
+    assert!(!sent[1].hide_read_marks);
+    assert_eq!(
+        sent[1].noncontact_peers_paid_stars,
+        initial_privacy.noncontact_peers_paid_stars
+    );
+    assert_eq!(sent[1].disallowed_gifts, initial_privacy.disallowed_gifts);
     drop(sent);
 
     let final_state = &app.client.snapshot_ref().archive_settings;

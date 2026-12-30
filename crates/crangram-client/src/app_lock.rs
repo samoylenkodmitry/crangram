@@ -1,14 +1,20 @@
-//! A device-local gate for the entire client. Only the opt-in bit survives a restart.
+//! A device-local gate for the entire client supporting both OS biometrics/device
+//! credentials and an optional app-only PBKDF2-HMAC-SHA256 passcode PIN.
 
 use std::sync::Arc;
 
 use coroflow::{FlowExt, MutableStateFlow, StateFlow};
+use crangram_crypto::{constant_time_eq, pbkdf2_hmac_sha256};
 use cranpose_services::{
     DeviceAuthOutcome, LifecycleObserver, LifecycleState, authenticate_device_owner,
-    current_lifecycle_state, observe_lifecycle,
+    current_lifecycle_state, fill_random, observe_lifecycle,
 };
 
-use crate::storage;
+use crate::storage::{self, AppLockRecord};
+
+const PIN_MIN_CHARS: usize = 4;
+const PIN_MAX_CHARS: usize = 32;
+const PIN_PBKDF2_ITERATIONS: u32 = 100_000;
 
 /// Access to the local interface, independent of Telegram authorization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +23,7 @@ pub enum LockState {
     Disabled,
     /// The owner authenticated during the current foreground visit.
     Open,
-    /// The next visit needs a system prompt.
+    /// The next visit needs a system prompt or the local passcode PIN.
     Locked,
     /// The client cannot tell whether the owner enabled the gate.
     ReadError,
@@ -29,11 +35,12 @@ impl LockState {
         matches!(self, Self::Disabled | Self::Open)
     }
 
-    fn load() -> Self {
-        match storage::load_app_lock() {
-            Ok(false) => Self::Disabled,
-            Ok(true) => Self::Locked,
-            Err(_) => Self::ReadError,
+    fn load_pair() -> (Self, bool) {
+        match storage::load_app_lock_record() {
+            Ok(AppLockRecord::Off) => (Self::Disabled, false),
+            Ok(AppLockRecord::DeviceOnly) => (Self::Locked, false),
+            Ok(AppLockRecord::Pin { .. }) => (Self::Locked, true),
+            Err(_) => (Self::ReadError, false),
         }
     }
 }
@@ -49,7 +56,7 @@ pub enum LockAction {
     Disable,
 }
 
-/// A prompt result that did not grant the requested change.
+/// A prompt or passcode check result that did not grant the requested change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockFailure {
     /// The owner dismissed the prompt or left the app.
@@ -60,19 +67,26 @@ pub enum LockFailure {
     Unavailable,
     /// The preference could not be saved.
     Storage,
+    /// The supplied passcode did not meet the length rule (`4..=32` characters).
+    InvalidPin,
+    /// The supplied passcode did not match the stored local PIN hash.
+    WrongPin,
 }
 
 /// Shared local access state for the UI and local notifications.
 #[derive(Clone)]
 pub struct AppLock {
     state: MutableStateFlow<LockState>,
+    pin_configured: MutableStateFlow<bool>,
     _observer: Arc<LifecycleObserver>,
 }
 
 impl AppLock {
     /// Loads the persisted policy before any private screen can appear.
     pub fn restore() -> Self {
-        let state = MutableStateFlow::new(LockState::load());
+        let (initial_state, has_pin) = LockState::load_pair();
+        let state = MutableStateFlow::new(initial_state);
+        let pin_configured = MutableStateFlow::new(has_pin);
         let gate = state.clone();
         // Capture the edge even when the renderer suspends before the next frame.
         let observer = observe_lifecycle(move |event| {
@@ -85,6 +99,7 @@ impl AppLock {
         });
         Self {
             state,
+            pin_configured,
             _observer: Arc::new(observer),
         }
     }
@@ -94,10 +109,23 @@ impl AppLock {
         self.state.as_state_flow()
     }
 
+    /// Observes whether an app-only local passcode PIN is currently configured.
+    pub fn pin_configured(&self) -> StateFlow<bool> {
+        self.pin_configured.as_state_flow()
+    }
+
+    /// Returns whether an app-only local passcode PIN is currently configured.
+    #[must_use]
+    pub fn has_pin(&self) -> bool {
+        self.pin_configured.value()
+    }
+
     /// Re-reads a preference after a temporary storage failure.
     pub fn retry(&self) {
         if self.state.value() == LockState::ReadError {
-            self.state.set(LockState::load());
+            let (next_state, has_pin) = LockState::load_pair();
+            self.pin_configured.set(has_pin);
+            self.state.set(next_state);
         }
     }
 
@@ -105,6 +133,73 @@ impl AppLock {
     pub fn lock_now(&self) {
         self.state
             .compare_and_set(&LockState::Open, LockState::Locked);
+    }
+
+    /// Configures or changes the app-only local passcode PIN (PBKDF2-HMAC-SHA256).
+    ///
+    /// When a PIN is already set, `current_pin` must match it before replacing it.
+    pub fn set_pin(&self, current_pin: Option<&str>, new_pin: &str) -> Result<(), LockFailure> {
+        let len = new_pin.chars().count();
+        if !(PIN_MIN_CHARS..=PIN_MAX_CHARS).contains(&len) {
+            return Err(LockFailure::InvalidPin);
+        }
+        if matches!(self.state.value(), LockState::Locked | LockState::ReadError) {
+            return Err(LockFailure::Cancelled);
+        }
+        let existing = storage::load_app_lock_record().map_err(|_| LockFailure::Storage)?;
+        if let AppLockRecord::Pin { salt, digest } = existing {
+            let Some(supplied) = current_pin else {
+                return Err(LockFailure::WrongPin);
+            };
+            if !verify_pin(supplied, &salt, &digest) {
+                return Err(LockFailure::WrongPin);
+            }
+        }
+        let mut salt = [0u8; 16];
+        fill_random(&mut salt).map_err(|_| LockFailure::Storage)?;
+        let digest = pbkdf2_hmac_sha256(new_pin.as_bytes(), &salt, PIN_PBKDF2_ITERATIONS);
+        storage::save_app_lock_record(&AppLockRecord::Pin { salt, digest })
+            .map_err(|_| LockFailure::Storage)?;
+        self.pin_configured.set(true);
+        self.state.set(LockState::Open);
+        Ok(())
+    }
+
+    /// Unlocks the application using the configured local passcode PIN.
+    pub fn unlock_with_pin(&self, pin: &str) -> Result<(), LockFailure> {
+        match self.state.value() {
+            LockState::Disabled | LockState::Open => return Ok(()),
+            LockState::ReadError => return Err(LockFailure::Cancelled),
+            LockState::Locked => {}
+        }
+        let record = storage::load_app_lock_record().map_err(|_| LockFailure::Storage)?;
+        let AppLockRecord::Pin { salt, digest } = record else {
+            return Err(LockFailure::WrongPin);
+        };
+        if !verify_pin(pin, &salt, &digest) {
+            return Err(LockFailure::WrongPin);
+        }
+        self.state
+            .compare_and_set(&LockState::Locked, LockState::Open);
+        Ok(())
+    }
+
+    /// Removes the configured local passcode PIN and disables app lock after verifying `current_pin`.
+    pub fn remove_pin(&self, current_pin: &str) -> Result<(), LockFailure> {
+        if self.state.value() != LockState::Open {
+            return Err(LockFailure::Cancelled);
+        }
+        let record = storage::load_app_lock_record().map_err(|_| LockFailure::Storage)?;
+        let AppLockRecord::Pin { salt, digest } = record else {
+            return Err(LockFailure::WrongPin);
+        };
+        if !verify_pin(current_pin, &salt, &digest) {
+            return Err(LockFailure::WrongPin);
+        }
+        storage::save_app_lock_record(&AppLockRecord::Off).map_err(|_| LockFailure::Storage)?;
+        self.pin_configured.set(false);
+        self.state.set(LockState::Disabled);
+        Ok(())
     }
 
     /// Requests a system owner check. No credential enters the application.
@@ -133,7 +228,15 @@ impl AppLock {
             }
             LockAction::Enable | LockAction::Disable => {
                 let enable = action == LockAction::Enable;
-                storage::save_app_lock(enable).map_err(|_| LockFailure::Storage)?;
+                let record = if enable {
+                    AppLockRecord::DeviceOnly
+                } else {
+                    AppLockRecord::Off
+                };
+                storage::save_app_lock_record(&record).map_err(|_| LockFailure::Storage)?;
+                if !enable {
+                    self.pin_configured.set(false);
+                }
                 self.state.set(if enable {
                     LockState::Open
                 } else {
@@ -151,6 +254,11 @@ impl AppLock {
     pub(crate) fn hides_alerts(&self) -> bool {
         self.state.value() != LockState::Disabled
     }
+}
+
+fn verify_pin(pin: &str, salt: &[u8; 16], expected: &[u8; 32]) -> bool {
+    let candidate = pbkdf2_hmac_sha256(pin.as_bytes(), salt, PIN_PBKDF2_ITERATIONS);
+    constant_time_eq(&candidate, expected)
 }
 
 // A system dialog can finish before the app receives its resume event. Only

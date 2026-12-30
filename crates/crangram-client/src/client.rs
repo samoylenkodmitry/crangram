@@ -25,6 +25,7 @@ mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 mod downloads;
+mod effect_playback;
 mod effect_previews;
 mod effects_dice_emoji;
 mod emoji_suggestions;
@@ -1941,6 +1942,7 @@ impl TelegramClient {
         downloads::restore::load(&mut client);
         secret::restore_secret_messages(&mut client);
         secret::seed_secret_dialogs(&mut client);
+        data_usage::prune_expired_on_startup(&mut client);
         client.rebuild_dirty_slices(DirtySlices::ALL);
         client.dirty_rebuild = DirtySlices::NONE;
         client
@@ -3462,6 +3464,12 @@ impl TelegramClient {
             ClientCommand::ResetDataUsage => {
                 data_usage::handle_reset_usage(self);
             }
+            ClientCommand::SetCacheRetention(retention) => {
+                data_usage::handle_set_cache_retention(self, retention);
+            }
+            ClientCommand::PruneExpiredCache => {
+                data_usage::handle_prune_expired_cache(self);
+            }
             ClientCommand::AddProxy(draft) => {
                 proxy_diagnostics::handle_add_proxy(self, draft);
             }
@@ -3595,6 +3603,8 @@ impl TelegramClient {
                 effects_dice_emoji::handle_load_effects(self);
             }
             ClientCommand::LoadEffectPreview(id) => effect_previews::request(self, id),
+            ClientCommand::LoadEffectAnimation(id) => effect_playback::request(self, id),
+            ClientCommand::FinishMessageEffect(id) => effect_playback::finish(self, id),
             ClientCommand::SelectMessageEffect(effect_id) => {
                 effects_dice_emoji::handle_select_effect(self, effect_id);
             }
@@ -6275,8 +6285,14 @@ impl TelegramClient {
                 effects_dice_emoji::on_send_dice_error(self, chat, random_id, &error);
                 return;
             }
-            PendingRpc::GetAvailableEffects
-            | PendingRpc::GetEmojiStickers
+            PendingRpc::GetAvailableEffects if error.migrate_dc().is_none() => {
+                self.effects_dice_emoji.state.effects_loading = false;
+                if !effect_playback::catalog_failed(self) {
+                    effects_dice_emoji::on_rpc_error(self, &error);
+                }
+                return;
+            }
+            PendingRpc::GetEmojiStickers
             | PendingRpc::GetFeaturedEmojiStickers
             | PendingRpc::SearchEmojiStickerSets { .. }
             | PendingRpc::SearchCustomEmoji { .. }
@@ -6664,6 +6680,11 @@ impl TelegramClient {
                 Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)
             );
             self.cached_snapshot.active_messages = active_messages;
+            self.cached_snapshot.active_draft_preview = self
+                .active_chat
+                .map_or(DraftPreviewPreference::Automatic, |chat| {
+                    DraftTarget::active(self, chat).preview_preference(self)
+                });
             self.cached_snapshot.active_secret_info = active_secret_info;
             self.cached_snapshot.history_loading =
                 self.history_loading.is_some_and(|(chat, topic)| {
@@ -7032,6 +7053,7 @@ fn empty_snapshot() -> AppSnapshot {
         has_discussion: false,
         active_chat: None,
         active_messages: Vec::new(),
+        active_draft_preview: DraftPreviewPreference::Automatic,
         active_secret_info: None,
         active_call: None,
         call_history: crate::CallHistoryState::default(),

@@ -2922,7 +2922,7 @@ fn extract_document_media(
     };
     let mut file_name = String::new();
     let mut voice_info: Option<(i32, Vec<f32>)> = None;
-    let mut audio_info: Option<(Option<String>, Option<String>, i32)> = None;
+    let mut audio_info = None;
     let mut video_info: Option<(i32, i32, i32, bool)> = None;
     let mut sticker_alt: Option<String> = None;
     let mut animated = false;
@@ -2939,7 +2939,7 @@ fn extract_document_media(
                 voice_info = Some((a.duration, bars));
             }
             enums::DocumentAttribute::Audio(a) => {
-                audio_info = Some((a.title.clone(), a.performer.clone(), a.duration));
+                audio_info = Some(a.as_ref());
             }
             enums::DocumentAttribute::Video(v) => {
                 #[expect(
@@ -3090,20 +3090,19 @@ fn extract_document_media(
         };
         return (Some(attachment), auto_dl, deferred);
     }
-    if let Some((title_opt, performer, duration_secs)) = audio_info {
-        let fallback_name = if file_name.is_empty() {
+    if let Some(audio) = audio_info {
+        let track =
+            crate::track_metadata::TrackMetadata::new(Some(audio), &file_name, &doc.mime_type);
+        let fallback_name = if file_name.trim().is_empty() {
             "audio.mp3".to_owned()
         } else {
             file_name
         };
-        let title = title_opt
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| fallback_name.clone());
         let attachment = MessageAttachment::Audio {
-            title,
-            performer: performer.filter(|p| !p.is_empty()),
-            mime_type: doc.mime_type.clone(),
-            duration_secs,
+            title: track.title,
+            performer: track.performer,
+            mime_type: track.mime_type,
+            duration_secs: audio.duration,
             size_bytes: doc.size,
             downloaded: false,
             downloading: false,

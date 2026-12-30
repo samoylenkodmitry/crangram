@@ -73,6 +73,7 @@ mod media_gallery;
 mod media_player;
 mod member_actions_dialog;
 mod message_content;
+mod message_effect;
 mod message_selection;
 mod message_view;
 mod mini_app_bridge;

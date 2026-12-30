@@ -119,6 +119,34 @@ fn the_rows_run_under_the_header_and_to_the_bottom_of_the_screen() {
 }
 
 #[test]
+fn large_text_keeps_the_centered_name_clear_of_the_search_button() {
+    for connection in [ConnectionStatus::Connected, ConnectionStatus::Connecting] {
+        let mut snapshot = many_chats();
+        snapshot.connection = connection;
+        snapshot.appearance_prefs.text_scale_percent = 130;
+        let mut robot = render(snapshot, |_| {});
+        robot.set_viewport(320, 568);
+        robot.wait_for_motion();
+        let name = robot
+            .find_by_tag("dialog-list-title")
+            .bounds()
+            .expect("name");
+        let search = robot
+            .find_by_tag("open-search-btn")
+            .bounds()
+            .expect("search");
+        assert!(
+            name.x >= search.x + search.width,
+            "title {name:?} overlaps search {search:?}"
+        );
+        assert!((name.x + name.width * 0.5 - 160.0).abs() < 1.0);
+        assert!(robot.find_by_tag("open-search-btn").click());
+        robot.wait_for_motion();
+        robot.find_by_tag("close-search-btn").assert_exists();
+    }
+}
+
+#[test]
 fn the_name_lies_in_the_middle_of_the_header() {
     for connection in [ConnectionStatus::Connected, ConnectionStatus::Connecting] {
         let mut snapshot = many_chats();
@@ -289,6 +317,61 @@ fn a_swipe_turns_to_the_next_folder_and_back() {
     settle(&mut robot);
     assert_eq!(*chosen.borrow(), [2, 0]);
     assert!(on_screen(&mut robot, "Chat 1"));
+}
+
+#[test]
+fn the_last_selected_folder_stays_visible_when_its_title_and_badge_grow() {
+    let snapshot = folders(9);
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let commands = PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = render_commands(snapshot, commands, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("Work").assert_exists();
+
+    let mut next = updates.value();
+    let last = next.folders.last_mut().expect("last folder");
+    last.title = "Research updates".into();
+    last.unread_count = 23;
+    updates.set(next);
+    robot.wait_for_motion();
+    robot.find_by_text("Research updates").assert_exists();
+    let tab = robot
+        .find_by_tag("folder-tab-9")
+        .bounds()
+        .expect("last folder");
+    assert!(tab.x >= 0.0 && tab.x + tab.width <= 320.0, "folder {tab:?}");
+}
+
+#[test]
+fn the_last_selected_folder_stays_visible_after_resizing_with_large_text() {
+    let mut snapshot = folders(9);
+    snapshot.appearance_prefs.text_scale_percent = 130;
+    let last = snapshot.folders.last_mut().expect("last folder");
+    last.title = "Research updates".into();
+    last.unread_count = 23;
+    let mut robot = render(snapshot, |_| {});
+    for (width, height) in [(320, 568), (568, 320), (320, 568)] {
+        robot.set_viewport(width, height);
+        robot.wait_for_motion();
+        let tab = robot
+            .find_by_tag("folder-tab-9")
+            .bounds()
+            .expect("last folder");
+        let title = robot
+            .find_by_text("Research updates")
+            .bounds()
+            .expect("selected title");
+        assert!(
+            tab.x >= 0.0 && tab.x + tab.width <= width as f32,
+            "folder {tab:?} at {width}"
+        );
+        assert!(
+            title.x >= tab.x && title.x + title.width <= tab.x + tab.width,
+            "title {title:?} in {tab:?}"
+        );
+        assert!(robot.find_by_text("Research updates").click());
+    }
 }
 
 #[test]

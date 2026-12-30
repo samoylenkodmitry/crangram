@@ -1,11 +1,14 @@
 //! Only visible effect tiles request their preview stickers from the media queue.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crangram_tl::api::{enums, types};
 
 use super::{TelegramClient, effects_dice_emoji::EffectsDiceEmojiStore};
-use crate::{DirtySlices, EffectPreview, media::DownloadTarget};
+use crate::{
+    DirtySlices, EffectPreview,
+    media::{DownloadTarget, EffectFile},
+};
 
 // Telegram bounds compressed TGS stickers at 64 KiB (core.telegram.org/stickers).
 const MAX_TGS_BYTES: usize = 64 * 1024;
@@ -15,44 +18,73 @@ pub(super) fn catalog(
     effects: &[types::AvailableEffect],
     documents: Vec<enums::Document>,
 ) {
-    let requested: HashSet<_> = effects
-        .iter()
-        .map(|effect| effect.effect_sticker_id)
+    let documents: HashMap<_, _> = documents
+        .into_iter()
+        .filter_map(|document| {
+            let enums::Document::Document(doc) = document else {
+                return None;
+            };
+            Some((doc.id, doc))
+        })
         .collect();
     store.preview_documents.clear();
-    for document in documents {
-        let enums::Document::Document(doc) = document else {
-            continue;
-        };
-        if !requested.contains(&doc.id) || doc.mime_type != "application/x-tgsticker" {
-            continue;
+    store.animation_documents.clear();
+    for effect in effects {
+        let sticker = effect.effect_sticker_id;
+        if let Some(doc) = documents.get(&sticker)
+            && let Some(target) = asset(doc, EffectFile::Preview)
+        {
+            store.preview_documents.insert(sticker, target);
+            store
+                .state
+                .previews
+                .entry(sticker)
+                .or_insert(EffectPreview::Available);
         }
-        let (Ok(dc_id), Ok(size)) = (i16::try_from(doc.dc_id), usize::try_from(doc.size)) else {
-            continue;
+        let (id, file) = match effect.effect_animation_id {
+            Some(id) if id != sticker => (id, EffectFile::Animation),
+            Some(_) => continue,
+            None => (sticker, EffectFile::Premium),
         };
-        if dc_id <= 0 || !(1..=MAX_TGS_BYTES).contains(&size) {
-            continue;
+        if let Some(doc) = documents.get(&id)
+            && let Some(target) = asset(doc, file)
+        {
+            store.animation_documents.insert(effect.id, target);
         }
-        store.preview_documents.insert(
-            doc.id,
-            DownloadTarget::EffectSticker {
-                doc_id: doc.id,
-                access_hash: doc.access_hash,
-                file_reference: doc.file_reference,
-                dc_id,
-                size,
-            },
-        );
-        store
-            .state
-            .previews
-            .entry(doc.id)
-            .or_insert(EffectPreview::Available);
     }
     store
         .state
         .previews
         .retain(|id, _| store.preview_documents.contains_key(id));
+}
+
+fn asset(doc: &types::Document, file: EffectFile) -> Option<DownloadTarget> {
+    let size = match file {
+        EffectFile::Premium => doc
+            .video_thumbs
+            .as_ref()?
+            .iter()
+            .find_map(|thumb| match thumb {
+                enums::VideoSize::VideoSize(video) if video.r#type == "f" => {
+                    usize::try_from(video.size).ok()
+                }
+                _ => None,
+            })?,
+        _ if doc.mime_type == "application/x-tgsticker" => usize::try_from(doc.size).ok()?,
+        _ => return None,
+    };
+    let dc_id = i16::try_from(doc.dc_id).ok()?;
+    if dc_id <= 0 || !(1..=MAX_TGS_BYTES).contains(&size) {
+        return None;
+    }
+    Some(DownloadTarget::EffectSticker {
+        file,
+        doc_id: doc.id,
+        access_hash: doc.access_hash,
+        file_reference: doc.file_reference.clone(),
+        dc_id,
+        size,
+    })
 }
 
 pub(super) fn request(c: &mut TelegramClient, id: i64) {

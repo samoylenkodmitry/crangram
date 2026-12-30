@@ -1,6 +1,11 @@
 // ViewModel for an active conversation pane: timeline state, composer mode, highlight timer, and commands.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
@@ -120,6 +125,9 @@ fn build_chat_state(
 
 pub(crate) struct ChatViewModel {
     chat: ChatId,
+    // The pane can enter composition again before the client publishes its next snapshot.
+    requested_effect: Cell<Option<u64>>,
+    finished_effect: Cell<Option<u64>>,
     pending_tag: MutableStateFlow<Option<String>>,
     pending_quote: MutableStateFlow<Option<crangram_client::SelectedQuote>>,
     telegram: TelegramRepository,
@@ -245,14 +253,16 @@ impl ChatViewModel {
 
         Self {
             chat: chat_id,
+            requested_effect: Cell::default(),
+            finished_effect: Cell::default(),
             pending_tag: MutableStateFlow::new(None),
             pending_quote: MutableStateFlow::new(None),
+            links: LinkEditor::new(discussion_target.is_none().then(|| telegram.clone())),
             telegram,
             messages,
             discussion_target,
             ui_state,
             composer_mode,
-            links: LinkEditor::new(),
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
             history_calendar: MutableStateFlow::new(None),
@@ -568,7 +578,12 @@ impl ChatViewModel {
         }
     }
 
-    pub(crate) fn on_preview_input(&self, chat: ChatId, raw: &str) {
+    pub(crate) fn on_preview_input(
+        &self,
+        chat: ChatId,
+        raw: &str,
+        preference: crangram_client::DraftPreviewPreference,
+    ) {
         use crangram_client::{LinkPreview, MessageAttachment, preview_links};
         let target = self.preview_target(chat);
         let mut initial = LinkPreview::Automatic;
@@ -611,7 +626,7 @@ impl ChatViewModel {
                         }
                     }
                     Some(_) => {
-                        self.links.on_input(target, Vec::new(), initial);
+                        self.links.on_input(target, Vec::new(), initial, preference);
                         return;
                     }
                 }
@@ -621,7 +636,7 @@ impl ChatViewModel {
             let body = self.composed_text(text.to_owned());
             preview_links(&body.text, &body.entities)
         };
-        self.links.on_input(target, links, initial);
+        self.links.on_input(target, links, initial, preference);
     }
 
     pub(crate) fn on_recover_message(
@@ -2066,6 +2081,24 @@ impl ChatViewModel {
     pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {
         self.telegram
             .dispatch(ClientCommand::SelectMessageEffect(effect_id));
+    }
+
+    pub(crate) fn on_effect_requested(&self, id: u64) {
+        if self.finished_effect.get() == Some(id)
+            || self.requested_effect.replace(Some(id)) == Some(id)
+        {
+            return;
+        }
+        self.telegram
+            .dispatch(ClientCommand::LoadEffectAnimation(id));
+    }
+
+    pub(crate) fn on_effect_finished(&self, id: u64) {
+        if self.finished_effect.replace(Some(id)) == Some(id) {
+            return;
+        }
+        self.telegram
+            .dispatch(ClientCommand::FinishMessageEffect(id));
     }
 
     pub(crate) fn on_replay_message_effect(&self, chat: ChatId, message_id: i64, effect_id: i64) {

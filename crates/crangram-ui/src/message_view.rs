@@ -1421,6 +1421,7 @@ pub(crate) fn MessagePane(
             },
         );
 
+        crate::message_effect::MessageEffectOverlay(chat_id, vm);
         crate::header_blur::HeaderBlur(top_chrome_h, palette);
         crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
 
@@ -2683,7 +2684,33 @@ fn MessageItemRowContent(
                                 delivery_color,
                                 meta_color,
                             };
-                            let inline_voice_meta = msg_body.text.is_empty()
+                            let c08_state = vm
+                                .get()
+                                .effects_dice_emoji()
+                                .collectAsStateWithLifecycle()
+                                .get();
+                            let effect = c08_state
+                                .active_chat_message_effects
+                                .iter()
+                                .find(|(id, _)| *id == msg_id)
+                                .map(|&(_, effect_id)| {
+                                    let emoticon = c08_state
+                                        .available_effects
+                                        .iter()
+                                        .find(|item| item.id == effect_id)
+                                        .map_or_else(
+                                            || "✨".to_owned(),
+                                            |item| item.emoticon.clone(),
+                                        );
+                                    crate::effects_dice_emoji_ui::MessageEffectBadgeData {
+                                        chat: chat_id,
+                                        message_id: msg_id,
+                                        effect_id,
+                                        emoticon,
+                                    }
+                                });
+                            let inline_voice_meta = effect.is_none()
+                                && msg_body.text.is_empty()
                                 && matches!(
                                     msg_body.attachment,
                                     Some(MessageAttachment::VoiceNote { .. })
@@ -2921,37 +2948,6 @@ fn MessageItemRowContent(
                                     vm,
                                 );
                             }
-                            let c08_state = vm
-                                .get()
-                                .effects_dice_emoji()
-                                .collectAsStateWithLifecycle()
-                                .get();
-                            if let Some(&(_, effect_id)) = c08_state
-                                .active_chat_message_effects
-                                .iter()
-                                .find(|(id, _)| *id == msg_id)
-                            {
-                                let playing = c08_state
-                                    .active_effect_burst
-                                    .as_ref()
-                                    .is_some_and(|b| b.chat == chat_id && b.message_id == msg_id);
-                                let emoticon = c08_state
-                                    .available_effects
-                                    .iter()
-                                    .find(|e| e.id == effect_id)
-                                    .map_or_else(|| "✨".to_owned(), |e| e.emoticon.clone());
-                                crate::effects_dice_emoji_ui::MessageEffectBadge(
-                                    crate::effects_dice_emoji_ui::MessageEffectBadgeData {
-                                        chat: chat_id,
-                                        message_id: msg_id,
-                                        effect_id,
-                                        emoticon,
-                                        playing,
-                                    },
-                                    palette,
-                                    vm,
-                                );
-                            }
                             if let Some(burst) = c08_state
                                 .active_reaction_bursts
                                 .iter()
@@ -3050,6 +3046,7 @@ fn MessageItemRowContent(
                                 );
                             } else if !msg_body.reactions.is_empty()
                                 && msg_body.reactions.len() <= 3
+                                && effect.is_none()
                                 && !inline_voice_meta
                                 && wide_bubble
                             {
@@ -3077,7 +3074,15 @@ fn MessageItemRowContent(
                                 );
                             } else {
                                 if !inline_voice_meta {
-                                    if wide_bubble {
+                                    if let Some(badge) = effect {
+                                        crate::effects_dice_emoji_ui::MessageEffectBadge(
+                                            badge,
+                                            meta,
+                                            wide_bubble,
+                                            palette,
+                                            vm,
+                                        );
+                                    } else if wide_bubble {
                                         let meta_end = meta;
                                         Row(
                                             Modifier::empty().fill_max_width(),

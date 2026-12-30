@@ -239,6 +239,50 @@ fn media_lost_receipt_dismissal_discards_only_the_pending_file() {
 }
 
 #[test]
+fn a_music_upload_keeps_its_filename_separate_from_its_display_title() {
+    use crangram_client::MessageAttachment;
+    use crangram_tl::api::enums::{DocumentAttribute, InputMedia};
+
+    const NAME: &str = "Night_Recording_2.m4a";
+    let mut app = SignedIn::new(|query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        let Ok(req) = SendMedia::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        let InputMedia::UploadedDocument(file) = req.media else {
+            panic!("music upload")
+        };
+        assert!(
+            file.attributes
+                .iter()
+                .any(|attr| matches!(attr, DocumentAttribute::Filename(f) if f.file_name == NAME))
+        );
+        assert!(file.attributes.iter().any(
+            |attr| matches!(attr, DocumentAttribute::Audio(a) if a.title.is_none() && !a.voice)
+        ));
+        accepted()
+    });
+    app.client.dispatch(ClientCommand::SendAttachment {
+        target: DraftTarget {
+            chat: CHAT,
+            topic_id: None,
+        },
+        options: AttachmentOptions::default(),
+        file_name: NAME.into(),
+        mime_type: "audio/mp4".into(),
+        bytes: b"audio sample".to_vec(),
+        caption: String::new(),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
+    assert!(
+        matches!(&app.client.snapshot_ref().active_messages[0].attachment,
+        Some(MessageAttachment::Audio { title, .. }) if title == "Night Recording 2")
+    );
+}
+
+#[test]
 fn original_file_preserves_the_selected_jpeg_and_never_clears_a_text_draft() {
     use crangram_client::{AttachmentKind, MessageAttachment};
     use crangram_tl::api::enums::{DocumentAttribute, InputMedia};

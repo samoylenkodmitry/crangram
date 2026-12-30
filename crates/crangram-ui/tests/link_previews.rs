@@ -53,6 +53,83 @@ fn the_composer_offers_a_choice_between_labeled_links_and_plain_urls() {
 }
 
 #[test]
+fn preview_changes_sync_without_another_keystroke() {
+    use crangram_client::{DraftPreviewPreference as Preference, client::DraftTarget};
+
+    let mut snapshot = conversation();
+    snapshot.dialogs[0].draft = Some("https://example.org/guide".into());
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&changes);
+    let mut robot = render(snapshot, move |cmd| {
+        if let ClientCommand::SetDraftPreviewPreference { target, preference } = cmd {
+            assert_eq!(
+                target,
+                DraftTarget {
+                    chat: CHAT,
+                    topic_id: None
+                }
+            );
+            log.borrow_mut().push(preference);
+        }
+    });
+    assert!(robot.find_by_tag("preview-remove").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("preview-restore").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("preview-options").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Above").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Below").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        *changes.borrow(),
+        [
+            Preference::Disabled,
+            Preference::Automatic,
+            Preference::MediaAbove,
+            Preference::Automatic
+        ]
+    );
+}
+
+#[test]
+fn a_cloud_change_to_only_the_preview_updates_the_open_draft_without_echo() {
+    use crangram_client::DraftPreviewPreference as Preference;
+
+    let mut snapshot = conversation();
+    snapshot.dialogs[0].draft = Some("https://example.org/guide".into());
+    snapshot.active_draft_preview = Preference::Disabled;
+    let updates = coroflow::MutableStateFlow::new(snapshot.clone());
+    let observer = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::SetDraftPreviewPreference { .. }
+                | ClientCommand::SaveDraft { .. }
+                | ClientCommand::SendTyping { .. }
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snapshot, observer, Some(Rc::clone(&time)));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_tag("preview-restore").assert_exists();
+    for (preference, caption) in [
+        (Preference::MediaAbove, "Preview above"),
+        (Preference::Automatic, "Link preview"),
+        (Preference::Disabled, "Preview removed"),
+    ] {
+        let mut next = updates.value();
+        next.active_draft_preview = preference;
+        updates.set(next);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        robot.find_by_text(caption).assert_exists();
+    }
+}
+
+#[test]
 fn removal_and_restore_apply_to_one_draft_and_never_delete_the_link() {
     const URL: &str = "https://guide.example/plan";
     let mut snapshot = conversation();
@@ -117,7 +194,15 @@ fn canceling_an_edit_restores_the_independent_preview_choice() {
     let mut snapshot = conversation();
     snapshot.dialogs[0].draft = Some("https://draft.example".into());
     snapshot.active_messages[0].text = "https://post.example".into();
-    let mut robot = render(snapshot, |_| {});
+    let mut robot = render(snapshot, |cmd| {
+        if let ClientCommand::SetDraftPreviewPreference { preference, .. } = cmd {
+            assert_eq!(
+                preference,
+                crangram_client::DraftPreviewPreference::Disabled,
+                "an edit cannot restore the draft preview"
+            );
+        }
+    });
     assert!(robot.find_by_tag("preview-remove").click());
     robot.wait_for_motion();
     assert!(robot.find_by_text("12:00").click());

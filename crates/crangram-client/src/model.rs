@@ -1818,6 +1818,8 @@ pub struct AppSnapshot {
     pub active_chat: Option<ChatId>,
     /// Messages in the active chat (oldest to newest).
     pub active_messages: Vec<ChatMessage>,
+    /// Link preview choice of the active chat or forum topic draft.
+    pub active_draft_preview: crate::DraftPreviewPreference,
     /// Info for the active secret chat, if one is open.
     pub active_secret_info: Option<SecretChatInfo>,
     /// Active or incoming VoIP call, if any.
@@ -4017,6 +4019,10 @@ pub enum ClientCommand {
     LoadMessageEffects,
     /// Request a visible sticker from the current message effects catalog.
     LoadEffectPreview(i64),
+    /// Request the animation for this playback when its chat is visible.
+    LoadEffectAnimation(u64),
+    /// Finish this playback if a newer request has not replaced it.
+    FinishMessageEffect(u64),
     /// Arms or clears a free message effect for the next outgoing message in a private chat (`C08`).
     SelectMessageEffect(Option<i64>),
     /// Replays the animated effect burst on a message bubble (`C08`).
@@ -4132,6 +4138,10 @@ pub enum ClientCommand {
     },
     /// Resets all persisted local data usage totals to zero.
     ResetDataUsage,
+    /// Updates the automatic age-based eviction policy for locally cached media and prunes old blobs.
+    SetCacheRetention(crate::CacheRetention),
+    /// Immediately prunes locally cached media blobs older than the active retention window.
+    PruneExpiredCache,
     /// Adds a validated MTProto or SOCKS5 proxy configuration (`X05`).
     AddProxy(crate::ProxyDraft),
     /// Removes a saved proxy configuration by local ID.
