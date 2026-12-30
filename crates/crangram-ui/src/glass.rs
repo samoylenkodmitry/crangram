@@ -35,10 +35,49 @@ pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
     );
 }
 
-pub(crate) fn bubble(modifier: Modifier, shape: RoundedCornerShape, tint: Color) -> Modifier {
-    let surface = GlassSurface::Bubbles;
-    let glass = material(surface).glass(LiquidShape::RoundedRect(18.0), tint);
-    modifier.glass_effect(glass).rounded_corner_shape(shape)
+/// Layout and outline shared by individual messages and albums.
+#[derive(Clone, Copy)]
+pub(crate) struct BubbleLayout {
+    pub(crate) outgoing: bool,
+    pub(crate) grouped_with_prev: bool,
+}
+
+impl BubbleLayout {
+    pub(crate) fn arrangement(self) -> LinearArrangement {
+        if self.outgoing {
+            LinearArrangement::End
+        } else {
+            LinearArrangement::Start
+        }
+    }
+
+    pub(crate) fn alignment(self) -> HorizontalAlignment {
+        if self.outgoing {
+            HorizontalAlignment::End
+        } else {
+            HorizontalAlignment::Start
+        }
+    }
+
+    pub(crate) fn surface(self, tint: Color, ring: Color) -> Modifier {
+        const OUTER: f32 = 16.0;
+        const JOIN: f32 = 4.0;
+        let top = if self.grouped_with_prev { JOIN } else { OUTER };
+        let shape = if self.outgoing {
+            RoundedCornerShape::new(OUTER, top, JOIN, OUTER)
+        } else {
+            RoundedCornerShape::new(top, OUTER, OUTER, JOIN)
+        };
+        let glass = material(GlassSurface::Bubbles).glass(LiquidShape::Corners(shape), tint);
+        let surface = Modifier::empty()
+            .glass_effect(glass)
+            .rounded_corner_shape(shape);
+        if ring.3 > 0.01 {
+            surface.border(2.0, Brush::solid(ring), shape)
+        } else {
+            surface
+        }
+    }
 }
 
 /// The glass of a surface over its tint.
