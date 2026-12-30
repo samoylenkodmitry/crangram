@@ -12,6 +12,7 @@ mod extended_profile;
 mod inactivity;
 mod localization;
 pub(crate) mod notifications;
+mod offline_export_viewer;
 mod passkeys;
 mod profile_media;
 mod proxy_diagnostics;

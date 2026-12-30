@@ -18,6 +18,7 @@ use cranpose::{
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
+use super::offline_export_viewer::OfflineExportBrowserSection;
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
@@ -165,6 +166,11 @@ fn DataPortabilityBody(
                                             inc_messages,
                                         },
                                         vm,
+                                        palette,
+                                    );
+                                    GlassHairline(palette, 2.0, 2.0);
+                                    OfflineExportBrowserSection(
+                                        st.last_export_json.clone(),
                                         palette,
                                     );
                                     GlassHairline(palette, 2.0, 2.0);

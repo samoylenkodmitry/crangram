@@ -119,6 +119,12 @@ pub use data_portability::{
     HISTORY_IMPORT_HEAD_LINES, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
     MAX_HISTORY_IMPORT_BYTES, extract_import_head, html_escape, json_escape,
 };
+mod offline_export;
+pub use offline_export::{
+    MAX_OFFLINE_EXPORT_BYTES, OfflineExportArchive, OfflineExportChat, OfflineExportContact,
+    OfflineExportDialog, OfflineExportError, OfflineExportMessage, OfflineExportProfile,
+    OfflineExportSearchHit,
+};
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;
