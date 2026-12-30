@@ -576,9 +576,7 @@ pub(super) fn unsent_files(c: &TelegramClient) -> HashSet<String> {
 
 /// Clears downloaded files while preserving outgoing attachments that cannot be fetched again.
 pub(super) fn clear(c: &mut TelegramClient) -> Result<(), crate::error::ClientError> {
-    let keep = unsent_files(c);
-    storage::clear_media_cache_except(&keep)?;
-    c.cached_media_keys.retain(|key| keep.contains(key));
+    c.cached_media_keys = storage::clear_media_cache_except(unsent_files(c))?;
     c.file_downloads
         .retain(|file| matches!(file.transfer, Transfer::Loading(_)));
     restore::save(c);

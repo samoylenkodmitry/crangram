@@ -144,7 +144,21 @@ fn pending_file_survives_cache_clear_in_a_second_account() {
     assert!(app.client.snapshot_ref().active_messages.is_empty());
     app.client.dispatch(ClientCommand::ClearCache);
     app.client.tick();
-    save_session(&owner).expect("restore owner");
+    let owner_key = owner.account_key().expect("owner");
+    app.client.dispatch(ClientCommand::SwitchAccount(owner_key));
+    assert!(app.tick_until(|c| c.snapshot_ref().accounts.active_account == Some(owner_key)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == id)));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .find(|m| m.id == id)
+            .expect("restored row")
+            .can_save_attachment(),
+        "a live account switch must retain the original file"
+    );
     super::restart(&mut app);
     assert!(
         load_cached_message_media(CHAT, id).is_some(),
@@ -183,6 +197,7 @@ fn a_changed_file_cannot_be_retried_and_dismissal_releases_it() {
         state.active_messages[0].delivery,
         DeliveryState::Unconfirmed
     );
+    assert!(!state.active_messages[0].can_save_attachment());
     app.client.dispatch(recover(MessageRecovery::Dismiss));
     super::restart(&mut app);
     assert!(app.client.snapshot_ref().active_messages.is_empty());
@@ -387,4 +402,98 @@ fn a_captionless_document_stays_in_its_topic_and_all_messages_after_restart() {
         action: MessageRecovery::Retry,
     });
     assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
+}
+
+#[test]
+fn a_missing_local_file_has_no_save_action_and_a_late_receipt_still_resolves_it() {
+    let (mut app, id) = unconfirmed_document();
+    crangram_client::storage::remove_media(&message_media_cache_key(CHAT, id));
+    super::restart(&mut app);
+    let row = &app.client.snapshot_ref().active_messages[0];
+    assert_eq!(row.delivery, DeliveryState::Unconfirmed);
+    assert!(!row.can_save_attachment());
+    let before = app.client.snapshot_ref().status_banner.clone();
+    app.client.dispatch(ClientCommand::DownloadDocument {
+        chat: CHAT,
+        message_id: id,
+    });
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().status_banner, before);
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: id,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        chat: CHAT,
+        random_id: id,
+        action: MessageRecovery::Retry,
+    });
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().active_messages[0].delivery,
+        DeliveryState::Unconfirmed
+    );
+    deliver_late_receipt(&mut app, id);
+    assert!(app.client.snapshot_ref().active_messages[0].can_save_attachment());
+}
+
+#[test]
+fn a_replaced_document_is_detected_on_save_before_retry() {
+    let (mut app, id) = unconfirmed_document();
+    super::restart(&mut app);
+    assert!(app.client.snapshot_ref().active_messages[0].can_save_attachment());
+    save_media(
+        &message_media_cache_key(CHAT, id),
+        &vec![b'y'; UPLOAD_PART_BYTES + 1],
+    )
+    .expect("replace");
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: id,
+    });
+    app.client.tick();
+    let state = app.client.snapshot_ref();
+    assert!(
+        state.pending_export.is_none(),
+        "Save copy offered data from a different document"
+    );
+    assert!(!state.active_messages[0].can_save_attachment());
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|message| message.contains("changed"))
+    );
+    assert_eq!(
+        state.active_messages[0].delivery,
+        DeliveryState::Unconfirmed
+    );
+    super::restart(&mut app);
+    assert!(!app.client.snapshot_ref().active_messages[0].can_save_attachment());
+    deliver_late_receipt(&mut app, id);
+    assert!(load_cached_message_media(CHAT, 92).is_none());
+}
+
+#[test]
+fn an_outbox_document_still_exports_its_verified_bytes_on_restart() {
+    let (mut app, id) = unconfirmed_document();
+    super::restart(&mut app);
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: id,
+    });
+    app.client.tick();
+    let export = app
+        .client
+        .snapshot_ref()
+        .pending_export
+        .as_ref()
+        .expect("verified file");
+    let crangram_client::ExportContent::Bytes(bytes) = &export.content else {
+        panic!("local bytes");
+    };
+    assert_eq!(bytes.len(), UPLOAD_PART_BYTES + 1);
+    assert!(bytes.iter().all(|byte| *byte == b'x'));
 }

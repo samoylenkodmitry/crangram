@@ -403,7 +403,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Accept a late acknowledgement | Tested | A delayed confirmation can resolve an unconfirmed send after restart. Dismissal removes only the chosen local copy. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Distinguish rejection from a lost receipt | Tested | A server rejection removes the pending retry. The composer explains when connectivity or chat permissions block Retry. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Resume an interrupted edit after restart | Partial | The editor has retry handling. Verify durable restoration before a new request. | [Client](crates/crangram-client/tests/transfers/outbox_edits.rs) |
-| Recover an interrupted upload | Partial | [Ordinary cloud documents](crates/crangram-client/tests/transfers/offline_composer/document.rs) survive a restart after upload while delivery is uncertain. Retry checks the cached file and keeps the original request ID. Telegram can request [missing parts](https://core.telegram.org/api/files). Incomplete uploads and other media still require the original session. | [Client](crates/crangram-client/tests/transfers/offline_composer/repair.rs) |
+| Recover an interrupted upload | Partial | [Ordinary cloud documents](crates/crangram-client/tests/transfers/offline_composer/document.rs) survive a restart after upload while delivery is uncertain. Retry keeps the original request ID. Retry and Save copy verify the file. A [missing file](crates/crangram-ui/tests/composer.rs) leaves Dismiss available until Telegram confirms delivery. A cache clear in another account preserves the file. Telegram can request [missing parts](https://core.telegram.org/api/files). Incomplete uploads and other media still require the original session. | [Client](crates/crangram-client/tests/transfers/offline_composer/repair.rs) |
 
 </details>
 
@@ -722,7 +722,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Forward a selection from older pages | Tested | Restricted rows stay outside the selection. | [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
 | Pinch to change gallery column count | Tested | Shared media gallery tabs render a multi-column grid supporting two-finger/trackpad pinch zoom and density controls (`2`–`5` columns) while preserving the anchored month header. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) |
 | Scrub years of shared media by month | Tested | Shared media tabs spanning multiple months display an interactive timeline scrubber with a floating month/year date overlay pill that jumps directly to any month section. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) |
-| Open a Markdown file in a formatted reader | Tested | Downloaded `.md` / `.markdown` attachments expose a formatted Liquid Glass reader supporting headings, bold/italic/inline code, lists, blockquotes, copyable fenced code blocks, and clickable links via Cranpose `UriHandler`. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
+| Open a Markdown file in a formatted reader | Tested | The reader displays downloaded Markdown with formatting and fenced code. Links use Cranpose `UriHandler`. Protected and expiring files hide Copy even if permissions change while the reader is open. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 
 </details>
 

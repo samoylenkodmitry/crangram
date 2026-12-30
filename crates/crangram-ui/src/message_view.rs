@@ -2927,9 +2927,11 @@ fn MessageItemRowContent(
                                     media_vm,
                                 );
                             }
+                            let local_document = msg_body.local_document();
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
                                     AttachmentContext {
+                                        local_document,
                                         can_save: msg_body.can_save_attachment(),
                                         chat: chat_id,
                                         message_id: msg_id,
@@ -3034,7 +3036,11 @@ fn MessageItemRowContent(
                             if unconfirmed {
                                 key((chat_id, msg_id), || {
                                     unconfirmed_message::UnconfirmedMessage(
-                                        chat_id, msg_id, palette, vm,
+                                        chat_id,
+                                        msg_id,
+                                        local_document,
+                                        palette,
+                                        vm,
                                     );
                                 });
                             }

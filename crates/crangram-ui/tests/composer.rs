@@ -1215,3 +1215,51 @@ fn remote_quote_changes_do_not_echo_and_explicit_cancel_only_clears_the_reply() 
     assert_eq!(saves.borrow().as_slice(), [None]);
     assert_eq!(editor_text(&mut robot), DRAFT);
 }
+
+#[test]
+fn a_lost_document_source_has_no_download_or_retry_until_a_receipt_arrives() {
+    use crangram_client::{ConnectionStatus, DeliveryState, MessageAttachment};
+    let mut snap = conversation();
+    snap.connection = ConnectionStatus::Connected;
+    let msg = &mut snap.active_messages[0];
+    msg.delivery = DeliveryState::Unconfirmed;
+    msg.id = -72;
+    msg.text.clear();
+    msg.attachment = Some(MessageAttachment::Document {
+        file_name: "notes.md".into(),
+        mime_type: "text/markdown".into(),
+        size_bytes: 2048,
+        downloaded: false,
+        downloading: false,
+    });
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("notes.md").assert_exists();
+    assert!(!robot.find_by_text("Download").exists());
+    assert!(!robot.find_by_text("Save copy").exists());
+    assert!(!robot.find_by_tag("document-read-md--72").exists());
+    robot
+        .find_by_text("Original file unavailable")
+        .assert_exists();
+    let tree = cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+    let card = tree.find_by_tag("document-card--72").expect("card");
+    assert!(!card.clickable);
+    let button = tree.find_by_tag("retry-message").expect("retry");
+    assert!(!button.enabled && !button.clickable);
+    assert!(robot.find_by_tag("dismiss-message").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("keep-message").click());
+    robot.wait_for_motion();
+    let mut resolved = updates.value();
+    resolved.active_messages[0].delivery = DeliveryState::Sent;
+    resolved.active_messages[0].id = 91;
+    updates.set(resolved);
+    robot.wait_for_motion();
+    robot.find_by_text("Download").assert_exists();
+    assert!(!robot.find_by_tag("retry-message").exists());
+    assert!(!robot.find_by_text("Original file unavailable").exists());
+}

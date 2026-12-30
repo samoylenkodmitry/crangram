@@ -3,7 +3,7 @@
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 use crangram_client::model::{
-    ChatId, MessageAttachment, MessageReaction, SharedBytes, TextSpan, TextStyleKind,
+    ChatId, LocalDocument, MessageAttachment, MessageReaction, SharedBytes, TextSpan, TextStyleKind,
 };
 use cranpose::{
     AsyncImage, LottieAnimation, LottieAnimationAtProgress, LottiePlaybackConfig, MutableState,
@@ -1192,6 +1192,7 @@ pub(crate) fn SelectableMessageText(
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct AttachmentContext {
+    pub(crate) local_document: Option<LocalDocument>,
     pub(crate) can_save: bool,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
@@ -1326,6 +1327,7 @@ pub(crate) fn AttachmentView(
             downloading,
         } => DocumentAttachment(
             DocumentViewData {
+                local_document: ctx.local_document,
                 can_save: ctx.can_save,
                 chat: ctx.chat,
                 message_id: ctx.message_id,
@@ -1924,6 +1926,7 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct DocumentViewData {
+    pub(crate) local_document: Option<LocalDocument>,
     pub(crate) can_save: bool,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
@@ -1946,7 +1949,9 @@ pub(crate) fn DocumentAttachment(
     } else {
         None
     };
+    let missing = data.local_document == Some(LocalDocument::Missing);
     let status = match percent {
+        _ if missing => "Original file unavailable".to_owned(),
         Some(percent) => format!("{percent} %"),
         None if data.downloading => "Downloading…".to_owned(),
         None if data.downloaded && !data.can_save => "Protected content".to_owned(),
@@ -1986,7 +1991,8 @@ pub(crate) fn DocumentAttachment(
     let message_id = data.message_id;
     let downloaded = data.downloaded;
     let downloading = data.downloading;
-    let is_markdown = downloaded
+    let is_markdown = data.local_document.is_none()
+        && downloaded
         && !downloading
         && crate::markdown_reader::is_markdown_document(&data.file_name, &data.mime_type);
     let markdown_content = rememberMutableStateOf(|| Option::<String>::None);
@@ -1998,19 +2004,21 @@ pub(crate) fn DocumentAttachment(
             .background(card_bg)
             .rounded_corners(10.0)
             .test_tag(format!("document-card-{message_id}"))
-            .then(if downloaded && !data.can_save && !downloading {
-                Modifier::empty()
-            } else {
-                Modifier::empty().clickable(move |_: Point| {
-                    if downloading {
-                        vm.get().on_stop_download(chat, message_id);
-                    } else if downloaded {
-                        vm.get().on_export_media(chat, message_id);
-                    } else {
-                        vm.get().on_download_document(chat, message_id);
-                    }
-                })
-            })
+            .then(
+                if missing || (downloaded && !data.can_save && !downloading) {
+                    Modifier::empty()
+                } else {
+                    Modifier::empty().clickable(move |_: Point| {
+                        if downloading {
+                            vm.get().on_stop_download(chat, message_id);
+                        } else if downloaded {
+                            vm.get().on_export_media(chat, message_id);
+                        } else {
+                            vm.get().on_download_document(chat, message_id);
+                        }
+                    })
+                },
+            )
             .padding(8.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
@@ -2027,7 +2035,7 @@ pub(crate) fn DocumentAttachment(
                         DownloadRing(percent, 28.0, icon_fg);
                     } else {
                         VectorIcon(
-                            if downloaded {
+                            if downloaded || missing {
                                 IconKind::Document
                             } else {
                                 IconKind::Download
@@ -2104,10 +2112,16 @@ pub(crate) fn DocumentAttachment(
             );
         },
     );
-    if let Some(text) = markdown_content.get() {
-        crate::markdown_reader::MarkdownReaderDialog(
+    if is_markdown && let Some(text) = markdown_content.get() {
+        use crate::markdown_reader::{MarkdownReaderDialog, ReaderAccess};
+        MarkdownReaderDialog(
             reader_title,
             text,
+            if data.can_save {
+                ReaderAccess::Copy
+            } else {
+                ReaderAccess::View
+            },
             palette,
             Callback::new(move || markdown_content.set(None)),
         );

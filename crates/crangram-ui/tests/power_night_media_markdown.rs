@@ -510,3 +510,40 @@ fn downloaded_markdown_document_opens_formatted_reader_with_headings_code_and_li
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("markdown-reader-dialog").exists());
 }
+
+#[test]
+fn markdown_reader_rechecks_copy_access_while_the_document_is_open() {
+    ensure_memory_store();
+    let document = "```text\nfield notes\n```";
+    save_media(&message_media_cache_key(CHAT, 951), document.as_bytes()).expect("cache file");
+    let mut snap = conversation();
+    snap.active_messages = vec![message_with_attachment(
+        951,
+        MessageAttachment::Document {
+            file_name: "notes.md".into(),
+            mime_type: "text/markdown".into(),
+            size_bytes: document.len() as i64,
+            downloaded: true,
+            downloading: false,
+        },
+    )];
+    snap.active_messages[0].protected = true;
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    assert!(robot.find_by_tag("document-read-md-951").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("markdown-code-0").assert_exists();
+    assert!(!robot.find_by_tag("markdown-code-copy-0").exists());
+
+    for (protected, ttl, can_copy) in [(false, 0, true), (true, 0, false), (false, 30, false)] {
+        let mut updated = updates.value();
+        updated.active_messages[0].protected = protected;
+        updated.active_messages[0].ttl_seconds = ttl;
+        updates.set(updated);
+        robot.wait_for_motion();
+        robot.find_by_tag("markdown-code-0").assert_exists();
+        assert_eq!(robot.find_by_tag("markdown-code-copy-0").exists(), can_copy);
+    }
+}
