@@ -12,9 +12,9 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, format_rpc_error, tracked_rpc};
 use crate::{
-    ChatId, DirtySlices, ExcludedLanguageAction, PeerTranslationAction, TranscribeTranslateState,
-    TranscriptionQuota, TranscriptionRating, TranscriptionStatus, TranslationPreferences,
-    TranslationStatus,
+    ChatAutoTranslateMode, ChatId, DirtySlices, ExcludedLanguageAction, PeerTranslationAction,
+    TranscribeTranslateState, TranscriptionQuota, TranscriptionRating, TranscriptionStatus,
+    TranslationPreferences, TranslationStatus,
     transcribe_translate::{attachment_supports_transcription, normalize_language_code},
     updates::peer_to_chat_id,
 };
@@ -22,6 +22,7 @@ use crate::{
 const MAX_TRANSCRIPTIONS: usize = 64;
 const MAX_TRANSLATIONS: usize = 128;
 const MAX_EXCLUDED_LANGS: usize = 32;
+const MAX_BATCH_TRANSLATE_IDS: usize = 20;
 
 #[derive(Default)]
 pub(crate) struct TranscribeTranslateStore {
@@ -35,6 +36,7 @@ pub(crate) struct TranscribeTranslateStore {
     quota: TranscriptionQuota,
     preferences: TranslationPreferences,
     peer_disabled: HashSet<ChatId>,
+    auto_translate_chats: HashSet<ChatId>,
     seq: u64,
 }
 
@@ -151,12 +153,18 @@ impl TranscribeTranslateStore {
             .collect();
         let active_chat_translations_disabled =
             active_chat.is_some_and(|chat| chat.is_secret() || self.peer_disabled.contains(&chat));
+        let active_chat_auto_translate = active_chat.is_some_and(|chat| {
+            !chat.is_secret()
+                && !self.peer_disabled.contains(&chat)
+                && self.auto_translate_chats.contains(&chat)
+        });
         TranscribeTranslateState {
             transcriptions,
             translations,
             transcription_quota: self.quota,
             preferences: self.preferences.clone(),
             active_chat_translations_disabled,
+            active_chat_auto_translate,
         }
     }
 
@@ -171,6 +179,7 @@ impl TranscribeTranslateStore {
         self.translation_order.clear();
         self.quota = TranscriptionQuota::default();
         self.peer_disabled.clear();
+        self.auto_translate_chats.clear();
     }
 }
 
@@ -648,7 +657,267 @@ pub(crate) fn handle_set_target_language(c: &mut TelegramClient, lang: String) {
         &c.session,
         c.transcribe_translate.preferences(),
     );
+    if let Some(chat) = c.active_chat
+        && c.transcribe_translate.auto_translate_chats.contains(&chat)
+    {
+        let ids = collect_auto_translate_ids(c, chat);
+        handle_translate_chat_messages(c, chat, ids, None);
+        return;
+    }
     c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+}
+
+fn collect_auto_translate_ids(c: &TelegramClient, chat: ChatId) -> Vec<i64> {
+    let Some(list) = c.messages.get(&chat.stable_key()) else {
+        return Vec::new();
+    };
+    let prefs = c.transcribe_translate.preferences();
+    let preferred: Vec<i64> = list
+        .iter()
+        .rev()
+        .filter(|m| !m.is_service && prefs.should_suggest_translation(&m.text))
+        .take(MAX_BATCH_TRANSLATE_IDS)
+        .map(|m| m.id)
+        .collect();
+    if !preferred.is_empty() {
+        return preferred;
+    }
+    list.iter()
+        .rev()
+        .filter(|m| !m.is_service && !m.text.trim().is_empty())
+        .take(MAX_BATCH_TRANSLATE_IDS)
+        .map(|m| m.id)
+        .collect()
+}
+
+pub(crate) fn handle_set_chat_auto_translate(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    mode: ChatAutoTranslateMode,
+) {
+    if chat.is_secret() || c.transcribe_translate.peer_disabled.contains(&chat) {
+        return;
+    }
+    match mode {
+        ChatAutoTranslateMode::Enabled => {
+            c.transcribe_translate.auto_translate_chats.insert(chat);
+            let ids = collect_auto_translate_ids(c, chat);
+            if ids.is_empty() {
+                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+            } else {
+                handle_translate_chat_messages(c, chat, ids, None);
+            }
+        }
+        ChatAutoTranslateMode::Disabled => {
+            c.transcribe_translate.auto_translate_chats.remove(&chat);
+            c.transcribe_translate
+                .translations
+                .retain(|(ch, _), _| *ch != chat);
+            c.transcribe_translate
+                .translation_generations
+                .retain(|(ch, _), _| *ch != chat);
+            c.transcribe_translate
+                .translation_order
+                .retain(|(ch, _)| *ch != chat);
+            c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+        }
+    }
+}
+
+pub(crate) fn maybe_auto_translate_incoming(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if chat.is_secret()
+        || c.transcribe_translate.peer_disabled.contains(&chat)
+        || !c.transcribe_translate.auto_translate_chats.contains(&chat)
+    {
+        return;
+    }
+    handle_translate_chat_messages(c, chat, vec![message_id], None);
+}
+
+pub(crate) fn handle_translate_chat_messages(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_ids: Vec<i64>,
+    to_lang: Option<String>,
+) {
+    if chat.is_secret() || c.transcribe_translate.peer_disabled.contains(&chat) {
+        return;
+    }
+    let target_lang = to_lang
+        .as_deref()
+        .and_then(normalize_language_code)
+        .unwrap_or_else(|| c.transcribe_translate.preferences.target_lang.clone());
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let Some(list) = c.messages.get(&chat.stable_key()) else {
+        return;
+    };
+
+    let mut batch_ids: Vec<i64> = Vec::new();
+    let mut tl_ids: Vec<i32> = Vec::new();
+    for msg_id in message_ids {
+        if batch_ids.len() >= MAX_BATCH_TRANSLATE_IDS {
+            break;
+        }
+        if batch_ids.contains(&msg_id) {
+            continue;
+        }
+        let Ok(tl_id) = i32::try_from(msg_id) else {
+            continue;
+        };
+        let has_text = list
+            .iter()
+            .find(|m| m.id == msg_id)
+            .is_some_and(|m| !m.is_service && !m.text.trim().is_empty());
+        if !has_text {
+            continue;
+        }
+        let already_done = matches!(
+            c.transcribe_translate.translations.get(&(chat, msg_id)),
+            Some(
+                TranslationStatus::Loading { target_lang: cur }
+                    | TranslationStatus::Ready { target_lang: cur, .. }
+            ) if cur == &target_lang
+        );
+        if already_done {
+            continue;
+        }
+        batch_ids.push(msg_id);
+        tl_ids.push(tl_id);
+    }
+    if batch_ids.is_empty() {
+        c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+        return;
+    }
+
+    c.transcribe_translate.seq = c.transcribe_translate.seq.wrapping_add(1);
+    let seq = c.transcribe_translate.seq;
+    for &msg_id in &batch_ids {
+        let key = (chat, msg_id);
+        c.transcribe_translate
+            .translation_generations
+            .insert(key, seq);
+        c.transcribe_translate.insert_translation(
+            key,
+            TranslationStatus::Loading {
+                target_lang: target_lang.clone(),
+            },
+        );
+    }
+
+    let req = functions::messages::TranslateText {
+        peer: Some(peer),
+        id: Some(tl_ids),
+        text: None,
+        to_lang: target_lang.clone(),
+        tone: None,
+    };
+    if let Err(err) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::TranslateChatBatch {
+            seq,
+            chat,
+            message_ids: batch_ids.clone(),
+            target_lang: target_lang.clone(),
+        },
+    ) {
+        for msg_id in batch_ids {
+            let key = (chat, msg_id);
+            c.transcribe_translate.translation_generations.remove(&key);
+            c.transcribe_translate.insert_translation(
+                key,
+                TranslationStatus::Failed {
+                    target_lang: target_lang.clone(),
+                    message: err.clone(),
+                },
+            );
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+}
+
+pub(crate) fn on_translate_chat_batch_result(
+    c: &mut TelegramClient,
+    seq: u64,
+    chat: ChatId,
+    message_ids: Vec<i64>,
+    target_lang: String,
+    body: &[u8],
+) {
+    let Ok(resp) = types::messages::TranslateResult::from_bytes(body) else {
+        let err_msg = "Unexpected batch translation reply from Telegram.".to_owned();
+        mark_batch_failed(c, seq, chat, &message_ids, &target_lang, &err_msg);
+        return;
+    };
+    let mut changed = false;
+    let mut results = resp.result.into_iter();
+    for msg_id in message_ids {
+        let key = (chat, msg_id);
+        if c.transcribe_translate.translation_generations.get(&key) != Some(&seq) {
+            let _ = results.next();
+            continue;
+        }
+        c.transcribe_translate.translation_generations.remove(&key);
+        let status = match results.next() {
+            Some(entry) if !entry.text.is_empty() => TranslationStatus::Ready {
+                target_lang: target_lang.clone(),
+                text: entry.text,
+            },
+            _ => TranslationStatus::Failed {
+                target_lang: target_lang.clone(),
+                message: "Telegram returned an empty translation.".into(),
+            },
+        };
+        c.transcribe_translate.insert_translation(key, status);
+        changed = true;
+    }
+    if changed {
+        c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+    }
+}
+
+pub(crate) fn on_translate_chat_batch_error(
+    c: &mut TelegramClient,
+    seq: u64,
+    chat: ChatId,
+    message_ids: Vec<i64>,
+    target_lang: String,
+    err: &RpcErrorInfo,
+) {
+    let err_msg = format_rpc_error(err);
+    mark_batch_failed(c, seq, chat, &message_ids, &target_lang, &err_msg);
+}
+
+fn mark_batch_failed(
+    c: &mut TelegramClient,
+    seq: u64,
+    chat: ChatId,
+    message_ids: &[i64],
+    target_lang: &str,
+    message: &str,
+) {
+    let mut changed = false;
+    for &msg_id in message_ids {
+        let key = (chat, msg_id);
+        if c.transcribe_translate.translation_generations.get(&key) != Some(&seq) {
+            continue;
+        }
+        c.transcribe_translate.translation_generations.remove(&key);
+        c.transcribe_translate.insert_translation(
+            key,
+            TranslationStatus::Failed {
+                target_lang: target_lang.to_owned(),
+                message: message.to_owned(),
+            },
+        );
+        changed = true;
+    }
+    if changed {
+        c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+    }
 }
 
 pub(crate) fn handle_update_excluded_language(
@@ -746,6 +1015,7 @@ pub(crate) fn on_toggle_peer_translations_result(
     c.transcribe_translate
         .set_peer_translations_state(chat, action);
     if action == PeerTranslationAction::Disable {
+        c.transcribe_translate.auto_translate_chats.remove(&chat);
         c.transcribe_translate
             .translations
             .retain(|(ch, _), _| *ch != chat);
