@@ -6,14 +6,84 @@ mod support;
 
 use crangram_client::{ChatMessage, DeliveryState, MessageAttachment};
 use cranpose_services::{MediaCommand, publish_media_command};
-use support::{CHAT, Robot, conversation, render};
+#[cfg(feature = "video")]
+use support::Robot;
+use support::{CHAT, conversation, render};
 
-// Under `--features video`, AudioPlayerBar's waiting spinner stays active, so advance a fixed span.
-fn settle_audio_bar(robot: &mut Robot) {
-    for _ in 0..30 {
-        robot.advance_time(16_666_667);
+// A ready backend makes the public player deterministic without advancing an arbitrary clock.
+#[cfg(feature = "video")]
+mod session {
+    use std::{sync::Arc, time::Duration};
+
+    use cranpose_services::{
+        AudioRole, LoadControl, MediaItem, PlaybackParameters, PlaybackState, PlayerBackend,
+        PlayerBackendFactory, PlayerError, PlayerSink, PlayerState, TrackSelectionParameters,
+        current_media_item, playback_progress, playback_state, set_platform_player_factory,
+    };
+
+    use super::*;
+
+    struct Factory;
+    struct Output(PlayerSink);
+
+    impl PlayerBackendFactory for Factory {
+        fn create(
+            &self,
+            sink: PlayerSink,
+            _: LoadControl,
+            _: AudioRole,
+        ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
+            Ok(Arc::new(Output(sink)))
+        }
     }
-    robot.wait_for_idle();
+
+    impl PlayerBackend for Output {
+        fn open(&self, _: &MediaItem, _: Duration) {
+            self.0.set_playback_state(PlayerState::Ready);
+        }
+        fn play(&self) {}
+        fn pause(&self) {}
+        fn stop(&self) {}
+        fn seek_to(&self, position: Duration) {
+            self.0.set_progress(position, position);
+        }
+        fn set_volume(&self, _: f32) {}
+        fn set_playback_parameters(&self, _: PlaybackParameters) {}
+        fn set_track_selection(&self, _: &TrackSelectionParameters) {}
+        fn release(&self) {}
+    }
+
+    pub(super) fn install() {
+        set_platform_player_factory(Arc::new(Factory));
+    }
+
+    pub(super) fn check_track(title: &str) {
+        let item = current_media_item().expect("active queue item");
+        assert_eq!(item.metadata.title, title);
+        assert_eq!(item.metadata.artist, "CranArtist");
+        assert_eq!(item.metadata.duration, Some(Duration::from_secs(185)));
+    }
+
+    pub(super) fn check_transport(robot: &mut Robot) {
+        assert_eq!(playback_state(), PlaybackState::Playing);
+        for (command, expected) in [
+            (MediaCommand::Pause, PlaybackState::Paused),
+            (MediaCommand::Pause, PlaybackState::Paused),
+            (MediaCommand::Play, PlaybackState::Playing),
+            (MediaCommand::Play, PlaybackState::Playing),
+            (MediaCommand::TogglePlayPause, PlaybackState::Paused),
+        ] {
+            publish_media_command(command);
+            robot.wait_for_idle();
+            assert_eq!(playback_state(), expected, "after {command:?}");
+        }
+        let position = Duration::from_secs(43);
+        publish_media_command(MediaCommand::SeekTo(position));
+        robot.wait_for_idle();
+        assert_eq!(playback_progress().position, position);
+        assert_eq!(playback_state(), PlaybackState::Paused);
+        check_track("First Symphony");
+    }
 }
 
 fn audio_msg(id: i64, title: &str) -> ChatMessage {
@@ -57,6 +127,8 @@ fn audio_msg(id: i64, title: &str) -> ChatMessage {
 
 #[test]
 fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_screen_commands() {
+    #[cfg(feature = "video")]
+    session::install();
     let mut snap = conversation();
     snap.active_chat = Some(CHAT);
     snap.active_messages = vec![
@@ -69,37 +141,42 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
     robot.wait_for_motion();
 
     assert!(robot.find_by_text("First Symphony").click());
-    settle_audio_bar(&mut robot);
+    robot.wait_for_motion();
 
     assert!(robot.find_by_tag("global-audio-bar").exists());
     assert!(robot.find_by_text("Queue (2)").exists());
+    #[cfg(feature = "video")]
+    session::check_transport(&mut robot);
 
     assert!(robot.find_by_tag("audio-bar-shuffle-btn").click());
-    settle_audio_bar(&mut robot);
+    robot.wait_for_motion();
     assert!(robot.find_by_text("Shuffle: On").exists());
 
     assert!(robot.find_by_tag("audio-bar-repeat-btn").click());
-    settle_audio_bar(&mut robot);
+    robot.wait_for_motion();
     assert!(robot.find_by_text("Repeat: All").exists());
 
     // Open expandable queue drawer and verify both tracks appear.
     assert!(robot.find_by_tag("audio-bar-queue-btn").click());
-    settle_audio_bar(&mut robot);
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("audio-queue-panel").exists());
     assert!(robot.find_by_tag("audio-queue-item-0").exists());
     assert!(robot.find_by_tag("audio-queue-item-1").exists());
 
     // Lock-screen Next command advances to Second Nocturne.
     publish_media_command(MediaCommand::Next);
-    settle_audio_bar(&mut robot);
+    robot.wait_for_motion();
     let advanced = robot.find_by_text("Second Nocturne").exists()
         || robot
             .find_by_text("Second Nocturne — CranArtist · 03:05")
             .exists();
     assert!(advanced, "lock-screen Next must advance the active track");
 
+    #[cfg(feature = "video")]
+    session::check_track("Second Nocturne");
+
     // Lock-screen Stop dismisses the global audio bar cleanly.
     publish_media_command(MediaCommand::Stop);
-    settle_audio_bar(&mut robot);
+    robot.wait_for_motion();
     assert!(!robot.find_by_tag("global-audio-bar").exists());
 }

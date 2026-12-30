@@ -34,17 +34,16 @@ use cranpose::{
         MediaPlayback, PlayMedia, PlaybackNotice, Point, Stroke, StrokeCap, UnhandledKeyEvents,
         VideoPlayer, VideoPlayerSpec, produceState, rememberMuteButtonState,
         rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
-        rememberPlaybackTimeline, rememberPlayer,
+        rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
     },
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
-use cranpose_services::{
-    MediaCommand, MediaMetadata, acquire_background_work, rememberMediaCommands, set_media_metadata,
-};
 #[cfg(feature = "video")]
 use cranpose_services::{
-    MediaItem, PlayerState, TrackSelectionParameters, TrackType, rememberPlayerState,
+    AudioRole, MediaItem, MediaMetadata, PlayerState, TrackSelectionParameters, TrackType,
+    rememberPlayerState,
 };
+use cranpose_services::{MediaCommand, acquire_background_work, rememberMediaCommands};
 
 #[cfg(not(feature = "video"))]
 use crate::{icons::VectorIcon, widgets::format_duration};
@@ -68,21 +67,12 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
     CollectEvents(rememberMediaCommands(), (), move |cmd| match cmd {
         MediaCommand::Next => media_vm.get().on_audio_next(AudioStepTrigger::Manual),
         MediaCommand::Previous => media_vm.get().on_audio_previous(),
-        MediaCommand::TogglePlayPause | MediaCommand::Play | MediaCommand::Pause => {
-            media_vm.get().on_toggle_audio_play_pause();
-        }
         MediaCommand::Stop => media_vm.get().on_close_audio(),
-        MediaCommand::SeekTo(_) => {}
-    });
-    let meta_title = audio.title.clone();
-    let meta_artist = audio.performer.clone();
-    DisposableEffect((meta_title.clone(), meta_artist.clone()), move |scope| {
-        let mut meta = MediaMetadata::titled(&meta_title);
-        if let Some(artist) = meta_artist.as_deref() {
-            meta = meta.artist(artist);
-        }
-        set_media_metadata(meta);
-        scope.on_dispose(|| set_media_metadata(MediaMetadata::default()))
+        // The primary Cranpose player already applies transport commands to the active item.
+        MediaCommand::TogglePlayPause
+        | MediaCommand::Play
+        | MediaCommand::Pause
+        | MediaCommand::SeekTo(_) => {}
     });
     DisposableEffect((), |scope| {
         let lease = acquire_background_work("CranGram audio");
@@ -109,9 +99,17 @@ fn GlobalAudioBarContent(
     palette: CrangramPalette,
 ) {
     let player = rememberPlayer();
+    let duration = seconds(audio.duration_secs);
+    let mut metadata = MediaMetadata::titled(&audio.title);
+    if let Some(artist) = audio.performer.as_deref() {
+        metadata = metadata.artist(artist);
+    }
+    if let Some(duration) = duration {
+        metadata = metadata.duration(duration);
+    }
     PlayMedia(
         player.clone(),
-        MediaItem::from_source(audio.stream.clone(), &*audio.mime_type),
+        MediaItem::from_source(audio.stream.clone(), &*audio.mime_type).with_metadata(metadata),
         MediaPlayback::Once,
     );
     let play_pause = rememberPlayPauseButtonState(&player);
@@ -138,7 +136,7 @@ fn GlobalAudioBarContent(
                 AudioPlayerSpec {
                     title: audio.title.clone(),
                     artist: audio.performer.clone(),
-                    stated_duration: seconds(audio.duration_secs),
+                    stated_duration: duration,
                 },
                 move || AudioBarActions(chat, message_id, media_vm, palette),
             );
@@ -902,7 +900,7 @@ pub(crate) fn InlineGifSurface(
             );
         });
         if let Some(bytes) = cached.get() {
-            let player = rememberPlayer();
+            let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted));
             let mime = sniff_media_mime(&bytes, &file_name);
             PlayMedia(
                 player.clone(),
