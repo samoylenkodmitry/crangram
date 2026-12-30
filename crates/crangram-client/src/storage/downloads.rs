@@ -54,7 +54,15 @@ pub(crate) fn load(session: &SessionRecord) -> Result<Vec<Entry>, ClientError> {
     let Some(key) = account_key(session, PREFIX) else {
         return Ok(Vec::new());
     };
-    let Some(bytes) = blob_store().read(STORE_NAMESPACE, &key)? else {
+    load_at_key(&key)
+}
+
+pub(crate) fn load_for_account(account: crate::AccountKey) -> Result<Vec<Entry>, ClientError> {
+    load_at_key(&super::account_blob_key(account, PREFIX))
+}
+
+fn load_at_key(key: &str) -> Result<Vec<Entry>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
         return Ok(Vec::new());
     };
     let mut reader = SliceReader::new(&bytes);

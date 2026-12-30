@@ -182,7 +182,8 @@ pub(crate) fn prune_expired_on_startup(c: &mut TelegramClient) {
     };
     let now = unix_time_ms() / 1000;
     let keep = downloads::unsent_files(c);
-    if let Ok(pruned) = crate::storage::prune_media_cache_older_than(now, max_age, &keep)
+    if let Ok(pruned) =
+        crate::storage::prune_media_cache_for_session(&c.session, now, max_age, &keep)
         && pruned > 0
     {
         c.cached_media_keys = crate::storage::list_media_keys();
@@ -205,7 +206,7 @@ pub(crate) fn handle_set_cache_retention(c: &mut TelegramClient, retention: Cach
     };
     let now = unix_time_ms() / 1000;
     let keep = downloads::unsent_files(c);
-    match crate::storage::prune_media_cache_older_than(now, max_age, &keep) {
+    match crate::storage::prune_media_cache_for_session(&c.session, now, max_age, &keep) {
         Ok(pruned) => {
             if pruned > 0 {
                 c.cached_media_keys = crate::storage::list_media_keys();
@@ -238,7 +239,7 @@ pub(crate) fn handle_prune_expired_cache(c: &mut TelegramClient) {
     };
     let now = unix_time_ms() / 1000;
     let keep = downloads::unsent_files(c);
-    match crate::storage::prune_media_cache_older_than(now, max_age, &keep) {
+    match crate::storage::prune_media_cache_for_session(&c.session, now, max_age, &keep) {
         Ok(pruned) => {
             if pruned > 0 {
                 c.cached_media_keys = crate::storage::list_media_keys();

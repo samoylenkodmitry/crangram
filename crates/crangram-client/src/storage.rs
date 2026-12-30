@@ -498,6 +498,7 @@ pub fn migrate_legacy_account_blobs(key: AccountKey) -> Result<(), ClientError> 
         DEFAULT_REACTION_KEY,
         "data_usage_v1",
         CACHE_RETENTION_KEY,
+        MEDIA_TIMES_KEY,
         "contacts_sync_opt_in",
     ];
     let store = blob_store();
@@ -564,6 +565,7 @@ pub fn clear_account_blobs(
         "recent_v1",
         "data_usage_v1",
         CACHE_RETENTION_KEY,
+        MEDIA_TIMES_KEY,
         "contacts_sync_opt_in",
     ];
     let secret_ids: Vec<i32> = load_secrets_at_key(&account_blob_key(key, SECRETS_KEY))
@@ -1341,10 +1343,15 @@ fn remove_old_stream_pieces() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// Reads a cached media blob stored under `media_<key>`.
+/// Reads a cached media blob stored under `media_<key>` and refreshes its last-used timestamp
+/// for the active account so recently viewed media is never evicted by cache retention.
 pub fn load_media(key: &str) -> Result<Option<Vec<u8>>, ClientError> {
     let blob_key = media_blob_key(key);
-    Ok(blob_store().read(STORE_NAMESPACE, &blob_key)?)
+    let data = blob_store().read(STORE_NAMESPACE, &blob_key)?;
+    if data.is_some() {
+        touch_media_blob_timestamp(&blob_key, cranpose_services::unix_time_ms() / 1000);
+    }
+    Ok(data)
 }
 
 /// Stores downloaded media bytes under `media_<key>`. The call does not wait for the disk.
@@ -1355,15 +1362,26 @@ pub fn save_media(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
     Ok(())
 }
 
-/// Records the last-used Unix timestamp (in seconds) for a cached media key.
+/// Records the last-used Unix timestamp (in seconds) for a cached media key in the active account.
 pub fn record_media_timestamp(key: &str, unix_secs: u64) {
     let blob_key = media_blob_key(key);
     record_media_blob_timestamp(&blob_key, unix_secs);
 }
 
-/// Evicts cached `media_*` blobs older than `max_age_secs` relative to `now_secs`,
-/// always preserving keys in `keep`. Returns the number of evicted blobs.
+/// Evicts cached `media_*` blobs owned by the active session that are older than `max_age_secs`
+/// relative to `now_secs`, always preserving `keep` and any blob referenced by other signed-in
+/// accounts. Returns the number of physically removed blobs.
 pub fn prune_media_cache_older_than(
+    now_secs: u64,
+    max_age_secs: u64,
+    keep: &HashSet<String>,
+) -> Result<usize, ClientError> {
+    let session = load_session().ok().flatten().unwrap_or_default();
+    prune_media_cache_for_session(&session, now_secs, max_age_secs, keep)
+}
+
+pub(crate) fn prune_media_cache_for_session(
+    session: &SessionRecord,
     now_secs: u64,
     max_age_secs: u64,
     keep: &HashSet<String>,
@@ -1374,40 +1392,82 @@ pub fn prune_media_cache_older_than(
         .into_iter()
         .filter(|key| key.starts_with(MEDIA_KEY_PREFIX))
         .collect();
-    let mut times = load_media_times();
+
+    let active_account = session.account_key();
+    let active_times_key = scoped_key_for_session(session, MEDIA_TIMES_KEY);
+    let other_accounts: Vec<AccountKey> = crate::load_accounts_registry()
+        .ok()
+        .flatten()
+        .map_or_default(|reg| {
+            reg.accounts
+                .into_iter()
+                .map(|entry| entry.key)
+                .filter(|key| Some(*key) != active_account)
+                .collect()
+        });
+
+    let mut protected_by_other_accounts = HashSet::new();
+    for &other in &other_accounts {
+        let other_times = load_media_times_at_key(&account_blob_key(other, MEDIA_TIMES_KEY));
+        protected_by_other_accounts.extend(other_times.into_keys());
+        for secret_chat in
+            load_secrets_at_key(&account_blob_key(other, SECRETS_KEY)).unwrap_or_default()
+        {
+            let prefix = format!("{MEDIA_KEY_PREFIX}sec_{}_", secret_chat.id().0);
+            for key in &existing_keys {
+                if key.starts_with(&prefix) {
+                    protected_by_other_accounts.insert(key.clone());
+                }
+            }
+        }
+        for entry in downloads::load_for_account(other).unwrap_or_default() {
+            protected_by_other_accounts.insert(media_blob_key(&message_media_cache_key(
+                entry.chat,
+                entry.message_id,
+            )));
+        }
+    }
+
+    let mut times = load_media_times_at_key(&active_times_key);
     let mut pruned = 0usize;
     let mut index_changed = false;
 
-    for key in &existing_keys {
-        if keep.contains(key) {
+    // On a single-account install, adopt untracked legacy media blobs at `now_secs` so they
+    // can age out cleanly on future runs without ever being surprise-deleted on upgrade.
+    if other_accounts.is_empty() {
+        for key in &existing_keys {
             if !times.contains_key(key) {
                 times.insert(key.clone(), now_secs);
                 index_changed = true;
             }
+        }
+    }
+
+    let tracked_keys: Vec<String> = times.keys().cloned().collect();
+    for key in tracked_keys {
+        if !existing_keys.contains(&key) {
+            times.remove(&key);
+            index_changed = true;
             continue;
         }
-        let Some(&last_used) = times.get(key) else {
-            // Backfill legacy blobs whose timestamp was never recorded so we never surprise-delete them.
-            times.insert(key.clone(), now_secs);
-            index_changed = true;
+        if keep.contains(&key) {
+            continue;
+        }
+        let Some(&last_used) = times.get(&key) else {
             continue;
         };
         if now_secs.saturating_sub(last_used) > max_age_secs {
-            store.remove(STORE_NAMESPACE, key)?;
-            times.remove(key);
-            pruned = pruned.saturating_add(1);
+            times.remove(&key);
             index_changed = true;
+            if !protected_by_other_accounts.contains(&key) {
+                store.remove(STORE_NAMESPACE, &key)?;
+                pruned = pruned.saturating_add(1);
+            }
         }
     }
 
-    let before_len = times.len();
-    times.retain(|key, _| existing_keys.contains(key));
-    if times.len() != before_len {
-        index_changed = true;
-    }
-
     if index_changed {
-        save_media_times(&times);
+        save_media_times_at_key(&active_times_key, &times);
     }
     if pruned > 0 {
         store.flush()?;
@@ -1415,14 +1475,41 @@ pub fn prune_media_cache_older_than(
     Ok(pruned)
 }
 
-fn record_media_blob_timestamp(blob_key: &str, unix_secs: u64) {
-    let mut times = load_media_times();
-    times.insert(blob_key.to_owned(), unix_secs);
-    save_media_times(&times);
+fn active_media_times_key() -> String {
+    scoped_key_for_active(MEDIA_TIMES_KEY)
 }
 
-fn load_media_times() -> HashMap<String, u64> {
-    let Ok(Some(bytes)) = blob_store().read(STORE_NAMESPACE, MEDIA_TIMES_KEY) else {
+fn touch_media_blob_timestamp(blob_key: &str, unix_secs: u64) {
+    let times_key = active_media_times_key();
+    let mut times = load_media_times_at_key(&times_key);
+    if times
+        .get(blob_key)
+        .copied()
+        .is_some_and(|prev| prev >= unix_secs)
+    {
+        return;
+    }
+    times.insert(blob_key.to_owned(), unix_secs);
+    save_media_times_at_key(&times_key, &times);
+}
+
+fn record_media_blob_timestamp(blob_key: &str, unix_secs: u64) {
+    let times_key = active_media_times_key();
+    let mut times = load_media_times_at_key(&times_key);
+    times.insert(blob_key.to_owned(), unix_secs);
+    save_media_times_at_key(&times_key, &times);
+}
+
+fn remove_media_blob_timestamp(blob_key: &str) {
+    let times_key = active_media_times_key();
+    let mut times = load_media_times_at_key(&times_key);
+    if times.remove(blob_key).is_some() {
+        save_media_times_at_key(&times_key, &times);
+    }
+}
+
+fn load_media_times_at_key(times_key: &str) -> HashMap<String, u64> {
+    let Ok(Some(bytes)) = blob_store().read(STORE_NAMESPACE, times_key) else {
         return HashMap::new();
     };
     let mut r = SliceReader::new(&bytes);
@@ -1449,7 +1536,7 @@ fn load_media_times() -> HashMap<String, u64> {
     map
 }
 
-fn save_media_times(times: &HashMap<String, u64>) {
+fn save_media_times_at_key(times_key: &str, times: &HashMap<String, u64>) {
     let count = times.len().min(MAX_STORED_ITEMS);
     let mut out = Vec::with_capacity(9 + count * 32);
     out.extend_from_slice(&MEDIA_TIMES_MAGIC);
@@ -1463,7 +1550,7 @@ fn save_media_times(times: &HashMap<String, u64>) {
         write_string(&mut out, key);
         out.extend_from_slice(&ts.to_le_bytes());
     }
-    let _ = blob_store().write_cached(STORE_NAMESPACE, MEDIA_TIMES_KEY, &out);
+    let _ = blob_store().write_cached(STORE_NAMESPACE, times_key, &out);
 }
 
 /// Removes one cached media blob stored under `media_<key>`, if present.
@@ -1472,10 +1559,7 @@ pub fn remove_media(key: &str) {
     if let Err(error) = blob_store().remove(STORE_NAMESPACE, &blob_key) {
         log::warn!("failed to remove cached media blob {blob_key}: {error}");
     }
-    let mut times = load_media_times();
-    if times.remove(&blob_key).is_some() {
-        save_media_times(&times);
-    }
+    remove_media_blob_timestamp(&blob_key);
 }
 
 // A sent file must stay available through the server ID used by playback and export.
@@ -1495,6 +1579,7 @@ pub(crate) fn confirm_upload(keys: &mut HashSet<String>, chat: ChatId, local: i6
                 log::warn!("failed to cache the confirmed upload: {error}");
                 return;
             }
+            record_media_blob_timestamp(&confirmed, cranpose_services::unix_time_ms() / 1000);
             keys.insert(confirmed);
             discard_upload(keys, chat, local);
         }
@@ -1511,6 +1596,7 @@ pub(crate) fn discard_upload(keys: &mut HashSet<String>, chat: ChatId, local: i6
         log::warn!("failed to discard the local upload: {error}");
         return;
     }
+    remove_media_blob_timestamp(&key);
     keys.remove(&key);
 }
 
@@ -1553,11 +1639,22 @@ pub(crate) fn clear_media_cache_except(keep: &HashSet<String>) -> Result<(), Cli
         }
     }
     if removed {
-        let mut times = load_media_times();
-        let before = times.len();
-        times.retain(|key, _| keep.contains(key));
-        if times.len() != before {
-            save_media_times(&times);
+        let mut times_keys = vec![active_media_times_key()];
+        if let Ok(Some(reg)) = crate::load_accounts_registry() {
+            for entry in reg.accounts {
+                let scoped = account_blob_key(entry.key, MEDIA_TIMES_KEY);
+                if !times_keys.contains(&scoped) {
+                    times_keys.push(scoped);
+                }
+            }
+        }
+        for times_key in times_keys {
+            let mut times = load_media_times_at_key(&times_key);
+            let before = times.len();
+            times.retain(|key, _| keep.contains(key));
+            if times.len() != before {
+                save_media_times_at_key(&times_key, &times);
+            }
         }
         store.flush()?;
     }
