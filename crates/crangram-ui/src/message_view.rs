@@ -26,14 +26,16 @@ use cranpose::{
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
-        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HorizontalAlignment,
-        ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LazyListState, LinearArrangement, Modifier, PaddingValues, Point, PointerEventKind, Rect,
-        RoundedCornerShape, Row, RowSpec, Size, Text, TextFieldState, TextWithOptions,
-        UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
-        local_focus_manager, remember, rememberClipboardPastes, rememberDragAndDropHover,
-        rememberLazyListState, rememberMutableStateOf, rich_clipboard_supported, scale_in,
-        scale_out, slide_in_vertically, slide_out_vertically, unix_time_secs, window_insets,
+        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HapticFeedback,
+        HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems,
+        LazyListScope, LazyListState, LinearArrangement, Modifier, PaddingValues, Point,
+        PointerEventKind, Rect, RoundedCornerShape, Row, RowSpec, Size, SwipeDismissDirection,
+        SwipeDismissSide, SwipeToDismiss, SwipeToDismissSpec, Text, TextFieldState,
+        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
+        local_focus_manager, local_haptics, remember, rememberClipboardPastes,
+        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
+        rich_clipboard_supported, scale_in, scale_out, slide_in_vertically, slide_out_vertically,
+        unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec, DialogWithFadingScrim, FlowRow, FlowSpec},
@@ -1300,6 +1302,43 @@ pub(crate) fn MessagePane(
                                             selected_ids.get().contains(chat_id, msg.id);
                                         let jump_msg = jump_inner.clone();
                                         let arrives = rememberEntrance(&arrivals_body, &msg);
+                                        let on_reply = (can_post
+                                            && !msg.is_service
+                                            && msg.delivery != DeliveryState::Unconfirmed)
+                                            .then(|| {
+                                                let reply_id = msg.id;
+                                                let preview_reply: String = if msg.text.is_empty() {
+                                                    "Attachment".to_owned()
+                                                } else {
+                                                    msg.text.chars().take(48).collect()
+                                                };
+                                                Callback::new(move || {
+                                                    vm.get().on_set_composer_mode(
+                                                        ComposerMode::Reply {
+                                                            message_id: reply_id,
+                                                            preview: preview_reply.clone().into(),
+                                                        },
+                                                    );
+                                                })
+                                            });
+                                        let on_quick_react = (!is_secret
+                                            && !msg.is_service
+                                            && msg.delivery != DeliveryState::Unconfirmed
+                                            && msg.id > 0
+                                            && msg.id <= i64::from(i32::MAX))
+                                        .then(|| {
+                                            let react_id = msg.id;
+                                            Callback::new(move || {
+                                                let reactions = vm.get().reactions().value();
+                                                if reactions.active_chat_reactions.is_disabled() {
+                                                    return;
+                                                }
+                                                let reaction = reactions.catalog.default_reaction;
+                                                vm.get().on_toggle_reaction(
+                                                    chat_id, react_id, reaction,
+                                                );
+                                            })
+                                        });
                                         Box(
                                             arriving(Modifier::empty(), arrives)
                                                 .fill_max_width()
@@ -1321,6 +1360,8 @@ pub(crate) fn MessagePane(
                                                         voice_speed,
                                                         selected_msg,
                                                         selected_ids,
+                                                        on_reply: on_reply.clone(),
+                                                        on_quick_react: on_quick_react.clone(),
                                                     },
                                                     revealed_spoilers,
                                                     lightbox_photo,
@@ -2368,6 +2409,8 @@ pub(crate) struct MessageRowData {
     pub(crate) voice_speed: f32,
     pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
     pub(crate) selected_ids: MutableState<SelectedIds>,
+    pub(crate) on_reply: Option<Callback>,
+    pub(crate) on_quick_react: Option<Callback>,
 }
 
 #[composable]
@@ -2379,12 +2422,85 @@ pub(crate) fn MessageItemRow(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let selected_msg = data.selected_msg;
-    let selected_ids = data.selected_ids;
     if data.msg.is_service {
         CenteredPillDivider(data.msg.text, palette.sidebar_bg, palette.text_secondary);
         return;
     }
+    let unconfirmed = data.msg.outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
+    let selecting = !data.selected_ids.get().ids.is_empty();
+    let Some(on_reply) = data.on_reply.clone().filter(|_| !unconfirmed && !selecting) else {
+        MessageItemRowContent(
+            data,
+            revealed_spoilers,
+            lightbox_photo,
+            on_jump_to_reply,
+            palette,
+            vm,
+        );
+        return;
+    };
+    let haptics = local_haptics().current();
+    let spec = SwipeToDismissSpec::new()
+        .with_direction(SwipeDismissDirection::EndToStart)
+        .with_threshold_fraction(0.18)
+        .with_max_offset_fraction(0.24)
+        .with_confirm_dismiss(move |side| {
+            if side == SwipeDismissSide::End {
+                haptics.perform(HapticFeedback::ImpactLight);
+                on_reply.call();
+            }
+            false
+        })
+        .with_background(move |_side| {
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(0.0, 0.0, 12.0, 0.0),
+                BoxSpec::new().content_alignment(Alignment::CENTER_END),
+                move || {
+                    Box(
+                        Modifier::empty()
+                            .size_points(34.0, 34.0)
+                            .background(palette.accent_soft)
+                            .rounded_corners(17.0),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            VectorIcon(IconKind::Reply, palette.accent_text, 16.0);
+                        },
+                    );
+                },
+            );
+        });
+    SwipeToDismiss(
+        Modifier::empty().fill_max_width(),
+        spec,
+        || {},
+        move || {
+            MessageItemRowContent(
+                data.clone(),
+                revealed_spoilers,
+                lightbox_photo,
+                on_jump_to_reply.clone(),
+                palette,
+                vm,
+            );
+        },
+    );
+}
+
+#[composable]
+fn MessageItemRowContent(
+    data: MessageRowData,
+    revealed_spoilers: MutableState<BTreeSet<i64>>,
+    lightbox_photo: MutableState<Option<LightboxPhoto>>,
+    on_jump_to_reply: IdCallback,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let selected_msg = data.selected_msg;
+    let selected_ids = data.selected_ids;
+    let quick_react = data.on_quick_react.clone();
+    let haptics = local_haptics().current();
 
     let outgoing = data.msg.outgoing;
     let unconfirmed = outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
@@ -2507,6 +2623,8 @@ pub(crate) fn MessageItemRow(
             }
 
             let first_column = Rc::clone(&first_reactions);
+            let quick_react_col = quick_react.clone();
+            let haptics_col = Arc::clone(&haptics);
             Column(
                 Modifier::empty().width_in(64.0, effective_max_w),
                 ColumnSpec::new()
@@ -2527,21 +2645,32 @@ pub(crate) fn MessageItemRow(
                         bubble_mod = bubble_mod.border(2.0, Brush::solid(ring), bubble_shape);
                     }
                     let bubble_focus = local_focus_manager().current();
+                    let on_single_click = move |_: Point| {
+                        if unconfirmed {
+                            return;
+                        }
+                        let _ = bubble_focus.clear_focus();
+                        if !selected_ids.get_non_reactive().ids.is_empty() {
+                            toggle_selected_id(selected_ids, chat_id, msg_id);
+                        } else {
+                            selected_msg.set(Some(MessageSelection::Actions(chat_id, msg_id)));
+                        }
+                    };
+                    let selecting = !selected_ids.get().ids.is_empty();
+                    let bubble_mod = if !unconfirmed
+                        && !selecting
+                        && let Some(on_react) = quick_react_col.clone()
+                    {
+                        let haptics_tap = Arc::clone(&haptics_col);
+                        bubble_mod.combined_clickable(on_single_click, move |_: Point| {
+                            haptics_tap.perform(HapticFeedback::ImpactLight);
+                            on_react.call();
+                        })
+                    } else {
+                        bubble_mod.clickable(on_single_click)
+                    };
                     Column(
-                        bubble_mod
-                            .clickable(move |_: Point| {
-                                if unconfirmed {
-                                    return;
-                                }
-                                let _ = bubble_focus.clear_focus();
-                                if !selected_ids.get_non_reactive().ids.is_empty() {
-                                    toggle_selected_id(selected_ids, chat_id, msg_id);
-                                } else {
-                                    selected_msg
-                                        .set(Some(MessageSelection::Actions(chat_id, msg_id)));
-                                }
-                            })
-                            .padding_symmetric(12.0, 7.0),
+                        bubble_mod.padding_symmetric(12.0, 7.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
                         move || {
                             let meta = VoiceMeta {

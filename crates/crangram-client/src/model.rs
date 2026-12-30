@@ -2339,6 +2339,11 @@ pub enum ClientCommand {
         /// Secret chat ID.
         chat_id: i32,
     },
+    /// Reports a platform screenshot captured while viewing `chat` (e.g. secret chat).
+    ReportScreenshot {
+        /// Active chat visible when the screenshot occurred.
+        chat: ChatId,
+    },
     /// Places a 1:1 VoIP call.
     StartCall {
         /// Target Telegram user ID.

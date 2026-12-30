@@ -3,8 +3,8 @@
 use crangram_client::{ChatId, ChecklistEditDraft, ChecklistItemView};
 use cranpose::{
     prelude::{
-        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions,
-        VerticalAlignment, composable, key, rememberMutableStateOf,
+        Column, ColumnSpec, LinearArrangement, Modifier, PointerEventKind, Row, RowSpec, Text,
+        TextWithOptions, VerticalAlignment, composable, key, rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -159,7 +159,20 @@ pub(crate) fn ChecklistAttachment(
                             },
                         )
                     } else {
+                        // Disabled rows own the tap. The timeline still receives movement for scrolling.
                         row_mod
+                            .pointer_input((), |scope| async move {
+                                scope
+                                    .await_pointer_event_scope(|events| async move {
+                                        loop {
+                                            let event = events.await_pointer_event().await;
+                                            if event.kind == PointerEventKind::Up {
+                                                event.consume();
+                                            }
+                                        }
+                                    })
+                                    .await;
+                            })
                             .content_description(row_label.clone())
                             .semantics(move |config| {
                                 config.role = Some(cranpose::SemanticsWidgetRole::Checkbox);

@@ -13,7 +13,10 @@ use crangram_tl::{
             DecryptedMessageAction, DecryptedMessageMedia as SecretDecryptedMedia,
             DocumentAttribute as SecretDocAttr,
         },
-        types::{DecryptedMessageActionResend, DocumentAttributeFilename as SecretFilenameAttr},
+        types::{
+            DecryptedMessageActionResend, DecryptedMessageActionScreenshotMessages,
+            DocumentAttributeFilename as SecretFilenameAttr,
+        },
     },
 };
 use crangram_voip::audio::extract_waveform_bars;
@@ -967,6 +970,31 @@ pub(crate) fn trigger_rekey(c: &mut TelegramClient, chat_id: i32) {
             save_chats_logged(&c.secret_chats);
         }
     }
+}
+
+pub(crate) fn handle_report_screenshot(c: &mut TelegramClient, chat_id: i32) {
+    let Some(pos) = c
+        .secret_chats
+        .iter()
+        .position(|s| s.id().0 == chat_id && s.state() == SecretChatState::Active)
+    else {
+        return;
+    };
+    let access_hash = c.secret_chats[pos].access_hash();
+    let random_ids: Vec<i64> = c
+        .secret_messages
+        .get(&chat_id)
+        .map_or_default(|list| list.iter().rev().take(16).map(|m| m.id).collect());
+    let action =
+        DecryptedMessageAction::ScreenshotMessages(DecryptedMessageActionScreenshotMessages {
+            random_ids,
+        });
+    let now_secs = unix_time_secs() as i32;
+    send_rekey_action(c, pos, chat_id, access_hash, action, now_secs);
+    push_secret_service_notice(c, chat_id, "You took a screenshot".to_owned(), now_secs);
+    persist_secret_messages(c, chat_id);
+    seed_secret_dialogs(c);
+    c.mark_dirty();
 }
 
 pub(crate) fn send_encrypted_service(

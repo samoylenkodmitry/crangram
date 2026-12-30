@@ -4,14 +4,15 @@ use std::rc::Rc;
 
 use crangram_client::model::{ChatId, PollOptionView, SharedBytes, TextSpan, TextStyleKind};
 use cranpose::{
-    AsyncImage,
+    AsyncImage, LottieAnimation, LottieAnimationAtProgress, LottiePlaybackConfig,
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         ContentScale, CornerRadii, ImageRequest, LinearArrangement, LinkedText, Modifier, Point,
         Rect, Row, RowSpec, Size, Text, TextOptions, TextOverflow, TextWithOptions,
         VerticalAlignment, composable, expand_horizontally, fade_in, fade_out, key,
-        local_uri_handler, rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
+        local_uri_handler, rememberLottieComposition, rememberMutableStateOf, scale_in, scale_out,
+        shrink_horizontally,
     },
     text::{AnnotatedString, FontWeight, LinkAnnotation},
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
@@ -113,6 +114,15 @@ pub(crate) struct PollViewData {
     pub(crate) outgoing: bool,
 }
 
+fn is_lottie_payload(bytes: &[u8]) -> bool {
+    (bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
+        || bytes
+            .iter()
+            .copied()
+            .find(|b| !b.is_ascii_whitespace())
+            .is_some_and(|b| b == b'{')
+}
+
 #[composable]
 pub(crate) fn StickerAttachment(
     chat: ChatId,
@@ -132,32 +142,48 @@ pub(crate) fn StickerAttachment(
         Modifier::empty().padding(4.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
         move || {
+            let mut rendered_live_lottie = false;
             if let Some(raw) = bytes.clone().filter(|b| !b.is_empty()) {
-                let prefix = format!("sticker-{}-{message_id}", chat.stable_key());
-                let key = content_image_key(&prefix, &raw);
-                let request = ImageRequest::bytes(key, raw.to_arc());
-                let fallback_alt = alt.clone();
-                let err_alt = alt.clone();
-                AsyncImage(
-                    request,
-                    Some(format!("Sticker {alt}")),
-                    Modifier::empty().size_points(148.0, 148.0),
-                    ContentScale::Fit,
-                    move || {
-                        Text(
-                            fallback_alt.clone(),
-                            Modifier::empty(),
-                            text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
-                        );
-                    },
-                    move |_| {
-                        Text(
-                            err_alt.clone(),
-                            Modifier::empty(),
-                            text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
-                        );
-                    },
-                );
+                if is_lottie_payload(raw.as_slice())
+                    && let Ok(composition) = rememberLottieComposition(raw.as_slice())
+                {
+                    rendered_live_lottie = true;
+                    let sticker_mod = Modifier::empty()
+                        .size_points(148.0, 148.0)
+                        .test_tag("animated-sticker-lottie")
+                        .content_description(format!("Animated sticker {alt}"));
+                    if crate::motion::is_motion_reduced() {
+                        LottieAnimationAtProgress(composition, 0.0, sticker_mod);
+                    } else {
+                        LottieAnimation(composition, sticker_mod, LottiePlaybackConfig::default());
+                    }
+                } else {
+                    let prefix = format!("sticker-{}-{message_id}", chat.stable_key());
+                    let key = content_image_key(&prefix, &raw);
+                    let request = ImageRequest::bytes(key, raw.to_arc());
+                    let fallback_alt = alt.clone();
+                    let err_alt = alt.clone();
+                    AsyncImage(
+                        request,
+                        Some(format!("Sticker {alt}")),
+                        Modifier::empty().size_points(148.0, 148.0),
+                        ContentScale::Fit,
+                        move || {
+                            Text(
+                                fallback_alt.clone(),
+                                Modifier::empty(),
+                                text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
+                            );
+                        },
+                        move |_| {
+                            Text(
+                                err_alt.clone(),
+                                Modifier::empty(),
+                                text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
+                            );
+                        },
+                    );
+                }
             } else {
                 Text(
                     alt.clone(),
@@ -165,7 +191,7 @@ pub(crate) fn StickerAttachment(
                     text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
                 );
             }
-            if animated {
+            if animated && !rendered_live_lottie {
                 Text(
                     "ANIMATED",
                     Modifier::empty()
