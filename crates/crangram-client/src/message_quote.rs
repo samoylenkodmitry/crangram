@@ -96,25 +96,23 @@ impl MessageQuote {
 
     // Check both text and entities at the original position, even for repeated words.
     pub(crate) fn matches(&self, message: &crate::ChatMessage) -> bool {
-        let Ok(offset) = usize::try_from(self.offset) else {
-            return false;
-        };
+        Self::at(message, self.offset, self.text.len()).as_ref() == Some(self)
+    }
+
+    pub(crate) fn at(message: &crate::ChatMessage, offset: i32, bytes: usize) -> Option<Self> {
+        let offset = usize::try_from(offset).ok()?;
         let mut units = 0;
-        let Some((start, _)) = message.text.char_indices().find(|(_, ch)| {
+        let (start, _) = message.text.char_indices().find(|(_, ch)| {
             let at_offset = units == offset;
             units += ch.len_utf16();
             at_offset
-        }) else {
-            return false;
-        };
+        })?;
         Self::selected(
             &message.text,
             &message.entities,
             start,
-            start + self.text.len(),
+            start.checked_add(bytes)?,
         )
-        .as_ref()
-            == Some(self)
     }
 
     pub(crate) fn apply_with_users(

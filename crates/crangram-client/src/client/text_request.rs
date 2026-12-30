@@ -34,7 +34,7 @@ impl TextRequest {
         target: super::DraftTarget,
         random_id: i64,
         preview: Option<PreviewLayout>,
-        external: Option<crate::SelectedQuote>,
+        selection: Option<super::outgoing::QuoteCheck>,
     ) -> Result<String, String> {
         let chat = target.chat;
         let id = self.send(&mut c.link)?;
@@ -56,7 +56,7 @@ impl TextRequest {
         let text = body.to_owned();
         c.pending_random_ids.insert(
             random_id,
-            PendingOutgoing::text(target, self, preview, external),
+            PendingOutgoing::text(target, self, preview, selection),
         );
         Ok(text)
     }

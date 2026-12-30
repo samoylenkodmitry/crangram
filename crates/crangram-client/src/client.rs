@@ -1063,6 +1063,10 @@ pub(crate) enum PendingRpc {
     UploadPart {
         job_id: u64,
     },
+    RestoreUploadPart {
+        chat: ChatId,
+        random_id: i64,
+    },
     GetDhConfig,
     RequestEncryption {
         private_a: Box<[u8; 256]>,
@@ -5155,12 +5159,11 @@ impl TelegramClient {
                     }
                 }
             }
+            PendingRpc::RestoreUploadPart { chat, random_id } => {
+                outgoing::part_saved(self, chat, random_id, UploadAck::decode(body));
+            }
             PendingRpc::UploadPart { job_id } => {
-                let ack = if bool::from_bytes(body).unwrap_or(false) {
-                    UploadAck::Accepted
-                } else {
-                    UploadAck::Rejected
-                };
+                let ack = UploadAck::decode(body);
                 if let Some(payload) = self.media.on_upload_result(job_id, ack) {
                     transfers::on_upload_payload_error(self, payload);
                 }
@@ -6640,9 +6643,15 @@ impl TelegramClient {
                 auth::on_auth_error(self, &error);
                 return;
             }
+            PendingRpc::SendMedia { chat, random_id }
+                if outgoing::repair_missing_part(self, chat, random_id, &error) =>
+            {
+                return;
+            }
             PendingRpc::SendText {
                 chat, random_id, ..
             }
+            | PendingRpc::RestoreUploadPart { chat, random_id }
             | PendingRpc::SendMedia { chat, random_id } => {
                 outgoing::discard(self, random_id);
                 if let Some(list) = self.messages.get_mut(&chat.stable_key())
@@ -6946,6 +6955,11 @@ impl TelegramClient {
                     }),
                 None => Vec::new(),
             };
+            if let Some(chat) = self.active_chat
+                && !self.pending_random_ids.is_empty()
+            {
+                outgoing::refresh_quotes(self, chat, &mut active_messages);
+            }
             if let (Some(open_chat), Some((play_chat, play_msg, progress))) =
                 (self.active_chat, playing_state)
                 && open_chat == play_chat

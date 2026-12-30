@@ -148,6 +148,12 @@ pub(super) fn handle_send_text(
         crate::rich_text::encode_entities_with_users(&body, &adjusted_entities, |uid| {
             c.input_user_for(uid)
         });
+    // Remember the range and a digest of the formatted selection. The source
+    // text stays in chat history and must still match at retry time.
+    let anchor = quote
+        .as_ref()
+        .filter(|_| reply_to_id.is_some() && schedule.is_none())
+        .map(crate::storage::outbox::QuoteAnchor::capture);
     let (reply_to, reply_preview) = if let Some(selection) = &external {
         match super::quoted_reply::prepare(c, chat, selection) {
             Ok((header, excerpt)) => (header, Some(excerpt)),
@@ -180,12 +186,8 @@ pub(super) fn handle_send_text(
     };
     req.effect = armed_effect;
     let layout = preview.layout();
-    // The outbox never stores excerpts from someone else's message. A
-    // selected quote needs its source and permission checks in this session.
-    let options = if schedule.is_none()
-        && external.is_none()
-        && !matches!(&req.reply_to, Some(enums::InputReplyTo::Message(header)) if header.quote_text.is_some())
-    {
+    // Cross-chat replies need the separate source peer and its permissions.
+    let options = if schedule.is_none() && external.is_none() {
         Some(crate::storage::outbox::Options {
             silent: req.silent,
             send_as: req.send_as.as_ref().and_then(|sender| {
@@ -193,6 +195,7 @@ pub(super) fn handle_send_text(
             }),
             effect: req.effect,
             preview: preview.clone(),
+            quote: anchor,
         })
     } else {
         None
@@ -213,7 +216,10 @@ pub(super) fn handle_send_text(
             DispatchFeedback::KeepDraft
         };
     }
-    let body = match req.submit_now(c, target, random_id, layout, external) {
+    let selection = external
+        .map(super::outgoing::QuoteCheck::External)
+        .or_else(|| anchor.map(super::outgoing::QuoteCheck::Local));
+    let body = match req.submit_now(c, target, random_id, layout, selection) {
         Ok(sent) => sent,
         Err(reason) => return DispatchFeedback::rejected(c, reason),
     };

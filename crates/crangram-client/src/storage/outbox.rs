@@ -8,11 +8,45 @@ use super::{
 };
 use crate::{LinkPreview, PreviewLayout, PreviewSize, RichText, client::DraftTarget};
 
+// Old records start the preview with 0, 1 or 2. The prefix ensures that
+// truncation never silently turns a selected quote into a plain reply.
+const QUOTED: u8 = 3;
+
+#[derive(Clone, Copy)]
+pub(crate) struct QuoteAnchor {
+    offset: i32,
+    bytes: usize,
+    digest: [u8; 32],
+}
+
+impl QuoteAnchor {
+    pub(crate) fn capture(quote: &crate::MessageQuote) -> Self {
+        Self {
+            offset: quote.offset(),
+            bytes: quote.text().len(),
+            digest: Self::fingerprint(quote),
+        }
+    }
+
+    fn fingerprint(quote: &crate::MessageQuote) -> [u8; 32] {
+        let mut selection = Vec::new();
+        write_string(&mut selection, quote.text());
+        write_entities(&mut selection, quote.spans());
+        crangram_crypto::sha256(&selection)
+    }
+
+    pub(crate) fn resolve(&self, message: &crate::ChatMessage) -> Option<crate::MessageQuote> {
+        crate::MessageQuote::at(message, self.offset, self.bytes)
+            .filter(|quote| Self::fingerprint(quote) == self.digest)
+    }
+}
+
 pub(crate) struct Options {
     pub(crate) silent: bool,
     pub(crate) effect: Option<i64>,
     pub(crate) send_as: Option<ChatId>,
     pub(crate) preview: LinkPreview,
+    pub(crate) quote: Option<QuoteAnchor>,
 }
 
 pub(crate) struct Entry {
@@ -83,6 +117,17 @@ pub(crate) fn save(
     }
     write_string(&mut bytes, &message.text);
     write_entities(&mut bytes, &message.entities);
+    if let Some(quote) = &options.quote {
+        if message.reply_to_id.is_none() || quote.bytes > MAX_STORED_BYTES {
+            return Err(ClientError::InvalidState("invalid quoted reply"));
+        }
+        bytes.push(QUOTED);
+        bytes.extend_from_slice(&quote.offset.to_le_bytes());
+        let len = u32::try_from(quote.bytes)
+            .map_err(|_| ClientError::InvalidState("quote exceeds limit"))?;
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(&quote.digest);
+    }
     match &options.preview {
         LinkPreview::Automatic => bytes.push(0),
         LinkPreview::Hidden => bytes.push(1),
@@ -135,7 +180,24 @@ fn decode(random_id: i64, bytes: &[u8]) -> Result<Entry, ClientError> {
     {
         return Err(invalid());
     }
-    let preview = match input.u8()? {
+    let mut tag = input.u8()?;
+    let quote = if tag == QUOTED {
+        let offset = input.i32()?;
+        let bytes = input.u32()? as usize;
+        if parent.is_none() || offset < 0 || bytes == 0 || bytes > MAX_STORED_BYTES {
+            return Err(invalid());
+        }
+        let digest = input.fixed()?;
+        tag = input.u8()?;
+        Some(QuoteAnchor {
+            offset,
+            bytes,
+            digest,
+        })
+    } else {
+        None
+    };
+    let preview = match tag {
         0 => LinkPreview::Automatic,
         1 => LinkPreview::Hidden,
         2 => {
@@ -168,6 +230,7 @@ fn decode(random_id: i64, bytes: &[u8]) -> Result<Entry, ClientError> {
             effect,
             send_as,
             preview,
+            quote,
         },
     })
 }

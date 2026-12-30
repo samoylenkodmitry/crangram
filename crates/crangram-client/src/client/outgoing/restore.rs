@@ -50,6 +50,7 @@ pub(super) fn restored_request(
     target: DraftTarget,
     row: &ChatMessage,
     options: &outbox::Options,
+    quote: Option<crate::MessageQuote>,
 ) -> Result<TextRequest, String> {
     let chat = target.chat;
     let peer = c
@@ -72,14 +73,12 @@ pub(super) fn restored_request(
     } else {
         SendDeliveryMode::Normal
     };
-    let mut request = messaging::text_request(
-        peer,
-        row.text.clone(),
-        entities,
-        target.reply_header(row.reply_to_id),
-        row.id,
-        mode,
-    );
+    let mut reply = target.reply_header(row.reply_to_id);
+    if let Some(quote) = quote {
+        quote.apply_with_users(&mut reply, |uid| c.input_user_for(uid));
+    }
+    let mut request =
+        messaging::text_request(peer, row.text.clone(), entities, reply, row.id, mode);
     request.clear_draft = false;
     request.send_as = sender;
     request.effect = options.effect;

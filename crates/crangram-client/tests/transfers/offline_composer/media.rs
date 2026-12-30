@@ -19,7 +19,7 @@ use crangram_tl::{
 
 use super::{AfterReconnect, CHAT, Reply, SignedIn, accepted};
 
-fn send_document() -> ClientCommand {
+pub(super) fn send_document() -> ClientCommand {
     ClientCommand::SendAttachment {
         target: DraftTarget {
             chat: CHAT,

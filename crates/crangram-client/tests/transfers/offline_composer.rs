@@ -1,6 +1,8 @@
 //! A text submission before the primary link is ready must leave the draft intact.
 mod media;
 mod media_effect;
+mod quoted;
+mod repair;
 
 use std::sync::{
     Arc,
