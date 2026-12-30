@@ -495,3 +495,133 @@ fn album_quotes_survive_a_topic_switch_and_a_late_picker_cannot_reopen_a_closed_
     assert!(app.client.snapshot_ref().album_composer.chat.is_none());
     assert!(app.client.snapshot_ref().album_composer.items.is_empty());
 }
+
+fn queued_album(at: i32, topics: [i32; 2]) -> Reply {
+    let updates = topics
+        .into_iter()
+        .zip([24, 25])
+        .map(|(topic, id)| {
+            let mut message = super::forum::message(id, at, "Photo", Some(topic));
+            if let enums::Message::Message(m) = &mut message {
+                m.out = true;
+                m.grouped_id = Some(87);
+            }
+            enums::Update::NewScheduledMessage(types::UpdateNewScheduledMessage { message })
+        })
+        .collect();
+    Reply::Result(
+        types::Updates {
+            updates,
+            users: vec![],
+            chats: vec![],
+            date: at,
+            seq: 1,
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn scheduled_album_requires_every_photo_in_the_captured_topic_and_keeps_its_date_on_retry() {
+    use crangram_client::{ScheduleDate, schedule_now};
+
+    use super::{forum::FORUM, topic_actions::forum_with};
+    let chat = ChatId::Channel(FORUM);
+    let at = i32::try_from(schedule_now() + 3600).expect("future");
+    let date = Some(ScheduleDate::At(at));
+    let mut photo_id = 0;
+    let mut retried = false;
+    let mut app = forum_with(move |data| {
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
+            assert_eq!(req.schedule_date, Some(at));
+            assert_eq!(req.multi_media.len(), 2);
+            assert!(req.silent && !req.clear_draft);
+            assert!(
+                matches!(req.reply_to, Some(enums::InputReplyTo::Message(header)) if header.reply_to_msg_id == 42)
+            );
+            let topics = if retried { [42, 42] } else { [42, 91] };
+            retried = true;
+            return queued_album(at, topics);
+        }
+        album_upload(data, &mut photo_id)
+    });
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: Some(42),
+    });
+    app.client
+        .dispatch(ClientCommand::OpenAlbumComposer { chat });
+    app.client
+        .dispatch(ClientCommand::SetAlbumSchedule { chat, date });
+    app.client
+        .dispatch(ClientCommand::SetAlbumSendSilence(AlbumSendSilence::Silent));
+    submit_photos(&mut app, chat);
+    app.client
+        .dispatch(ClientCommand::SetAlbumSchedule { chat, date: None });
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: None,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.error.is_some()));
+    let pending = &app.client.snapshot_ref().album_composer;
+    assert_eq!(pending.schedule, date);
+    assert_eq!(pending.items.len(), 2);
+    assert!(
+        pending
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("confirm"))
+    );
+    app.client.dispatch(ClientCommand::SendAlbum);
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
+    let snap = app.client.snapshot_ref();
+    assert!(snap.album_composer.schedule.is_none());
+    assert_eq!(
+        snap.status_banner.as_deref(),
+        Some("Album scheduled (2 items).")
+    );
+}
+
+#[test]
+fn an_invalid_or_unavailable_album_schedule_never_falls_back_to_immediate_delivery() {
+    use crangram_client::{ScheduleDate, schedule_now};
+
+    use super::{forum::FORUM, topic_actions::forum_with};
+    let chat = ChatId::Channel(FORUM);
+    let mut photo_id = 0;
+    let mut app = forum_with(move |query| {
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(query) {
+            assert_eq!(req.schedule_date, None);
+            return Reply::Result(types::UpdatesTooLong.to_bytes());
+        }
+        album_upload(query, &mut photo_id)
+    });
+    app.client
+        .dispatch(ClientCommand::OpenAlbumComposer { chat });
+    let past = ScheduleDate::At(i32::try_from(schedule_now() - 1).expect("past"));
+    app.client.dispatch(ClientCommand::SetAlbumSchedule {
+        chat,
+        date: Some(past),
+    });
+    submit_photos(&mut app, chat);
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().album_composer.sending);
+    assert!(app.client.snapshot_ref().album_composer.error.is_some());
+    app.client.dispatch(ClientCommand::SetAlbumSchedule {
+        chat,
+        date: Some(ScheduleDate::WhenOnline),
+    });
+    app.client.dispatch(ClientCommand::SetAlbumSchedule {
+        chat: CHAT,
+        date: None,
+    });
+    app.client.dispatch(ClientCommand::SendAlbum);
+    app.client.tick();
+    let album = &app.client.snapshot_ref().album_composer;
+    assert_eq!(album.schedule, Some(ScheduleDate::WhenOnline));
+    assert!(!album.sending && album.error.is_some());
+    app.client
+        .dispatch(ClientCommand::SetAlbumSchedule { chat, date: None });
+    app.client.dispatch(ClientCommand::SendAlbum);
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
+}

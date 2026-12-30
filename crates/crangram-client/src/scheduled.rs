@@ -333,33 +333,44 @@ pub(crate) fn receipt_for(
     topic_id: Option<i32>,
     updates: &enums::Updates,
 ) -> Option<ScheduleReceipt> {
+    if matches!(updates, enums::Updates::UpdateShortSentMessage(_)) {
+        return Some(ScheduleReceipt::Sent);
+    }
+    let mut sent = None;
+    for (msg, receipt) in deliveries(chat, updates) {
+        if in_topic(topic_id, msg) {
+            if receipt == ScheduleReceipt::Queued {
+                return Some(receipt);
+            }
+            sent = Some(receipt);
+        }
+    }
+    sent
+}
+
+pub(crate) fn deliveries(
+    chat: ChatId,
+    updates: &enums::Updates,
+) -> impl Iterator<Item = (&enums::Message, ScheduleReceipt)> {
     let entries = match updates {
         enums::Updates::Updates(batch) => batch.updates.as_slice(),
         enums::Updates::Combined(batch) => batch.updates.as_slice(),
         enums::Updates::UpdateShort(single) => std::slice::from_ref(&single.update),
-        enums::Updates::UpdateShortSentMessage(_) => return Some(ScheduleReceipt::Sent),
-        _ => return None,
+        _ => &[],
     };
-    let mut sent = None;
-    for entry in entries {
+    entries.iter().filter_map(move |entry| {
         let (msg, receipt) = match entry {
             enums::Update::NewScheduledMessage(u) => (&u.message, ScheduleReceipt::Queued),
             enums::Update::NewMessage(u) => (&u.message, ScheduleReceipt::Sent),
             enums::Update::NewChannelMessage(u) => (&u.message, ScheduleReceipt::Sent),
-            _ => continue,
+            _ => return None,
         };
-        if let enums::Message::Message(m) = msg
-            && peer_to_chat_id(&m.peer_id) == chat
+        let enums::Message::Message(m) = msg else {
+            return None;
+        };
+        (peer_to_chat_id(&m.peer_id) == chat
             && m.id > 0
-            && in_topic(topic_id, msg)
-        {
-            if receipt == ScheduleReceipt::Queued {
-                return Some(receipt);
-            }
-            if m.out || m.post {
-                sent = Some(receipt);
-            }
-        }
-    }
-    sent
+            && (receipt == ScheduleReceipt::Queued || m.out || m.post))
+            .then_some((msg, receipt))
+    })
 }

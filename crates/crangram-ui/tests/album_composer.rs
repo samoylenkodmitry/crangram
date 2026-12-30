@@ -280,3 +280,66 @@ fn narrow_album_keeps_send_visible_and_gives_remove_a_full_touch_target() {
     robot.wait_for_motion();
     robot.find_by_tag("album-composer-send").assert_exists();
 }
+
+#[test]
+fn an_album_date_uses_the_calendar_and_time_picker_without_implicitly_sending() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let calls = Rc::clone(&seen);
+    let mut robot = render(private_album(), move |cmd| calls.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    for tag in [
+        "album-schedule",
+        "schedule-dismiss",
+        "album-schedule",
+        "schedule-next",
+        "schedule-apply",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("album-composer-dialog").assert_exists();
+    let commands = seen.borrow();
+    assert!(
+        !commands
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendAlbum))
+    );
+    let choices: Vec<_> = commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SetAlbumSchedule { chat: CHAT, date } => Some(*date),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(choices.as_slice(), [Some(crangram_client::ScheduleDate::At(at))] if i64::from(*at) > crangram_client::schedule_now())
+    );
+}
+
+#[test]
+fn album_presence_and_clear_only_change_the_album_delivery_choice() {
+    use crangram_client::ScheduleDate;
+    for (current, tag, expected) in [
+        (
+            None,
+            "album-schedule-online",
+            Some(ScheduleDate::WhenOnline),
+        ),
+        (Some(ScheduleDate::WhenOnline), "album-schedule-clear", None),
+    ] {
+        let mut snap = private_album();
+        snap.can_send_when_online = true;
+        snap.album_composer.schedule = current;
+        let choices = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::clone(&choices);
+        let mut robot = render(snap, move |cmd| match cmd {
+            ClientCommand::SetAlbumSchedule { chat: CHAT, date } => calls.borrow_mut().push(date),
+            ClientCommand::SendAlbum => panic!("unexpected send"),
+            _ => {}
+        });
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+        assert_eq!(choices.borrow().as_slice(), &[expected]);
+    }
+}

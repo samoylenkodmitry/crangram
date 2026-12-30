@@ -135,6 +135,8 @@ pub struct AlbumComposerState {
     pub caption_position: AlbumCaptionPosition,
     /// Normal or silent delivery (`silent`).
     pub silence: AlbumSendSilence,
+    /// Optional delivery condition for this album alone. A retry keeps this choice.
+    pub schedule: Option<crate::ScheduleDate>,
     /// Optional effect for this private album, independent of the chat draft.
     pub effect_id: Option<i64>,
     /// Whether uploads / `messages.uploadMedia` / `messages.sendMultiMedia` are in flight.

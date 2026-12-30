@@ -57,6 +57,19 @@ impl AlbumComposerViewModel {
             .dispatch(ClientCommand::SetAlbumSendSilence(silence));
     }
 
+    pub(crate) fn on_schedule(
+        &self,
+        chat: crangram_client::ChatId,
+        date: Option<crangram_client::ScheduleDate>,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetAlbumSchedule { chat, date });
+    }
+
+    pub(crate) fn can_send_when_online(&self) -> StateFlow<bool> {
+        self.telegram.can_send_when_online()
+    }
+
     pub(crate) fn on_send(&self) {
         self.telegram.dispatch(ClientCommand::SendAlbum);
     }

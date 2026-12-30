@@ -13,6 +13,7 @@ use super::{
     transfers::UploadReplyOptions,
 };
 use crate::{
+    ScheduleReceipt,
     album_composer::{
         AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,
         AlbumMoveDirection, AlbumSendSilence, AlbumSpoilerMode, AlbumUploadSpec, MAX_ALBUM_ITEMS,
@@ -61,6 +62,7 @@ struct InFlightAlbum {
     media_by_item: HashMap<u64, enums::InputMedia>,
     caption_position: AlbumCaptionPosition,
     silence: AlbumSendSilence,
+    schedule: Option<crate::ScheduleDate>,
     effect_id: Option<i64>,
 }
 
@@ -279,6 +281,22 @@ pub(super) fn set_silence(c: &mut TelegramClient, silence: AlbumSendSilence) {
     }
 }
 
+pub(super) fn set_schedule(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    date: Option<crate::ScheduleDate>,
+) {
+    if c.album_store.state.sending || c.album_store.state.chat != Some(chat) {
+        return;
+    }
+    // Keep a stale choice visible so a failed validation never falls back to sending now.
+    c.album_store.state.schedule = date;
+    c.album_store.state.error = date
+        .and_then(|at| super::scheduled::validate_delivery(c, chat, at).err())
+        .map(str::to_owned);
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
 pub(super) fn set_effect(c: &mut TelegramClient, chat: ChatId, effect_id: Option<i64>) {
     if c.album_store.state.sending
         || c.album_store.state.chat != Some(chat)
@@ -316,6 +334,14 @@ pub(super) fn send_album(c: &mut TelegramClient) {
     }
     if !c.link.is_ready() {
         c.album_store.state.error = Some("Connect to Telegram before sending an album.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    let schedule = c.album_store.state.schedule;
+    if let Some(date) = schedule
+        && let Err(reason) = super::scheduled::validate_delivery(c, chat, date)
+    {
+        c.album_store.state.error = Some(reason.into());
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
@@ -361,6 +387,7 @@ pub(super) fn send_album(c: &mut TelegramClient) {
         media_by_item: HashMap::with_capacity(items.len()),
         caption_position: c.album_store.state.caption_position,
         silence: c.album_store.state.silence,
+        schedule,
         effect_id,
     });
     c.album_store.state.sending = true;
@@ -580,6 +607,12 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         );
         return;
     };
+    if let Some(date) = in_flight.schedule
+        && let Err(reason) = super::scheduled::validate_delivery(c, chat, date)
+    {
+        fail_batch(c, batch_id, reason.into());
+        return;
+    }
     if let Some(id) = in_flight.effect_id
         && let Err(reason) = super::effects_dice_emoji::allowed_effect(c, id)
     {
@@ -618,7 +651,7 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         peer,
         reply_to: in_flight.reply_to.clone(),
         multi_media,
-        schedule_date: None,
+        schedule_date: in_flight.schedule.map(crate::ScheduleDate::wire_date),
         send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
         effect: in_flight.effect_id,
@@ -627,27 +660,80 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
     c.send_rpc_tracked(&req, PendingRpc::SendAlbum { batch_id });
 }
 
+// A partial acknowledgement must not discard the other photos or report the album as queued.
+fn album_receipt(batch: &InFlightAlbum, updates: &enums::Updates) -> Option<ScheduleReceipt> {
+    let count = batch.ordered_item_ids.len();
+    let mut ids = Vec::with_capacity(count);
+    let mut group = None;
+    for (message, receipt) in crate::scheduled::deliveries(batch.route.chat(), updates) {
+        let enums::Message::Message(msg) = message else {
+            continue;
+        };
+        let matches_route = match batch.route {
+            AlbumRoute::Chat(target) => target.topic_id.is_none_or(|id| crate::forum::topic_of(message) == id),
+            AlbumRoute::Discussion(thread) => thread.upload_reply_ids(None).0.is_none_or(|root| {
+                matches!(msg.reply_to.as_ref(), Some(enums::MessageReplyHeader::MessageReplyHeader(header))
+                    if header.reply_to_top_id.or(header.reply_to_msg_id).map(i64::from) == Some(root))
+            }),
+        };
+        if !matches_route || (count > 1 && msg.grouped_id.is_none()) {
+            continue;
+        }
+        if *group.get_or_insert((msg.grouped_id, receipt)) != (msg.grouped_id, receipt) {
+            return None;
+        }
+        if !ids.contains(&msg.id) {
+            ids.push(msg.id);
+        }
+    }
+    group
+        .filter(|_| ids.len() == count)
+        .map(|(_, receipt)| receipt)
+}
+
 pub(super) fn on_send_album_result(
     c: &mut TelegramClient,
     batch_id: u64,
     body: &[u8],
     now_ms: u64,
 ) {
-    let count = c
+    let Some(batch) = c
         .album_store
         .in_flight
         .as_ref()
         .filter(|f| f.batch_id == batch_id)
-        .map_or(0, |f| f.ordered_item_ids.len());
-    if count == 0 {
+    else {
         return;
-    }
-    sync::handle_updates_bytes(c, body, now_ms);
+    };
+    let count = batch.ordered_item_ids.len();
+    let status = if batch.schedule.is_some() {
+        let updates = enums::Updates::from_bytes(body).ok();
+        let receipt = updates
+            .as_ref()
+            .and_then(|reply| album_receipt(batch, reply));
+        if let Some(updates) = updates {
+            sync::process_updates(c, updates, now_ms);
+        }
+        let message = match receipt {
+            Some(ScheduleReceipt::Queued) => format!("Album scheduled ({count} items)."),
+            Some(ScheduleReceipt::Sent) => "Telegram sent the album immediately.".to_owned(),
+            None => {
+                fail_batch(c, batch_id, "Telegram did not confirm the full album. Check scheduled messages before retrying.".into());
+                return;
+            }
+        };
+        c.status_banner = Some(message.clone());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        message
+    } else {
+        sync::handle_updates_bytes(c, body, now_ms);
+        format!("Album sent ({count} items).")
+    };
     c.album_store.in_flight = None;
     c.album_store.raw_bytes.clear();
     c.album_store.route = None;
     c.album_store.state = AlbumComposerState {
-        status_message: Some(format!("Album sent ({count} items).")),
+        status_message: Some(status),
         ..AlbumComposerState::default()
     };
     c.mark_dirty_slices(DirtySlices::MESSAGES);
