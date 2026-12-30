@@ -371,13 +371,21 @@ fn a_deleted_cross_chat_reply_cannot_pull_the_reader_into_another_chat() {
     assert!(state.status_banner.is_none());
 }
 
+fn visible_forum_dialogs() -> types::messages::Dialogs {
+    let mut data = super::dialogs::forum_dialogs();
+    if let enums::Dialog::Dialog(d) = &mut data.dialogs[0] {
+        d.folder_id = None;
+    }
+    data
+}
+
 #[test]
 fn a_forum_quote_opens_its_thread_at_the_post_even_before_the_topic_index_arrives() {
     use crangram_client::{ChatId, ClientCommand, TopicHistory};
     use functions::messages::{GetDialogs, GetHistory, GetReplies};
 
     use super::{
-        dialogs::{forum_dialogs, forum_peer},
+        dialogs::forum_peer,
         forum::{FORUM, message},
     };
 
@@ -387,11 +395,7 @@ fn a_forum_quote_opens_its_thread_at_the_post_even_before_the_topic_index_arrive
             if let Ok(req) = GetDialogs::from_bytes(query)
                 && req.folder_id != Some(1)
             {
-                let mut data = forum_dialogs();
-                if let enums::Dialog::Dialog(d) = &mut data.dialogs[0] {
-                    d.folder_id = None;
-                }
-                return Reply::Result(data.to_bytes());
+                return Reply::Result(visible_forum_dialogs().to_bytes());
             }
             let original = || {
                 let mut row = message(84, 84, "Original post", root);
@@ -439,5 +443,128 @@ fn a_forum_quote_opens_its_thread_at_the_post_even_before_the_topic_index_arrive
         assert_eq!(state.active_forum_topic_id, Some(topic));
         assert_eq!(state.active_messages.len(), 1);
         assert_eq!(state.active_messages[0].text, "Original post");
+    }
+}
+
+fn forum_access_update(chats: Vec<enums::Chat>) -> Vec<u8> {
+    types::Updates {
+        updates: vec![],
+        users: vec![],
+        chats,
+        date: 100,
+        seq: 0,
+    }
+    .to_bytes()
+}
+
+#[test]
+fn a_forbidden_forum_cannot_reopen_from_an_older_quote_window() {
+    use crangram_client::{ChatId, ClientCommand};
+    use functions::messages::{GetDialogs, GetHistory};
+
+    use super::{
+        dialogs::{forum_dialogs, forum_peer},
+        forum::{FORUM, message},
+    };
+
+    // Access can be revoked before the result arrives or by the result itself.
+    let mut restricted = forum_dialogs().chats.remove(0);
+    let enums::Chat::Channel(peer) = &mut restricted else {
+        panic!("forum")
+    };
+    peer.banned_rights = Some(
+        crangram_client::MemberRestrictions {
+            view_messages: true,
+            ..Default::default()
+        }
+        .to_tl(),
+    );
+    let forbidden = enums::Chat::ChannelForbidden(Box::new(types::ChannelForbidden {
+        broadcast: false,
+        megagroup: true,
+        monoforum: false,
+        id: FORUM,
+        access_hash: 123,
+        title: "Private forum".into(),
+        until_date: None,
+    }));
+    for (revoke_first, peer) in [
+        (true, forbidden.clone()),
+        (false, forbidden),
+        (false, restricted),
+    ] {
+        let mut revoked = Some(peer);
+        let mut app = SignedIn::new(move |query| {
+            if let Ok(req) = GetDialogs::from_bytes(query)
+                && req.folder_id != Some(1)
+            {
+                return Reply::Result(visible_forum_dialogs().to_bytes());
+            }
+            let Ok(req) = GetHistory::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            match req.peer {
+                enums::InputPeer::User(user) if user.user_id == 77 => {
+                    Reply::Result(quoted_message(forum_peer(), 84))
+                }
+                enums::InputPeer::Channel(channel) if channel.channel_id == FORUM => {
+                    let mut window = page();
+                    window.messages = vec![message(84, 84, "Source post", Some(42))];
+                    if let Some(denied) = revoked.take() {
+                        if revoke_first {
+                            window.chats = forum_dialogs().chats;
+                            return Reply::UpdateAndResult(
+                                forum_access_update(vec![denied]),
+                                window.to_bytes(),
+                            );
+                        }
+                        window.chats = vec![denied];
+                    }
+                    Reply::Result(window.to_bytes())
+                }
+                _ => Reply::Silence,
+            }
+        });
+        let forum = ChatId::Channel(FORUM);
+        assert!(app.tick_until(|c| {
+            let state = c.snapshot_ref();
+            state.dialogs.iter().any(|d| d.id == forum) && !state.active_messages.is_empty()
+        }));
+        let open = || ClientCommand::OpenQuotedMessage {
+            chat: CHAT,
+            message_id: 7,
+        };
+        app.client.dispatch(open());
+        assert!(app.tick_until(|c| {
+            let state = c.snapshot_ref();
+            state.active_chat != Some(CHAT) || state.status_banner.is_some()
+        }));
+        let state = app.client.snapshot_ref();
+        assert_eq!(
+            state.active_chat,
+            Some(CHAT),
+            "revoked first: {revoke_first}"
+        );
+        assert_eq!(
+            state.status_banner.as_deref(),
+            Some("The original conversation is unavailable")
+        );
+        assert_eq!(
+            state.active_messages[0].reply_preview.as_deref(),
+            Some("Original excerpt")
+        );
+        assert!(state.jump_target_message_id.is_none());
+
+        // A ban and an unjoined public forum both carry a hash and left=true.
+        let mut restored = forum_dialogs().chats;
+        let enums::Chat::Channel(record) = &mut restored[0] else {
+            panic!("forum")
+        };
+        record.left = true;
+        record.username = Some("public_forum".into());
+        app.deliver(forum_access_update(restored));
+        app.client.dispatch(open());
+        assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(forum)));
+        assert!(app.client.snapshot_ref().status_banner.is_none());
     }
 }

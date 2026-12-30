@@ -1677,6 +1677,7 @@ pub(crate) fn ingest_users_chats(
                 ChatId::Group(rec.id)
             };
             if rec.is_channel
+                && !rec.history_forbidden
                 && rec.access_hash == 0
                 && c.chats
                     .get(&rec.id)

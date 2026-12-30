@@ -149,6 +149,8 @@ impl UserRecord {
 /// Cached minimal group or channel metadata indexed by chat/channel ID.
 #[derive(Clone, Debug)]
 pub struct ChatRecord {
+    /// Telegram denied access to history. A non-member may still read a public channel.
+    pub history_forbidden: bool,
     /// Whether this group or channel restricts forwarding.
     pub protected: bool,
     /// Whether the broadcast channel has an associated discussion group.
@@ -698,6 +700,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 && !c.deactivated
                 && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users));
             Some(ChatRecord {
+                history_forbidden: c.left || c.deactivated,
                 protected: c.noforwards,
                 has_discussion: false,
                 id: c.id,
@@ -824,8 +827,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             let can_remove_members = !c.min
                 && !c.left
                 && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users));
+            let history_forbidden = c.banned_rights.as_ref().is_some_and(|r| r.view_messages);
             Some(ChatRecord {
-                protected: c.noforwards,
+                history_forbidden,
+                protected: c.noforwards || history_forbidden,
                 has_discussion: c.broadcast && c.has_link,
                 id: c.id,
                 // Min hashes authorize photo lookups only, never history or posting.
@@ -890,6 +895,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             })
         }
         enums::Chat::Forbidden(c) => Some(ChatRecord {
+            history_forbidden: true,
             protected: true,
             has_discussion: false,
             id: c.id,
@@ -935,6 +941,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             emoji_status: None,
         }),
         enums::Chat::ChannelForbidden(c) => Some(ChatRecord {
+            history_forbidden: true,
             protected: true,
             has_discussion: false,
             id: c.id,
@@ -982,6 +989,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
         enums::Chat::Community(c) => {
             let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
             Some(ChatRecord {
+                history_forbidden: c.left,
                 protected: false,
                 has_discussion: false,
                 id: c.id,
@@ -1037,6 +1045,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             })
         }
         enums::Chat::CommunityForbidden(c) => Some(ChatRecord {
+            history_forbidden: true,
             protected: true,
             has_discussion: false,
             id: c.id,

@@ -15,11 +15,10 @@ use cranpose::{
     NestedScrollSource,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, DragAndDropTarget,
-        DragHover, DroppedData, LaunchedEffect, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LazyListState, LinearArrangement, Modifier, PaddingValues, Point,
-        RoundedCornerShape, Row, RowSpec, SwipeDismissDirection, SwipeToDismiss,
-        SwipeToDismissSpec, Text, TextWithOptions, VerticalAlignment, composable, key,
-        local_focus_manager, remember, rememberMutableStateOf,
+        DragHover, DroppedData, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LazyListState, LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row,
+        RowSpec, SwipeDismissDirection, SwipeToDismiss, SwipeToDismissSpec, Text, TextWithOptions,
+        VerticalAlignment, composable, key, local_focus_manager, remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -212,11 +211,24 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
         if ctx.search_index.is_none() && vm.get().place_of(which) == ListPlace::default() {
             list.scroll_to_item(0, 0.0);
         }
-        LaunchedEffect(ctx.search_index, async move |_| {
-            if let Some(index) = ctx.search_index {
-                reveal_search_row(list, index);
-            }
-        });
+        if let Some(index) = ctx.search_index {
+            // The keyboard and rotation can shrink the usable viewport without
+            // changing selection. Scrolling alone must not trigger another jump.
+            CollectFlow(
+                index,
+                snapshotFlow(move || {
+                    list.with_layout_info(|info| {
+                        info.viewport_end_offset - info.after_content_padding
+                    })
+                })
+                .distinct_until_changed(),
+                move |height| {
+                    if height.is_some_and(|h| h > 0.0) {
+                        reveal_search_row(list, index);
+                    }
+                },
+            );
+        }
     }
 
     let focus_manager = local_focus_manager().current();

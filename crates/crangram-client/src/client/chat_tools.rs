@@ -376,7 +376,11 @@ pub(crate) fn on_jump_history(
     quote: Option<quote_jump::Origin>,
     body: &[u8],
 ) {
-    if quote.is_some_and(|origin| !origin.current(c, chat, target_id)) {
+    // A revocation update can precede a previously authorised history window.
+    // Discard the stale peer records as well as the posts in that window.
+    if quote.is_some_and(|origin| {
+        !origin.current(c, chat, target_id) || !quote_jump::check_access(c, chat)
+    }) {
         return;
     }
     let (messages, chats, users) = match enums::messages::Messages::from_bytes(body) {
@@ -400,6 +404,10 @@ pub(crate) fn on_jump_history(
         return;
     }
     sync::ingest_users_chats(c, &users, &chats);
+    // The history reply itself may contain a forbidden peer with a valid access hash.
+    if quote.is_some() && !quote_jump::check_access(c, chat) {
+        return;
+    }
     let now_secs = unix_time_secs() as i32;
     for raw in &messages {
         if crate::updates::message_date(raw).is_some_and(|(peer, _, _)| peer == chat) {

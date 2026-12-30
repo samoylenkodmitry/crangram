@@ -73,7 +73,7 @@ fn sample_user(id: i64, first_name: &str, access_hash: i64) -> enums::User {
 }
 
 #[test]
-fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and_syncs_updates() {
+fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs_updates() {
     let loaded_keys = Arc::new(Mutex::new(Vec::<PrivacySettingKind>::new()));
     let saved_rules = Arc::new(Mutex::new(Vec::<(PrivacySettingKind, Vec<String>)>::new()));
 

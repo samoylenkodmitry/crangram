@@ -739,3 +739,51 @@ fn keyboard_search_keeps_the_chosen_message_visible_and_stable_across_result_upd
     time.run_current();
     assert_eq!(&*opened.borrow(), &[(chat, Some(14)), (chat, None)]);
 }
+
+#[test]
+fn a_keyboard_result_stays_visible_after_rotation_with_large_text() {
+    use cranpose::prelude::{Key, KeyEvent};
+
+    let KeyboardSearch {
+        mut robot,
+        time,
+        updates,
+        opened,
+    } = keyboard_search(1..=24);
+    let mut snap = updates.value();
+    snap.appearance_prefs.text_scale_percent = 130;
+    let chat = snap.dialogs[0].id;
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    for _ in 0..15 {
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::DirectionDown, ""));
+        time.run_current();
+        robot.wait_for_motion();
+    }
+    let tag = format!("global-hit-{}-14", chat.stable_key());
+    for (width, height) in [(320, 568), (568, 320), (320, 568)] {
+        robot.set_viewport(width, height);
+        time.run_current();
+        robot.wait_for_motion();
+        let selected = robot
+            .find_by_tag(&tag)
+            .bounds()
+            .unwrap_or_else(|| panic!("selected row at {width} by {height}"));
+        let field = robot
+            .find_by_tag("dialog-search-input")
+            .bounds()
+            .expect("field");
+        assert!(
+            selected.y >= field.y + field.height && selected.y + selected.height <= height as f32,
+            "selected {selected:?} under field {field:?} at {width} by {height}"
+        );
+    }
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::Enter, ""));
+    time.run_current();
+    assert_eq!(&*opened.borrow(), &[(chat, Some(14))]);
+}
