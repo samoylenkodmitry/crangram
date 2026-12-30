@@ -159,6 +159,19 @@ pub enum DownloadTarget {
         /// Compressed size declared by the catalog.
         size: usize,
     },
+    /// Animated (`.tgs` Lottie or `.webm` VP9+alpha) or static inline custom emoji document (`README.md:525`).
+    CustomEmojiAsset {
+        /// Telegram custom emoji document ID.
+        doc_id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Current Telegram document reference.
+        file_reference: Vec<u8>,
+        /// Storage data center.
+        dc_id: i16,
+        /// Declared document byte size.
+        size: usize,
+    },
     /// Small dialog/profile avatar (`InputPeerPhotoFileLocation`).
     PeerAvatar {
         /// Owning chat.
@@ -190,7 +203,9 @@ impl DownloadTarget {
                 message_id,
                 ..
             } => Some((ChatId::Secret(chat_id), message_id)),
-            Self::EffectSticker { .. } | Self::PeerAvatar { .. } => None,
+            Self::EffectSticker { .. }
+            | Self::CustomEmojiAsset { .. }
+            | Self::PeerAvatar { .. } => None,
         }
     }
 
@@ -220,6 +235,7 @@ impl DownloadTarget {
             Self::CloudPhoto { dc_id, .. }
             | Self::CloudDocument { dc_id, .. }
             | Self::EffectSticker { dc_id, .. }
+            | Self::CustomEmojiAsset { dc_id, .. }
             | Self::CloudDocumentThumb { dc_id, .. }
             | Self::SecretFile { dc_id, .. }
             | Self::PeerAvatar { dc_id, .. } => *dc_id,
@@ -237,7 +253,9 @@ impl DownloadTarget {
 
     fn byte_limit(&self) -> usize {
         match self {
-            Self::EffectSticker { size, .. } => (*size).min(MAX_FILE_BYTES),
+            Self::EffectSticker { size, .. } | Self::CustomEmojiAsset { size, .. } => {
+                (*size).min(MAX_FILE_BYTES)
+            }
             _ => MAX_FILE_BYTES,
         }
     }
@@ -263,6 +281,12 @@ impl DownloadTarget {
                 },
             )),
             Self::EffectSticker {
+                doc_id,
+                access_hash,
+                file_reference,
+                ..
+            }
+            | Self::CustomEmojiAsset {
                 doc_id,
                 access_hash,
                 file_reference,
@@ -1364,6 +1388,7 @@ impl MediaQueue {
             | DownloadTarget::CloudDocument { .. }
             | DownloadTarget::CloudDocumentThumb { .. }
             | DownloadTarget::EffectSticker { .. }
+            | DownloadTarget::CustomEmojiAsset { .. }
             | DownloadTarget::PeerAvatar { .. } => finished.data,
         };
         if finished.persist_to_disk

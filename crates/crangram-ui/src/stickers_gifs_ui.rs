@@ -530,7 +530,10 @@ fn CreatePackSection(
                         launcher.launch(
                             FilePickerOptions::default()
                                 .with_title("Choose Sticker Image")
-                                .with_filter(FileFilter::new("Sticker Images", &["webp", "png"])),
+                                .with_filter(FileFilter::new(
+                                    "Sticker Images",
+                                    &["webp", "png", "jpg", "jpeg", "bmp", "gif", "heic"],
+                                )),
                         );
                     }
                 },

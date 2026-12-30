@@ -126,7 +126,7 @@ pub(crate) struct PollViewData {
     pub(crate) outgoing: bool,
 }
 
-fn is_lottie_payload(bytes: &[u8]) -> bool {
+pub(crate) fn is_lottie_payload(bytes: &[u8]) -> bool {
     (bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
         || bytes
             .iter()
@@ -148,7 +148,12 @@ impl PartialEq for WebmStickerBitmaps {
 }
 
 #[composable]
-fn WebmStickerCanvas(raw: SharedBytes, alt: String, fallback_size: f32, palette: CrangramPalette) {
+pub(crate) fn WebmStickerCanvas(
+    raw: SharedBytes,
+    alt: String,
+    fallback_size: f32,
+    palette: CrangramPalette,
+) {
     let payload_key = content_image_key("webm", &raw);
     let decoded = rememberMutableStateOf(|| None::<WebmStickerBitmaps>);
     let frame_idx = rememberMutableStateOf(|| 0usize);

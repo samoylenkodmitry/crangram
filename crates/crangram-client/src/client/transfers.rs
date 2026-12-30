@@ -1089,6 +1089,15 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         target @ DownloadTarget::EffectSticker { .. } => {
             super::effect_playback::complete(c, &target, Some(done.bytes))
         }
+        DownloadTarget::CustomEmojiAsset { doc_id, .. } => {
+            if !done.bytes.is_empty() {
+                std::sync::Arc::make_mut(&mut c.effects_dice_emoji.state.inline_thumbnails)
+                    .insert(doc_id, SharedBytes::from(done.bytes));
+                DirtySlices::EFFECTS_DICE_EMOJI
+            } else {
+                DirtySlices::NONE
+            }
+        }
         DownloadTarget::PeerAvatar { chat, .. } => {
             let shared = SharedBytes::from(done.bytes);
             super::sync::apply_peer_avatar(c, chat, &shared);
@@ -1387,6 +1396,7 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
         target @ DownloadTarget::EffectSticker { .. } => {
             dirty.insert(super::effect_playback::complete(c, &target, None));
         }
+        DownloadTarget::CustomEmojiAsset { .. } => {}
     }
     dirty
 }

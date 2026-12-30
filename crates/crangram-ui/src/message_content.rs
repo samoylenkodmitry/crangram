@@ -6,13 +6,14 @@ use crangram_client::model::{
     ChatId, MessageAttachment, MessageReaction, SharedBytes, TextSpan, TextStyleKind,
 };
 use cranpose::{
-    AsyncImage, MutableState,
+    AsyncImage, LottieAnimation, LottieAnimationAtProgress, LottiePlaybackConfig, MutableState,
     clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, ImageRequest, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point,
         Rect, Row, RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, key, local_uri_handler, remember, rememberMutableStateOf,
+        VerticalAlignment, composable, key, local_uri_handler, remember, rememberLottieComposition,
+        rememberMutableStateOf,
     },
     text::{
         AnnotatedString, FontFamily, FontStyle, FontWeight, Placeholder, PlaceholderVerticalAlign,
@@ -34,7 +35,7 @@ use crate::{
         AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoLiveViewData,
         GeoPointAttachment, InfoCardAttachment, InfoCardViewData, MediaSpoilerVeil, PollAttachment,
         PollViewData, StickerAttachment, VenueAttachment, VenueViewData, VideoAttachment,
-        VideoViewData, WebPageAttachment, WebPageViewData,
+        VideoViewData, WebPageAttachment, WebPageViewData, WebmStickerCanvas, is_lottie_payload,
     },
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
@@ -459,6 +460,42 @@ fn build_inline_custom_emoji_text(
                         BoxSpec::new().content_alignment(Alignment::CENTER),
                         move || {
                             if let Some(bytes) = raw.clone() {
+                                if is_lottie_payload(bytes.as_slice())
+                                    && let Ok(composition) =
+                                        rememberLottieComposition(bytes.as_slice())
+                                {
+                                    let lottie_mod = Modifier::empty()
+                                        .fill_max_size()
+                                        .test_tag(format!("custom-emoji-lottie-{doc_id}"));
+                                    if crate::motion::is_motion_reduced() {
+                                        LottieAnimationAtProgress(composition, 0.0, lottie_mod);
+                                    } else {
+                                        LottieAnimation(
+                                            composition,
+                                            lottie_mod,
+                                            LottiePlaybackConfig::default(),
+                                        );
+                                    }
+                                    return;
+                                }
+                                if crangram_client::is_webm_payload(bytes.as_slice()) {
+                                    let webm_alt = fallback.clone();
+                                    Box(
+                                        Modifier::empty()
+                                            .fill_max_size()
+                                            .test_tag(format!("custom-emoji-webm-{doc_id}")),
+                                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                                        move || {
+                                            WebmStickerCanvas(
+                                                bytes.clone(),
+                                                webm_alt.clone(),
+                                                13.0,
+                                                palette,
+                                            );
+                                        },
+                                    );
+                                    return;
+                                }
                                 let req = ImageRequest::bytes(
                                     format!("custom-emoji-img-{doc_id}"),
                                     bytes.to_arc(),
