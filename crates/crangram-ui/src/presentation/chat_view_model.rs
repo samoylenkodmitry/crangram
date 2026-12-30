@@ -1202,6 +1202,27 @@ impl ChatViewModel {
             .dispatch(ClientCommand::TogglePeerTranslations { chat, action });
     }
 
+    pub(crate) fn on_set_chat_auto_translate(
+        &self,
+        chat: ChatId,
+        mode: crangram_client::ChatAutoTranslateMode,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetChatAutoTranslate { chat, mode });
+    }
+
+    pub(crate) fn on_translate_chat_messages(&self, chat: ChatId, message_ids: Vec<i64>) {
+        if message_ids.is_empty() {
+            return;
+        }
+        self.telegram
+            .dispatch(ClientCommand::TranslateChatMessages {
+                chat,
+                message_ids,
+                to_lang: None,
+            });
+    }
+
     pub(crate) fn on_search_tag(&self, tag: String) {
         if self.discussion_target.is_some() && !self.is_comment_thread() {
             self.messages.send(AppEvent::SearchQuery(tag));

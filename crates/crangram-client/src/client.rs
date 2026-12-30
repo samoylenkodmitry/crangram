@@ -1163,6 +1163,12 @@ pub(crate) enum PendingRpc {
         message_id: i64,
         target_lang: String,
     },
+    TranslateChatBatch {
+        seq: u64,
+        chat: ChatId,
+        message_ids: Vec<i64>,
+        target_lang: String,
+    },
     TogglePeerTranslations {
         chat: ChatId,
         action: crate::PeerTranslationAction,
@@ -2098,7 +2104,7 @@ impl TelegramClient {
                     self,
                     chat,
                     parsed,
-                    messaging::TextReply::Popout { topic_id },
+                    messaging::TextReply::Direct { topic_id },
                     crate::SendDeliveryMode::Normal,
                     crate::LinkPreview::Automatic,
                 );
@@ -2953,6 +2959,34 @@ impl TelegramClient {
             }
             ClientCommand::TogglePeerTranslations { chat, action } => {
                 transcribe_translate::handle_toggle_peer_translations(self, chat, action);
+            }
+            ClientCommand::SetChatAutoTranslate { chat, mode } => {
+                transcribe_translate::handle_set_chat_auto_translate(self, chat, mode);
+            }
+            ClientCommand::SendSharedText { chat, text } => {
+                return messaging::handle_send_text(
+                    self,
+                    chat,
+                    crate::RichText {
+                        text,
+                        entities: Vec::new(),
+                    },
+                    messaging::TextReply::Direct { topic_id: None },
+                    crate::SendDeliveryMode::Normal,
+                    crate::LinkPreview::Automatic,
+                );
+            }
+            ClientCommand::TranslateChatMessages {
+                chat,
+                message_ids,
+                to_lang,
+            } => {
+                transcribe_translate::handle_translate_chat_messages(
+                    self,
+                    chat,
+                    message_ids,
+                    to_lang,
+                );
             }
             ClientCommand::LoadFolderInvites(filter_id) => {
                 shared_folders::handle_load_folder_invites(self, filter_id);
@@ -5189,6 +5223,21 @@ impl TelegramClient {
                     body,
                 );
             }
+            PendingRpc::TranslateChatBatch {
+                seq,
+                chat,
+                message_ids,
+                target_lang,
+            } => {
+                transcribe_translate::on_translate_chat_batch_result(
+                    self,
+                    seq,
+                    chat,
+                    message_ids,
+                    target_lang,
+                    body,
+                );
+            }
             PendingRpc::TogglePeerTranslations { chat, action } => {
                 transcribe_translate::on_toggle_peer_translations_result(self, chat, action, body);
             }
@@ -6289,6 +6338,22 @@ impl TelegramClient {
                     seq,
                     chat,
                     message_id,
+                    target_lang,
+                    &error,
+                );
+                return;
+            }
+            PendingRpc::TranslateChatBatch {
+                seq,
+                chat,
+                message_ids,
+                target_lang,
+            } if error.migrate_dc().is_none() => {
+                transcribe_translate::on_translate_chat_batch_error(
+                    self,
+                    seq,
+                    chat,
+                    message_ids,
                     target_lang,
                     &error,
                 );

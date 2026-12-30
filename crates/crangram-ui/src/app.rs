@@ -342,6 +342,7 @@ fn AuthorizedShell(
                 .group_chat
                 .unwrap_or(ChatId::Channel(target.channel_id));
             if !dropped.items.is_empty() {
+                drop_gate.get().suppress_incoming(dropped.items.len());
                 let repo = services.get().telegram.clone();
                 send_dropped_items(
                     file_scope,
@@ -375,6 +376,7 @@ fn AuthorizedShell(
             return;
         }
         if !dropped.items.is_empty() {
+            drop_gate.get().suppress_incoming(dropped.items.len());
             let repo = services.get().telegram.clone();
             let topic_id = repo.messages().value().active_forum_topic_id;
             send_dropped_items(
@@ -769,6 +771,7 @@ fn AuthorizedShell(
             crate::album_composer_dialog::AlbumComposerSlot(services, messages, colors);
             crate::channel_direct_messages_dialog::ChannelDirectMessagesSlot(services, colors);
             crate::group_ephemeral_dialog::GroupEphemeralSlot(services, colors);
+            crate::incoming_share_sheet::IncomingShareSlot(services, drop_gate, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {
@@ -803,7 +806,6 @@ fn AuthorizedShell(
                     );
                 });
             }
-            crate::platform_effects::IncomingShareSlot(services, colors);
             GlassPanelSlot(
                 glass_vm,
                 shell_size.get(),

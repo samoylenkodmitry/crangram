@@ -971,7 +971,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Retry an incomplete fact check | Tested | The original message stays readable during refresh. | [UI](crates/crangram-ui/tests/fact_check.rs) |
 | Translate text or a caption | Tested | The client ignores stale responses after edits. | [Client](crates/crangram-client/tests/transfers/transcribe_translate.rs) |
 | Choose a translation language | Tested | The settings form saves the target and excluded languages. | [UI](crates/crangram-ui/tests/transcribe_translate.rs) |
-| Translate an entire conversation automatically | Partial | The client has a peer preference. The live translation bar remains open and eligibility varies. | [Client](crates/crangram-client/tests/transfers/transcribe_translate.rs) |
+| Translate an entire conversation automatically | Tested | The live translation bar batch-translates cloud messages, auto-translates live arrivals, and respects per-chat disable. | [Client](crates/crangram-client/tests/transfers/transcribe_translate.rs) · [UI](crates/crangram-ui/tests/chat_translate_and_incoming_share.rs) |
 | Change interface language and time format | Tested | The UI updates clock format and layout direction. | [UI](crates/crangram-ui/tests/localization.rs) |
 | Use language-specific plural forms | Tested | Russian plural tests cover the displayed forms. | [UI](crates/crangram-ui/tests/localization.rs) |
 | Read mixed right-to-left and left-to-right text | Device | Verify handles, punctuation, selection and screen-reader order. | [UI](crates/crangram-ui/tests/localization.rs) |
@@ -997,7 +997,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Paste a file into the active composer | Tested | Search ignores the paste and the composer accepts it once. | [UI](crates/crangram-ui/tests/search_paste.rs) |
 | Drop files from the desktop | Device | Check mixed file types and the destination after a chat switch. | [UI](crates/crangram-ui/tests/search_paste.rs) |
 | Paste an image or styled clipboard text | Device | Check actual OS clipboard formats and preserved entities. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
-| Share into CranGram from another app | Gap | Receiving content via native share targets remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Share into CranGram from another app | Tested | Cranpose incoming content opens a destination picker to send shared text or files while deduplicating desktop drops. | [UI](crates/crangram-ui/tests/chat_translate_and_incoming_share.rs) |
 | Open registered links from another app | Device | Verify app launch, correct account and cancellation for each platform. | [Client](crates/crangram-client/tests/deep_links.rs) |
 
 </details>

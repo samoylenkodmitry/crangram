@@ -3377,6 +3377,30 @@ pub enum ClientCommand {
         /// Enable or disable translations for this chat.
         action: crate::PeerTranslationAction,
     },
+    /// Enables or disables whole-chat automatic translation for a cloud chat.
+    SetChatAutoTranslate {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Enable whole-chat live translation or restore original messages.
+        mode: crate::ChatAutoTranslateMode,
+    },
+    /// Sends plain text received from an OS share target directly to `chat` without clearing
+    /// any saved composer draft, consuming an armed effect, or inheriting an active forum topic.
+    SendSharedText {
+        /// Destination chat chosen in the incoming share picker.
+        chat: ChatId,
+        /// Plain text body shared from the host OS.
+        text: String,
+    },
+    /// Batch-translates a bounded set of messages in a cloud chat (`messages.translateText`).
+    TranslateChatMessages {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Message IDs to translate together.
+        message_ids: Vec<i64>,
+        /// Optional explicit target ISO language code (defaults to preference).
+        to_lang: Option<String>,
+    },
     /// Loads exported invite links for a shareable folder (`chatlists.getExportedInvites`).
     LoadFolderInvites(i32),
     /// Creates a new shared invite link for a folder (`chatlists.exportChatlistInvite`).
