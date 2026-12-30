@@ -220,10 +220,31 @@ fn hidden_text_spoiler_renders_animated_particle_cover_and_tapping_reveals_text(
         ..snap.active_messages[0].clone()
     };
 
-    let mut robot = render(snap, |_| {});
+    let mut reduced = snap.clone();
+    reduced.appearance_prefs.reduce_motion = true;
+    // Reduced motion renders the particle cover without starting an infinite animation clock.
+    let mut reduced_robot = render(reduced, |_| {});
+    reduced_robot
+        .find_by_tag("text-spoiler-particles-612")
+        .assert_exists();
+    drop(reduced_robot);
+
+    let store = cranpose_coroflow::ViewModelStore::default();
+    store.put((), crangram_ui::PreviewCommands::new(|_| {}));
+    let mut robot = cranpose_testing::create_headless_robot_test(480, 800, move || {
+        cranpose_coroflow::ProvideViewModelStore(store.clone(), || {
+            crangram_ui::CrangramPreview(snap.clone(), crangram_ui::PreviewOverlays::default());
+        });
+    });
+    robot.wait_for_idle();
     robot
         .find_by_tag("text-spoiler-particles-612")
         .assert_exists();
+    robot.advance_time(16_666_667);
+    assert!(
+        robot.shell_mut().has_active_animations(),
+        "unrevealed text spoiler must animate through Cranpose infinite transition"
+    );
     assert!(robot.find_by_tag("text-spoiler-particles-612").click());
     robot.wait_for_motion();
     assert!(

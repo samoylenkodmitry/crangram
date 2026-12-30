@@ -67,14 +67,24 @@ fn fenced_code_blocks_render_language_header_copy_button_and_respect_spoilers_an
     );
     drop(protected_robot);
 
-    // Spoiler-covered code stays hidden behind the text spoiler until tapped.
+    // Spoiler-covered code stays hidden behind the animated text spoiler until tapped.
     let mut spoiler_snap = snap;
     spoiler_snap.active_messages[0].entities.push(TextSpan {
         start: code_start,
         end: code_end,
         kind: TextStyleKind::Spoiler,
     });
-    let mut spoiler_robot = render(spoiler_snap, |_| {});
+    let spoiler_store = cranpose_coroflow::ViewModelStore::default();
+    spoiler_store.put((), crangram_ui::PreviewCommands::new(|_| {}));
+    let mut spoiler_robot = create_headless_robot_test(480, 800, move || {
+        cranpose_coroflow::ProvideViewModelStore(spoiler_store.clone(), || {
+            crangram_ui::CrangramPreview(
+                spoiler_snap.clone(),
+                crangram_ui::PreviewOverlays::default(),
+            );
+        });
+    });
+    spoiler_robot.wait_for_idle();
     assert!(
         !spoiler_robot.find_by_tag(&block_tag).exists(),
         "code inside an unrevealed spoiler must not render an uncovered code card"

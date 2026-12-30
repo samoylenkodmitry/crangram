@@ -203,10 +203,6 @@ pub(crate) fn conversation() -> AppSnapshot {
 
 pub(crate) type Robot = RobotTestRule<TestRenderer>;
 
-#[allow(
-    dead_code,
-    reason = "shared across integration test targets that may use render_with_scheduler instead"
-)]
 pub(crate) fn render(snapshot: AppSnapshot, record: impl Fn(ClientCommand) + 'static) -> Robot {
     render_with_scheduler(snapshot, record, None)
 }

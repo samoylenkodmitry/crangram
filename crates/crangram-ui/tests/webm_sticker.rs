@@ -2,6 +2,10 @@
 
 #![cfg(feature = "preview")]
 
+#[expect(
+    dead_code,
+    reason = "webm_sticker uses render_with_scheduler rather than support::render"
+)]
 mod support;
 
 use std::{rc::Rc, time::Duration};

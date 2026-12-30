@@ -24,8 +24,11 @@ use cranpose::{
         InlineTextContent, SelectionContainerWithActions, TextMenuItem,
     },
 };
-use cranpose_animation::{Easing, animateColorAsState, animateFloatAsState, tween};
-use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
+use cranpose_animation::{
+    AnimationSpec, Easing, RepeatMode, StartOffset, animateColorAsState, animateFloatAsState,
+    infiniteRepeatable, rememberInfiniteTransition, tween,
+};
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
@@ -1050,55 +1053,70 @@ fn build_inline_text_spoiler_particles(
     Some((builder.to_annotated_string(), inline_items))
 }
 
+fn draw_spoiler_particles(
+    scope: &mut dyn cranpose::prelude::DrawScope,
+    seed: i64,
+    dot_color: Color,
+    phase_radians: f32,
+) {
+    let sz = scope.size();
+    if sz.width <= 1.0 || sz.height <= 1.0 {
+        return;
+    }
+    let cols = ((sz.width / 8.0) as usize).clamp(4, 24);
+    let rows = ((sz.height / 7.0) as usize).clamp(2, 6);
+    let base_seed = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for row in 0..rows {
+        for col in 0..cols {
+            let h = base_seed
+                .wrapping_add((row as u64).wrapping_mul(41))
+                .wrapping_add((col as u64).wrapping_mul(137))
+                .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let px_phase = ((h & 0xFF) as f32 / 255.0) * core::f32::consts::TAU;
+            let jx = (((h >> 8) & 0xFF) as f32) / 255.0;
+            let jy = (((h >> 16) & 0xFF) as f32) / 255.0;
+            let drift_x = (phase_radians + px_phase).sin() * 1.4;
+            let drift_y = (phase_radians * 0.85 + px_phase * 1.3).cos() * 1.1;
+            let twinkle = 0.30 + 0.70 * (0.5 + 0.5 * (phase_radians * 1.2 + px_phase).sin());
+            let alpha = (dot_color.a() * twinkle).clamp(0.08, 0.95);
+            let x = (((col as f32 + 0.2 + jx * 0.6) / cols as f32) * sz.width + drift_x)
+                .clamp(1.0, (sz.width - 1.0).max(1.0));
+            let y = (((row as f32 + 0.2 + jy * 0.6) / rows as f32) * sz.height + drift_y)
+                .clamp(1.0, (sz.height - 1.0).max(1.0));
+            let radius = 0.75 + (((h >> 24) & 0x03) as f32) * 0.32;
+            let color = Color::rgba(dot_color.r(), dot_color.g(), dot_color.b(), alpha);
+            scope.draw_circle(Brush::solid(color), Point { x, y }, radius);
+        }
+    }
+}
+
 #[composable]
 fn TextSpoilerParticlesCanvas(seed: i64, dot_color: Color) {
-    let phase = rememberMutableStateOf(|| 0u32);
-    if !crate::motion::is_motion_reduced() {
-        CollectFlow(
-            seed,
-            coroflow::flow(async move |emitter| {
-                let mut tick = 0u32;
-                loop {
-                    coroflow::delay(std::time::Duration::from_millis(66)).await;
-                    tick = tick.wrapping_add(1);
-                    emitter.emit(tick).await;
-                }
-            }),
-            move |tick| phase.set(tick),
-        );
+    // Phase ratios 1.0, 0.85, and 1.2 are all exact integers over 20 full turns (20, 17, 24),
+    // so repeating 0..20*TAU over 29.6 s wraps seamlessly with zero seam.
+    const FULL_CYCLE_RADIANS: f32 = 20.0 * core::f32::consts::TAU;
+    const FULL_CYCLE_MS: u64 = 29_600;
+
+    if crate::motion::is_motion_reduced() {
+        Canvas(Modifier::empty().fill_max_size(), move |scope| {
+            draw_spoiler_particles(scope, seed, dot_color, 0.0);
+        });
+        return;
     }
-    let tick = phase.get();
+
+    let transition = rememberInfiniteTransition("text spoiler particles");
+    let phase = transition.animateFloat(
+        0.0,
+        FULL_CYCLE_RADIANS,
+        infiniteRepeatable(
+            AnimationSpec::linear(FULL_CYCLE_MS),
+            RepeatMode::Restart,
+            StartOffset::default(),
+        ),
+        "spoiler shimmer phase",
+    );
     Canvas(Modifier::empty().fill_max_size(), move |scope| {
-        let sz = scope.size();
-        if sz.width <= 1.0 || sz.height <= 1.0 {
-            return;
-        }
-        let cols = ((sz.width / 8.0) as usize).clamp(4, 24);
-        let rows = ((sz.height / 7.0) as usize).clamp(2, 6);
-        let t = (tick as f32) * 0.28;
-        let base_seed = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        for row in 0..rows {
-            for col in 0..cols {
-                let h = base_seed
-                    .wrapping_add((row as u64).wrapping_mul(41))
-                    .wrapping_add((col as u64).wrapping_mul(137))
-                    .wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                let px_phase = ((h & 0xFF) as f32 / 255.0) * core::f32::consts::TAU;
-                let jx = (((h >> 8) & 0xFF) as f32) / 255.0;
-                let jy = (((h >> 16) & 0xFF) as f32) / 255.0;
-                let drift_x = (t + px_phase).sin() * 1.4;
-                let drift_y = (t * 0.85 + px_phase * 1.3).cos() * 1.1;
-                let twinkle = 0.30 + 0.70 * (0.5 + 0.5 * (t * 1.2 + px_phase).sin());
-                let alpha = (dot_color.a() * twinkle).clamp(0.08, 0.95);
-                let x = (((col as f32 + 0.2 + jx * 0.6) / cols as f32) * sz.width + drift_x)
-                    .clamp(1.0, (sz.width - 1.0).max(1.0));
-                let y = (((row as f32 + 0.2 + jy * 0.6) / rows as f32) * sz.height + drift_y)
-                    .clamp(1.0, (sz.height - 1.0).max(1.0));
-                let radius = 0.75 + (((h >> 24) & 0x03) as f32) * 0.32;
-                let color = Color::rgba(dot_color.r(), dot_color.g(), dot_color.b(), alpha);
-                scope.draw_circle(Brush::solid(color), Point { x, y }, radius);
-            }
-        }
+        draw_spoiler_particles(scope, seed, dot_color, phase.value());
     });
 }
 
