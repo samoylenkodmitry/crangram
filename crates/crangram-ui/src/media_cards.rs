@@ -13,10 +13,10 @@ use cranpose::{
     prelude::{
         Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         ContentScale, CornerRadii, ImageBitmap, ImageRequest, LaunchedEffect, LinearArrangement,
-        LinkedText, Modifier, Point, Rect, Row, RowSpec, Size, Text, TextOptions, TextOverflow,
-        TextWithOptions, VerticalAlignment, composable, expand_horizontally, fade_in, fade_out,
-        key, local_uri_handler, rememberLottieComposition, rememberMutableStateOf, scale_in,
-        scale_out, shrink_horizontally,
+        LinkedText, Modifier, Point, Rect, Row, RowSpec, Size, Text, TextFieldState, TextOptions,
+        TextOverflow, TextWithOptions, VerticalAlignment, composable, expand_horizontally, fade_in,
+        fade_out, key, local_uri_handler, remember, rememberLottieComposition,
+        rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
     },
     text::{AnnotatedString, FontWeight, LinkAnnotation},
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
@@ -32,8 +32,8 @@ use crate::{
     presentation::{AudioPlayRequest, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, link_style, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, PillButton, content_image_key, format_bytes,
-        format_compact_u32, format_duration, single_line_options,
+        Avatar, AvatarSpec, Callback, InputFieldSpec, PillButton, StyledTextField,
+        content_image_key, format_bytes, format_compact_u32, format_duration, single_line_options,
     },
 };
 
@@ -117,6 +117,7 @@ pub(crate) struct PollViewData {
     pub(crate) multiple_choice: bool,
     pub(crate) revoting_disabled: bool,
     pub(crate) hide_results_until_close: bool,
+    pub(crate) open_answers: bool,
     pub(crate) creator: bool,
     pub(crate) solution: Option<String>,
     pub(crate) solution_entities: Vec<TextSpan>,
@@ -957,6 +958,7 @@ pub(crate) fn PollAttachment(
 ) {
     let pending_multi = rememberMutableStateOf(Vec::<Vec<u8>>::new);
     let confirm_close = rememberMutableStateOf(|| false);
+    let new_option_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let has_voted = data.options.iter().any(|o| o.chosen);
     let kind_label = match (
         data.closed,
@@ -993,6 +995,7 @@ pub(crate) fn PollAttachment(
     let closed = data.closed;
     let public_voters = data.public_voters;
     let quiz = data.quiz;
+    let open_answers = data.open_answers && !closed && !quiz;
     let can_close = !closed && (data.outgoing || data.creator);
     let question_entities = data.question_entities.clone();
     let solution = data.solution.clone();
@@ -1197,6 +1200,39 @@ pub(crate) fn PollAttachment(
                             vm.get().on_vote_poll(chat, message_id, chosen);
                             pending_multi.set(Vec::new());
                         }
+                    },
+                );
+            }
+            if open_answers {
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("poll-add-option-row"),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        StyledTextField(
+                            new_option_field,
+                            InputFieldSpec::single_line("Add an option..."),
+                            Modifier::empty()
+                                .weight(1.0)
+                                .test_tag("poll-add-option-input"),
+                            palette,
+                        );
+                        PillButton(
+                            "Add".to_owned(),
+                            palette.accent_soft,
+                            palette.accent_text,
+                            Modifier::empty().test_tag("poll-add-option-btn"),
+                            move || {
+                                let text = new_option_field.text();
+                                if !text.trim().is_empty() {
+                                    vm.get().on_add_poll_answer(chat, message_id, text);
+                                    new_option_field.set_text("");
+                                }
+                            },
+                        );
                     },
                 );
             }

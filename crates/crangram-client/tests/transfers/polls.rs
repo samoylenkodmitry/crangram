@@ -1384,3 +1384,92 @@ fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incom
         Some("Photo")
     );
 }
+
+#[test]
+fn add_poll_answer_sends_input_poll_answer_and_guards_locked_polls() {
+    let seen_added = Arc::new(Mutex::new(Vec::<(i32, String)>::new()));
+    let added_slot = Arc::clone(&seen_added);
+
+    let mut open_poll = sample_poll(9901, false, false, false, true, 77);
+    open_poll.open_answers = true;
+    let locked_poll = sample_poll(9902, false, false, false, true, 88);
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            let open_media = enums::MessageMedia::Poll(Box::new(types::MessageMediaPoll {
+                poll: open_poll.clone(),
+                results: Box::new(sample_results(0, 0, 0, None)),
+                attached_media: None,
+            }));
+            let locked_media = enums::MessageMedia::Poll(Box::new(types::MessageMediaPoll {
+                poll: locked_poll.clone(),
+                results: Box::new(sample_results(0, 0, 0, None)),
+                attached_media: None,
+            }));
+            return Reply::Result(history(&[(301, open_media), (302, locked_media)]));
+        }
+        if let Ok(req) = functions::messages::AddPollAnswer::from_bytes(body) {
+            let added_text = match req.answer {
+                enums::PollAnswer::InputPollAnswer(ans) => ans.text.text,
+                enums::PollAnswer::PollAnswer(ans) => ans.text.text,
+            };
+            added_slot
+                .lock()
+                .expect("lock")
+                .push((req.msg_id, added_text.clone()));
+            let mut updated = open_poll.clone();
+            updated
+                .answers
+                .push(enums::PollAnswer::PollAnswer(Box::new(types::PollAnswer {
+                    text: types::TextWithEntities {
+                        text: added_text,
+                        entities: vec![],
+                    },
+                    option: b"2".to_vec(),
+                    media: None,
+                    added_by: None,
+                    date: None,
+                })));
+            return Reply::Result(poll_update_bytes(
+                updated.id,
+                Some(updated),
+                sample_results(0, 0, 0, None),
+            ));
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot().history_loading));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| c.snapshot().active_messages.len() == 2));
+
+    // Locked poll (open_answers = false) rejects new choices locally with zero RPCs.
+    app.client.dispatch(ClientCommand::AddPollAnswer {
+        chat: CHAT,
+        message_id: 302,
+        text: "Rejected choice".into(),
+    });
+    app.client.tick();
+    assert!(seen_added.lock().expect("lock").is_empty());
+
+    // Open-answers poll sends messages.addPollAnswer and appends the returned option.
+    app.client.dispatch(ClientCommand::AddPollAnswer {
+        chat: CHAT,
+        message_id: 301,
+        text: "Go **Rust**".into(),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .active_messages
+            .iter()
+            .find(|m| m.id == 301)
+            .is_some_and(|m| {
+                matches!(
+                    &m.attachment,
+                    Some(MessageAttachment::Poll { options, .. }) if options.len() == 3
+                )
+            })
+    }));
+    let calls = seen_added.lock().expect("lock");
+    assert_eq!(calls.as_slice(), &[(301, "Go Rust".to_owned())]);
+}

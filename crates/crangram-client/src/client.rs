@@ -767,6 +767,7 @@ pub(crate) enum PendingRpc {
     },
     VotePoll,
     ClosePoll,
+    AddPollAnswer,
     GetPollResults,
     GetPollVotes {
         request_id: u64,
@@ -2745,6 +2746,13 @@ impl TelegramClient {
             ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, *draft),
             ClientCommand::ClosePoll { chat, message_id } => {
                 polls::handle_close_poll(self, chat, message_id);
+            }
+            ClientCommand::AddPollAnswer {
+                chat,
+                message_id,
+                text,
+            } => {
+                polls::handle_add_poll_answer(self, chat, message_id, text);
             }
             ClientCommand::RefreshPollResults { chat, message_id } => {
                 polls::handle_refresh_poll_results(self, chat, message_id);
@@ -4827,7 +4835,7 @@ impl TelegramClient {
                 fact_check::on_fact_check_result(self, chat, &requests, body);
             }
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
-            PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
+            PendingRpc::ClosePoll | PendingRpc::AddPollAnswer | PendingRpc::GetPollResults => {
                 polls::on_poll_updates(self, body, now_ms);
             }
             PendingRpc::GetPollVotes { request_id, mode } => {
@@ -5862,6 +5870,10 @@ impl TelegramClient {
             }
             PendingRpc::ClosePoll => {
                 polls::on_poll_action_error(self, "Close poll", &error);
+                return;
+            }
+            PendingRpc::AddPollAnswer => {
+                polls::on_poll_action_error(self, "Add poll option", &error);
                 return;
             }
             PendingRpc::GetPollResults => {

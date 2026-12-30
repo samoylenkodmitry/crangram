@@ -885,6 +885,8 @@ pub enum MessageAttachment {
         revoting_disabled: bool,
         /// Whether vote counts and percentages remain hidden until the poll closes.
         hide_results_until_close: bool,
+        /// Whether participants may add new answer choices after publication (`messages.addPollAnswer`).
+        open_answers: bool,
         /// Whether the logged-in account created this poll.
         creator: bool,
         /// Server poll state hash passed to `messages.getPollResults`.
@@ -3146,6 +3148,15 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message ID containing the poll.
         message_id: i64,
+    },
+    /// Appends a new answer choice to an open-answers poll (`messages.addPollAnswer`, `README.md:452`).
+    AddPollAnswer {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+        /// Answer text (supports Telegram Markdown formatting).
+        text: String,
     },
     /// Refreshes server-side poll tallies and quiz solution (`messages.getPollResults`).
     RefreshPollResults {

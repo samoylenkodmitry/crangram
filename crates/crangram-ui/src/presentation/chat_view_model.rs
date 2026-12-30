@@ -1156,6 +1156,14 @@ impl ChatViewModel {
             .dispatch(ClientCommand::CreatePoll(Box::new(draft)));
     }
 
+    pub(crate) fn on_add_poll_answer(&self, chat: ChatId, message_id: i64, text: String) {
+        self.telegram.dispatch(ClientCommand::AddPollAnswer {
+            chat,
+            message_id,
+            text,
+        });
+    }
+
     pub(crate) fn on_send_contact(&self, draft: crangram_client::ContactShareDraft) {
         self.telegram.dispatch(ClientCommand::SendContact(draft));
     }

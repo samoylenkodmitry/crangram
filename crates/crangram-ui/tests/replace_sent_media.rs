@@ -192,6 +192,7 @@ fn sent_media_shows_replace_in_action_menu_and_edit_banner_while_poll_hides_it()
                 multiple_choice: false,
                 revoting_disabled: false,
                 hide_results_until_close: false,
+                open_answers: false,
                 creator: true,
                 poll_hash: 0,
                 solution: None,

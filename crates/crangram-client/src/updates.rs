@@ -3010,6 +3010,7 @@ pub fn build_poll_attachment(
         multiple_choice: poll.multiple_choice,
         revoting_disabled: poll.revoting_disabled,
         hide_results_until_close: poll.hide_results_until_close,
+        open_answers: poll.open_answers,
         creator: poll.creator,
         poll_hash: poll.hash,
         solution,

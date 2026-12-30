@@ -197,6 +197,7 @@ fn poll_forward_hides_author_and_caption_toggles() {
         multiple_choice: false,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: false,
         poll_hash: 0,
         solution: None,

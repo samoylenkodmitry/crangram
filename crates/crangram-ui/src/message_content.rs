@@ -24,7 +24,7 @@ use cranpose::{
     },
 };
 use cranpose_animation::{Easing, animateColorAsState, animateFloatAsState, tween};
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
 
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
@@ -806,14 +806,34 @@ fn MessagePart(
         return;
     }
     let uri = local_uri_handler().current();
-    let inline_emoji = build_inline_custom_emoji_text(
-        vm,
-        &message.text[range.clone()],
-        &spans,
-        is_revealed,
-        palette,
-        links.outgoing,
-    );
+    let has_hidden_spoiler = !is_revealed
+        && spans
+            .iter()
+            .any(|span| matches!(span.kind, TextStyleKind::Spoiler));
+    let inline_spoiler = has_hidden_spoiler
+        .then(|| {
+            build_inline_text_spoiler_particles(
+                message_id,
+                &message.text[range.clone()],
+                &spans,
+                revealed_spoilers,
+                palette,
+                links.outgoing,
+            )
+        })
+        .flatten();
+    let inline_emoji = if inline_spoiler.is_some() {
+        None
+    } else {
+        build_inline_custom_emoji_text(
+            vm,
+            &message.text[range.clone()],
+            &spans,
+            is_revealed,
+            palette,
+            links.outgoing,
+        )
+    };
     if inline_emoji.is_some() && !chat.is_secret() {
         let documents: Vec<_> = spans
             .iter()
@@ -827,6 +847,16 @@ fn MessagePart(
         });
     }
     SelectableMessageText(chat, message, range, spans.into_owned(), vm, move || {
+        if let Some((inline_ann, inline_items)) = inline_spoiler.clone() {
+            BasicTextWithInlineContent(
+                inline_ann,
+                Modifier::empty(),
+                style.clone(),
+                TextLayoutOptions::default(),
+                inline_items.into_iter().collect(),
+            );
+            return;
+        }
         if let Some((inline_ann, inline_items)) = inline_emoji.clone() {
             BasicTextWithInlineContent(
                 inline_ann,
@@ -840,11 +870,198 @@ fn MessagePart(
         let ann = annotated.clone();
         let st = style.clone();
         let uri_inner = Rc::clone(&uri);
+        if has_hidden_spoiler {
+            let dot_color = if links.outgoing {
+                palette.bubble_out_spoiler_dot
+            } else {
+                palette.spoiler_dot
+            };
+            Box(
+                Modifier::empty().test_tag(format!("text-spoiler-particles-{message_id}")),
+                BoxSpec::new(),
+                move || {
+                    let ann = ann.clone();
+                    let st = st.clone();
+                    let uri_inner = Rc::clone(&uri_inner);
+                    LinkedText(ann, Modifier::empty(), st, move |url| {
+                        if let Err(err) = uri_inner.open_uri(url) {
+                            log::warn!("failed to open message link {url}: {err}");
+                        }
+                    });
+                    TextSpoilerParticlesCanvas(message_id, dot_color);
+                },
+            );
+            return;
+        }
         LinkedText(ann, Modifier::empty(), st, move |url| {
             if let Err(err) = uri_inner.open_uri(url) {
                 log::warn!("failed to open message link {url}: {err}");
             }
         });
+    });
+}
+
+fn build_inline_text_spoiler_particles(
+    message_id: i64,
+    text: &str,
+    entities: &[TextSpan],
+    revealed_spoilers: MutableState<BTreeSet<i64>>,
+    palette: CrangramPalette,
+    outgoing: bool,
+) -> Option<(AnnotatedString, Vec<(String, InlineTextContent)>)> {
+    let mut spoiler_spans: Vec<(usize, usize)> = entities
+        .iter()
+        .filter_map(|span| match span.kind {
+            TextStyleKind::Spoiler => {
+                let end = span.end.min(text.len());
+                let start = span.start.min(end);
+                (start < end && text.is_char_boundary(start) && text.is_char_boundary(end))
+                    .then_some((start, end))
+            }
+            _ => None,
+        })
+        .collect();
+    if spoiler_spans.is_empty() {
+        return None;
+    }
+    let has_other_interactive = entities.iter().any(|span| {
+        matches!(
+            span.kind,
+            TextStyleKind::Link(_)
+                | TextStyleKind::Mention
+                | TextStyleKind::MentionName(_)
+                | TextStyleKind::Hashtag
+                | TextStyleKind::Cashtag
+                | TextStyleKind::CustomEmoji { .. }
+        )
+    });
+    if has_other_interactive {
+        return None;
+    }
+    spoiler_spans.sort_by_key(|&(start, _)| start);
+    if spoiler_spans.iter().any(|&(start, end)| {
+        let slice = &text[start..end];
+        slice.contains('\n') || slice.chars().count() > 28
+    }) {
+        return None;
+    }
+
+    let cover_bg = if outgoing {
+        palette.bubble_out_spoiler_cover
+    } else {
+        palette.spoiler_cover
+    };
+    let dot_color = if outgoing {
+        palette.bubble_out_spoiler_dot
+    } else {
+        palette.spoiler_dot
+    };
+
+    let mut builder = AnnotatedString::builder();
+    let mut inline_items: Vec<(String, InlineTextContent)> = Vec::new();
+    let mut cursor = 0usize;
+
+    for (idx, (start, end)) in spoiler_spans.into_iter().enumerate() {
+        if start < cursor {
+            continue;
+        }
+        if start > cursor {
+            builder = builder.append(&text[cursor..start]);
+        }
+        let slice = &text[start..end];
+        let char_count = slice.chars().count().clamp(2, 28) as f32;
+        let placeholder = Placeholder {
+            width: TextUnit::Em((char_count * 0.56).clamp(1.6, 14.0)),
+            height: TextUnit::Em(1.25),
+            placeholder_vertical_align: PlaceholderVerticalAlign::TextCenter,
+        };
+        let key_id = format!("sp:{message_id}:{idx}");
+        let tag = if idx == 0 {
+            format!("text-spoiler-particles-{message_id}")
+        } else {
+            format!("text-spoiler-particles-{message_id}-{idx}")
+        };
+        builder = builder.append_inline_content(&key_id, slice);
+        inline_items.push((
+            key_id,
+            InlineTextContent::new(placeholder, move |_alt| {
+                let tag_inner = tag.clone();
+                Box(
+                    Modifier::empty()
+                        .fill_max_size()
+                        .rounded_corners(5.0)
+                        .background(cover_bg)
+                        .clip_to_bounds()
+                        .test_tag(tag_inner)
+                        .clickable(move |_: Point| {
+                            let mut set = revealed_spoilers.get();
+                            set.insert(message_id);
+                            revealed_spoilers.set(set);
+                        }),
+                    BoxSpec::new(),
+                    move || {
+                        TextSpoilerParticlesCanvas(message_id.wrapping_add(idx as i64), dot_color);
+                    },
+                );
+            }),
+        ));
+        cursor = end;
+    }
+    if cursor < text.len() {
+        builder = builder.append(&text[cursor..]);
+    }
+    Some((builder.to_annotated_string(), inline_items))
+}
+
+#[composable]
+fn TextSpoilerParticlesCanvas(seed: i64, dot_color: Color) {
+    let phase = rememberMutableStateOf(|| 0u32);
+    if !crate::motion::is_motion_reduced() {
+        CollectFlow(
+            seed,
+            coroflow::flow(async move |emitter| {
+                let mut tick = 0u32;
+                loop {
+                    coroflow::delay(std::time::Duration::from_millis(66)).await;
+                    tick = tick.wrapping_add(1);
+                    emitter.emit(tick).await;
+                }
+            }),
+            move |tick| phase.set(tick),
+        );
+    }
+    let tick = phase.get();
+    Canvas(Modifier::empty().fill_max_size(), move |scope| {
+        let sz = scope.size();
+        if sz.width <= 1.0 || sz.height <= 1.0 {
+            return;
+        }
+        let cols = ((sz.width / 8.0) as usize).clamp(4, 24);
+        let rows = ((sz.height / 7.0) as usize).clamp(2, 6);
+        let t = (tick as f32) * 0.28;
+        let base_seed = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for row in 0..rows {
+            for col in 0..cols {
+                let h = base_seed
+                    .wrapping_add((row as u64).wrapping_mul(41))
+                    .wrapping_add((col as u64).wrapping_mul(137))
+                    .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                let px_phase = ((h & 0xFF) as f32 / 255.0) * core::f32::consts::TAU;
+                let jx = (((h >> 8) & 0xFF) as f32) / 255.0;
+                let jy = (((h >> 16) & 0xFF) as f32) / 255.0;
+                let drift_x = (t + px_phase).sin() * 1.4;
+                let drift_y = (t * 0.85 + px_phase * 1.3).cos() * 1.1;
+                let twinkle = 0.30 + 0.70 * (0.5 + 0.5 * (t * 1.2 + px_phase).sin());
+                let alpha = (dot_color.a() * twinkle).clamp(0.08, 0.95);
+                let x = (((col as f32 + 0.2 + jx * 0.6) / cols as f32) * sz.width + drift_x)
+                    .clamp(1.0, (sz.width - 1.0).max(1.0));
+                let y = (((row as f32 + 0.2 + jy * 0.6) / rows as f32) * sz.height + drift_y)
+                    .clamp(1.0, (sz.height - 1.0).max(1.0));
+                let radius = 0.75 + (((h >> 24) & 0x03) as f32) * 0.32;
+                let color = Color::rgba(dot_color.r(), dot_color.g(), dot_color.b(), alpha);
+                scope.draw_circle(Brush::solid(color), Point { x, y }, radius);
+            }
+        }
     });
 }
 
@@ -1119,6 +1336,7 @@ pub(crate) fn AttachmentView(
             multiple_choice,
             revoting_disabled,
             hide_results_until_close,
+            open_answers,
             creator,
             solution,
             solution_entities,
@@ -1139,6 +1357,7 @@ pub(crate) fn AttachmentView(
                 multiple_choice,
                 revoting_disabled,
                 hide_results_until_close,
+                open_answers,
                 creator,
                 solution,
                 solution_entities,

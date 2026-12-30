@@ -55,6 +55,7 @@ struct PollSnapshot {
     multiple_choice: bool,
     revoting_disabled: bool,
     hide_results_until_close: bool,
+    open_answers: bool,
     creator: bool,
     poll_hash: i64,
     outgoing: bool,
@@ -488,7 +489,7 @@ pub(crate) fn handle_close_poll(c: &mut TelegramClient, chat: ChatId, message_id
         public_voters: poll_info.public_voters,
         multiple_choice: poll_info.multiple_choice,
         quiz: poll_info.quiz,
-        open_answers: false,
+        open_answers: poll_info.open_answers,
         revoting_disabled: poll_info.revoting_disabled,
         shuffle_answers: false,
         hide_results_until_close: poll_info.hide_results_until_close,
@@ -527,6 +528,63 @@ pub(crate) fn handle_close_poll(c: &mut TelegramClient, chat: ChatId, message_id
         rich_message: None,
     };
     c.send_rpc_tracked(&req, PendingRpc::ClosePoll);
+}
+
+pub(crate) fn handle_add_poll_answer(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    text: String,
+) {
+    if chat.is_secret() {
+        c.status_banner = Some("Polls are not supported in secret chats".into());
+        c.mark_dirty();
+        return;
+    }
+    let Some(poll_info) = find_poll(c, chat, message_id) else {
+        return;
+    };
+    if poll_info.closed {
+        c.status_banner = Some("This poll is already closed".into());
+        c.mark_dirty();
+        return;
+    }
+    if poll_info.quiz || !poll_info.open_answers {
+        c.status_banner = Some("This poll does not allow adding new choices".into());
+        c.mark_dirty();
+        return;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        c.status_banner = Some("Enter an answer choice first".into());
+        c.mark_dirty();
+        return;
+    }
+    let parsed = parse_markdown(trimmed);
+    if parsed.text.trim().is_empty() || parsed.text.chars().count() > crate::MAX_POLL_OPTION_CHARS {
+        c.status_banner = Some(format!(
+            "Poll options must be 1..={} characters",
+            crate::MAX_POLL_OPTION_CHARS
+        ));
+        c.mark_dirty();
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let entities = encode_entities(&parsed.text, &parsed.entities);
+    let req = functions::messages::AddPollAnswer {
+        peer,
+        msg_id: message_id as i32,
+        answer: enums::PollAnswer::InputPollAnswer(types::InputPollAnswer {
+            text: types::TextWithEntities {
+                text: parsed.text,
+                entities,
+            },
+            media: None,
+        }),
+    };
+    c.send_rpc_tracked(&req, PendingRpc::AddPollAnswer);
 }
 
 pub(crate) fn handle_refresh_poll_results(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
@@ -793,6 +851,7 @@ fn poll_from_message(msg: &crate::model::ChatMessage) -> Option<PollSnapshot> {
         multiple_choice,
         revoting_disabled,
         hide_results_until_close,
+        open_answers,
         creator,
         poll_hash,
         ..
@@ -811,6 +870,7 @@ fn poll_from_message(msg: &crate::model::ChatMessage) -> Option<PollSnapshot> {
         multiple_choice: *multiple_choice,
         revoting_disabled: *revoting_disabled,
         hide_results_until_close: *hide_results_until_close,
+        open_answers: *open_answers,
         creator: *creator,
         poll_hash: *poll_hash,
         outgoing: msg.outgoing,

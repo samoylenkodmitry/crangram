@@ -305,7 +305,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Preserve code blocks | Tested | The parser retains language hints and unfinished markers. | [Client](crates/crangram-client/tests/markdown.rs) |
 | Copy a code block with one tap | Gap | The code header lacks a dedicated copy control. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Highlight code syntax by language | Gap | The client parses fenced code. The viewer lacks syntax coloring. | [Client](crates/crangram-client/tests/markdown.rs) · [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Reveal a hidden text spoiler | Partial | Tapping reveals the text. The animated particle cover remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Reveal a hidden text spoiler | Tested | Concealed text spoilers render an animated particle cover (`Canvas` shimmer respecting reduced motion); tapping reveals the text. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) |
 | Expand a collapsed quotation | Tested | Edits preserve the quote flag and nested formatting. | [Client](crates/crangram-client/tests/transfers/quotes.rs) |
 | Follow a labeled link | Tested | A tap opens the destination with the complete post address. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
 | Copy several link destinations | Tested | Selected links follow timeline order. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
@@ -449,7 +449,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Set a time limit | Tested | The composer encodes auto-close periods and lets Telegram enforce the server upper bound. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Shuffle choices for each voter | Tested | Authoring encodes `shuffle_answers` on `Poll`; Telegram shuffles answer order per voter. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Set a revoting policy | Tested | Authoring sets `revoting_disabled` and `hide_results_until_close`, and the poll view enforces both during voting. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
-| Allow new choices after publication | Partial | Authoring sets `open_answers` on non-quiz polls. Adding new choices while voting remains open. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
+| Allow new choices after publication | Tested | Authoring sets `open_answers` on non-quiz polls, and participants can append new options live via `messages.addPollAnswer`. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Read vote times in the voter list | Tested | Public voter rows format each `MessagePeerVote` timestamp beside voter details. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Follow a link inside a poll option | Unverified | Check link activation without accidentally casting a vote. | — |
 | Inspect past polls in the chat profile | Unverified | Verify the dedicated poll history and jump back to a message. | — |

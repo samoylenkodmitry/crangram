@@ -201,3 +201,33 @@ fn inline_custom_emoji_entity_renders_via_cranpose_inline_content() {
         text[..offset].encode_utf16().count()
     );
 }
+
+#[test]
+fn hidden_text_spoiler_renders_animated_particle_cover_and_tapping_reveals_text() {
+    let text = "The ending is secret plot twist today.";
+    let start = text.find("secret plot twist").expect("spoiler start");
+    let end = start + "secret plot twist".len();
+
+    let mut snap = conversation();
+    snap.active_messages[0] = ChatMessage {
+        id: 612,
+        text: text.into(),
+        entities: vec![TextSpan {
+            start,
+            end,
+            kind: TextStyleKind::Spoiler,
+        }],
+        ..snap.active_messages[0].clone()
+    };
+
+    let mut robot = render(snap, |_| {});
+    robot
+        .find_by_tag("text-spoiler-particles-612")
+        .assert_exists();
+    assert!(robot.find_by_tag("text-spoiler-particles-612").click());
+    robot.wait_for_motion();
+    assert!(
+        !robot.find_by_tag("text-spoiler-particles-612").exists(),
+        "tapping the animated particle cover must reveal the text spoiler"
+    );
+}

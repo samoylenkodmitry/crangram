@@ -109,6 +109,7 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
         multiple_choice: true,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: true,
         poll_hash: 42,
         solution: None,
@@ -160,6 +161,7 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
         multiple_choice: false,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: true,
         poll_hash: 55,
         solution: Some("Basic arithmetic!".into()),
@@ -474,6 +476,7 @@ fn multi_correct_quiz_selects_multiple_answers_before_submitting() {
         multiple_choice: true,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: false,
         poll_hash: 88,
         solution: None,
@@ -545,6 +548,7 @@ fn revoting_disabled_and_hide_results_until_close_enforce_poll_policies() {
         multiple_choice: false,
         revoting_disabled: true,
         hide_results_until_close: true,
+        open_answers: false,
         creator: false,
         poll_hash: 91,
         solution: None,
@@ -731,6 +735,7 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
         multiple_choice: false,
         revoting_disabled: false,
         hide_results_until_close: false,
+        open_answers: false,
         creator: true,
         poll_hash: 1,
         solution: Some("Clip A wins.".into()),
@@ -762,4 +767,70 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
     view_robot
         .find_by_tag("poll-solution-media")
         .assert_exists();
+}
+
+#[test]
+fn open_answers_poll_allows_adding_new_choice_from_poll_card() {
+    let mut snap = conversation();
+    snap.active_messages[0].text.clear();
+    snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 909,
+        question: "Favorite language?".into(),
+        question_entities: vec![],
+        options: vec![
+            PollOptionView {
+                text: "Rust".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+                media: None,
+            },
+            PollOptionView {
+                text: "Gleam".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+                media: None,
+            },
+        ],
+        total_voters: 0,
+        closed: false,
+        public_voters: true,
+        quiz: false,
+        multiple_choice: false,
+        revoting_disabled: false,
+        hide_results_until_close: false,
+        open_answers: true,
+        creator: false,
+        poll_hash: 1,
+        solution: None,
+        solution_entities: vec![],
+        attached_media: None,
+        solution_media: None,
+    });
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    robot.find_by_tag("poll-add-option-row").assert_exists();
+    assert!(robot.find_by_tag("poll-add-option-input").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("Zig"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-add-option-btn").click());
+    robot.wait_for_motion();
+
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::AddPollAnswer {
+            chat: CHAT,
+            message_id: 1,
+            text,
+        } if text == "Zig"
+    )));
 }
