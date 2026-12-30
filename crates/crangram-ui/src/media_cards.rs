@@ -111,6 +111,8 @@ pub(crate) struct PollViewData {
     pub(crate) public_voters: bool,
     pub(crate) quiz: bool,
     pub(crate) multiple_choice: bool,
+    pub(crate) revoting_disabled: bool,
+    pub(crate) hide_results_until_close: bool,
     pub(crate) creator: bool,
     pub(crate) solution: Option<String>,
     pub(crate) solution_entities: Vec<TextSpan>,
@@ -851,8 +853,10 @@ pub(crate) fn PollAttachment(
         (false, false, false, true) => "Public poll",
         (false, false, false, false) => "Anonymous poll",
     };
-    let show_results = data.closed || has_voted;
-    let multi_pick_mode = data.multiple_choice && !data.closed && !has_voted && !data.quiz;
+    let hide_results = data.hide_results_until_close && !data.closed;
+    let show_results = data.closed || (has_voted && !hide_results);
+    let multi_pick_mode = data.multiple_choice && !data.closed && !has_voted;
+    let revoting_blocked = data.quiz || data.revoting_disabled;
     let total = data.total_voters.max(0);
     let row_bg = if data.outgoing {
         palette.bubble_out_doc_bg
@@ -888,9 +892,14 @@ pub(crate) fn PollAttachment(
                 palette,
                 vm,
             );
+            let subtitle = if hide_results {
+                format!("{kind_label} · Results hidden until close")
+            } else {
+                format!("{kind_label} · {} votes", format_compact_u32(total as u32))
+            };
             Text(
-                format!("{kind_label} · {} votes", format_compact_u32(total as u32)),
-                Modifier::empty(),
+                subtitle,
+                Modifier::empty().test_tag("poll-subtitle"),
                 text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
             );
             for (opt_idx, opt) in data.options.iter().enumerate() {
@@ -928,7 +937,7 @@ pub(crate) fn PollAttachment(
                     .background(row_tint)
                     .rounded_corners(12.0)
                     .test_tag(format!("poll-opt-{opt_idx}"));
-                let can_tap = !closed && !(quiz && has_voted);
+                let can_tap = !closed && !(revoting_blocked && has_voted);
                 if can_tap {
                     let bytes_click = opt_bytes;
                     item_mod = item_mod.clickable(move |_: Point| {
@@ -1047,7 +1056,7 @@ pub(crate) fn PollAttachment(
                 );
             }
             let show_voters = public_voters && show_results && total > 0;
-            let show_retract = has_voted && !closed && !quiz;
+            let show_retract = has_voted && !closed && !revoting_blocked;
             let show_refresh = !closed;
             if show_retract || show_voters || show_refresh || can_close {
                 FlowRow(

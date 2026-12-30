@@ -2870,6 +2870,8 @@ pub fn build_poll_attachment(
         public_voters: poll.public_voters,
         quiz: poll.quiz,
         multiple_choice: poll.multiple_choice,
+        revoting_disabled: poll.revoting_disabled,
+        hide_results_until_close: poll.hide_results_until_close,
         creator: poll.creator,
         poll_hash: poll.hash,
         solution,

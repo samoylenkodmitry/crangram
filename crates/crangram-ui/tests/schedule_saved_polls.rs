@@ -94,6 +94,8 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
         public_voters: true,
         quiz: false,
         multiple_choice: true,
+        revoting_disabled: false,
+        hide_results_until_close: false,
         creator: true,
         poll_hash: 42,
         solution: None,
@@ -140,6 +142,8 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
         public_voters: true,
         quiz: true,
         multiple_choice: false,
+        revoting_disabled: false,
+        hide_results_until_close: false,
         creator: true,
         poll_hash: 55,
         solution: Some("Basic arithmetic!".into()),
@@ -224,20 +228,36 @@ fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() 
     assert!(commands.borrow().is_empty());
     robot.find_by_tag("poll-composer-dialog").assert_exists();
 
-    // Fill question, two options, toggle public + quiz mode, mark option 1, enter explanation.
+    // Fill question, description, two options, toggle public + quiz mode, mark both options as
+    // correct, then scroll the narrow 320x640 form body to configure Polls 2.0 controls & explanation.
     assert!(robot.find_by_tag("poll-question-input").click());
     assert!(robot.shell_mut().on_paste("Best UI toolkit?"));
+    assert!(robot.find_by_tag("poll-description-input").click());
+    assert!(robot.shell_mut().on_paste("Choose every Rust option"));
     assert!(robot.find_by_tag("poll-option-input-0").click());
     assert!(robot.shell_mut().on_paste("Other"));
     assert!(robot.find_by_tag("poll-option-input-1").click());
     assert!(robot.shell_mut().on_paste("**Cranpose**"));
+    robot.drag(160.0, 480.0, 160.0, 180.0);
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-toggle-anonymous").click());
+    assert!(robot.find_by_tag("poll-toggle-open-answers").click());
     assert!(robot.find_by_tag("poll-toggle-quiz").click());
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("poll-toggle-multiple").exists());
-    assert!(robot.find_by_tag("poll-correct-1").click());
+    assert!(!robot.find_by_tag("poll-toggle-open-answers").exists());
+    assert!(robot.find_by_tag("poll-toggle-shuffle").click());
+    assert!(robot.find_by_tag("poll-toggle-no-revote").click());
+    assert!(robot.find_by_tag("poll-toggle-hide-results").click());
+    robot.drag(160.0, 480.0, 160.0, 120.0);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-timer-300").click());
     assert!(robot.find_by_tag("poll-solution-input").click());
     assert!(robot.shell_mut().on_paste("Pure Rust!"));
+    robot.drag(160.0, 180.0, 160.0, 520.0);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-correct-0").click());
+    assert!(robot.find_by_tag("poll-correct-1").click());
     robot.wait_for_motion();
 
     assert_poll_submit(&mut robot, true);
@@ -250,11 +270,17 @@ fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() 
     };
     assert_eq!(draft.chat, CHAT);
     assert_eq!(draft.question, "Best UI toolkit?");
+    assert_eq!(draft.description, "Choose every Rust option");
     assert_eq!(draft.options, ["Other", "**Cranpose**"]);
     assert!(!draft.anonymous);
     assert!(draft.quiz);
     assert!(!draft.multiple_choice);
-    assert_eq!(draft.correct_option, Some(1));
+    assert!(!draft.open_answers);
+    assert!(draft.shuffle_answers);
+    assert!(draft.revoting_disabled);
+    assert!(draft.hide_results_until_close);
+    assert_eq!(draft.close_period_secs, Some(300));
+    assert_eq!(draft.correct_options, vec![0, 1]);
     assert_eq!(draft.solution, "Pure Rust!");
 }
 
@@ -320,6 +346,7 @@ fn poll_voters_dialog_filters_paginates_and_opens_voter_profile() {
     robot.wait_for_motion();
 
     robot.find_by_tag("poll-voters-dialog").assert_exists();
+    robot.find_by_text("@alice · Yes · 12:05").assert_exists();
     assert!(robot.find_by_tag("poll-voters-filter-1").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-voters-load-more").click());
@@ -382,4 +409,153 @@ fn settings_saved_messages_opens_self_chat() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::OpenChat(Some(ChatId::User(4242)))))
     );
+}
+
+#[test]
+fn multi_correct_quiz_selects_multiple_answers_before_submitting() {
+    let mut snap = conversation();
+    snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 79,
+        question: "Which numbers are prime?".into(),
+        question_entities: vec![],
+        options: vec![
+            PollOptionView {
+                text: "2".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+            },
+            PollOptionView {
+                text: "4".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+            },
+            PollOptionView {
+                text: "5".into(),
+                entities: vec![],
+                option: b"2".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+            },
+        ],
+        total_voters: 0,
+        closed: false,
+        public_voters: false,
+        quiz: true,
+        multiple_choice: true,
+        revoting_disabled: false,
+        hide_results_until_close: false,
+        creator: false,
+        poll_hash: 88,
+        solution: None,
+        solution_entities: vec![],
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    // Selecting the first option must stage it instead of locking the quiz on first tap.
+    assert!(robot.find_by_tag("poll-opt-0").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::VotePoll { .. })),
+        "multi-correct quiz must not submit on first option tap"
+    );
+
+    assert!(robot.find_by_tag("poll-opt-2").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-submit-vote").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::VotePoll {
+            chat,
+            message_id: 1,
+            options,
+        } if *chat == CHAT && options == &[b"0".to_vec(), b"2".to_vec()]
+    )));
+}
+
+#[test]
+fn revoting_disabled_and_hide_results_until_close_enforce_poll_policies() {
+    let mut open_snap = conversation();
+    open_snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 80,
+        question: "Locked blind poll".into(),
+        question_entities: vec![],
+        options: vec![
+            PollOptionView {
+                text: "Yes".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: Some(3),
+                chosen: true,
+                correct: false,
+            },
+            PollOptionView {
+                text: "No".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: Some(1),
+                chosen: false,
+                correct: false,
+            },
+        ],
+        total_voters: 4,
+        closed: false,
+        public_voters: true,
+        quiz: false,
+        multiple_choice: false,
+        revoting_disabled: true,
+        hide_results_until_close: true,
+        creator: false,
+        poll_hash: 91,
+        solution: None,
+        solution_entities: vec![],
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut open_robot = render(open_snap.clone(), move |cmd| sink.borrow_mut().push(cmd));
+
+    // Open poll with revoting disabled & hidden results: no Retract, no Voters, no % counts, no re-vote tap.
+    assert!(!open_robot.find_by_tag("poll-retract-vote").exists());
+    assert!(!open_robot.find_by_tag("poll-voters-btn").exists());
+    assert!(!open_robot.find_by_text("75%").exists());
+    assert!(
+        open_robot
+            .find_by_text("Public poll · Results hidden until close")
+            .exists()
+    );
+    let _ = open_robot.find_by_tag("poll-opt-1").click();
+    open_robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::VotePoll { .. })),
+        "revoting_disabled poll must ignore option taps once voted"
+    );
+    drop(open_robot);
+
+    // Once closed, percentages and public voter inspection become visible.
+    let mut closed_snap = open_snap;
+    if let Some(MessageAttachment::Poll { closed, .. }) =
+        &mut closed_snap.active_messages[0].attachment
+    {
+        *closed = true;
+    }
+    let mut closed_robot = render(closed_snap, |_| {});
+    assert!(closed_robot.find_by_text("75%").exists());
+    assert!(closed_robot.find_by_tag("poll-voters-btn").exists());
+    assert!(!closed_robot.find_by_tag("poll-retract-vote").exists());
 }
