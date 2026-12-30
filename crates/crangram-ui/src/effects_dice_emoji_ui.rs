@@ -174,41 +174,55 @@ pub(crate) struct MessageEffectBadgeData {
     pub(crate) message_id: i64,
     pub(crate) effect_id: i64,
     pub(crate) emoticon: String,
-    pub(crate) playing: bool,
 }
 
 #[composable]
 pub(crate) fn MessageEffectBadge(
     data: MessageEffectBadgeData,
+    meta: crate::message_content::VoiceMeta,
+    wide: bool,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
     let chat = data.chat;
     let message_id = data.message_id;
     let effect_id = data.effect_id;
-    let bg = if data.playing {
-        palette.accent
+    let description = format!(
+        "Replay {} message effect at {}",
+        data.emoticon, meta.time_label
+    );
+    let width = if wide {
+        Modifier::empty().fill_max_width()
     } else {
-        palette.accent_soft
+        Modifier::empty()
     };
-    let fg = if data.playing {
-        palette.text_on_accent
-    } else {
-        palette.accent_text
-    };
-    let label = if data.playing {
-        format!("{} Playing effect", data.emoticon)
-    } else {
-        format!("{} Effect", data.emoticon)
-    };
-    PillButton(
-        label,
-        bg,
-        fg,
-        Modifier::empty().test_tag(format!("msg-effect-{message_id}")),
+    Row(
+        width,
+        RowSpec::new().horizontal_arrangement(LinearArrangement::End),
         move || {
-            vm.get()
-                .on_replay_message_effect(chat, message_id, effect_id);
+            let icon = data.emoticon.clone();
+            let time = meta.clone();
+            Row(
+                Modifier::empty()
+                    .test_tag(format!("msg-effect-{message_id}"))
+                    .content_description(description.clone())
+                    .clickable(move |_: Point| {
+                        vm.get()
+                            .on_replay_message_effect(chat, message_id, effect_id);
+                    })
+                    .padding_symmetric(4.0, 2.0),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    Text(
+                        icon.clone(),
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::NORMAL, palette.text_primary),
+                    );
+                    crate::message_content::MessageMetaRow(time.clone(), palette);
+                },
+            );
         },
     );
 }

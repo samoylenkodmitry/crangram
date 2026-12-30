@@ -3,7 +3,7 @@
 
 use crate::ChatId;
 
-/// Duration in milliseconds that an animated message effect or reaction burst stays active.
+/// Duration in milliseconds that an animated reaction burst stays active.
 pub const EFFECT_BURST_DURATION_MS: u64 = 2400;
 
 /// Canonical Telegram interactive dice emoticons and display names.
@@ -186,6 +186,10 @@ pub struct MessageEffectItem {
 /// Active transient message effect playback triggered by send, arrival, or tap replay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveEffectBurst {
+    /// A distinct playback request, even when two taps share a timestamp.
+    pub playback_id: u64,
+    /// Telegram animation data. The playback surface requests it on first composition.
+    pub animation: Option<crate::SharedBytes>,
     /// Chat containing the message.
     pub chat: ChatId,
     /// Message ID playing the effect.

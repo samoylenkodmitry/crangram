@@ -155,7 +155,7 @@ pub(super) fn handle_send_text(
             super::effects_dice_emoji::consume_selected_effect(
                 c,
                 chat,
-                random_id,
+                None,
                 armed_effect,
                 unix_time_ms(),
             );
@@ -171,7 +171,7 @@ pub(super) fn handle_send_text(
     super::effects_dice_emoji::consume_selected_effect(
         c,
         chat,
-        random_id,
+        Some(random_id),
         armed_effect,
         unix_time_ms(),
     );
@@ -684,6 +684,9 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: Opt
             if !mark_all && tl_max_id <= prev_read {
                 return;
             }
+            if !mark_all {
+                super::effects_dice_emoji::on_read(c, chat, prev_read, tl_max_id);
+            }
             update_local_read_state(c, chat, mark_all, tl_max_id);
             if let Some(peer) = c.input_peer_for(chat) {
                 let req = functions::messages::ReadHistory {
@@ -896,6 +899,7 @@ fn promote_optimistic_message(
     let Some(temp_pos) = list.iter().position(|m| m.id == temp_id) else {
         return;
     };
+    super::effect_playback::promote(&mut c.effects_dice_emoji, chat, temp_id, real_id);
     if let Some(topic) = &mut c.active_topic
         && topic.chat == chat
     {
@@ -1207,6 +1211,7 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
         c.pending_doc_downloads
             .remove(&(chat.stable_key(), message_id));
     }
+    super::effect_playback::forget(c, chat, message_ids);
     super::discussion::on_local_delete(c, chat, message_ids);
     if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
         list.retain(|m| !message_ids.contains(&m.id));

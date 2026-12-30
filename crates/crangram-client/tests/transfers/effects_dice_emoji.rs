@@ -254,6 +254,7 @@ fn effect_preview_rejects_short_and_long_responses_before_a_successful_retry() {
         queue.enqueue_download_with_cache(
             "effect_sticker_21".into(),
             DownloadTarget::EffectSticker {
+                file: crangram_client::media::EffectFile::Preview,
                 doc_id: 21,
                 access_hash: 31,
                 file_reference: vec![1, 2],
@@ -549,6 +550,20 @@ fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts
             .effects_dice_emoji
             .active_chat_message_effects
             .contains(&(10, FREE_EFFECT_ID))
+    );
+
+    app.client.dispatch(ClientCommand::ReplayMessageEffect {
+        chat: peer,
+        message_id: 10,
+        effect_id: PREMIUM_EFFECT_ID,
+    });
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .is_none()
     );
 
     // Load available effects & verify hash caching on reload.
@@ -914,4 +929,196 @@ fn custom_emoji_pack_search_stale_guard_emoticon_lookup_and_install_uninstall() 
             .iter()
             .any(|m| m.document_id == 8002 && m.alt == "💥")
     }));
+}
+
+fn playback_catalog(size: i64) -> Reply {
+    let mut standalone = custom_emoji_doc(302, "🔥");
+    let enums::Document::Document(animation) = &mut standalone else {
+        panic!("expected animation");
+    };
+    animation.mime_type = "application/x-tgsticker".into();
+    animation.size = size;
+    let mut premium = custom_emoji_doc(303, "👏");
+    let enums::Document::Document(sticker) = &mut premium else {
+        panic!("expected premium sticker");
+    };
+    sticker.mime_type = "application/x-tgsticker".into();
+    sticker.video_thumbs = Some(
+        ["v", "f"]
+            .map(|kind| {
+                enums::VideoSize::VideoSize(Box::new(types::VideoSize {
+                    r#type: kind.into(),
+                    w: 512,
+                    h: 512,
+                    size: i32::try_from(size).expect("small animation"),
+                    video_start_ts: None,
+                }))
+            })
+            .into(),
+    );
+    Reply::Result(
+        types::messages::AvailableEffects {
+            hash: 3,
+            effects: vec![
+                types::AvailableEffect {
+                    id: FREE_EFFECT_ID,
+                    emoticon: "🔥".into(),
+                    premium_required: false,
+                    static_icon_id: None,
+                    effect_sticker_id: 301,
+                    effect_animation_id: Some(302),
+                },
+                types::AvailableEffect {
+                    id: PREMIUM_EFFECT_ID,
+                    emoticon: "👏".into(),
+                    premium_required: true,
+                    static_icon_id: None,
+                    effect_sticker_id: 303,
+                    effect_animation_id: None,
+                },
+            ],
+            documents: vec![standalone, premium],
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn replay_requests_the_animation_or_premium_thumb_and_ignores_obsolete_completions() {
+    use crangram_tl::api::functions::upload::GetFile;
+    const DATA: &[u8] = b"mock effect";
+    let downloads = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::clone(&downloads);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            return dialogs_reply();
+        }
+        if GetHistory::from_bytes(query).is_ok() {
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![
+                        sample_message(11, false, "Two", None, Some(PREMIUM_EFFECT_ID)),
+                        sample_message(10, false, "One", None, Some(FREE_EFFECT_ID)),
+                    ],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false)],
+                }
+                .to_bytes(),
+            );
+        }
+        if GetAvailableEffects::from_bytes(query).is_ok() {
+            return playback_catalog(DATA.len() as i64);
+        }
+        if let Ok(req) = GetFile::from_bytes(query)
+            && let enums::InputFileLocation::InputDocumentFileLocation(location) = req.location
+        {
+            lock(&requests).push((location.id, location.thumb_size));
+            return super::support::file(DATA.to_vec());
+        }
+        Reply::Silence
+    });
+    let peer = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    app.client.dispatch(ClientCommand::OpenChat(Some(peer)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .active_chat_message_effects
+            .len()
+            == 2
+    }));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .is_none()
+    );
+    assert!(lock(&downloads).is_empty());
+    let replay = |message_id, effect_id| ClientCommand::ReplayMessageEffect {
+        chat: peer,
+        message_id,
+        effect_id,
+    };
+    let current = |app: &SignedIn| {
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .as_ref()
+            .expect("current replay")
+            .playback_id
+    };
+    app.client.dispatch(ClientCommand::MarkRead {
+        chat: peer,
+        max_id: 10,
+    });
+    app.client.tick();
+    let first = current(&app);
+    app.client.dispatch(ClientCommand::MarkRead {
+        chat: peer,
+        max_id: 10,
+    });
+    app.client.tick();
+    assert_eq!(current(&app), first);
+    app.client
+        .dispatch(ClientCommand::LoadEffectAnimation(first));
+    app.client.dispatch(replay(10, FREE_EFFECT_ID));
+    app.client.tick();
+    let second = current(&app);
+    assert_ne!(first, second);
+    app.client
+        .dispatch(ClientCommand::FinishMessageEffect(first));
+    app.client
+        .dispatch(ClientCommand::LoadEffectAnimation(second));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .as_ref()
+            .is_some_and(|b| {
+                b.playback_id == second
+                    && b.animation
+                        .as_ref()
+                        .is_some_and(|bytes| bytes.as_slice() == DATA)
+            })
+    }));
+    assert_eq!(*lock(&downloads), [(302, String::new())]);
+    app.client
+        .dispatch(ClientCommand::FinishMessageEffect(second));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .is_none()
+    );
+
+    app.client.dispatch(replay(11, PREMIUM_EFFECT_ID));
+    app.client.tick();
+    let third = current(&app);
+    app.client
+        .dispatch(ClientCommand::LoadEffectAnimation(third));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .as_ref()
+            .is_some_and(|b| b.animation.is_some())
+    }));
+    assert_eq!(*lock(&downloads), [(302, String::new()), (303, "f".into())]);
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.dispatch(replay(11, PREMIUM_EFFECT_ID));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .is_none()
+    );
 }

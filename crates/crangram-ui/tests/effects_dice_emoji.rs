@@ -47,8 +47,12 @@ fn dice_message(id: i64, emoticon: &str, value: i32) -> ChatMessage {
     }
 }
 
-#[test]
-fn dice_card_effect_badge_and_reaction_burst_render_and_dispatch() {
+const ANIMATION: &[u8] = br#"{"v":"5.7","w":32,"h":32,"fr":30,"ip":0,"op":30,
+      "layers":[{"ty":4,"ind":1,"ip":0,"op":30,"shapes":[
+      {"ty":"el","p":{"k":[16,16]},"s":{"a":1,"k":[{"t":0,"s":[8,8]},{"t":30,"s":[24,24]}]}},
+      {"ty":"fl","c":{"k":[0.1,0.4,1,1]},"o":{"k":100}}]}]}"#;
+
+fn replay_snapshot() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_messages = vec![dice_message(10, "🎰", 64)];
     snap.effects_dice_emoji.available_effects = vec![MessageEffectItem {
@@ -61,12 +65,20 @@ fn dice_card_effect_badge_and_reaction_burst_render_and_dispatch() {
     }];
     snap.effects_dice_emoji.active_chat_message_effects = vec![(10, 7001)];
     snap.effects_dice_emoji.active_effect_burst = Some(ActiveEffectBurst {
+        playback_id: 1,
+        animation: None,
         chat: CHAT,
         message_id: 10,
         effect_id: 7001,
         emoticon: "🔥".into(),
         started_at_ms: 1000,
     });
+    snap
+}
+
+#[test]
+fn dice_card_effect_badge_and_reaction_burst_render_and_dispatch() {
+    let mut snap = replay_snapshot();
     snap.effects_dice_emoji.active_reaction_bursts = vec![AnimatedReactionBurst {
         chat: CHAT,
         message_id: 10,
@@ -81,6 +93,13 @@ fn dice_card_effect_badge_and_reaction_burst_render_and_dispatch() {
     robot.find_by_tag("dice-card-10").assert_exists();
     robot.find_by_tag("dice-slots-10").assert_exists();
     robot.find_by_tag("reaction-burst-10").assert_exists();
+    assert!(!robot.find_by_text("🔥 Playing effect").exists());
+    assert!(!robot.find_by_tag("message-effect-animation").exists());
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::LoadEffectAnimation(1)))
+    );
 
     robot.find_by_tag("dice-reroll-10").click();
     assert!(sent.borrow().iter().any(|c| matches!(
@@ -296,14 +315,7 @@ fn visible_effect_tiles_request_the_preview_and_keep_the_emoji_on_invalid_data()
     assert_eq!(*requests.borrow(), [41]);
     drop(robot);
 
-    let animation = br#"{"v":"5.7","w":32,"h":32,"fr":30,"ip":0,"op":30,
-      "layers":[{"ty":4,"ind":1,"ip":0,"op":30,"shapes":[
-      {"ty":"el","p":{"k":[16,16]},"s":{"a":1,"k":[{"t":0,"s":[8,8]},{"t":30,"s":[24,24]}]}},
-      {"ty":"fl","c":{"k":[0.1,0.4,1,1]},"o":{"k":100}}]}]}"#;
-    for (bytes, valid) in [
-        (animation.as_slice(), true),
-        (b"incomplete".as_slice(), false),
-    ] {
+    for (bytes, valid) in [(ANIMATION, true), (b"incomplete".as_slice(), false)] {
         snap.effects_dice_emoji
             .previews
             .insert(41, EffectPreview::Ready(SharedBytes::from(bytes.to_vec())));
@@ -350,4 +362,60 @@ fn groups_never_offer_effects_from_another_conversation() {
         .assert_exists();
     assert!(!robot.find_by_tag("c08-effect-71").exists());
     assert!(!robot.find_by_tag("c08-effect-clear").exists());
+}
+
+#[test]
+fn playback_finishes_once_on_the_asset_clock_or_skips_invalid_and_reduced_motion_data() {
+    for (data, reduced, visible) in [
+        (Some(ANIMATION), false, true),
+        (Some(b"incomplete".as_slice()), false, false),
+        (None, true, false),
+    ] {
+        let mut snap = replay_snapshot();
+        snap.appearance_prefs.reduce_motion = reduced;
+        snap.effects_dice_emoji
+            .active_effect_burst
+            .as_mut()
+            .expect("playback")
+            .animation = data.map(|bytes| crangram_client::SharedBytes::from(bytes.to_vec()));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let record = Rc::clone(&sent);
+        let mut idle = snap.clone();
+        idle.effects_dice_emoji.active_effect_burst = None;
+        let updates = coroflow::MutableStateFlow::new(idle.clone());
+        let source = updates.clone();
+        let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+            if matches!(cmd, ClientCommand::FinishMessageEffect(1)) {
+                let mut next = source.value();
+                next.effects_dice_emoji.active_effect_burst = None;
+                source.set(next);
+            }
+            record.borrow_mut().push(cmd);
+        })
+        .with_snapshots(updates.as_state_flow());
+        let mut robot = support::render_commands(idle, commands, None);
+        updates.set(snap);
+        robot.wait_for_idle();
+        assert_eq!(
+            robot.find_by_tag("message-effect-animation").exists(),
+            visible
+        );
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("message-effect-animation").exists());
+        assert!(
+            !sent
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::LoadEffectAnimation(_)))
+        );
+        assert_eq!(
+            sent.borrow()
+                .iter()
+                .filter(|cmd| matches!(cmd, ClientCommand::FinishMessageEffect(1)))
+                .count(),
+            1,
+            "visible={visible}, reduced={reduced}"
+        );
+        assert!(robot.find_by_tag("msg-effect-10").click());
+    }
 }

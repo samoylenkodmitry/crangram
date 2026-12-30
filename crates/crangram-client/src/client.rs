@@ -25,6 +25,7 @@ mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 mod downloads;
+mod effect_playback;
 mod effect_previews;
 mod effects_dice_emoji;
 mod emoji_suggestions;
@@ -3575,6 +3576,8 @@ impl TelegramClient {
                 effects_dice_emoji::handle_load_effects(self);
             }
             ClientCommand::LoadEffectPreview(id) => effect_previews::request(self, id),
+            ClientCommand::LoadEffectAnimation(id) => effect_playback::request(self, id),
+            ClientCommand::FinishMessageEffect(id) => effect_playback::finish(self, id),
             ClientCommand::SelectMessageEffect(effect_id) => {
                 effects_dice_emoji::handle_select_effect(self, effect_id);
             }
@@ -6255,8 +6258,14 @@ impl TelegramClient {
                 effects_dice_emoji::on_send_dice_error(self, chat, random_id, &error);
                 return;
             }
-            PendingRpc::GetAvailableEffects
-            | PendingRpc::GetEmojiStickers
+            PendingRpc::GetAvailableEffects if error.migrate_dc().is_none() => {
+                self.effects_dice_emoji.state.effects_loading = false;
+                if !effect_playback::catalog_failed(self) {
+                    effects_dice_emoji::on_rpc_error(self, &error);
+                }
+                return;
+            }
+            PendingRpc::GetEmojiStickers
             | PendingRpc::GetFeaturedEmojiStickers
             | PendingRpc::SearchEmojiStickerSets { .. }
             | PendingRpc::SearchCustomEmoji { .. }
