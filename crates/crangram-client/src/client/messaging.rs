@@ -52,6 +52,7 @@ pub(super) enum TextReply {
     External(crate::SelectedQuote),
     Direct {
         topic_id: Option<i32>,
+        parent: Option<i64>,
     },
 }
 
@@ -107,12 +108,18 @@ pub(super) fn handle_send_text(
             Some(selection),
             MessageOrigin::Live,
         ),
-        TextReply::Direct { topic_id } => {
+        TextReply::Direct { topic_id, parent } => {
             let captured = super::DraftTarget { chat, topic_id };
             if !captured.valid() {
                 return DispatchFeedback::rejected(c, "Invalid forum topic for this chat.".into());
             }
-            (captured, None, None, None, MessageOrigin::Direct(topic_id))
+            (
+                captured,
+                parent,
+                None,
+                None,
+                MessageOrigin::Direct(topic_id),
+            )
         }
     };
     if let ChatId::Secret(secret_id) = chat {
@@ -141,6 +148,12 @@ pub(super) fn handle_send_text(
         crate::rich_text::encode_entities_with_users(&body, &adjusted_entities, |uid| {
             c.input_user_for(uid)
         });
+    // Remember the range and a digest of the formatted selection. The source
+    // text stays in chat history and must still match at retry time.
+    let anchor = quote
+        .as_ref()
+        .filter(|_| reply_to_id.is_some() && schedule.is_none())
+        .map(crate::storage::outbox::QuoteAnchor::capture);
     let (reply_to, reply_preview) = if let Some(selection) = &external {
         match super::quoted_reply::prepare(c, chat, selection) {
             Ok((header, excerpt)) => (header, Some(excerpt)),
@@ -173,6 +186,20 @@ pub(super) fn handle_send_text(
     };
     req.effect = armed_effect;
     let layout = preview.layout();
+    // Cross-chat replies need the separate source peer and its permissions.
+    let options = if schedule.is_none() && external.is_none() {
+        Some(crate::storage::outbox::Options {
+            silent: req.silent,
+            send_as: req.send_as.as_ref().and_then(|sender| {
+                crate::updates::input_peer_to_chat_id(sender, c.session.user_id)
+            }),
+            effect: req.effect,
+            preview: preview.clone(),
+            quote: anchor,
+        })
+    } else {
+        None
+    };
     let req = super::text_request::TextRequest::new(req, preview);
     if schedule.is_some() {
         super::scheduled_text::send(c, chat, delivery_mode, req);
@@ -189,7 +216,10 @@ pub(super) fn handle_send_text(
             DispatchFeedback::KeepDraft
         };
     }
-    let body = match req.submit_now(c, chat, random_id, layout, external) {
+    let selection = external
+        .map(super::outgoing::QuoteCheck::External)
+        .or_else(|| anchor.map(super::outgoing::QuoteCheck::Local));
+    let body = match req.submit_now(c, target, random_id, layout, selection) {
         Ok(sent) => sent,
         Err(reason) => return DispatchFeedback::rejected(c, reason),
     };
@@ -200,20 +230,52 @@ pub(super) fn handle_send_text(
         armed_effect,
         unix_time_ms(),
     );
+    let local_msg = local_text(
+        c,
+        chat,
+        random_id,
+        now_secs,
+        crate::RichText {
+            text: body,
+            entities: adjusted_entities,
+        },
+        reply_to_id,
+        reply_preview,
+    );
+    if let Some(options) = options
+        && let Err(err) = crate::storage::outbox::save(&c.session, target, &local_msg, &options)
+    {
+        log::warn!("failed to persist pending text: {err}");
+        c.status_banner = Some("This message may be unavailable for retry after restart.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
     if from_composer {
         target.clear(c);
     }
-    let local_msg = ChatMessage {
+    append_message(c, chat, local_msg, origin);
+    DispatchFeedback::Handled
+}
+
+pub(super) fn local_text(
+    c: &TelegramClient,
+    chat: ChatId,
+    random_id: i64,
+    date: i32,
+    body: crate::RichText,
+    reply_to_id: Option<i64>,
+    reply_preview: Option<crate::ReplyExcerpt>,
+) -> ChatMessage {
+    ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: random_id,
         sender_id: c.session.user_id.map(ChatId::User),
         sender_name: "You".to_owned(),
         outgoing: true,
-        text: body,
-        entities: adjusted_entities,
-        date: now_secs,
-        time_label: format_time_label(now_secs, now_secs),
+        text: body.text,
+        entities: body.entities,
+        date,
+        time_label: format_time_label(date, unix_time_secs() as i32),
         edited: false,
         pinned: false,
         forwarded_from: None,
@@ -230,9 +292,7 @@ pub(super) fn handle_send_text(
         post_author: None,
         grouped_id: None,
         fact_check: None,
-    };
-    append_message(c, chat, local_msg, origin);
-    DispatchFeedback::Handled
+    }
 }
 
 // A direct post addresses the root. Only a reply below the root needs both IDs.
@@ -1261,8 +1321,9 @@ pub(crate) fn append_message(
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
     downloads::restore::forget(c, |peer, id| peer == chat && message_ids.contains(&id));
-    c.pending_random_ids
-        .retain(|id, pending| pending.chat != chat || !message_ids.contains(id));
+    super::outgoing::forget(c, |id, pending| {
+        pending.chat == chat && message_ids.contains(&id)
+    });
     for &message_id in message_ids {
         c.pending_doc_downloads
             .remove(&(chat.stable_key(), message_id));

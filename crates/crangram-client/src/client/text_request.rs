@@ -4,7 +4,7 @@
 use crangram_tl::api::functions::messages::{SendMedia, SendMessage};
 
 use super::{PendingRpc, TelegramClient, outgoing::PendingOutgoing};
-use crate::{ChatId, LinkPreview, PreviewLayout};
+use crate::{LinkPreview, PreviewLayout};
 
 pub(super) enum TextRequest {
     Plain(SendMessage),
@@ -31,11 +31,12 @@ impl TextRequest {
     pub(super) fn submit_now(
         mut self,
         c: &mut TelegramClient,
-        chat: ChatId,
+        target: super::DraftTarget,
         random_id: i64,
         preview: Option<PreviewLayout>,
-        external: Option<crate::SelectedQuote>,
+        selection: Option<super::outgoing::QuoteCheck>,
     ) -> Result<String, String> {
+        let chat = target.chat;
         let id = self.send(&mut c.link)?;
         c.pending_rpcs.insert(
             id,
@@ -55,7 +56,7 @@ impl TextRequest {
         let text = body.to_owned();
         c.pending_random_ids.insert(
             random_id,
-            PendingOutgoing::text(chat, self, preview, external),
+            PendingOutgoing::text(target, self, preview, selection),
         );
         Ok(text)
     }

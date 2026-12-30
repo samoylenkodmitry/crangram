@@ -169,7 +169,7 @@ impl UploadReplyOptions {
         let target = super::DraftTarget::active(c, chat);
         c.pending_random_ids.insert(
             random_id,
-            super::outgoing::PendingOutgoing::uploading(target, self.delivery),
+            super::outgoing::PendingOutgoing::uploading(target, self.delivery, None),
         );
         Some(UploadVisibility::Scheduled)
     }
@@ -537,11 +537,13 @@ pub(super) fn push_optimistic_media(
         _ => 0,
     };
     let cache_key = crate::storage::message_media_cache_key(chat, random_id);
-    if let Err(err) = save_media(&cache_key, raw_bytes) {
+    let cached = if let Err(err) = save_media(&cache_key, raw_bytes) {
         log::warn!("failed to cache outgoing media {cache_key}: {err}");
+        None
     } else {
         c.cached_media_keys.insert(media_blob_key(&cache_key));
-    }
+        Some(raw_bytes)
+    };
     let msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
@@ -583,6 +585,7 @@ pub(super) fn push_optimistic_media(
                 super::outgoing::PendingOutgoing::uploading(
                     super::DraftTarget::active(c, other),
                     reply.delivery,
+                    cached,
                 ),
             );
             messaging::append_message(c, other, msg, MessageOrigin::Live);

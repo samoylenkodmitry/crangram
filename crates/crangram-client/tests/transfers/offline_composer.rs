@@ -1,6 +1,8 @@
 //! A text submission before the primary link is ready must leave the draft intact.
 mod media;
 mod media_effect;
+mod quoted;
+mod repair;
 
 use std::sync::{
     Arc,
@@ -144,36 +146,7 @@ fn accepted() -> Reply {
 
 #[test]
 fn lost_receipt_allows_manual_retry_without_changing_the_original_request_id() {
-    let sent = Arc::new(AtomicUsize::new(0));
-    let seen = Arc::clone(&sent);
-    let mut expected = None;
-    let mut app = SignedIn::new(move |query| {
-        let Ok(mut request) = SendMessage::from_bytes(query) else {
-            return Reply::Silence;
-        };
-        match seen.fetch_add(1, Ordering::SeqCst) {
-            0 => {
-                assert!(request.clear_draft && request.silent && request.no_webpage);
-                assert!(request.reply_to.is_some());
-                request.clear_draft = false;
-                expected = Some(request.to_bytes());
-                Reply::Disconnect
-            }
-            1 => {
-                assert_eq!(Some(query), expected.as_deref());
-                accepted()
-            }
-            _ => panic!("duplicate submission"),
-        }
-    });
-    app.client.dispatch(submit_reply());
-    assert!(app.tick_until(|client| matches!(
-        client.snapshot_ref().connection,
-        ConnectionStatus::Error(_)
-    )));
-    let row = &app.client.snapshot_ref().active_messages[0];
-    assert_eq!(row.delivery, DeliveryState::Unconfirmed);
-    let random_id = row.id;
+    let (mut app, sent, random_id) = interrupted_reply();
     let retry = || ClientCommand::RecoverMessage {
         action: MessageRecovery::Retry,
         chat: CHAT,
@@ -257,28 +230,28 @@ fn lost_receipt_does_not_make_an_explicit_rejection_retryable() {
         app.client.snapshot_ref().active_messages[0].delivery,
         DeliveryState::Failed
     );
+    restart(&mut app);
+    assert!(app.client.snapshot_ref().active_messages.is_empty());
 }
 
 #[test]
 fn lost_receipt_can_still_be_confirmed_by_a_late_telegram_update() {
-    use crangram_tl::api::{enums, functions::messages::ToggleDialogPin};
-    let mut request = None;
+    late_confirmation(false);
+}
+
+#[test]
+fn late_confirmation_after_restart() {
+    late_confirmation(true);
+}
+
+fn late_confirmation(relaunch: bool) {
+    use crangram_tl::api::enums;
+    let request = Arc::new(std::sync::OnceLock::new());
+    let seen = Arc::clone(&request);
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = SendMessage::from_bytes(query) {
-            assert!(request.replace(req.random_id).is_none(), "duplicate send");
+            seen.set(req.random_id).expect("duplicate send");
             return Reply::Result(types::UpdatesTooLong.to_bytes());
-        }
-        if calls::<ToggleDialogPin>(query) {
-            return Reply::Update(
-                types::UpdateShort {
-                    update: enums::Update::MessageId(types::UpdateMessageId {
-                        random_id: request.expect("original send"),
-                        id: 92,
-                    }),
-                    date: unix_time_secs() as i32,
-                }
-                .to_bytes(),
-            );
         }
         Reply::Silence
     });
@@ -290,10 +263,26 @@ fn lost_receipt_can_still_be_confirmed_by_a_late_telegram_update() {
             .is_some_and(|m| m.delivery == DeliveryState::Unconfirmed)
     }));
     let random_id = app.client.snapshot_ref().active_messages[0].id;
-    app.client.dispatch(ClientCommand::PinDialog {
-        chat: CHAT,
-        pinned: true,
-    });
+    if relaunch {
+        restart(&mut app);
+        assert!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|m| m.id == random_id && m.delivery == DeliveryState::Unconfirmed)
+        );
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::MessageId(types::UpdateMessageId {
+                random_id: *request.get().expect("original send"),
+                id: 92,
+            }),
+            date: unix_time_secs() as i32,
+        }
+        .to_bytes(),
+    );
     assert!(app.tick_until(|c| {
         c.snapshot_ref()
             .active_messages
@@ -307,10 +296,23 @@ fn lost_receipt_can_still_be_confirmed_by_a_late_telegram_update() {
     });
     app.client.tick();
     assert_eq!(app.client.snapshot_ref().active_messages.len(), 1);
+    if relaunch {
+        restart(&mut app);
+        assert!(app.client.snapshot_ref().active_messages.is_empty());
+    }
 }
 
 #[test]
 fn lost_receipt_replays_a_selected_link_card_with_its_reply_and_formatting() {
+    retry_link_card(false);
+}
+
+#[test]
+fn retry_link_card_after_restart() {
+    retry_link_card(true);
+}
+
+fn retry_link_card(relaunch: bool) {
     use crangram_client::{PreviewLayout, PreviewSize, parse_markdown};
     use crangram_tl::api::functions::messages::SendMedia;
     let mut expected = None;
@@ -351,6 +353,16 @@ fn lost_receipt_replays_a_selected_link_card_with_its_reply_and_formatting() {
             .is_some_and(|m| m.delivery == DeliveryState::Unconfirmed)
     }));
     let random_id = app.client.snapshot_ref().active_messages[0].id;
+    if relaunch {
+        restart(&mut app);
+        assert!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|m| m.id == random_id && m.delivery == DeliveryState::Unconfirmed)
+        );
+    }
     app.client.dispatch(ClientCommand::RecoverMessage {
         action: MessageRecovery::Retry,
         chat: CHAT,
@@ -363,6 +375,10 @@ fn lost_receipt_replays_a_selected_link_card_with_its_reply_and_formatting() {
             .is_some_and(|m| m.id == 91 && m.delivery == DeliveryState::Sent)
     }));
     assert_eq!(app.client.snapshot_ref().active_messages.len(), 1);
+    if relaunch {
+        restart(&mut app);
+        assert!(app.client.snapshot_ref().active_messages.is_empty());
+    }
 }
 
 #[test]
@@ -467,4 +483,233 @@ fn clearing_cloud_history_preserves_a_retry_whose_receipt_was_lost() {
             .iter()
             .any(|row| row.id == 91 && row.delivery == DeliveryState::Sent)
     }));
+}
+
+fn interrupted_reply() -> (SignedIn, Arc<AtomicUsize>, i64) {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&sent);
+    let mut expected = None;
+    let mut app = SignedIn::new(move |query| {
+        let Ok(mut request) = SendMessage::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        match seen.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                assert!(request.clear_draft && request.silent && request.no_webpage);
+                assert!(request.reply_to.is_some());
+                request.clear_draft = false;
+                expected = Some(request.to_bytes());
+                Reply::Disconnect
+            }
+            1 => {
+                assert_eq!(Some(query), expected.as_deref());
+                accepted()
+            }
+            _ => panic!("duplicate submission"),
+        }
+    });
+    app.client.dispatch(submit_reply());
+    assert!(app.tick_until(|client| matches!(
+        client.snapshot_ref().connection,
+        ConnectionStatus::Error(_)
+    )));
+    let row = &app.client.snapshot_ref().active_messages[0];
+    assert_eq!(row.delivery, DeliveryState::Unconfirmed);
+    let random_id = row.id;
+    (app, sent, random_id)
+}
+
+fn restart(app: &mut SignedIn) {
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+}
+
+#[test]
+fn an_unconfirmed_reply_survives_restart_until_a_manual_retry() {
+    let (mut app, sent, random_id) = interrupted_reply();
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: CHAT,
+        text: "Separate draft".into(),
+    });
+    restart(&mut app);
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        1,
+        "restart must not repeat a send"
+    );
+    let restored = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.id == random_id)
+        .expect("lost receipt row after restart");
+    assert_eq!(restored.delivery, DeliveryState::Unconfirmed);
+    assert_eq!(restored.reply_to_id, Some(7));
+    assert_eq!(restored.text, "Message with a lost receipt");
+    for _ in 0..2 {
+        app.client.dispatch(ClientCommand::RecoverMessage {
+            action: MessageRecovery::Retry,
+            chat: CHAT,
+            random_id,
+        });
+    }
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+    restart(&mut app);
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.id == random_id)
+    );
+    assert_eq!(
+        load_drafts()
+            .expect("drafts")
+            .get(&CHAT.stable_key())
+            .map(String::as_str),
+        Some("Separate draft")
+    );
+}
+
+#[test]
+fn dismissal_after_restart_forgets_only_the_chosen_unconfirmed_send() {
+    let mut app = SignedIn::new(|_| Reply::Silence);
+    for _ in 0..2 {
+        app.client.dispatch(submit_reply());
+    }
+    restart(&mut app);
+    let rows = &app.client.snapshot_ref().active_messages;
+    assert_eq!(rows.len(), 2, "both in-flight requests should survive");
+    let (one, two) = (rows[0].id, rows[1].id);
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        action: MessageRecovery::Dismiss,
+        chat: CHAT,
+        random_id: one,
+    });
+    restart(&mut app);
+    let rows = &app.client.snapshot_ref().active_messages;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].id, rows[0].delivery),
+        (two, DeliveryState::Unconfirmed)
+    );
+}
+
+#[test]
+fn pending_text_is_isolated_by_account_and_removed_at_logout() {
+    use crangram_client::storage::{load_session, save_account_session, save_session};
+    let (mut app, _, random_id) = interrupted_reply();
+    let original = load_session().expect("read").expect("owner");
+    let mut other = original.clone();
+    other.user_id = Some(8001);
+    save_account_session(other.account_key().expect("second account"), &other).expect("save");
+    save_session(&other).expect("activate");
+    restart(&mut app);
+    assert_eq!(
+        app.client.snapshot_ref().accounts.active_account,
+        other.account_key()
+    );
+    assert!(app.client.snapshot_ref().active_messages.is_empty());
+    save_session(&original).expect("return");
+    restart(&mut app);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|row| row.id == random_id)
+    );
+    app.client.dispatch(ClientCommand::LogOut);
+    assert!(app.tick_until(|c| c.snapshot_ref().accounts.active_account != original.account_key()));
+    save_account_session(original.account_key().expect("original account"), &original)
+        .expect("save");
+    save_session(&original).expect("sign in again");
+    restart(&mut app);
+    assert_eq!(
+        app.client.snapshot_ref().accounts.active_account,
+        original.account_key()
+    );
+    assert!(app.client.snapshot_ref().active_messages.is_empty());
+}
+
+#[test]
+fn an_unconfirmed_forum_reply_reopens_only_in_its_original_topic_and_all_messages() {
+    use crangram_client::{ChatId, TopicHistory};
+    use crangram_tl::api::{enums, functions::messages::GetDialogs};
+
+    use super::{dialogs::forum_dialogs, forum::FORUM};
+    let chat = ChatId::Channel(FORUM);
+    let mut expected = None;
+    let mut app = SignedIn::new(move |query| {
+        if GetDialogs::from_bytes(query).is_ok_and(|request| request.folder_id != Some(1)) {
+            let mut dialogs = forum_dialogs();
+            if let enums::Dialog::Dialog(chat) = &mut dialogs.dialogs[0] {
+                chat.folder_id = None;
+            }
+            return Reply::Result(dialogs.to_bytes());
+        }
+        if let Ok(req) = SendMessage::from_bytes(query) {
+            if let Some(original) = &expected {
+                assert_eq!(&req.to_bytes(), original);
+                return accepted();
+            }
+            expected = Some(req.to_bytes());
+            return Reply::Result(types::UpdatesTooLong.to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::SendPopoutText {
+        chat,
+        topic_id: Some(42),
+        text: "forum reply".into(),
+    });
+    app.client.tick();
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    app.client.tick();
+    let row = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.text == "forum reply")
+        .expect("All messages");
+    let random_id = row.id;
+    for (topic_id, visible) in [
+        (Some(TopicHistory::GENERAL), false),
+        (Some(42), true),
+        (Some(93), false),
+        (Some(42), true),
+    ] {
+        app.client
+            .dispatch(ClientCommand::SelectForumTopic { chat, topic_id });
+        app.client.tick();
+        assert_eq!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|m| m.id == random_id),
+            visible
+        );
+        if !visible {
+            app.client.dispatch(ClientCommand::RecoverMessage {
+                chat,
+                random_id,
+                action: MessageRecovery::Dismiss,
+            });
+        }
+    }
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        chat,
+        random_id,
+        action: MessageRecovery::Retry,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
 }

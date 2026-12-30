@@ -2,6 +2,7 @@
 
 pub(crate) mod downloads;
 mod draft_cache;
+pub(crate) mod outbox;
 pub(crate) use draft_cache::{DraftCache, DraftState, DraftSync};
 pub(crate) mod recent_searches;
 
@@ -582,13 +583,14 @@ pub fn clear_account_blobs(
         store.remove(STORE_NAMESPACE, &scoped)?;
         removed = true;
     }
+    let text_prefix = outbox::prefix(key);
     let secret_msg_prefix = format!("{SECRET_MSGS_KEY_PREFIX}{}_", key.storage_suffix());
     for blob_key in store.list_keys(STORE_NAMESPACE)? {
         let matches_secret_msgs = blob_key.starts_with(&secret_msg_prefix);
         let matches_secret_media = secret_ids
             .iter()
             .any(|chat_id| blob_key.starts_with(&format!("{MEDIA_KEY_PREFIX}sec_{chat_id}_")));
-        if matches_secret_msgs || matches_secret_media {
+        if matches_secret_msgs || matches_secret_media || blob_key.starts_with(&text_prefix) {
             store.remove(STORE_NAMESPACE, &blob_key)?;
             removed = true;
         }

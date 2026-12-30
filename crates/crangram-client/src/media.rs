@@ -6,7 +6,7 @@ use crangram_crypto::{constant_time_eq, md5, sha256};
 use crangram_mtproto::RpcErrorInfo;
 use crangram_secret::{EncryptedMediaMeta, decrypt_secret_file, encrypt_secret_file};
 use crangram_tl::{
-    TlSerialize,
+    TlDeserialize, TlSerialize,
     api::{enums, functions, types},
 };
 use crangram_voip::audio::{
@@ -586,12 +586,53 @@ pub enum UploadAck {
     Rejected,
 }
 
+impl UploadAck {
+    pub(crate) fn decode(body: &[u8]) -> Self {
+        match bool::from_bytes(body) {
+            Ok(true) => Self::Accepted,
+            _ => Self::Rejected,
+        }
+    }
+}
+
 /// Chunked upload request awaiting dispatch on the home DC.
 pub struct OutboundUploadPart {
     /// Queue job identifier.
     pub job_id: u64,
     /// Pre-serialized `upload.saveFilePart` or `upload.saveBigFilePart` query bytes.
     pub query: Vec<u8>,
+}
+
+fn upload_part_count(data: &[u8]) -> i32 {
+    data.len().div_ceil(UPLOAD_PART_BYTES).max(1) as i32
+}
+
+// Initial transfers and server-requested repairs must use identical boundaries.
+pub(crate) fn upload_part_query(file_id: i64, part: i32, data: &[u8]) -> Option<Vec<u8>> {
+    let count = upload_part_count(data);
+    if !(0..count).contains(&part) {
+        return None;
+    }
+    let start = usize::try_from(part).ok()?.checked_mul(UPLOAD_PART_BYTES)?;
+    let bytes = data
+        .get(start..start.saturating_add(UPLOAD_PART_BYTES).min(data.len()))?
+        .to_vec();
+    Some(if data.len() > BIG_FILE_THRESHOLD {
+        functions::upload::SaveBigFilePart {
+            file_id,
+            file_part: part,
+            file_total_parts: count,
+            bytes,
+        }
+        .to_bytes()
+    } else {
+        functions::upload::SaveFilePart {
+            file_id,
+            file_part: part,
+            bytes,
+        }
+        .to_bytes()
+    })
 }
 
 /// Chunked download request targeting a specific DC.
@@ -928,7 +969,7 @@ impl MediaQueue {
         fill_random(&mut id_bytes).map_err(|err| ClientError::Entropy(err.to_string()))?;
         let file_id = i64::from_le_bytes(id_bytes);
         let is_big = data.len() > BIG_FILE_THRESHOLD;
-        let total_parts = data.len().div_ceil(UPLOAD_PART_BYTES).max(1) as i32;
+        let total_parts = upload_part_count(&data);
         let md5_hex = if is_big {
             String::new()
         } else {
@@ -1376,25 +1417,7 @@ impl MediaQueue {
             .iter_mut()
             .find(|job| !job.in_flight && job.next_part < job.total_parts)?;
         let part_idx = job.next_part;
-        let start = (part_idx as usize) * UPLOAD_PART_BYTES;
-        let end = (start + UPLOAD_PART_BYTES).min(job.data.len());
-        let bytes = job.data[start..end].to_vec();
-        let query = if job.is_big {
-            functions::upload::SaveBigFilePart {
-                file_id: job.file_id,
-                file_part: part_idx,
-                file_total_parts: job.total_parts,
-                bytes,
-            }
-            .to_bytes()
-        } else {
-            functions::upload::SaveFilePart {
-                file_id: job.file_id,
-                file_part: part_idx,
-                bytes,
-            }
-            .to_bytes()
-        };
+        let query = upload_part_query(job.file_id, part_idx, &job.data)?;
         job.next_part += 1;
         job.in_flight = true;
         Some(OutboundUploadPart {

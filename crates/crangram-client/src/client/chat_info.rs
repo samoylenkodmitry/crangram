@@ -742,8 +742,7 @@ pub(crate) fn on_channel_membership_updated(
         super::search_history::forget(c, chat);
         c.dialogs.remove(&chat.stable_key());
         c.messages.remove(&chat.stable_key());
-        c.pending_random_ids
-            .retain(|_, pending| pending.chat != chat);
+        super::outgoing::forget(c, |_, pending| pending.chat == chat);
         if c.active_chat == Some(chat) {
             c.active_chat = None;
         }

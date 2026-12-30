@@ -101,7 +101,10 @@ pub(crate) fn handle_incoming(c: &mut TelegramClient, peer: String, path: String
                 c,
                 chat,
                 parsed,
-                messaging::TextReply::Direct { topic_id: None },
+                messaging::TextReply::Direct {
+                    topic_id: None,
+                    parent: None,
+                },
                 crate::SendDeliveryMode::Normal,
                 crate::LinkPreview::Automatic,
             );

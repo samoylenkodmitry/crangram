@@ -1,7 +1,15 @@
 //! Keep the final cloud request until Telegram assigns the server message ID.
 //! Incomplete upload parts belong to MediaQueue and resume separately.
 
+mod parts;
+mod quote;
+pub(super) use quote::{QuoteCheck, refresh_quotes};
+mod restore;
 use crangram_tl::api::functions::messages::SendMedia;
+use parts::Source;
+pub(super) use parts::{part_saved, repair_missing_part};
+use restore::restored_request;
+pub(super) use restore::{discard, forget, load as restore};
 
 use super::{DraftTarget, PendingRpc, TelegramClient, text_request::TextRequest};
 use crate::{
@@ -10,34 +18,37 @@ use crate::{
 };
 
 enum Submission {
-    Text(
-        TextRequest,
-        Option<PreviewLayout>,
-        Option<crate::SelectedQuote>,
-    ),
-    Upload(SendMedia),
+    Text(TextRequest, Option<PreviewLayout>, Option<QuoteCheck>),
+    Restored(storage::outbox::Options),
+    Upload(SendMedia, Option<Source>),
 }
 
 enum OutgoingState {
     Uploading {
-        topic_id: Option<i32>,
         delivery: SendDeliveryMode,
+        digest: Option<[u8; 32]>,
     },
     Submitted(Box<Submission>),
 }
 
 pub(super) struct PendingOutgoing {
     pub(super) chat: ChatId,
+    pub(super) topic_id: Option<i32>,
     state: OutgoingState,
 }
 
 impl PendingOutgoing {
-    pub(super) fn uploading(target: DraftTarget, delivery: SendDeliveryMode) -> Self {
+    pub(super) fn uploading(
+        target: DraftTarget,
+        delivery: SendDeliveryMode,
+        cached: Option<&[u8]>,
+    ) -> Self {
         Self {
             chat: target.chat,
+            topic_id: target.topic_id,
             state: OutgoingState::Uploading {
-                topic_id: target.topic_id,
                 delivery,
+                digest: cached.map(crangram_crypto::sha256),
             },
         }
     }
@@ -53,15 +64,29 @@ impl PendingOutgoing {
         }
     }
 
+    // A manual retry begins a fresh attempt even if the part receipt was lost.
+    fn end_attempt(&mut self) -> bool {
+        let OutgoingState::Submitted(submission) = &mut self.state else {
+            return false;
+        };
+        if let Submission::Upload(_, Some(source)) = submission.as_mut() {
+            source.end_attempt();
+        }
+        true
+    }
+
     pub(super) fn text(
-        chat: ChatId,
+        target: DraftTarget,
         request: TextRequest,
         preview: Option<PreviewLayout>,
-        external: Option<crate::SelectedQuote>,
+        selection: Option<QuoteCheck>,
     ) -> Self {
         Self {
-            chat,
-            state: OutgoingState::Submitted(Box::new(Submission::Text(request, preview, external))),
+            chat: target.chat,
+            topic_id: target.topic_id,
+            state: OutgoingState::Submitted(Box::new(Submission::Text(
+                request, preview, selection,
+            ))),
         }
     }
 }
@@ -83,7 +108,8 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
         // The chat was cleared or left while the parts were in transit.
         return;
     };
-    let OutgoingState::Uploading { topic_id, delivery } = pending.state else {
+    let topic_id = pending.topic_id;
+    let OutgoingState::Uploading { delivery, digest } = pending.state else {
         return;
     };
     request.clear_draft = false;
@@ -94,7 +120,10 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
         return;
     }
     let result = super::request_id(&mut c.link, &request);
-    pending.state = OutgoingState::Submitted(Box::new(Submission::Upload(request)));
+    pending.state = OutgoingState::Submitted(Box::new(Submission::Upload(
+        request,
+        digest.map(Source::new),
+    )));
     match result {
         Ok(id) => {
             c.pending_rpcs
@@ -109,8 +138,8 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
 }
 
 pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> Option<ChatId> {
-    let pending = c.pending_random_ids.remove(&random_id)?;
-    if let Some(Submission::Upload(request)) = pending.retry() {
+    let pending = discard(c, random_id)?;
+    if let Some(Submission::Upload(request, _)) = pending.retry() {
         storage::confirm_upload(&mut c.cached_media_keys, pending.chat, random_id, real_id);
         if let Some(id) = request.effect {
             super::effects_dice_emoji::record_message_effect(c, pending.chat, real_id, id);
@@ -120,20 +149,20 @@ pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> O
 }
 
 pub(super) fn disconnected(c: &mut TelegramClient) {
-    for (&id, pending) in &c.pending_random_ids {
-        if pending.retry().is_some() {
+    for (&id, pending) in &mut c.pending_random_ids {
+        if pending.end_attempt() {
             mark_unconfirmed(&mut c.messages, pending.chat, id);
         }
     }
 }
 
 pub(super) fn missing_receipt(c: &mut TelegramClient, id: i64) {
-    if let Some(pending) = c.pending_random_ids.get(&id)
-        && pending.retry().is_some()
-    {
-        mark_unconfirmed(&mut c.messages, pending.chat, id);
-    } else {
-        c.pending_random_ids.remove(&id);
+    if let Some(pending) = c.pending_random_ids.get_mut(&id) {
+        if pending.end_attempt() {
+            mark_unconfirmed(&mut c.messages, pending.chat, id);
+        } else {
+            c.pending_random_ids.remove(&id);
+        }
     }
 }
 
@@ -175,15 +204,7 @@ pub(super) fn recover(
     let Some(request) = pending.retry() else {
         return;
     };
-    if action == MessageRecovery::Retry
-        && let Submission::Text(_, _, Some(selection)) = request
-        && let Err(reason) = super::quoted_reply::validate(c, chat, selection)
-    {
-        c.status_banner = Some(reason.into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
-    }
-    let Some(rows) = c.messages.get_mut(&key) else {
+    let Some(rows) = c.messages.get(&key) else {
         return;
     };
     let Some(index) = rows
@@ -193,11 +214,14 @@ pub(super) fn recover(
         return;
     };
     if action == MessageRecovery::Dismiss {
-        if matches!(request, Submission::Upload(_)) {
+        if matches!(request, Submission::Upload(..)) {
             storage::discard_upload(&mut c.cached_media_keys, chat, random_id);
         }
+        discard(c, random_id);
+        let Some(rows) = c.messages.get_mut(&key) else {
+            return;
+        };
         let removed = rows.remove(index);
-        c.pending_random_ids.remove(&random_id);
         if let Some(topic) = &mut c.active_topic {
             topic.dismiss(random_id);
         }
@@ -220,6 +244,15 @@ pub(super) fn recover(
         c.mark_dirty();
         return;
     }
+    let quote = match request.validate_quote(c, chat, &rows[index]) {
+        Ok(quote) => quote,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
+    let excerpt = quote.as_ref().map(|q| crate::ReplyExcerpt::from(q.text()));
     let (result, rpc) = match request {
         Submission::Text(req, preview, _) => (
             req.send(&mut c.link),
@@ -229,7 +262,23 @@ pub(super) fn recover(
                 preview: *preview,
             },
         ),
-        Submission::Upload(req) => (
+        Submission::Restored(options) => {
+            let target = DraftTarget {
+                chat,
+                topic_id: pending.topic_id,
+            };
+            let result = restored_request(c, target, &rows[index], options, quote)
+                .and_then(|req| req.send(&mut c.link));
+            (
+                result,
+                PendingRpc::SendText {
+                    chat,
+                    random_id,
+                    preview: options.preview.layout(),
+                },
+            )
+        }
+        Submission::Upload(req, _) => (
             super::request_id(&mut c.link, req),
             PendingRpc::SendMedia { chat, random_id },
         ),
@@ -237,7 +286,12 @@ pub(super) fn recover(
     match result {
         Ok(id) => {
             c.pending_rpcs.insert(id, rpc);
-            rows[index].delivery = DeliveryState::Pending;
+            if let Some(rows) = c.messages.get_mut(&key) {
+                rows[index].delivery = DeliveryState::Pending;
+                if excerpt.is_some() {
+                    rows[index].reply_preview = excerpt;
+                }
+            }
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
         Err(reason) => {

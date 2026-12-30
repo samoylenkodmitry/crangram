@@ -39,6 +39,17 @@ pub(super) fn UnconfirmedMessage(
         Modifier::empty(),
         text_style(12.0, FontWeight::MEDIUM, palette.text_primary),
     );
+    if !confirming && (!connected || !writable) {
+        Text(
+            if !writable {
+                "You cannot send messages here."
+            } else {
+                "Reconnect to retry."
+            },
+            Modifier::empty(),
+            text_style(12.0, FontWeight::NORMAL, palette.text_primary),
+        );
+    }
     FlowRow(
         Modifier::empty(),
         FlowSpec::new()

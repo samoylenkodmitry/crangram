@@ -263,6 +263,7 @@ fn push_optimistic_ephemeral(
         super::outgoing::PendingOutgoing::uploading(
             super::DraftTarget::active(c, chat),
             crate::SendDeliveryMode::Normal,
+            None,
         ),
     );
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DIALOGS));
