@@ -72,4 +72,11 @@ impl MiniAppsViewModel {
     pub(crate) fn on_prolong(&self) {
         self.telegram.dispatch(ClientCommand::ProlongMiniAppSession);
     }
+
+    pub(crate) fn on_open_tg_link(&self, path_full: &str) {
+        self.telegram
+            .dispatch(ClientCommand::OpenTelegramLink(format!(
+                "https://t.me{path_full}"
+            )));
+    }
 }
