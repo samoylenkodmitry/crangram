@@ -416,6 +416,7 @@ fn send_round_video_sets_round_message_attribute_and_dimensions() {
             duration_secs: 12,
             width: 384,
             height: 384,
+            delivery: crangram_client::SendDeliveryMode::Normal,
             reply: None,
         }),
     });

@@ -137,7 +137,36 @@ pub(crate) struct UploadReplyOptions {
     pub(crate) header: Option<enums::InputReplyTo>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UploadVisibility {
+    Live,
+    Scheduled,
+}
+
 impl UploadReplyOptions {
+    // Scheduled queue IDs and live history IDs belong to separate namespaces.
+    pub(super) fn stage(
+        &self,
+        c: &mut TelegramClient,
+        chat: ChatId,
+        random_id: i64,
+    ) -> Option<UploadVisibility> {
+        let Some(date) = self.delivery.schedule_date() else {
+            return Some(UploadVisibility::Live);
+        };
+        if let Err(reason) = super::scheduled::validate_delivery(c, chat, date) {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return None;
+        }
+        let target = super::DraftTarget::active(c, chat);
+        c.pending_random_ids.insert(
+            random_id,
+            super::outgoing::PendingOutgoing::uploading(target, self.delivery),
+        );
+        Some(UploadVisibility::Scheduled)
+    }
+
     pub(crate) fn new(
         c: &TelegramClient,
         options: crate::AttachmentOptions,
@@ -213,18 +242,10 @@ pub(crate) fn handle_send_attachment_with_reply(
     let is_video = as_media && mime_type.starts_with("video/");
     let is_audio = as_media && mime_type.starts_with("audio/");
     let random_id = random_i64();
-    let preview = if let Some(date) = reply.delivery.schedule_date() {
-        let target = super::DraftTarget::active(c, chat);
-        if let Err(reason) = super::scheduled::validate_delivery(c, chat, date) {
-            c.status_banner = Some(reason.into());
-            c.mark_dirty_slices(DirtySlices::BANNER);
-            return;
-        }
-        // Scheduled queue IDs and live history IDs belong to separate namespaces.
-        c.pending_random_ids.insert(
-            random_id,
-            super::outgoing::PendingOutgoing::uploading(target, reply.delivery),
-        );
+    let Some(visibility) = reply.stage(c, chat, random_id) else {
+        return;
+    };
+    let preview = if visibility == UploadVisibility::Scheduled {
         None
     } else if is_image {
         MessageAttachment::Photo {

@@ -578,3 +578,142 @@ fn a_silent_file_keeps_the_delivery_choice_through_the_upload() {
     app.client.dispatch(cmd);
     assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
 }
+
+#[test]
+fn edited_photos_and_video_notes_schedule_without_live_bubbles_or_lost_metadata() {
+    use crangram_client::{
+        CaptionPlacement, ChatId, EditedMediaRequest, MediaEditSpec, MediaSpoilerMode, RgbaImage,
+        RoundVideoUpload, SendDeliveryMode, encode_png, schedule_now,
+    };
+    use crangram_tl::api::{
+        enums::{DocumentAttribute, InputMedia, Update},
+        types,
+    };
+
+    use super::super::{
+        forum::{FORUM, message},
+        topic_actions::forum_with,
+    };
+    let chat = ChatId::Channel(FORUM);
+    let at = i32::try_from(schedule_now() + 3600).expect("future");
+    let delivery = SendDeliveryMode::Scheduled(at);
+    let target = DraftTarget {
+        chat,
+        topic_id: Some(42),
+    };
+    let photo = RgbaImage::new(4, 4, vec![255; 4 * 4 * 4]).expect("pixels");
+    for cmd in [
+        ClientCommand::SendEditedMedia {
+            target,
+            request: Box::new(EditedMediaRequest {
+                delivery,
+                file_name: "preview.png".into(),
+                mime_type: "image/png".into(),
+                bytes: encode_png(&photo, 6).expect("encoded"),
+                decoded_rgba: None,
+                caption: "Caption".into(),
+                spec: MediaEditSpec {
+                    spoiler: MediaSpoilerMode::Spoiler,
+                    caption_placement: CaptionPlacement::Above,
+                    ..MediaEditSpec::default()
+                },
+                reply: None,
+            }),
+        },
+        ClientCommand::SendRoundVideo {
+            target,
+            video: Box::new(RoundVideoUpload {
+                delivery,
+                file_name: "note.mp4".into(),
+                mime_type: "video/mp4".into(),
+                bytes: b"synthetic clip".to_vec(),
+                duration_secs: 12,
+                width: 384,
+                height: 384,
+                reply: None,
+            }),
+        },
+    ] {
+        let is_note = matches!(cmd, ClientCommand::SendRoundVideo { .. });
+        let mut app = forum_with(move |query| {
+            if SaveFilePart::from_bytes(query).is_ok() {
+                return Reply::Result(true.to_bytes());
+            }
+            let Ok(request) = SendMedia::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            assert_eq!(request.schedule_date, Some(at));
+            assert!(!request.clear_draft);
+            match request.media {
+                InputMedia::UploadedPhoto(photo) if !is_note => {
+                    assert!(photo.spoiler && request.invert_media);
+                    assert_eq!(request.message, "Caption");
+                }
+                InputMedia::UploadedDocument(file) if is_note => {
+                    assert!(file.attributes.iter().any(|a| matches!(a,DocumentAttribute::Video(v) if v.round_message && v.duration == 12.0)));
+                }
+                _ => panic!("incorrect upload format"),
+            }
+            Reply::Result(
+                types::UpdateShort {
+                    update: Update::NewScheduledMessage(types::UpdateNewScheduledMessage {
+                        message: message(45, at, &request.message, Some(42)),
+                    }),
+                    date: at,
+                }
+                .to_bytes(),
+            )
+        });
+        app.client.dispatch(ClientCommand::SelectForumTopic {
+            chat,
+            topic_id: target.topic_id,
+        });
+        app.client.dispatch(cmd);
+        app.client.tick();
+        assert!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .all(|m| m.delivery != DeliveryState::Pending)
+        );
+        assert!(app.tick_until(
+            |c| c.snapshot_ref().status_banner.as_deref() == Some("Attachment scheduled")
+        ));
+        assert!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .all(|m| m.id != 45 && m.delivery != DeliveryState::Pending)
+        );
+    }
+}
+
+#[test]
+fn a_deadline_that_passes_during_upload_cannot_turn_into_an_immediate_message() {
+    use crangram_client::{SendDeliveryMode, schedule_now};
+
+    let parts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&parts);
+    let mut app = SignedIn::new(move |query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            count.fetch_add(1, Ordering::SeqCst);
+            return Reply::Result(true.to_bytes());
+        }
+        assert!(SendMedia::from_bytes(query).is_err(), "deadline expired");
+        Reply::Silence
+    });
+    let mut cmd = send_document();
+    if let ClientCommand::SendAttachment { options, .. } = &mut cmd {
+        options.delivery =
+            SendDeliveryMode::Scheduled(i32::try_from(schedule_now() + 30).expect("future"));
+    }
+    app.client.dispatch(cmd);
+    let _clock = AfterReconnect::advance();
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().status_banner.as_deref() == Some("Choose a later delivery time.")
+    ));
+    assert_eq!(parts.load(Ordering::SeqCst), 2);
+    assert!(app.client.snapshot_ref().active_messages.is_empty());
+}

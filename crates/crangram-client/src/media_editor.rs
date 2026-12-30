@@ -498,6 +498,8 @@ impl RgbaImage {
 /// Request payload dispatched when sending media from the pre-send editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditedMediaRequest {
+    /// Delivery choice captured by the composer before opening the picker.
+    pub delivery: crate::SendDeliveryMode,
     /// Original file name.
     pub file_name: String,
     /// Original MIME type.

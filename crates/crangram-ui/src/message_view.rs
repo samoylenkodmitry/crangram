@@ -1556,6 +1556,12 @@ pub(crate) fn MessagePane(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::BOTTOM_CENTER)
+                .padding_each(
+                    0.0,
+                    if show_attach.get() { top_chrome_h } else { 0.0 },
+                    0.0,
+                    0.0,
+                )
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
@@ -3890,6 +3896,48 @@ pub(crate) fn rememberEntrance(
     .with(|entrance| *entrance)
 }
 
+// Measure the input and delivery controls first. The tray can scroll in the remaining space.
+#[composable]
+fn AttachmentTray(visible: bool, content: impl Fn() + Clone + 'static) {
+    Box(
+        Modifier::empty().weight_with_fill(1.0, false),
+        BoxSpec::new(),
+        move || {
+            Unfolding(visible, content.clone());
+        },
+    );
+}
+
+#[composable]
+fn AttachmentAction(
+    icon: IconKind,
+    label: &'static str,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
+    let touch = rememberTouch();
+    let capsule = crate::glass::pill(
+        Modifier::empty().height_in(44.0, f32::INFINITY),
+        palette.surface,
+    );
+    Row(
+        touch
+            .clickable(capsule, move |_: Point| on_click())
+            .padding_symmetric(12.0, 8.0),
+        RowSpec::new()
+            .vertical_alignment(VerticalAlignment::CenterVertically)
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            VectorIcon(icon, palette.accent_text, 16.0);
+            Text(
+                label,
+                Modifier::empty(),
+                text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+        },
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ComposerScheduleMode {
     Enabled,
@@ -4190,8 +4238,9 @@ pub(crate) fn ComposerArea(
                 });
             });
             let tray_focus = composer_focus.clone();
-            Unfolding(show_attach.get(), move || {
+            AttachmentTray(show_attach.get(), move || {
                 let tray_focus = tray_focus.clone();
+                let scroll = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
                 Column(
                     crate::glass::panel(
                         Modifier::empty()
@@ -4200,7 +4249,10 @@ pub(crate) fn ComposerArea(
                         22.0,
                         palette.surface,
                     )
-                    .padding_vertical(6.0),
+                    .padding_vertical(6.0)
+                    .clip_to_bounds()
+                    .test_tag("composer-attachment-viewport")
+                    .vertical_scroll(scroll, false),
                     ColumnSpec::new(),
                     move || {
                         ComposerFormatStrip(
@@ -4281,14 +4333,14 @@ pub(crate) fn ComposerArea(
                                         }),
                                     );
                                 }
-                                ActionChip(
+                                AttachmentAction(
                                     IconKind::Photo,
                                     if scheduled_attachment {
                                         "Schedule photo"
                                     } else {
                                         "Photo"
                                     },
-                                    palette.text_primary,
+                                    palette,
                                     move || {
                                         show_attach.set(false);
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::Media);
@@ -4299,10 +4351,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-album"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Photo,
                                                 "Album",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     vm.get().on_open_album_composer(chat_id);
@@ -4315,10 +4367,10 @@ pub(crate) fn ComposerArea(
                                     Modifier::empty().test_tag("composer-attach-edit-media"),
                                     BoxSpec::new(),
                                     move || {
-                                        ActionChip(
+                                        AttachmentAction(
                                             IconKind::Edit,
                                             "Edit Photo",
-                                            palette.text_primary,
+                                            palette,
                                             move || {
                                                 show_attach.set(false);
                                                 vm.get().on_pick_edited_media(chat_id);
@@ -4326,14 +4378,14 @@ pub(crate) fn ComposerArea(
                                         );
                                     },
                                 );
-                                ActionChip(
+                                AttachmentAction(
                                     IconKind::Document,
                                     if scheduled_attachment {
                                         "Schedule file"
                                     } else {
                                         "File"
                                     },
-                                    palette.text_primary,
+                                    palette,
                                     move || {
                                         show_attach.set(false);
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
@@ -4343,10 +4395,14 @@ pub(crate) fn ComposerArea(
                                     Modifier::empty().test_tag("composer-attach-round-video"),
                                     BoxSpec::new(),
                                     move || {
-                                        ActionChip(
+                                        AttachmentAction(
                                             IconKind::Video,
-                                            "Video Note",
-                                            palette.text_primary,
+                                            if scheduled_attachment {
+                                                "Schedule video note"
+                                            } else {
+                                                "Video Note"
+                                            },
+                                            palette,
                                             move || {
                                                 show_attach.set(false);
                                                 vm.get().on_pick_round_video(chat_id);
@@ -4359,10 +4415,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-rich-doc"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Document,
                                                 "Rich Document",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     vm.get().on_open_rich_composer(chat_id, None);
@@ -4374,10 +4430,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-effects-dice-btn"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Emoji,
                                                 "Dice & Effects",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     effect_picker
@@ -4392,10 +4448,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-poll"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Stats,
                                                 "Poll",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_poll_composer.set(true);
@@ -4407,10 +4463,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-location"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Location,
                                                 "Location",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_location_picker.set(true);
@@ -4422,10 +4478,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-contact"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Phone,
                                                 "Contact",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_contact_picker.set(true);
@@ -4437,10 +4493,10 @@ pub(crate) fn ComposerArea(
                                         Modifier::empty().test_tag("composer-attach-checklist"),
                                         BoxSpec::new(),
                                         move || {
-                                            ActionChip(
+                                            AttachmentAction(
                                                 IconKind::Check,
                                                 "Checklist",
-                                                palette.text_primary,
+                                                palette,
                                                 move || {
                                                     show_attach.set(false);
                                                     show_checklist_composer.set(true);
@@ -4451,15 +4507,10 @@ pub(crate) fn ComposerArea(
                                 }
                                 if rich_clipboard_supported() {
                                     let paste_click = paste_menu_ctx.clone();
-                                    ActionChip(
-                                        IconKind::Copy,
-                                        "Paste",
-                                        palette.text_primary,
-                                        move || {
-                                            show_attach.set(false);
-                                            trigger_menu_paste(&paste_click);
-                                        },
-                                    );
+                                    AttachmentAction(IconKind::Copy, "Paste", palette, move || {
+                                        show_attach.set(false);
+                                        trigger_menu_paste(&paste_click);
+                                    });
                                 }
                             },
                         );
@@ -4595,10 +4646,9 @@ fn DeliveryBanner(
         SendDeliveryMode::WhenOnline if pending => (IconKind::Clock, WAITING.to_owned()),
         SendDeliveryMode::WhenOnline => (IconKind::Clock, "Send when online".to_owned()),
         SendDeliveryMode::Scheduled(_) if pending => (IconKind::Clock, WAITING.to_owned()),
-        SendDeliveryMode::Scheduled(at) => (
-            IconKind::Clock,
-            format!("Text · {}", crate::schedule_picker::delivery_label(at)),
-        ),
+        SendDeliveryMode::Scheduled(at) => {
+            (IconKind::Clock, crate::schedule_picker::delivery_label(at))
+        }
         _ => (
             IconKind::Muted,
             "Sending silently (no notification sound)".to_owned(),

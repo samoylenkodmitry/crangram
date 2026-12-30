@@ -4,7 +4,7 @@ use crangram_tl::api::{enums, types};
 
 use super::{
     TelegramClient, random_i64,
-    transfers::{UploadReplyOptions, mark_upload_failed, push_optimistic_media},
+    transfers::{UploadReplyOptions, UploadVisibility, mark_upload_failed, push_optimistic_media},
 };
 use crate::{
     AttachmentKind, AttachmentOptions,
@@ -47,7 +47,7 @@ pub(crate) fn handle_send_edited_media(
         AttachmentKind::Media
     };
     let options = AttachmentOptions {
-        delivery: crate::SendDeliveryMode::Normal,
+        delivery: request.delivery,
         kind,
         reply: request.reply,
     };
@@ -58,7 +58,12 @@ pub(crate) fn handle_send_edited_media(
             processed.mime_type.as_str(),
             "image/jpeg" | "image/png" | "image/webp"
         );
-    let local_attachment = if is_image {
+    let Some(visibility) = reply.stage(c, chat, random_id) else {
+        return;
+    };
+    let preview = if visibility == UploadVisibility::Scheduled {
+        None
+    } else if is_image {
         MessageAttachment::Photo {
             bytes: Some(SharedBytes::from(processed.bytes.clone())),
             width: processed.width as i32,
@@ -67,6 +72,7 @@ pub(crate) fn handle_send_edited_media(
             downloading: false,
             spoiler: request.spec.spoiler.is_spoiler(),
         }
+        .into()
     } else {
         MessageAttachment::Document {
             file_name: processed.file_name.clone(),
@@ -75,16 +81,19 @@ pub(crate) fn handle_send_edited_media(
             downloaded: true,
             downloading: false,
         }
+        .into()
     };
-    push_optimistic_media(
-        c,
-        chat,
-        random_id,
-        local_attachment,
-        request.caption.clone(),
-        &processed.bytes,
-        &reply,
-    );
+    if let Some(local_attachment) = preview {
+        push_optimistic_media(
+            c,
+            chat,
+            random_id,
+            local_attachment,
+            request.caption.clone(),
+            &processed.bytes,
+            &reply,
+        );
+    }
     let payload = match chat {
         ChatId::Secret(chat_id) => {
             if request.spec.spoiler.is_spoiler() || request.spec.caption_placement.is_inverted() {

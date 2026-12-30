@@ -7,7 +7,7 @@ use cranpose_services::unix_time_ms;
 
 use super::{
     TelegramClient, random_i64,
-    transfers::{UploadReplyOptions, mark_upload_failed, push_optimistic_media},
+    transfers::{UploadReplyOptions, UploadVisibility, mark_upload_failed, push_optimistic_media},
 };
 use crate::{
     AttachmentKind, AttachmentOptions,
@@ -345,13 +345,16 @@ pub(crate) fn handle_send_round_video(
         width
     };
     let options = AttachmentOptions {
-        delivery: crate::SendDeliveryMode::Normal,
+        delivery: video.delivery,
         kind: AttachmentKind::Media,
         reply: video.reply,
     };
     let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
     let random_id = random_i64();
-    let local_attachment = MessageAttachment::Video {
+    let Some(visibility) = reply.stage(c, chat, random_id) else {
+        return;
+    };
+    let preview = || MessageAttachment::Video {
         file_name: video.file_name.clone(),
         mime_type: mime_type.clone(),
         duration_secs,
@@ -365,15 +368,17 @@ pub(crate) fn handle_send_round_video(
         downloading: false,
         spoiler: false,
     };
-    push_optimistic_media(
-        c,
-        chat,
-        random_id,
-        local_attachment,
-        String::new(),
-        &video.bytes,
-        &reply,
-    );
+    if visibility == UploadVisibility::Live {
+        push_optimistic_media(
+            c,
+            chat,
+            random_id,
+            preview(),
+            String::new(),
+            &video.bytes,
+            &reply,
+        );
+    }
     let payload = match chat {
         ChatId::Secret(chat_id) => UploadPayload::SecretDocument {
             chat_id,

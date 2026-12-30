@@ -880,7 +880,7 @@ impl ChatViewModel {
             _ => self.ui_state.value().draft_target(chat),
         };
         self.messages
-            .send(AppEvent::PickEditedMedia(draft_target, options.reply));
+            .send(AppEvent::PickEditedMedia(draft_target, options));
     }
 
     pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
@@ -890,7 +890,7 @@ impl ChatViewModel {
             _ => self.ui_state.value().draft_target(chat),
         };
         self.messages
-            .send(AppEvent::PickRoundVideo(draft_target, options.reply));
+            .send(AppEvent::PickRoundVideo(draft_target, options));
     }
 
     pub(crate) fn on_send_attachment(

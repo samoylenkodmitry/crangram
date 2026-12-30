@@ -31,8 +31,8 @@ pub(crate) enum AttachmentTarget {
     },
     Ringtone,
     Album(ChatId),
-    MediaEditor(DraftTarget, Option<crangram_client::AttachmentReply>),
-    RoundVideo(DraftTarget, Option<crangram_client::AttachmentReply>),
+    MediaEditor(DraftTarget),
+    RoundVideo(DraftTarget),
 }
 
 impl AttachmentTarget {
@@ -91,7 +91,7 @@ impl AttachmentTarget {
                 caption,
                 spoiler: crangram_client::AlbumSpoilerMode::Visible,
             },
-            Self::MediaEditor(target, reply) => ClientCommand::SendEditedMedia {
+            Self::MediaEditor(target) => ClientCommand::SendEditedMedia {
                 target,
                 request: Box::new(crangram_client::EditedMediaRequest {
                     file_name,
@@ -100,10 +100,11 @@ impl AttachmentTarget {
                     decoded_rgba: None,
                     caption,
                     spec: crangram_client::MediaEditSpec::default(),
-                    reply,
+                    reply: options.reply,
+                    delivery: options.delivery,
                 }),
             },
-            Self::RoundVideo(target, reply) => ClientCommand::SendRoundVideo {
+            Self::RoundVideo(target) => ClientCommand::SendRoundVideo {
                 target,
                 video: Box::new(crangram_client::RoundVideoUpload {
                     file_name,
@@ -112,7 +113,8 @@ impl AttachmentTarget {
                     duration_secs: 0,
                     width: 384,
                     height: 384,
-                    reply,
+                    reply: options.reply,
+                    delivery: options.delivery,
                 }),
             },
         }
@@ -122,8 +124,8 @@ impl AttachmentTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
-    PickEditedMedia(DraftTarget, Option<crangram_client::AttachmentReply>),
-    PickRoundVideo(DraftTarget, Option<crangram_client::AttachmentReply>),
+    PickEditedMedia(DraftTarget, AttachmentOptions),
+    PickRoundVideo(DraftTarget, AttachmentOptions),
     PickContactPhoto {
         user_id: i64,
         action: ContactPhotoAction,

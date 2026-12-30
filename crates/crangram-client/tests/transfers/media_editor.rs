@@ -232,6 +232,7 @@ fn send_edited_media_crops_rotates_draws_scales_and_sets_spoiler_and_invert_medi
             quality: MediaQuality::Compact,
             delivery: MediaDeliveryFormat::CompressedPhoto,
         },
+        delivery: crangram_client::SendDeliveryMode::Normal,
         reply: None,
     };
 
@@ -359,6 +360,7 @@ fn send_edited_media_as_original_file_preserves_bytes_and_sets_force_file() {
             quality: MediaQuality::Original,
             delivery: MediaDeliveryFormat::OriginalFile,
         },
+        delivery: crangram_client::SendDeliveryMode::Normal,
         reply: None,
     };
 

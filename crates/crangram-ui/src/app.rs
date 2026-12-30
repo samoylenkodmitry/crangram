@@ -409,7 +409,7 @@ fn AuthorizedShell(
             let (name, mime) = match options.kind {
                 _ if matches!(
                     &dest,
-                    AttachmentTarget::ProfileVideo(_) | AttachmentTarget::RoundVideo(_, _)
+                    AttachmentTarget::ProfileVideo(_) | AttachmentTarget::RoundVideo(_)
                 ) =>
                 {
                     ("video_note.mp4", "video/mp4")
@@ -425,10 +425,10 @@ fn AuthorizedShell(
             let mime_type = meta.mime_type.unwrap_or_else(|| mime.into());
             match handle.read_all().await {
                 Ok(bytes) => {
-                    if let AttachmentTarget::MediaEditor(draft_target, reply) = dest {
+                    if let AttachmentTarget::MediaEditor(draft_target) = dest {
                         media_editor_vm.get().on_open(
                             draft_target,
-                            reply,
+                            options,
                             file_name,
                             mime_type,
                             bytes,
@@ -461,14 +461,11 @@ fn AuthorizedShell(
                 AttachmentKind::File => picker.with_title("Choose file"),
             });
         }
-        AppEvent::PickEditedMedia(draft_target, reply) => {
+        AppEvent::PickEditedMedia(draft_target, options) => {
             if attachment.is_in_flight() {
                 return;
             }
-            pick_target.set(Some((
-                AttachmentTarget::MediaEditor(draft_target, reply),
-                AttachmentOptions::default(),
-            )));
+            pick_target.set(Some((AttachmentTarget::MediaEditor(draft_target), options)));
             attachment.launch(
                 FilePickerOptions::default()
                     .with_title("Edit photo before sending")
@@ -478,14 +475,11 @@ fn AuthorizedShell(
                     )),
             );
         }
-        AppEvent::PickRoundVideo(draft_target, reply) => {
+        AppEvent::PickRoundVideo(draft_target, options) => {
             if attachment.is_in_flight() {
                 return;
             }
-            pick_target.set(Some((
-                AttachmentTarget::RoundVideo(draft_target, reply),
-                AttachmentOptions::default(),
-            )));
+            pick_target.set(Some((AttachmentTarget::RoundVideo(draft_target), options)));
             attachment.launch(
                 FilePickerOptions::default()
                     .with_title("Choose round video note")
