@@ -466,6 +466,8 @@ pub struct DialogSummary {
     pub username: Option<String>,
     /// Short preview of the latest message.
     pub preview: String,
+    /// Small inline media thumbnail preview for the latest photo, video, GIF, or sticker.
+    pub preview_thumb_bytes: Option<SharedBytes>,
     /// Formatted timestamp string (e.g. `14:32` or `Mon`).
     pub time_label: String,
     /// Unix timestamp of the last message for sorting.
@@ -579,6 +581,11 @@ pub enum TextStyleKind {
         date: i32,
         /// Display format flags.
         format: FormattedDateFormat,
+    },
+    /// Telegram inline custom emoji entity (`messageEntityCustomEmoji`).
+    CustomEmoji {
+        /// Telegram custom emoji sticker document ID.
+        document_id: i64,
     },
 }
 
@@ -720,6 +727,8 @@ pub enum MessageAttachment {
         caption: String,
         /// Whether the full image is currently downloading.
         downloading: bool,
+        /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
+        spoiler: bool,
     },
     /// Video clip, round video note, or looping GIF animation preview.
     Video {
@@ -745,6 +754,8 @@ pub enum MessageAttachment {
         downloaded: bool,
         /// Whether the full video file is currently downloading.
         downloading: bool,
+        /// Whether Telegram marked this video/GIF with a tap-to-reveal spoiler veil.
+        spoiler: bool,
     },
     /// Music or audio file attachment (distinct from voice notes).
     Audio {
@@ -2157,6 +2168,16 @@ pub enum ClientCommand {
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
+    /// Sends a text message from a detached popout window to a captured chat or forum topic
+    /// without clearing the main composer's draft or consuming its armed message effect.
+    SendPopoutText {
+        /// Target chat captured when the popout window opened.
+        chat: ChatId,
+        /// Forum topic root captured when the popout window opened, if any.
+        topic_id: Option<i32>,
+        /// Plain or Markdown-formatted message body from the popout composer.
+        text: String,
+    },
     /// Resolves an unconfirmed local message after a lost receipt.
     RecoverMessage {
         /// Action selected by the author.
@@ -2338,6 +2359,11 @@ pub enum ClientCommand {
     DiscardSecretChat {
         /// Secret chat ID.
         chat_id: i32,
+    },
+    /// Reports a platform screenshot captured while viewing `chat` (e.g. secret chat).
+    ReportScreenshot {
+        /// Active chat visible when the screenshot occurred.
+        chat: ChatId,
     },
     /// Places a 1:1 VoIP call.
     StartCall {
@@ -4050,6 +4076,13 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Resolve the custom emoji in a visible cloud message.
+    LoadInlineEmoji {
+        /// Chat that contains the message.
+        chat: ChatId,
+        /// Telegram document IDs from visible emoji spans.
+        documents: Vec<i64>,
+    },
     /// Loads installed and featured custom emoji packs (`C08`).
     LoadCustomEmojiPacks,
     /// Searches custom emoji packs by query (`messages.searchEmojiStickerSets`, `C08`).
@@ -4145,6 +4178,10 @@ pub enum ClientCommand {
     },
     /// Resets all persisted local data usage totals to zero.
     ResetDataUsage,
+    /// Updates the automatic age-based eviction policy for locally cached media and prunes old blobs.
+    SetCacheRetention(crate::CacheRetention),
+    /// Immediately prunes locally cached media blobs older than the active retention window.
+    PruneExpiredCache,
     /// Adds a validated MTProto or SOCKS5 proxy configuration (`X05`).
     AddProxy(crate::ProxyDraft),
     /// Removes a saved proxy configuration by local ID.

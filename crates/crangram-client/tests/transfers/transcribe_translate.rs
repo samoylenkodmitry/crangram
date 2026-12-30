@@ -990,7 +990,8 @@ fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
     });
 
     assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == forum_chat)));
-    app.client.dispatch(ClientCommand::OpenChat(Some(forum_chat)));
+    app.client
+        .dispatch(ClientCommand::OpenChat(Some(forum_chat)));
     assert!(app.tick_until(|c| c.snapshot_ref().forum_topics.iter().any(|t| t.id == 42)));
 
     // Save a draft on the channel root first, then enter Topic 42 and save a topic draft too.

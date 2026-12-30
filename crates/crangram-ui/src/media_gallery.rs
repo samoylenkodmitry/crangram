@@ -85,6 +85,7 @@ fn append_gallery_items(out: &mut Vec<GalleryItem>, chat: ChatId, messages: &[Ch
             height,
             caption,
             downloading,
+            ..
         }) = &msg.attachment
         {
             let resolved_caption = if caption.is_empty() {

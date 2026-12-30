@@ -1948,6 +1948,7 @@ impl TelegramClient {
         downloads::restore::load(&mut client);
         secret::restore_secret_messages(&mut client);
         secret::seed_secret_dialogs(&mut client);
+        data_usage::prune_expired_on_startup(&mut client);
         client.rebuild_dirty_slices(DirtySlices::ALL);
         client.dirty_rebuild = DirtySlices::NONE;
         client
@@ -2089,6 +2090,21 @@ impl TelegramClient {
                     messaging::TextReply::Local { reply_to_id, quote },
                     delivery_mode,
                     preview,
+                );
+            }
+            ClientCommand::SendPopoutText {
+                chat,
+                topic_id,
+                text,
+            } => {
+                let parsed = crate::parse_markdown(&text);
+                return messaging::handle_send_text(
+                    self,
+                    chat,
+                    parsed,
+                    messaging::TextReply::Direct { topic_id },
+                    crate::SendDeliveryMode::Normal,
+                    crate::LinkPreview::Automatic,
                 );
             }
             ClientCommand::RecoverMessage {
@@ -2507,6 +2523,11 @@ impl TelegramClient {
             }
             ClientCommand::DiscardSecretChat { chat_id } => {
                 secret::handle_discard_secret_chat(self, chat_id);
+            }
+            ClientCommand::ReportScreenshot { chat } => {
+                if let ChatId::Secret(secret_id) = chat {
+                    secret::handle_report_screenshot(self, secret_id);
+                }
             }
             ClientCommand::StartCall {
                 user_id,
@@ -2948,7 +2969,7 @@ impl TelegramClient {
                         text,
                         entities: Vec::new(),
                     },
-                    messaging::TextReply::Shared,
+                    messaging::TextReply::Direct { topic_id: None },
                     crate::SendDeliveryMode::Normal,
                     crate::LinkPreview::Automatic,
                 );
@@ -3477,6 +3498,12 @@ impl TelegramClient {
             ClientCommand::ResetDataUsage => {
                 data_usage::handle_reset_usage(self);
             }
+            ClientCommand::SetCacheRetention(retention) => {
+                data_usage::handle_set_cache_retention(self, retention);
+            }
+            ClientCommand::PruneExpiredCache => {
+                data_usage::handle_prune_expired_cache(self);
+            }
             ClientCommand::AddProxy(draft) => {
                 proxy_diagnostics::handle_add_proxy(self, draft);
             }
@@ -3634,6 +3661,11 @@ impl TelegramClient {
                 reply_to_id,
             } => {
                 effects_dice_emoji::handle_send_dice(self, chat, emoticon, reply_to_id);
+            }
+            ClientCommand::LoadInlineEmoji { chat, documents } => {
+                if !chat.is_secret() {
+                    reactions::request_missing_custom_emojis(self, documents);
+                }
             }
             ClientCommand::LoadCustomEmojiPacks => {
                 effects_dice_emoji::handle_load_custom_emoji_packs(self);

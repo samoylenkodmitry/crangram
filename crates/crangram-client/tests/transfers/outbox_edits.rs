@@ -177,15 +177,14 @@ fn a_photo_label_is_never_copied_to_an_empty_caption_and_unsupported_formatting_
     content(&mut pic).media = Some(photo(77, 200));
     let mut via_bot = message(13, 501, "Bot", TOPIC);
     content(&mut via_bot).via_bot_id = Some(7);
-    let mut custom = message(14, 502, "🦀", TOPIC);
-    content(&mut custom).entities = Some(vec![enums::MessageEntity::CustomEmoji(
-        types::MessageEntityCustomEmoji {
+    let mut unknown = message(14, 502, "🦀", TOPIC);
+    content(&mut unknown).entities = Some(vec![enums::MessageEntity::Unknown(
+        types::MessageEntityUnknown {
             offset: 0,
             length: 2,
-            document_id: 33,
         },
     )]);
-    for message in [pic, via_bot, custom] {
+    for message in [pic, via_bot, unknown] {
         queue.apply_update(&enums::Update::NewScheduledMessage(
             types::UpdateNewScheduledMessage { message },
         ));
@@ -197,4 +196,42 @@ fn a_photo_label_is_never_copied_to_an_empty_caption_and_unsupported_formatting_
     assert!(body.text.is_empty());
     assert!(body.accepts("New caption"));
     assert!(queue.messages[1..].iter().all(|m| m.body.is_none()));
+}
+
+#[test]
+fn a_scheduled_edit_moves_an_untouched_custom_emoji_but_never_transfers_its_id_to_replacement_text()
+{
+    for (text, expected) in [("🌙 🦀", Some((3, 2, 33))), ("ordinary text", None)] {
+        let mut row = message(14, ScheduleDate::WhenOnline.wire_date(), "🦀", TOPIC);
+        content(&mut row).entities = Some(vec![enums::MessageEntity::CustomEmoji(
+            types::MessageEntityCustomEmoji {
+                offset: 0,
+                length: 2,
+                document_id: 33,
+            },
+        )]);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&sent);
+        let mut app = forum_with(move |query| {
+            if messages::GetScheduledHistory::from_bytes(query).is_ok() {
+                return history(&row);
+            }
+            if let Ok(req) = messages::EditMessage::from_bytes(query) {
+                lock(&log).push(req);
+            }
+            Reply::Silence
+        });
+        let first = open(&mut app);
+        edit(&mut app, &first, text);
+        let edits = lock(&sent);
+        assert_eq!(edits.len(), 1);
+        let actual = match edits[0].entities.as_deref() {
+            Some([enums::MessageEntity::CustomEmoji(span)]) => {
+                Some((span.offset, span.length, span.document_id))
+            }
+            Some([]) | None => None,
+            _ => panic!("unexpected formatting"),
+        };
+        assert_eq!(actual, expected);
+    }
 }

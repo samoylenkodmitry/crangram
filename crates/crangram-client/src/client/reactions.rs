@@ -93,6 +93,14 @@ pub(crate) fn request_missing_custom_emojis(
     c.send_rpc_tracked(&req, PendingRpc::GetCustomEmojiDocuments { ids: missing });
 }
 
+pub(super) fn keep_custom_thumbnail(c: &mut TelegramClient, doc: &types::Document) {
+    if let Some(bytes) = super::expressions::extract_doc_stripped_thumb(doc.thumbs.as_deref()) {
+        std::sync::Arc::make_mut(&mut c.effects_dice_emoji.state.inline_thumbnails)
+            .insert(doc.id, bytes);
+        c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
+    }
+}
+
 pub(crate) fn on_custom_emoji_documents(c: &mut TelegramClient, ids: &[i64], body: &[u8]) {
     for id in ids {
         c.inflight_custom_emojis.remove(id);
@@ -107,6 +115,10 @@ pub(crate) fn on_custom_emoji_documents(c: &mut TelegramClient, ids: &[i64], bod
                 if let enums::DocumentAttribute::CustomEmoji(ce) = attr
                     && !ce.alt.is_empty()
                 {
+                    if !ids.contains(&doc.id) {
+                        break;
+                    }
+                    keep_custom_thumbnail(c, &doc);
                     if c.custom_emoji_alts.get(&doc.id) != Some(&ce.alt) {
                         c.custom_emoji_alts.insert(doc.id, ce.alt.clone());
                         updated = true;

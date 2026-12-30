@@ -31,6 +31,9 @@ use crate::{
 };
 
 fn is_plain_text_share(item: &IncomingContent) -> Option<String> {
+    if item.name.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        return None;
+    }
     let is_text_mime = item.mime_type.as_deref().is_some_and(|mime| {
         mime.eq_ignore_ascii_case("text/plain") || mime.starts_with("text/plain;")
     });
@@ -144,7 +147,7 @@ pub(crate) fn IncomingShareSlot(
     let mut targets: Vec<DialogSummary> = dialogs
         .dialogs
         .iter()
-        .filter(|d| d.can_post)
+        .filter(|d| d.can_post && !d.pending_secret_request)
         .cloned()
         .collect();
     if let Some(me) = self_id {
@@ -306,7 +309,7 @@ fn IncomingShareDialog(
                                                 })
                                                 .padding_symmetric(10.0, 8.0)
                                                 .test_tag(format!(
-                                                    "incoming-share-chat-{}",
+                                                    "incoming-share-target-{}",
                                                     chat_id.stable_key()
                                                 )),
                                             RowSpec::new()

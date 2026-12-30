@@ -178,6 +178,7 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
                     .map(str::trim)
                     .find(|line| line.to_lowercase().contains(&needle))
                     .map_or_else(|| message_preview(&chat_msg), crate::updates::preview_line),
+                preview_thumb_bytes: crate::updates::message_preview_thumb(&chat_msg),
                 time_label: chat_msg.time_label,
                 last_date: chat_msg.date,
                 unread_count: 0,

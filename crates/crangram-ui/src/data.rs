@@ -7,7 +7,9 @@ mod telegram_repository;
 
 use std::rc::Rc;
 
-pub(crate) use appearance::{Appearance, AppearanceRepository, Backdrop, GlassTint};
+pub(crate) use appearance::{
+    Appearance, AppearanceRepository, Backdrop, ChatSwipeAction, GlassTint,
+};
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 pub(crate) use glass_tuning::{

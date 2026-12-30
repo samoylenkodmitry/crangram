@@ -9,9 +9,9 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, HorizontalPager, Key, KeyEventType,
         LazyColumn, LazyColumnSpec, LazyListScope, LinearArrangement, Modifier, PagerSpec, Point,
-        Row, RowSpec, ScrollState, Size, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
-        VerticalAlignment, composable, key, remember, rememberLazyListState,
-        rememberMutableStateOf, window_insets,
+        Row, RowSpec, ScrollState, Size, SwipeDismissDirection, Text, TextFieldState,
+        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, key, remember,
+        rememberLazyListState, rememberMutableStateOf, window_insets,
     },
     rememberSaveable,
     text::FontWeight,
@@ -155,6 +155,12 @@ pub(crate) fn DialogListPane(
         let tabs = if has_tabs { TABS_HEIGHT } else { 0.0 };
         Size::new(0.0, top_inset + HEADER_HEIGHT + tabs)
     });
+    let look = services
+        .get()
+        .appearance
+        .look()
+        .collectAsStateWithLifecycle()
+        .get();
     let rows = DialogRowsContext {
         top: header_size.get().height.max(top_inset),
         bottom,
@@ -166,6 +172,9 @@ pub(crate) fn DialogListPane(
         drop,
         drop_scope,
         vm,
+        swipe_right: look.swipe_right,
+        swipe_left: look.swipe_left,
+        available_swipe: Some(SwipeDismissDirection::Both),
     };
     let turn = rememberFolderTurn(Arc::clone(&state.folders), state.active_folder_id, vm);
 
@@ -385,11 +394,12 @@ fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsConte
         beyond_viewport_page_count: 1,
         ..PagerSpec::default()
     };
+    let page_count = state.folders.len().max(1);
     HorizontalPager(
         Modifier::empty().fill_max_size(),
         turn.pager,
         spec,
-        state.folders.len().max(1),
+        page_count,
         move |page| {
             let folder = state
                 .folders
@@ -399,6 +409,16 @@ fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsConte
             let archive = (folder == ALL_CHATS)
                 .then(|| state.folders.iter().find(|tab| tab.id == ARCHIVE).cloned())
                 .flatten();
+            let available_swipe = match (page == 0, page + 1 >= page_count) {
+                (true, true) => Some(SwipeDismissDirection::Both),
+                (true, false) => Some(SwipeDismissDirection::StartToEnd),
+                (false, true) => Some(SwipeDismissDirection::EndToStart),
+                (false, false) => None,
+            };
+            let page_rows = DialogRowsContext {
+                available_swipe,
+                ..rows
+            };
             let spec = DialogRowsSpec {
                 list: ChatList::Folder(folder),
                 chats: state.chats_of(folder),
@@ -410,7 +430,7 @@ fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsConte
                 search: None,
                 connection: state.connection.clone(),
             };
-            key(folder, move || DialogRows(spec, rows));
+            key(folder, move || DialogRows(spec, page_rows));
         },
     );
 }

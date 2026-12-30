@@ -102,6 +102,7 @@ pub(crate) fn AppearancePrefsDialog(
                             AccentThemeSection(vm, state.accent_theme, palette);
                             TextScaleSection(vm, state.text_scale_percent, palette);
                             AccessibilitySection(vm, &state, palette);
+                            crate::chat_swipe_prefs::ChatSwipeSettingsSection(services, palette);
                             PerChatWallpapersSummarySection(vm, &state, &dialogs.dialogs, palette);
                         },
                     );

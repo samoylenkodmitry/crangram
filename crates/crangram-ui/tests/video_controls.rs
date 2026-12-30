@@ -47,6 +47,7 @@ fn video_msg(id: i64, name: &str) -> ChatMessage {
             thumb_bytes: None,
             downloaded: true,
             downloading: false,
+            spoiler: false,
         }),
         ttl_seconds: 0,
         ttl_remaining_secs: None,
@@ -118,4 +119,39 @@ fn video_player_rotates_toggles_captions_cycles_quality_and_switches_pip() {
     settle_player(&mut robot);
     assert!(!robot.find_by_tag("video-pip-overlay").exists());
     assert!(!robot.find_by_tag("video-player-modal").exists());
+}
+
+#[cfg(feature = "video")]
+#[test]
+fn video_player_supports_pinch_zoom_and_reset_pill() {
+    let mut snap = conversation();
+    snap.active_chat = Some(CHAT);
+    snap.active_messages = vec![video_msg(92, "zoomable.mp4")];
+
+    let mut robot = render(snap, |_| {});
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("video-card-92").click());
+    settle_player(&mut robot);
+    robot.find_by_tag("video-player-modal").assert_exists();
+    assert!(!robot.find_by_text("2.0\u{d7}").exists());
+
+    let modal = robot
+        .find_by_tag("video-player-modal")
+        .bounds()
+        .expect("video modal bounds");
+    robot.mouse_move(modal.x + modal.width * 0.5, modal.y + modal.height * 0.5);
+    assert!(
+        robot.shell_mut().pointer_zoomed(2.0),
+        "video surface must handle pinch/ctrl-wheel zoom"
+    );
+    settle_player(&mut robot);
+    robot.find_by_text("2.0\u{d7}").assert_exists();
+
+    assert!(robot.find_by_text("2.0\u{d7}").click());
+    settle_player(&mut robot);
+    assert!(
+        !robot.find_by_text("2.0\u{d7}").exists(),
+        "tapping zoom pill resets video scale back to 1x"
+    );
 }

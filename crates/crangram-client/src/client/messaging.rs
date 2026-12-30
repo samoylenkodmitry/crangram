@@ -39,7 +39,7 @@ pub(crate) const TYPING_EXPIRY_MS: u64 = 6_000;
 pub(crate) enum MessageOrigin {
     Live,
     ForumTopic(i32),
-    Shared,
+    Direct(Option<i32>),
     History,
 }
 
@@ -49,7 +49,9 @@ pub(super) enum TextReply {
         quote: Option<crate::MessageQuote>,
     },
     External(crate::SelectedQuote),
-    Shared,
+    Direct {
+        topic_id: Option<i32>,
+    },
 }
 
 pub(super) fn handle_send_text(
@@ -104,16 +106,13 @@ pub(super) fn handle_send_text(
             Some(selection),
             MessageOrigin::Live,
         ),
-        TextReply::Shared => (
-            super::DraftTarget {
-                chat,
-                topic_id: None,
-            },
-            None,
-            None,
-            None,
-            MessageOrigin::Shared,
-        ),
+        TextReply::Direct { topic_id } => {
+            let captured = super::DraftTarget { chat, topic_id };
+            if !captured.valid() {
+                return DispatchFeedback::rejected(c, "Invalid forum topic for this chat.".into());
+            }
+            (captured, None, None, None, MessageOrigin::Direct(topic_id))
+        }
     };
     if let ChatId::Secret(secret_id) = chat {
         if external.is_some() {
@@ -326,6 +325,7 @@ pub(crate) fn handle_edit_message(
         parsed.preserve_links(&original.text, &original.entities);
         parsed.preserve_mentions(&original.text, &original.entities);
         parsed.preserve_dates(&original.text, &original.entities);
+        parsed.preserve_custom_emoji(&original.text, &original.entities);
     }
     let body = parsed.text;
     let preview = preview.checked(&body, &parsed.entities);
@@ -1114,21 +1114,27 @@ pub(crate) fn append_message(
     {
         msg.reply_preview = resolve_reply_preview(c, chat, reply_id).map(Into::into);
     }
-    if msg.outgoing
-        && msg.delivery == DeliveryState::Pending
-        && origin != MessageOrigin::Shared
-        && let Some(topic) = &mut c.active_topic
-        && topic.chat == chat
-    {
-        topic.include(msg.id);
-    }
-    let preview = message_preview(&msg);
-    let date = msg.date;
-    let time_label = msg.time_label.clone();
     let topic = match origin {
         MessageOrigin::ForumTopic(id) => Some(id),
-        MessageOrigin::Live | MessageOrigin::Shared | MessageOrigin::History => None,
+        MessageOrigin::Direct(id) => id,
+        MessageOrigin::Live | MessageOrigin::History => None,
     };
+    if msg.outgoing
+        && msg.delivery == DeliveryState::Pending
+        && let Some(active) = &mut c.active_topic
+        && active.chat == chat
+        && match origin {
+            MessageOrigin::Direct(id) => id == Some(active.topic_id),
+            MessageOrigin::ForumTopic(id) => id == active.topic_id,
+            MessageOrigin::Live | MessageOrigin::History => true,
+        }
+    {
+        active.include(msg.id);
+    }
+    let preview = message_preview(&msg);
+    let preview_thumb_bytes = crate::updates::message_preview_thumb(&msg);
+    let date = msg.date;
+    let time_label = msg.time_label.clone();
     let viewing = c.viewing_message(chat, topic, msg.id);
     let now = unix_time_secs() as i32;
     let unread = !msg.outgoing && origin != MessageOrigin::History && !viewing;
@@ -1155,6 +1161,7 @@ pub(crate) fn append_message(
         dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
+            dialog.preview_thumb_bytes = preview_thumb_bytes;
             dialog.last_date = date;
             dialog.time_label = time_label;
         }
@@ -1172,6 +1179,7 @@ pub(crate) fn append_message(
                 title,
                 username: None,
                 preview,
+                preview_thumb_bytes,
                 time_label,
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
@@ -1239,8 +1247,16 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
     }
     super::effect_playback::forget(c, chat, message_ids);
     super::discussion::on_local_delete(c, chat, message_ids);
-    if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
+    let key = chat.stable_key();
+    let removed = if let Some(list) = c.messages.get_mut(&key) {
+        let before = list.len();
         list.retain(|m| !message_ids.contains(&m.id));
+        list.len() != before
+    } else {
+        false
+    };
+    if removed {
+        super::history_cleanup::refresh_cloud_dialog_preview(c, key);
         c.mark_dirty();
     }
 }
