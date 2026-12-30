@@ -22,6 +22,7 @@ const EVENT_BUFFER: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentTarget {
     Chat(DraftTarget),
+    Disappearing(ChatId, crangram_client::EphemeralMediaMode),
     ProfilePhoto(ProfilePhotoVisibility),
     ProfileVideo(ProfilePhotoVisibility),
     Discussion(DiscussionTarget),
@@ -31,8 +32,8 @@ pub(crate) enum AttachmentTarget {
     },
     Ringtone,
     Album(ChatId),
-    MediaEditor(DraftTarget, Option<crangram_client::AttachmentReply>),
-    RoundVideo(DraftTarget, Option<crangram_client::AttachmentReply>),
+    MediaEditor(DraftTarget),
+    RoundVideo(DraftTarget),
 }
 
 impl AttachmentTarget {
@@ -60,6 +61,18 @@ impl AttachmentTarget {
                 file_name: Some(file_name),
                 bytes: Some(bytes),
             },
+            Self::Disappearing(chat, mode) => {
+                ClientCommand::SendEphemeralMedia(crangram_client::EphemeralMediaSend {
+                    chat,
+                    mode,
+                    reply: options.reply,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption,
+                    video_shape: crangram_client::EphemeralVideoShape::Standard,
+                })
+            }
             Self::Chat(target) => ClientCommand::SendAttachment {
                 target,
                 options,
@@ -91,7 +104,7 @@ impl AttachmentTarget {
                 caption,
                 spoiler: crangram_client::AlbumSpoilerMode::Visible,
             },
-            Self::MediaEditor(target, reply) => ClientCommand::SendEditedMedia {
+            Self::MediaEditor(target) => ClientCommand::SendEditedMedia {
                 target,
                 request: Box::new(crangram_client::EditedMediaRequest {
                     file_name,
@@ -100,10 +113,11 @@ impl AttachmentTarget {
                     decoded_rgba: None,
                     caption,
                     spec: crangram_client::MediaEditSpec::default(),
-                    reply,
+                    reply: options.reply,
+                    delivery: options.delivery,
                 }),
             },
-            Self::RoundVideo(target, reply) => ClientCommand::SendRoundVideo {
+            Self::RoundVideo(target) => ClientCommand::SendRoundVideo {
                 target,
                 video: Box::new(crangram_client::RoundVideoUpload {
                     file_name,
@@ -112,7 +126,8 @@ impl AttachmentTarget {
                     duration_secs: 0,
                     width: 384,
                     height: 384,
-                    reply,
+                    reply: options.reply,
+                    delivery: options.delivery,
                 }),
             },
         }
@@ -122,8 +137,8 @@ impl AttachmentTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
-    PickEditedMedia(DraftTarget, Option<crangram_client::AttachmentReply>),
-    PickRoundVideo(DraftTarget, Option<crangram_client::AttachmentReply>),
+    PickEditedMedia(DraftTarget, AttachmentOptions),
+    PickRoundVideo(DraftTarget, AttachmentOptions),
     PickContactPhoto {
         user_id: i64,
         action: ContactPhotoAction,
@@ -143,6 +158,11 @@ pub(crate) enum AppEvent {
     FocusSearch,
     SearchInChat(ChatId),
     SearchQuery(String),
+    PopoutChat {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        title: String,
+    },
 }
 
 pub(crate) struct AppMessages {

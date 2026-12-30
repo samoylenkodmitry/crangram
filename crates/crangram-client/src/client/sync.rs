@@ -183,6 +183,7 @@ pub(super) fn open_chat(
             c.mark_dirty();
             return;
         }
+        super::effects_dice_emoji::ensure_draft_catalog(c, chat_id);
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
         super::pinned::ensure_loaded(c, chat_id, None);
@@ -609,7 +610,7 @@ fn ingest_dialog_entries(
                     chat: chat_id,
                     topic_id: None,
                 }
-                .seed_preview(c, raw.draft.as_ref());
+                .seed_options(c, raw.draft.as_ref());
             }
             if summary.last_date > 0
                 && let Some(peer) = c.input_peer_for(chat_id)
@@ -1196,11 +1197,19 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 matches!(chat, ChatId::User(_) | ChatId::Group(_))
                     && u.messages.contains(&(id as i32))
             });
+            let mut touched_chats = Vec::new();
             for (&chat_key, list) in &mut c.messages {
                 // A channel has its own message IDs and its own deletion update.
                 if chat_key > -ChatId::CHANNEL_OFFSET {
+                    let before = list.len();
                     list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                    if list.len() != before {
+                        touched_chats.push(chat_key);
+                    }
                 }
+            }
+            for chat_key in touched_chats {
+                super::history_cleanup::refresh_cloud_dialog_preview(c, chat_key);
             }
             for &mid in &u.messages {
                 if let Some(active) = c.active_chat
@@ -1223,8 +1232,14 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             record_channel_pts(c, u.channel_id, u.pts);
             let chat = ChatId::Channel(u.channel_id);
             let key = chat.stable_key();
+            let mut shrank = false;
             if let Some(list) = c.messages.get_mut(&key) {
+                let before = list.len();
                 list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                shrank = list.len() != before;
+            }
+            if shrank {
+                super::history_cleanup::refresh_cloud_dialog_preview(c, key);
             }
             let mut evicted = false;
             for &mid in &u.messages {

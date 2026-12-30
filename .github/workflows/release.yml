@@ -59,8 +59,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake libasound2-dev libdbus-1-dev libudev-dev libwayland-dev \
-            libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            cmake libasound2-dev libdbus-1-dev libgtk-3-dev libudev-dev libwayland-dev \
+            libwebkit2gtk-4.1-dev libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xinput-dev libxkbcommon-dev pkg-config
       - name: Give curl the token for the GitHub API
         if: runner.os == 'Windows'

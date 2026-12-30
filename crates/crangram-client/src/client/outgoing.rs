@@ -3,9 +3,9 @@
 
 use crangram_tl::api::functions::messages::SendMedia;
 
-use super::{PendingRpc, TelegramClient, text_request::TextRequest};
+use super::{DraftTarget, PendingRpc, TelegramClient, text_request::TextRequest};
 use crate::{
-    ChatId, DeliveryState, DirtySlices, MessageRecovery, PreviewLayout, storage,
+    ChatId, DeliveryState, DirtySlices, MessageRecovery, PreviewLayout, SendDeliveryMode, storage,
     updates::message_preview,
 };
 
@@ -18,14 +18,39 @@ enum Submission {
     Upload(SendMedia),
 }
 
+enum OutgoingState {
+    Uploading {
+        topic_id: Option<i32>,
+        delivery: SendDeliveryMode,
+    },
+    Submitted(Box<Submission>),
+}
+
 pub(super) struct PendingOutgoing {
     pub(super) chat: ChatId,
-    retry: Option<Box<Submission>>,
+    state: OutgoingState,
 }
 
 impl PendingOutgoing {
-    pub(super) fn uploading(chat: ChatId) -> Self {
-        Self { chat, retry: None }
+    pub(super) fn uploading(target: DraftTarget, delivery: SendDeliveryMode) -> Self {
+        Self {
+            chat: target.chat,
+            state: OutgoingState::Uploading {
+                topic_id: target.topic_id,
+                delivery,
+            },
+        }
+    }
+
+    pub(super) fn is_scheduled_upload(&self) -> bool {
+        matches!(self.state, OutgoingState::Uploading { delivery, .. } if delivery.schedule_date().is_some())
+    }
+
+    fn retry(&self) -> Option<&Submission> {
+        match &self.state {
+            OutgoingState::Uploading { .. } => None,
+            OutgoingState::Submitted(request) => Some(request),
+        }
     }
 
     pub(super) fn text(
@@ -36,7 +61,7 @@ impl PendingOutgoing {
     ) -> Self {
         Self {
             chat,
-            retry: Some(Box::new(Submission::Text(request, preview, external))),
+            state: OutgoingState::Submitted(Box::new(Submission::Text(request, preview, external))),
         }
     }
 }
@@ -46,14 +71,23 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
     let Some(pending) = c
         .pending_random_ids
         .get_mut(&random_id)
-        .filter(|p| p.chat == chat && p.retry.is_none())
+        .filter(|p| p.chat == chat)
     else {
         // The chat was cleared or left while the parts were in transit.
         return;
     };
-    let result = super::request_id(&mut c.link, &request);
+    let OutgoingState::Uploading { topic_id, delivery } = pending.state else {
+        return;
+    };
     request.clear_draft = false;
-    pending.retry = Some(Box::new(Submission::Upload(request)));
+    request.silent = delivery == SendDeliveryMode::Silent;
+    if let Some(date) = delivery.schedule_date() {
+        c.pending_random_ids.remove(&random_id);
+        super::scheduled::send_attachment(c, DraftTarget { chat, topic_id }, request, date);
+        return;
+    }
+    let result = super::request_id(&mut c.link, &request);
+    pending.state = OutgoingState::Submitted(Box::new(Submission::Upload(request)));
     match result {
         Ok(id) => {
             c.pending_rpcs
@@ -69,7 +103,7 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
 
 pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> Option<ChatId> {
     let pending = c.pending_random_ids.remove(&random_id)?;
-    if matches!(pending.retry.as_deref(), Some(Submission::Upload(_))) {
+    if matches!(pending.retry(), Some(Submission::Upload(_))) {
         storage::confirm_upload(&mut c.cached_media_keys, pending.chat, random_id, real_id);
     }
     Some(pending.chat)
@@ -77,7 +111,7 @@ pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> O
 
 pub(super) fn disconnected(c: &mut TelegramClient) {
     for (&id, pending) in &c.pending_random_ids {
-        if pending.retry.is_some() {
+        if pending.retry().is_some() {
             mark_unconfirmed(&mut c.messages, pending.chat, id);
         }
     }
@@ -85,7 +119,7 @@ pub(super) fn disconnected(c: &mut TelegramClient) {
 
 pub(super) fn missing_receipt(c: &mut TelegramClient, id: i64) {
     if let Some(pending) = c.pending_random_ids.get(&id)
-        && pending.retry.is_some()
+        && pending.retry().is_some()
     {
         mark_unconfirmed(&mut c.messages, pending.chat, id);
     } else {
@@ -128,7 +162,7 @@ pub(super) fn recover(
     else {
         return;
     };
-    let Some(request) = pending.retry.as_deref() else {
+    let Some(request) = pending.retry() else {
         return;
     };
     if action == MessageRecovery::Retry
@@ -163,10 +197,12 @@ pub(super) fn recover(
         {
             if let Some(last) = rows.last() {
                 dialog.preview = message_preview(last);
+                dialog.preview_thumb_bytes = crate::updates::message_preview_thumb(last);
                 dialog.last_date = last.date;
                 dialog.time_label.clone_from(&last.time_label);
             } else {
                 dialog.preview.clear();
+                dialog.preview_thumb_bytes = None;
                 dialog.last_date = 0;
                 dialog.time_label.clear();
             }

@@ -285,6 +285,8 @@ pub struct EffectsDiceEmojiState {
     pub emoji_packs_loading: bool,
     /// Custom emoji document matches returned by `messages.searchCustomEmoji`.
     pub matched_custom_emojis: Vec<CustomEmojiMatch>,
+    /// Thumbnails supplied with custom emoji documents for visible message text.
+    pub inline_thumbnails: std::sync::Arc<std::collections::HashMap<i64, crate::SharedBytes>>,
     /// Last emoticon queried via `messages.searchCustomEmoji`.
     pub custom_emoji_query: String,
     /// Optional status/error note for the C08 picker sheet.

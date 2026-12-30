@@ -185,6 +185,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 }
             }
         }
+        DiscussionAction::OpenAlbum { reply } if endpoint.posting == Posting::Allowed => {
+            super::album_composer::open_discussion(c, endpoint, reply);
+        }
         DiscussionAction::SendAttachment {
             options,
             file_name,
@@ -217,6 +220,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                     let reply = transfers::UploadReplyOptions::new(
                         c,
                         crate::AttachmentOptions {
+                            delivery: crate::SendDeliveryMode::Normal,
                             kind: crate::AttachmentKind::Media,
                             reply: reply_to_id.map(|message_id| crate::AttachmentReply {
                                 message_id,

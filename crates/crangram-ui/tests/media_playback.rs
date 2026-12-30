@@ -151,6 +151,7 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
                 thumb_bytes: None,
                 downloaded: true,
                 downloading: false,
+                spoiler: false,
             },
         ),
         1.0,
@@ -189,6 +190,7 @@ fn the_ground_of_the_video_player_reaches_under_the_bars_of_the_system() {
                 thumb_bytes: None,
                 downloaded: false,
                 downloading: false,
+                spoiler: false,
             },
         ),
         1.0,
@@ -517,6 +519,7 @@ mod players {
             thumb_bytes: None,
             downloaded: false,
             downloading: false,
+            spoiler: false,
         }
     }
 
@@ -835,6 +838,7 @@ mod players {
             thumb_bytes: None,
             downloaded: true,
             downloading: false,
+            spoiler: false,
         };
         let mut robot = render(
             snapshot_with_message(message_with_attachment(GIF, gif), 1.0),

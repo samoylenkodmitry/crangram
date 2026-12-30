@@ -9,7 +9,7 @@ mod support;
 
 use crangram_client::{
     AppSnapshot, ChatId, ChatMessage, ChatPeekState, ClientCommand, DeliveryState, DialogSummary,
-    FolderTab,
+    FolderTab, TextSpan, TextStyleKind,
 };
 use cranpose::prelude::PointerSource;
 use support::{CHAT, conversation, render};
@@ -159,11 +159,21 @@ fn chat_peek_opens_from_avatar_and_menu_and_scrolls_without_marking_read() {
     )));
     drop(robot);
 
-    // 3. Rendered ChatPeekDialog displays scrollable messages and dismisses without marking read.
+    // 3. Rendered ChatPeekDialog masks text spoilers, scrolls, and dismisses without marking read.
     let mut peek_snap = archive_snapshot();
+    let mut messages = sample_messages(18);
+    let spoiler_text = "Visible secret ending here";
+    let spoiler_start = "Visible ".len();
+    let spoiler_end = spoiler_start + "secret ending".len();
+    messages[0].text = spoiler_text.into();
+    messages[0].entities = vec![TextSpan {
+        start: spoiler_start,
+        end: spoiler_end,
+        kind: TextStyleKind::Spoiler,
+    }];
     peek_snap.chat_peek = Some(ChatPeekState {
         chat: CHAT,
-        messages: sample_messages(18),
+        messages,
         loading: false,
         error: None,
     });
@@ -171,7 +181,11 @@ fn chat_peek_opens_from_avatar_and_menu_and_scrolls_without_marking_read() {
     let peek_sink = Rc::clone(&peek_cmds);
     let mut peek_robot = render(peek_snap, move |cmd| peek_sink.borrow_mut().push(cmd));
     peek_robot.find_by_tag("chat-peek-modal").assert_exists();
-    peek_robot.find_by_text("Preview line 1").assert_exists();
+    peek_robot.find_by_text("Preview line 2").assert_exists();
+    peek_robot
+        .find_by_text("Visible •••••• •••••• here")
+        .assert_exists();
+    assert!(!peek_robot.find_by_text("secret ending").exists());
 
     let list_bounds = peek_robot
         .find_by_tag("chat-peek-messages")

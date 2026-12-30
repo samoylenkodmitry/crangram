@@ -25,13 +25,14 @@ crangram-mtproto.workspace = true
 crangram-secret.workspace = true
 crangram-tl.workspace = true
 crangram-voip.workspace = true
-cranpose = { workspace = true, features = ["image-loading", "lottie"] }
+cranpose = { workspace = true, features = ["image-loading", "lottie", "host-menus"] }
 cranpose-animation.workspace = true
 cranpose-coroflow.workspace = true
 cranpose-navigation.workspace = true
 cranpose-services = { workspace = true, features = ["image-loading"] }
 cranpose-ui-graphics.workspace = true
 log.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 cranpose-testing.workspace = true

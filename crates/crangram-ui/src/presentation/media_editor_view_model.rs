@@ -2,9 +2,9 @@
 
 use coroflow::{MutableStateFlow, StateFlow};
 use crangram_client::{
-    AttachmentReply, CaptionPlacement, ClientCommand, CropPreset, CropRect, DrawPoint, DrawStroke,
-    DrawStrokeColor, EditedMediaRequest, MediaDeliveryFormat, MediaEditSpec, MediaQuality,
-    MediaRotation, MediaSpoilerMode, RgbaImage, client::DraftTarget, decode_png,
+    AttachmentOptions, CaptionPlacement, ClientCommand, CropPreset, CropRect, DrawPoint,
+    DrawStroke, DrawStrokeColor, EditedMediaRequest, MediaDeliveryFormat, MediaEditSpec,
+    MediaQuality, MediaRotation, MediaSpoilerMode, RgbaImage, client::DraftTarget, decode_png,
     model::SharedBytes, process_media_bytes,
 };
 
@@ -13,7 +13,7 @@ use crate::data::TelegramRepository;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MediaEditorSession {
     pub(crate) target: DraftTarget,
-    pub(crate) reply: Option<AttachmentReply>,
+    pub(crate) options: AttachmentOptions,
     pub(crate) file_name: String,
     pub(crate) mime_type: String,
     pub(crate) original_bytes: SharedBytes,
@@ -47,7 +47,7 @@ impl MediaEditorViewModel {
     pub(crate) fn on_open(
         &self,
         target: DraftTarget,
-        reply: Option<AttachmentReply>,
+        options: AttachmentOptions,
         file_name: String,
         mime_type: String,
         bytes: Vec<u8>,
@@ -57,7 +57,7 @@ impl MediaEditorViewModel {
         let shared = SharedBytes::from(bytes);
         let session = MediaEditorSession {
             target,
-            reply,
+            options,
             file_name,
             mime_type,
             original_bytes: shared.clone(),
@@ -207,7 +207,8 @@ impl MediaEditorViewModel {
             decoded_rgba: session.decoded_rgba,
             caption: session.caption,
             spec: session.spec,
-            reply: session.reply,
+            reply: session.options.reply,
+            delivery: session.options.delivery,
         };
         self.telegram.dispatch(ClientCommand::SendEditedMedia {
             target: session.target,

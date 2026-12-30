@@ -132,11 +132,41 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
 // An upload does not consume the independent text editor. Leave its cloud draft alone.
 pub(crate) struct UploadReplyOptions {
     kind: crate::AttachmentKind,
-    parent: Option<i64>,
+    delivery: crate::SendDeliveryMode,
+    pub(super) parent: Option<i64>,
     pub(crate) header: Option<enums::InputReplyTo>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UploadVisibility {
+    Live,
+    Scheduled,
+}
+
 impl UploadReplyOptions {
+    // Scheduled queue IDs and live history IDs belong to separate namespaces.
+    pub(super) fn stage(
+        &self,
+        c: &mut TelegramClient,
+        chat: ChatId,
+        random_id: i64,
+    ) -> Option<UploadVisibility> {
+        let Some(date) = self.delivery.schedule_date() else {
+            return Some(UploadVisibility::Live);
+        };
+        if let Err(reason) = super::scheduled::validate_delivery(c, chat, date) {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return None;
+        }
+        let target = super::DraftTarget::active(c, chat);
+        c.pending_random_ids.insert(
+            random_id,
+            super::outgoing::PendingOutgoing::uploading(target, self.delivery),
+        );
+        Some(UploadVisibility::Scheduled)
+    }
+
     pub(crate) fn new(
         c: &TelegramClient,
         options: crate::AttachmentOptions,
@@ -153,6 +183,7 @@ impl UploadReplyOptions {
         }
         Self {
             kind: options.kind,
+            delivery: options.delivery,
             parent,
             header,
         }
@@ -165,7 +196,7 @@ impl UploadReplyOptions {
         })
     }
 
-    fn preview(&self) -> Option<String> {
+    pub(super) fn preview(&self) -> Option<String> {
         match self.header.as_ref()? {
             enums::InputReplyTo::Message(reply) => reply.quote_text.clone(),
             _ => None,
@@ -211,14 +242,21 @@ pub(crate) fn handle_send_attachment_with_reply(
     let is_video = as_media && mime_type.starts_with("video/");
     let is_audio = as_media && mime_type.starts_with("audio/");
     let random_id = random_i64();
-    let local_attachment = if is_image {
+    let Some(visibility) = reply.stage(c, chat, random_id) else {
+        return;
+    };
+    let preview = if visibility == UploadVisibility::Scheduled {
+        None
+    } else if is_image {
         MessageAttachment::Photo {
             bytes: Some(SharedBytes::from(bytes.clone())),
             width: 0,
             height: 0,
             caption: caption.clone(),
             downloading: false,
+            spoiler: false,
         }
+        .into()
     } else if is_video || is_gif {
         MessageAttachment::Video {
             file_name: file_name.clone(),
@@ -232,7 +270,9 @@ pub(crate) fn handle_send_attachment_with_reply(
             thumb_bytes: None,
             downloaded: true,
             downloading: false,
+            spoiler: false,
         }
+        .into()
     } else if is_audio {
         let track = crate::track_metadata::TrackMetadata::new(None, &file_name, &mime_type);
         MessageAttachment::Audio {
@@ -244,6 +284,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             downloaded: true,
             downloading: false,
         }
+        .into()
     } else {
         MessageAttachment::Document {
             file_name: file_name.clone(),
@@ -252,16 +293,19 @@ pub(crate) fn handle_send_attachment_with_reply(
             downloaded: true,
             downloading: false,
         }
+        .into()
     };
-    push_optimistic_media(
-        c,
-        chat,
-        random_id,
-        local_attachment,
-        caption.clone(),
-        &bytes,
-        &reply,
-    );
+    if let Some(local_attachment) = preview {
+        push_optimistic_media(
+            c,
+            chat,
+            random_id,
+            local_attachment,
+            caption.clone(),
+            &bytes,
+            &reply,
+        );
+    }
 
     let payload = match chat {
         ChatId::Secret(chat_id) if is_image => UploadPayload::SecretPhoto {
@@ -432,7 +476,10 @@ pub(super) fn push_optimistic_media(
         other => {
             c.pending_random_ids.insert(
                 random_id,
-                super::outgoing::PendingOutgoing::uploading(other),
+                super::outgoing::PendingOutgoing::uploading(
+                    super::DraftTarget::active(c, other),
+                    reply.delivery,
+                ),
             );
             messaging::append_message(c, other, msg, MessageOrigin::Live);
         }
@@ -503,7 +550,15 @@ pub(super) fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id
             secret::on_secret_send_error(c, sid, random_id);
         }
         other => {
-            c.pending_random_ids.remove(&random_id);
+            if c.pending_random_ids
+                .remove(&random_id)
+                .is_some_and(|pending| pending.is_scheduled_upload())
+            {
+                c.status_banner =
+                    Some("The upload failed. The attachment was not scheduled.".into());
+                c.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
             if let Some(list) = c.messages.get_mut(&other.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == random_id)
             {

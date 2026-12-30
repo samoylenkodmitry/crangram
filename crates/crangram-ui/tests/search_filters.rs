@@ -146,6 +146,7 @@ fn local_media_search_requires_the_same_author_and_keyword() {
             height: 200,
             caption: m.text.clone(),
             downloading: false,
+            spoiler: false,
         });
     }
     let mut text = messages[0].clone();

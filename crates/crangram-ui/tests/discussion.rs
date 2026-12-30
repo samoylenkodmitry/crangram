@@ -317,6 +317,7 @@ fn comment_media_cards_render_and_play_files_and_reply() {
         height: 600,
         caption: "Diagram".into(),
         downloading: false,
+        spoiler: false,
     });
     let mut audio_comment = sample_comment(73, "D NeverAsk", "", "11:37");
     audio_comment.attachment = Some(MessageAttachment::Audio {
@@ -797,4 +798,26 @@ fn external_replies_use_the_actual_comment_instead_of_the_post_or_thread_root() 
     assert_eq!(selection.message_id, 71);
     assert_eq!(selection.excerpt.text(), "цитата");
     assert_eq!(response.text, "Reply");
+}
+
+#[test]
+fn a_comment_album_opens_in_the_thread() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(with_comments(DiscussionStatus::Ready), move |cmd| {
+        sink.borrow_mut().push(cmd);
+    });
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-album").click());
+    robot.wait_for_motion();
+    let sent = commands.borrow();
+    assert!(sent.iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::Discussion(THREAD, DiscussionAction::OpenAlbum { reply: None })
+    )));
+    assert!(!sent.iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::OpenAlbumComposer { .. } | ClientCommand::ComposeAlbum { .. }
+    )));
 }

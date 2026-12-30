@@ -34,6 +34,7 @@ pub(crate) fn conversation() -> AppSnapshot {
             title: "Chat".into(),
             username: None,
             preview: String::new(),
+            preview_thumb_bytes: None,
             time_label: String::new(),
             last_date: 1,
             unread_count: 0,

@@ -164,3 +164,28 @@ fn attach_menu_picks_and_dispatches_round_video_note() {
             if target.chat == CHAT && video.file_name == "circle.mp4" && video.bytes == b"mp4-circle-bytes"
     )));
 }
+
+#[test]
+fn scheduling_changes_the_video_note_action_before_opening_the_picker() {
+    set_platform_file_picker(Rc::new(RoundVideoPicker));
+    let _guard = PickerGuard;
+    let cmds = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&cmds);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+    for tag in [
+        "composer-attach-btn",
+        "composer-schedule-1h",
+        "composer-attach-btn",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_text("Schedule video note").click());
+    robot.wait_for_motion();
+    assert!(cmds.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SendRoundVideo { target, video } if target.chat == CHAT && video.file_name == "circle.mp4"
+        && matches!(video.delivery, crangram_client::SendDeliveryMode::Scheduled(at) if i64::from(at) > crangram_client::schedule_now())
+    )));
+}

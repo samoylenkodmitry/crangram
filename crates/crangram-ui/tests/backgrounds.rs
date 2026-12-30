@@ -156,7 +156,10 @@ fn a_chosen_background_shows_at_once_and_after_a_restart() {
     let marble = screen.wallpaper();
     assert_ne!(marble.source(), shipped.source());
     let saved = screen.saved.value();
-    assert_eq!(saved, "backdrop = marble\ntint = blue\n");
+    assert_eq!(
+        saved,
+        "backdrop = marble\ntint = blue\nswipe_right = read\nswipe_left = archive\n"
+    );
     drop(screen);
     assert_eq!(app(&saved).wallpaper().source(), marble.source());
 }
@@ -169,7 +172,24 @@ fn a_tint_colours_the_glass_and_stays_after_a_restart() {
     let mut screen = app("backdrop = sand");
     screen.choose("glass-tint-coral");
     let saved = screen.saved.value();
-    assert_eq!(saved, "backdrop = sand\ntint = coral\n");
+    assert_eq!(
+        saved,
+        "backdrop = sand\ntint = coral\nswipe_right = read\nswipe_left = archive\n"
+    );
+    drop(screen);
+    let [red, _, blue] = app(&saved).bubble_tint();
+    assert!(red > blue, "coral glass is red");
+}
+
+#[test]
+fn custom_swipe_choices_survive_a_tint_change() {
+    let mut screen = app("backdrop = sand\nswipe_right = pin\nswipe_left = mute\n");
+    screen.choose("glass-tint-coral");
+    let saved = screen.saved.value();
+    assert_eq!(
+        saved,
+        "backdrop = sand\ntint = coral\nswipe_right = pin\nswipe_left = mute\n"
+    );
     drop(screen);
     let [red, _, blue] = app(&saved).bubble_tint();
     assert!(red > blue, "coral glass is red");

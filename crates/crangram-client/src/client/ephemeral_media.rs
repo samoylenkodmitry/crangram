@@ -31,6 +31,7 @@ pub(crate) fn cache_key(chat: ChatId, message_id: i64) -> String {
 pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend) {
     let EphemeralMediaSend {
         chat,
+        reply,
         file_name,
         mime_type,
         bytes,
@@ -72,7 +73,15 @@ pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend
 
     let effective_mode = mode.normalized_for(kind);
     let ttl_seconds = effective_mode.to_ttl_seconds();
-    let reply = transfers::UploadReplyOptions::active(c, chat);
+    let target = super::DraftTarget::active(c, chat);
+    let reply = transfers::UploadReplyOptions::new(
+        c,
+        crate::AttachmentOptions {
+            reply,
+            ..crate::AttachmentOptions::default()
+        },
+        |id| target.upload_reply_ids(id),
+    );
     let random_id = random_i64();
     let summary = EphemeralMediaSummary {
         kind,
@@ -84,7 +93,7 @@ pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend
         opened_by_recipient: false,
         caption: caption.clone(),
     };
-    push_optimistic_ephemeral(c, chat, random_id, summary, caption.clone());
+    push_optimistic_ephemeral(c, chat, random_id, summary, caption.clone(), &reply);
 
     let payload = match kind {
         EphemeralMediaKind::Photo => UploadPayload::CloudPhoto {
@@ -178,7 +187,7 @@ fn enqueue_ephemeral_voice_upload(
         opened_by_recipient: false,
         caption: String::new(),
     };
-    push_optimistic_ephemeral(c, chat, random_id, summary, String::new());
+    push_optimistic_ephemeral(c, chat, random_id, summary, String::new(), &reply);
 
     let payload = UploadPayload::CloudVoice {
         chat,
@@ -205,6 +214,7 @@ fn push_optimistic_ephemeral(
     random_id: i64,
     summary: EphemeralMediaSummary,
     text: String,
+    reply: &transfers::UploadReplyOptions,
 ) {
     #[expect(
         clippy::cast_possible_truncation,
@@ -228,8 +238,8 @@ fn push_optimistic_ephemeral(
         pinned: false,
         forwarded_from: None,
         forwarded_from_chat: None,
-        reply_to_id: None,
-        reply_preview: None,
+        reply_to_id: reply.parent,
+        reply_preview: reply.preview().map(Into::into),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(MessageAttachment::EphemeralMedia(summary)),
@@ -242,8 +252,13 @@ fn push_optimistic_ephemeral(
         fact_check: None,
     };
     c.messages.entry(key).or_default().push(msg);
-    c.pending_random_ids
-        .insert(random_id, super::outgoing::PendingOutgoing::uploading(chat));
+    c.pending_random_ids.insert(
+        random_id,
+        super::outgoing::PendingOutgoing::uploading(
+            super::DraftTarget::active(c, chat),
+            crate::SendDeliveryMode::Normal,
+        ),
+    );
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DIALOGS));
 }
 

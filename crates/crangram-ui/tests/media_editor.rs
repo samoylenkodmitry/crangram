@@ -127,3 +127,35 @@ fn media_editor_opens_edits_crop_rotate_draw_spoiler_caption_placement_and_sends
     assert_eq!(request.spec.caption_placement, CaptionPlacement::Above);
     assert_eq!(request.spec.quality, MediaQuality::Compact);
 }
+
+#[test]
+fn choosing_a_schedule_before_editing_changes_the_action_after_rotation() {
+    set_platform_file_picker(Rc::new(PngPicker(sample_png())));
+    let _guard = PickerGuard;
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+    for tag in [
+        "composer-attach-btn",
+        "composer-schedule-1h",
+        "composer-attach-btn",
+        "composer-attach-edit-media",
+        "media-editor-rotate-btn",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(
+        robot.find_by_text("Schedule").exists(),
+        "editor must identify delayed delivery"
+    );
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+    assert!(sent.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SendEditedMedia { target, request }
+        if target.chat == CHAT && request.spec.rotation == MediaRotation::Deg90
+        && matches!(request.delivery, crangram_client::SendDeliveryMode::Scheduled(at) if i64::from(at) > crangram_client::schedule_now())
+    )));
+}
