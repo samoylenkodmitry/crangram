@@ -540,14 +540,14 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Move the caption above media | Tested | The outgoing request preserves the placement flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
 | Send a photo as an original file | Tested | The uncompressed path retains the original bytes. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
 | Choose a higher quality photo | Partial | Scaling exists. Verify the HD setting and dimensions after delivery. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
-| Adjust a crop manually | Partial | The editor has presets. Freeform handles still need implementation. | [UI](crates/crangram-ui/tests/media_editor.rs) |
-| Adjust exposure, color and blur | Gap | The current editor lacks these controls. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Add text, arrows or stickers to media | Gap | The drawing editor lacks movable overlays. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Adjust a crop manually | Tested | Freeform corner and pan handles adjust the normalized crop frame alongside presets. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
+| Adjust exposure, color and blur | Tested | Pure-Rust exposure, contrast, saturation, warmth and separable blur bake into edited photos. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
+| Add text, arrows or stickers to media | Tested | Movable text labels, arrows and sticker badges reposition on the preview and rasterize into output. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Mark outgoing media as a spoiler | Tested | The editor sets the spoiler flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
 | Reveal a received media spoiler by tapping | Gap | Incoming media needs a concealed preview before the first tap. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Send a Live or Motion Photo | Unverified | Check still, loop and motion options on both receiving platforms. | — |
 | Trim or recompress a video | Gap | The attachment path sends the existing video without a timeline editor. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Mute a video to make a GIF | Gap | The editor lacks a mute-to-animation option. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Mute a video to make a GIF | Tested | Video attachments can toggle Mute as GIF to send `nosound_video` with `DocumentAttributeAnimated`. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Pick a video cover frame | Gap | The editor has no frame chooser. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 
 </details>

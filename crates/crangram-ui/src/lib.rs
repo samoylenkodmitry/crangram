@@ -69,6 +69,7 @@ mod look_picker;
 mod media_album;
 mod media_cards;
 mod media_editor_dialog;
+mod media_editor_tools;
 mod media_gallery;
 mod media_player;
 mod member_actions_dialog;

@@ -7,8 +7,8 @@ use std::{cell::RefCell, rc::Rc};
 mod support;
 
 use crangram_client::{
-    CaptionPlacement, ClientCommand, MediaQuality, MediaRotation, MediaSpoilerMode, RgbaImage,
-    encode_png,
+    CaptionPlacement, ClientCommand, MediaDeliveryFormat, MediaOverlay, MediaQuality,
+    MediaRotation, MediaSpoilerMode, RgbaImage, StickerBadgeKind, encode_png,
 };
 use cranpose_services::{
     BytesContent, ContentFolderRef, ContentHandle, ContentMetadata, FilePicker, FilePickerError,
@@ -126,4 +126,147 @@ fn media_editor_opens_edits_crop_rotate_draw_spoiler_caption_placement_and_sends
     assert_eq!(request.spec.spoiler, MediaSpoilerMode::Spoiler);
     assert_eq!(request.spec.caption_placement, CaptionPlacement::Above);
     assert_eq!(request.spec.quality, MediaQuality::Compact);
+}
+
+struct NamedPicker {
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
+}
+
+impl FilePicker for NamedPicker {
+    fn pick_file(
+        &self,
+        _: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+        let name = self.name.clone();
+        let mime = self.mime.clone();
+        let bytes = self.bytes.clone();
+        Box::pin(async move {
+            let mut info = ContentMetadata::named(name);
+            info.mime_type = Some(mime);
+            Ok(Some(BytesContent::new(info, bytes).handle()))
+        })
+    }
+
+    fn pick_folder(
+        &self,
+        _: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentFolderRef>, FilePickerError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[test]
+fn media_editor_freeform_crop_adjustments_and_movable_overlays_dispatch_and_bake() {
+    set_platform_file_picker(Rc::new(PngPicker(sample_png())));
+    let _guard = PickerGuard;
+
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-edit-media").click());
+    robot.wait_for_motion();
+
+    // Freeform crop handles adjust TL and BR corners independently.
+    assert!(robot.find_by_tag("media-editor-crop-tl-in").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-crop-br-in").click());
+    robot.wait_for_motion();
+
+    // Adjust tab steps exposure, warmth, and blur.
+    assert!(robot.find_by_tag("media-editor-tab-adjust").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-adj-exposure-inc").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-adj-warmth-inc").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-adj-blur-inc").click());
+    robot.wait_for_motion();
+
+    // Overlays tab adds text, arrow, and sticker badge, then moves the selected overlay.
+    assert!(robot.find_by_tag("media-editor-tab-overlays").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-overlay-text-input").click());
+    assert!(robot.shell_mut().on_paste("HELLO"));
+    assert!(robot.find_by_tag("media-editor-add-text-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-add-arrow-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-add-sticker-star").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-overlay-move-right").click());
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+
+    let commands = sent.borrow();
+    let req = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            ClientCommand::SendEditedMedia { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("SendEditedMedia dispatched");
+    assert_eq!(req.spec.crop.left_permille, 50);
+    assert_eq!(req.spec.crop.top_permille, 50);
+    assert_eq!(req.spec.crop.width_permille, 900);
+    assert_eq!(req.spec.adjustments.exposure, 20);
+    assert_eq!(req.spec.adjustments.warmth, 25);
+    assert_eq!(req.spec.adjustments.blur_radius, 2);
+    assert_eq!(req.spec.overlays.len(), 3);
+    assert!(matches!(&req.spec.overlays[0], MediaOverlay::Text { text, .. } if text == "HELLO"));
+    assert!(matches!(&req.spec.overlays[1], MediaOverlay::Arrow { .. }));
+    assert!(matches!(
+        &req.spec.overlays[2],
+        MediaOverlay::Sticker {
+            badge: StickerBadgeKind::Star,
+            x_permille: 530,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn media_editor_video_offers_mute_as_gif_toggle_and_dispatches_muted_gif() {
+    set_platform_file_picker(Rc::new(NamedPicker {
+        name: "demo.mp4".to_owned(),
+        mime: "video/mp4".to_owned(),
+        bytes: b"synthetic-mp4".to_vec(),
+    }));
+    let _guard = PickerGuard;
+
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-edit-media").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-tab-options").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-mute-gif-toggle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+
+    let commands = sent.borrow();
+    let req = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            ClientCommand::SendEditedMedia { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("SendEditedMedia dispatched");
+    assert_eq!(req.spec.delivery, MediaDeliveryFormat::MutedGif);
+    assert_eq!(req.mime_type, "video/mp4");
 }

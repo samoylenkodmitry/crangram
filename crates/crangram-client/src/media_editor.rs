@@ -5,7 +5,12 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::model::AttachmentReply;
+use crate::{
+    media_editor_effects::{
+        MediaOverlay, PhotoAdjustments, apply_photo_adjustments, rasterize_overlay,
+    },
+    model::AttachmentReply,
+};
 
 /// Maximum image width or height accepted by the pre-send media editor.
 pub const MAX_EDITOR_DIMENSION: u32 = 4096;
@@ -396,14 +401,16 @@ impl MediaSpoilerMode {
     }
 }
 
-/// Whether the edited media sends as inline photo media or an uncompressed document file.
+/// Whether the edited media sends as inline photo media, an uncompressed file, or a muted GIF.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MediaDeliveryFormat {
-    /// Send as Telegram inline photo media.
+    /// Send as Telegram inline photo or video media.
     #[default]
     CompressedPhoto,
     /// Send as a document preserving exact bytes (`force_file: true`).
     OriginalFile,
+    /// Mute a video attachment and send it as an inline looping Telegram GIF (`nosound_video`).
+    MutedGif,
 }
 
 impl MediaDeliveryFormat {
@@ -412,7 +419,16 @@ impl MediaDeliveryFormat {
     pub const fn toggled(self) -> Self {
         match self {
             Self::CompressedPhoto => Self::OriginalFile,
-            Self::OriginalFile => Self::CompressedPhoto,
+            Self::OriginalFile | Self::MutedGif => Self::CompressedPhoto,
+        }
+    }
+
+    /// Toggles muted GIF conversion for video clips.
+    #[must_use]
+    pub const fn toggled_muted_gif(self) -> Self {
+        match self {
+            Self::MutedGif => Self::CompressedPhoto,
+            Self::CompressedPhoto | Self::OriginalFile => Self::MutedGif,
         }
     }
 }
@@ -424,25 +440,31 @@ pub struct MediaEditSpec {
     pub crop: CropRect,
     /// Clockwise rotation.
     pub rotation: MediaRotation,
+    /// Exposure, contrast, saturation, warmth, and blur adjustments.
+    pub adjustments: PhotoAdjustments,
     /// Freehand drawing strokes baked into the output image.
     pub strokes: Vec<DrawStroke>,
+    /// Movable text, arrow, and sticker overlays baked into the output image.
+    pub overlays: Vec<MediaOverlay>,
     /// Spoiler veil setting.
     pub spoiler: MediaSpoilerMode,
     /// Caption above/below media setting.
     pub caption_placement: CaptionPlacement,
     /// Output resolution / compression target.
     pub quality: MediaQuality,
-    /// Inline photo vs uncompressed file delivery.
+    /// Inline photo vs uncompressed file vs muted GIF delivery.
     pub delivery: MediaDeliveryFormat,
 }
 
 impl MediaEditSpec {
-    /// Returns `true` when pixel processing (crop, rotate, draw, or resize) is required.
+    /// Returns `true` when pixel processing (crop, rotate, adjust, draw, overlay, or resize) is required.
     #[must_use]
     pub fn has_pixel_edits(&self) -> bool {
         !self.crop.is_full()
             || self.rotation != MediaRotation::Deg0
+            || !self.adjustments.is_identity()
             || !self.strokes.is_empty()
+            || !self.overlays.is_empty()
             || self.quality != MediaQuality::Original
     }
 }
@@ -579,7 +601,7 @@ pub fn process_media_bytes(
     })
 }
 
-/// Applies crop, rotation, drawing strokes, and quality scaling to an `RgbaImage`.
+/// Applies crop, rotation, tone/blur adjustments, drawing strokes, overlays, and quality scaling.
 pub fn apply_media_edits(
     image: &RgbaImage,
     spec: &MediaEditSpec,
@@ -587,8 +609,12 @@ pub fn apply_media_edits(
     validate_dimensions(image.width, image.height)?;
     let cropped = crop_rgba(image, spec.crop);
     let mut rotated = rotate_rgba(&cropped, spec.rotation);
+    apply_photo_adjustments(&mut rotated, spec.adjustments);
     for stroke in &spec.strokes {
         rasterize_stroke(&mut rotated, stroke);
+    }
+    for overlay in &spec.overlays {
+        rasterize_overlay(&mut rotated, overlay);
     }
     if let Some(max_edge) = spec.quality.max_edge_px() {
         let current_max = rotated.width.max(rotated.height);

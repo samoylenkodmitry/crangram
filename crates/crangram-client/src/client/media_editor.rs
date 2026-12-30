@@ -41,6 +41,8 @@ pub(crate) fn handle_send_edited_media(
         }
     };
     let as_file = request.spec.delivery == MediaDeliveryFormat::OriginalFile;
+    let as_muted_gif = request.spec.delivery == MediaDeliveryFormat::MutedGif
+        && processed.mime_type.starts_with("video/");
     let kind = if as_file {
         AttachmentKind::File
     } else {
@@ -53,6 +55,7 @@ pub(crate) fn handle_send_edited_media(
     let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
     let random_id = random_i64();
     let is_image = !as_file
+        && !as_muted_gif
         && matches!(
             processed.mime_type.as_str(),
             "image/jpeg" | "image/png" | "image/webp"
@@ -63,6 +66,21 @@ pub(crate) fn handle_send_edited_media(
             width: processed.width as i32,
             height: processed.height as i32,
             caption: request.caption.clone(),
+            downloading: false,
+            spoiler: request.spec.spoiler.is_spoiler(),
+        }
+    } else if as_muted_gif {
+        MessageAttachment::Video {
+            file_name: processed.file_name.clone(),
+            mime_type: processed.mime_type.clone(),
+            duration_secs: 0,
+            width: processed.width as i32,
+            height: processed.height as i32,
+            is_gif: true,
+            is_round: false,
+            size_bytes: processed.bytes.len() as i64,
+            thumb_bytes: None,
+            downloaded: true,
             downloading: false,
             spoiler: request.spec.spoiler.is_spoiler(),
         }
@@ -153,7 +171,9 @@ pub(crate) fn build_edited_cloud_media(
     spoiler: MediaSpoilerMode,
 ) -> enums::InputMedia {
     let as_file = delivery == MediaDeliveryFormat::OriginalFile;
+    let as_muted_gif = delivery == MediaDeliveryFormat::MutedGif && mime_type.starts_with("video/");
     let is_image = !as_file
+        && !as_muted_gif
         && matches!(
             mime_type.as_str(),
             "image/jpeg" | "image/png" | "image/webp"
@@ -166,6 +186,34 @@ pub(crate) fn build_edited_cloud_media(
             stickers: None,
             ttl_seconds: None,
             video: None,
+        }))
+    } else if as_muted_gif {
+        enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+            nosound_video: true,
+            force_file: false,
+            spoiler: spoiler.is_spoiler(),
+            file: input_file,
+            thumb: None,
+            mime_type,
+            attributes: vec![
+                enums::DocumentAttribute::Animated(types::DocumentAttributeAnimated),
+                enums::DocumentAttribute::Video(Box::new(types::DocumentAttributeVideo {
+                    round_message: false,
+                    supports_streaming: true,
+                    nosound: true,
+                    duration: 0.0,
+                    w: 0,
+                    h: 0,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                })),
+                enums::DocumentAttribute::Filename(types::DocumentAttributeFilename { file_name }),
+            ],
+            stickers: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
         }))
     } else {
         enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
