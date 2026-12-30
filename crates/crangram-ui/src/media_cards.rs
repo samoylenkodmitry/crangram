@@ -282,6 +282,7 @@ pub(crate) fn VideoAttachment(
                     message_id,
                     data.file_name.clone(),
                     data.thumb_bytes.clone(),
+                    palette,
                 );
             } else if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
                 let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());

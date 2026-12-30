@@ -423,6 +423,7 @@ mod players {
     struct Clip {
         bytes: Arc<[u8]>,
         role: AudioRole,
+        sink: PlayerSink,
     }
     static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
     static STREAMS: Mutex<Vec<(u64, PlayerSink)>> = Mutex::new(Vec::new());
@@ -450,6 +451,7 @@ mod players {
                 CLIPS.lock().expect("clips").push(Clip {
                     bytes: Arc::clone(bytes),
                     role: self.1,
+                    sink: self.0.clone(),
                 });
             }
             if let Some(source) = &item.source {
@@ -809,12 +811,10 @@ mod players {
     fn a_gif_of_a_chat_plays_from_a_file_that_another_thread_reads() {
         install_players();
         let clip = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00wave";
-        let clip_role = || {
-            let clips = CLIPS.lock().expect("clips");
-            clips
-                .iter()
-                .find(|item| item.bytes[..] == clip[..])
-                .map(|item| item.role)
+        let take_clip = || {
+            let mut clips = CLIPS.lock().expect("clips");
+            let index = clips.iter().position(|item| item.bytes[..] == clip[..])?;
+            Some(clips.swap_remove(index))
         };
         save_media(&message_media_cache_key(CHAT, GIF), clip).expect("a cached clip");
         let gif = MessageAttachment::Video {
@@ -841,9 +841,9 @@ mod players {
             let _ = wake.try_send(());
         });
         robot.wait_for_idle();
-        let role = loop {
-            if let Some(role) = clip_role() {
-                break role;
+        let opened = loop {
+            if let Some(loaded) = take_clip() {
+                break loaded;
             }
             frames
                 .recv_timeout(Duration::from_secs(5))
@@ -852,10 +852,23 @@ mod players {
         };
         robot.shell_mut().clear_frame_waker();
         assert_eq!(
-            role,
+            opened.role,
             AudioRole::Muted,
             "a looping GIF must not own lock-screen controls"
         );
+        robot.find_by_text("Opening GIF…").assert_exists();
+        opened
+            .sink
+            .report_error(PlayerError::Decoder("failed to decode".into()));
+        robot.wait_for_idle();
+        assert!(robot.find_by_text("Retry GIF").click());
+        robot.wait_for_idle();
+        let retried = take_clip().expect("retry reopens the downloaded clip");
+        retried.sink.set_playback_state(PlayerState::Ready);
+        retried.sink.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        assert!(!robot.find_by_text("Retry GIF").exists());
         let reader = GIF_READER.lock().expect("reader").expect("a read");
         assert_ne!(
             reader,

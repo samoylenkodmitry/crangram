@@ -283,7 +283,7 @@ fn groups_never_offer_effects_from_another_conversation() {
     snap.dialogs[0].id = group;
     snap.active_chat = Some(group);
     let mut robot = render(snap, |cmd| {
-        assert!(!matches!(cmd, ClientCommand::LoadMessageEffects))
+        assert!(!matches!(cmd, ClientCommand::LoadMessageEffects));
     });
     assert!(!robot.find_by_tag("composer-remove-effect").exists());
     open_effects(&mut robot);

@@ -41,7 +41,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
 use cranpose_services::{
     AudioRole, MediaItem, MediaMetadata, PlayerState, TrackSelectionParameters, TrackType,
-    rememberPlayerState,
+    rememberPlayerError, rememberPlayerState,
 };
 use cranpose_services::{MediaCommand, acquire_background_work, rememberMediaCommands};
 
@@ -882,24 +882,37 @@ fn VideoPlayerModalBody(
     );
 }
 
+#[cfg(feature = "video")]
+#[derive(Clone, PartialEq)]
+enum GifSource {
+    Loading,
+    Missing,
+    Cached(SharedBytes),
+}
+
 #[composable]
 pub(crate) fn InlineGifSurface(
     chat: ChatId,
     message_id: i64,
     file_name: String,
     thumb_bytes: Option<SharedBytes>,
+    palette: CrangramPalette,
 ) {
     #[cfg(feature = "video")]
     {
-        let cached = produceState(None, (chat, message_id), move |clip| async move {
-            let read = async move { load_cached_message_media(chat, message_id) };
-            clip.set(
-                with_context(&Dispatchers::io(), read)
+        let cached = produceState(
+            GifSource::Loading,
+            (chat, message_id),
+            move |clip| async move {
+                let read = async move { load_cached_message_media(chat, message_id) };
+                let bytes = with_context(&Dispatchers::io(), read)
                     .await
-                    .unwrap_or_default(),
-            );
-        });
-        if let Some(bytes) = cached.get() {
+                    .unwrap_or_default();
+                clip.set(bytes.map_or(GifSource::Missing, GifSource::Cached));
+            },
+        );
+        let source = cached.get();
+        if let GifSource::Cached(bytes) = source {
             let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted));
             let mime = sniff_media_mime(&bytes, &file_name);
             PlayMedia(
@@ -907,26 +920,61 @@ pub(crate) fn InlineGifSurface(
                 MediaItem::from_bytes(bytes.to_arc(), mime),
                 MediaPlayback::Loop,
             );
-            let thumb_shutter = thumb_bytes;
-            let alt = file_name;
+            let failed = rememberPlayerError(&player).value().is_some();
             ContentFrame(
-                player,
+                player.clone(),
                 Modifier::empty().fill_max_size(),
                 ContentScale::Crop,
                 move || {
                     ThumbShutter(
                         chat,
                         message_id,
-                        thumb_shutter.clone(),
-                        alt.clone(),
+                        thumb_bytes.clone(),
+                        file_name.clone(),
                         ContentScale::Crop,
                     );
+                    if failed {
+                        let retry = player.clone();
+                        PillButton(
+                            "Retry GIF".to_owned(),
+                            palette.surface_elevated,
+                            palette.text_primary,
+                            Modifier::empty().test_tag(format!("gif-retry-{message_id}")),
+                            move || {
+                                retry.prepare();
+                                retry.play();
+                            },
+                        );
+                    } else {
+                        GifHint("Opening GIF…", palette);
+                    }
                 },
             );
             return;
         }
+        ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
+        let hint = if source == GifSource::Missing {
+            "Tap to open GIF"
+        } else {
+            "Opening GIF…"
+        };
+        GifHint(hint, palette);
     }
-    ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
+    #[cfg(not(feature = "video"))]
+    {
+        ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
+        GifHint("GIF preview unavailable", palette);
+    }
+}
+
+#[composable]
+fn GifHint(text: &'static str, palette: CrangramPalette) {
+    Text(
+        text,
+        crate::glass::pill(Modifier::empty(), palette.surface_elevated)
+            .padding_symmetric(12.0, 6.0),
+        text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
+    );
 }
 
 #[composable]
