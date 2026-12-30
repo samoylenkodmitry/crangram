@@ -105,6 +105,11 @@ pub(super) fn on_attachment_result(
     now_ms: u64,
 ) {
     let message = match process_receipt(c, target, delivery, body, now_ms) {
+        Some(crate::ScheduleReceipt::Queued)
+            if target.chat.is_saved_messages(c.session.user_id) =>
+        {
+            "Reminder set"
+        }
         Some(crate::ScheduleReceipt::Queued) => "Attachment scheduled",
         Some(crate::ScheduleReceipt::Sent) => "Telegram sent the attachment immediately",
         None => {

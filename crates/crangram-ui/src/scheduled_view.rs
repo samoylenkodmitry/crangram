@@ -114,6 +114,11 @@ fn Queue(
     palette: CrangramPalette,
     vm: Handle<OutboxViewModel>,
 ) {
+    let reminders = vm
+        .get()
+        .account()
+        .collectAsStateWithLifecycle()
+        .read(|me| view.chat.is_saved_messages(me.as_ref().map(|p| p.user_id)));
     let busy = matches!(
         view.status,
         OutboxStatus::Loading | OutboxStatus::Updating(_)
@@ -139,7 +144,7 @@ fn Queue(
                     .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
                     Text(
-                        "Scheduled",
+                        if reminders { "Reminders" } else { "Scheduled" },
                         Modifier::empty().weight(1.0),
                         text_style(18.0, FontWeight::BOLD, palette.text_primary),
                     );
@@ -170,15 +175,25 @@ fn Queue(
             }
             let status = match &view.status {
                 OutboxStatus::Failed(error) => Some((error.as_str(), palette.danger_red)),
-                OutboxStatus::Loading => {
-                    Some(("Loading scheduled messages…", palette.text_secondary))
-                }
+                OutboxStatus::Loading => Some((
+                    if reminders {
+                        "Loading reminders…"
+                    } else {
+                        "Loading scheduled messages…"
+                    },
+                    palette.text_secondary,
+                )),
                 OutboxStatus::Updating(_) => {
                     Some(("Waiting for Telegram…", palette.text_secondary))
                 }
-                OutboxStatus::Ready if view.messages.is_empty() => {
-                    Some(("No scheduled messages", palette.text_secondary))
-                }
+                OutboxStatus::Ready if view.messages.is_empty() => Some((
+                    if reminders {
+                        "No reminders"
+                    } else {
+                        "No scheduled messages"
+                    },
+                    palette.text_secondary,
+                )),
                 OutboxStatus::Ready => None,
             };
             if let Some((line, color)) = status {

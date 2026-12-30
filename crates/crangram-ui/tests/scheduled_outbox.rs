@@ -444,3 +444,28 @@ fn a_short_screen_can_cancel_the_repeat_picker_without_changing_delivery() {
         .assert_exists();
     assert!(actions.borrow().is_empty());
 }
+
+#[test]
+fn the_saved_messages_picker_and_outbox_identify_reminders_by_account() {
+    let ChatId::User(owner) = CHAT else {
+        panic!("private fixture")
+    };
+    let profile = crangram_client::AccountProfile {
+        user_id: owner,
+        ..Default::default()
+    };
+    let mut snap = conversation();
+    snap.profile = Some(profile.clone());
+    let (mut robot, actions) = record(snap);
+    tap(&mut robot, "composer-attach-btn");
+    robot.find_by_text("Set reminder").assert_exists();
+    robot.find_by_text("Reminders").assert_exists();
+    tap(&mut robot, "composer-outbox");
+    assert_eq!(actions.borrow().as_slice(), [ScheduledAction::Open]);
+    drop(robot);
+    let mut snap = queue(OutboxStatus::Ready);
+    snap.profile = Some(profile);
+    let (mut robot, _) = record(snap);
+    robot.find_by_text("Reminders").assert_exists();
+    assert!(!robot.find_by_text("Scheduled").exists());
+}

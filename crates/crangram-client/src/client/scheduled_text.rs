@@ -79,6 +79,9 @@ pub(super) fn on_result(
     }
     c.status_banner = Some(
         match receipt {
+            crate::ScheduleReceipt::Queued if target.chat.is_saved_messages(c.session.user_id) => {
+                "Reminder set"
+            }
             crate::ScheduleReceipt::Queued => "Message scheduled",
             crate::ScheduleReceipt::Sent => "Telegram sent the message immediately",
         }
