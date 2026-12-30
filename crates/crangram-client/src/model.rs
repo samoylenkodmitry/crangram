@@ -2880,6 +2880,9 @@ pub enum ClientCommand {
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.
     TerminateOtherSessions,
+    /// Approves another Telegram session from a scanned `tg://login?token=…` QR code
+    /// (`auth.acceptLoginToken`).
+    AcceptLoginToken(String),
     /// Read the inactivity period from Telegram.
     LoadInactivity,
     /// Apply the change confirmed against a known account setting.

@@ -507,7 +507,7 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PreviewMirror {
+pub(crate) enum PreviewMirror {
     Mirror,
     Normal,
 }
@@ -522,7 +522,10 @@ fn preview_inverse_rotate(rot: u16, sw: usize, sh: usize, ux: usize, uy: usize) 
     }
 }
 
-fn downscale_camera_frame(frame: &CameraFrame, mirror: PreviewMirror) -> Option<ImageBitmap> {
+pub(crate) fn downscale_camera_frame(
+    frame: &CameraFrame,
+    mirror: PreviewMirror,
+) -> Option<ImageBitmap> {
     let sw = frame.width as usize;
     let sh = frame.height as usize;
     if sw == 0 || sh == 0 {
@@ -602,7 +605,7 @@ fn downscale_camera_frame(frame: &CameraFrame, mirror: PreviewMirror) -> Option<
     ImageBitmap::from_rgba8(dw as u32, dh as u32, pixels).ok()
 }
 
-fn crop_src_rect(src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> Rect {
+pub(crate) fn crop_src_rect(src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> Rect {
     if src_w <= 0.0 || src_h <= 0.0 || dst_w <= 0.0 || dst_h <= 0.0 {
         return Rect::from_origin_size(
             Point { x: 0.0, y: 0.0 },

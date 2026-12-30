@@ -182,3 +182,104 @@ fn new_login_updates_prompt_review_without_approving_any_device() {
             .is_some_and(|label| label.contains("Review a new login"))
     );
 }
+
+#[test]
+fn accept_login_token_approves_qr_session_and_rejects_invalid_or_expired_tokens() {
+    use std::sync::{Arc, Mutex};
+
+    use crangram_client::parse_login_qr_token;
+    use crangram_tl::api::functions::auth::AcceptLoginToken;
+
+    use super::support::blobs::lock;
+
+    // 1. Parser validates URL-safe base64url tokens and rejects unrelated or malformed URIs.
+    let expected_token: Vec<u8> = (0u8..24).collect();
+    let qr_uri = "tg://login?token=AAECAwQFBgcICQoLDA0ODxAREhMUFRYX";
+    assert_eq!(parse_login_qr_token(qr_uri), Some(expected_token.clone()));
+    assert_eq!(parse_login_qr_token("https://t.me/not_a_login"), None);
+    assert_eq!(parse_login_qr_token("tg://login?token=!!"), None);
+    assert_eq!(parse_login_qr_token("tg://login?token=AA"), None);
+
+    let seen_tokens = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let tokens_dc = Arc::clone(&seen_tokens);
+    let mut app = loaded(false, move |query| {
+        if let Ok(req) = AcceptLoginToken::from_bytes(query) {
+            let call_idx = {
+                let mut seen = lock(&tokens_dc);
+                seen.push(req.token);
+                seen.len()
+            };
+            if call_idx == 1 {
+                return Reply::Result(
+                    types::Authorization {
+                        current: false,
+                        official_app: false,
+                        password_pending: false,
+                        encrypted_requests_disabled: false,
+                        call_requests_disabled: false,
+                        unconfirmed: false,
+                        sim_bind_primary: false,
+                        hash: 77_001,
+                        device_model: "Linux Workstation".into(),
+                        platform: "Linux".into(),
+                        system_version: "Arch".into(),
+                        api_id: 1,
+                        app_name: "CranGram".into(),
+                        app_version: "0.1.20".into(),
+                        date_created: 1_700_000_500,
+                        date_active: 1_700_000_500,
+                        ip: "10.0.0.9".into(),
+                        country: "Serbia".into(),
+                        region: String::new(),
+                    }
+                    .to_bytes(),
+                );
+            }
+            return Reply::Error(400, "AUTH_TOKEN_EXPIRED".into());
+        }
+        Reply::Silence
+    });
+
+    // 2. Invalid QR URI fails locally with zero RPCs.
+    app.client.dispatch(ClientCommand::AcceptLoginToken(
+        "https://example.com".into(),
+    ));
+    app.client.tick();
+    assert!(lock(&seen_tokens).is_empty());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|s| s.contains("Not a valid Telegram login QR code"))
+    );
+
+    // 3. Valid QR URI sends auth.acceptLoginToken and appends the approved device to active_sessions.
+    app.client
+        .dispatch(ClientCommand::AcceptLoginToken(qr_uri.into()));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_sessions
+            .iter()
+            .any(|s| s.hash == 77_001 && s.device_model == "Linux Workstation")
+    }));
+    assert_eq!(lock(&seen_tokens).as_slice(), [expected_token.as_slice()]);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|s| s.contains("Linux Workstation"))
+    );
+
+    // 4. Expired token error from Telegram surfaces status banner without corrupting sessions.
+    app.client
+        .dispatch(ClientCommand::AcceptLoginToken(qr_uri.into()));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|s| s.to_ascii_lowercase().contains("expired"))
+    }));
+    assert_eq!(app.client.snapshot_ref().active_sessions.len(), 3);
+}

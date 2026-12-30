@@ -12,6 +12,7 @@ pub(crate) enum Request {
     Change(i64, DeviceSetting),
     Revoke(i64),
     RevokeOthers,
+    AcceptLoginToken,
 }
 
 fn send(c: &mut TelegramClient, method: &impl TlFunction, request: Request) {
@@ -87,6 +88,38 @@ pub(super) fn revoke_others(c: &mut TelegramClient) {
     }
 }
 
+pub(super) fn accept_login_token(c: &mut TelegramClient, raw_uri: String) {
+    let Some(token) = crate::parse_login_qr_token(&raw_uri) else {
+        failed(c, "Not a valid Telegram login QR code".into());
+        return;
+    };
+    send(
+        c,
+        &functions::auth::AcceptLoginToken { token },
+        Request::AcceptLoginToken,
+    );
+}
+
+pub(super) fn on_rpc_error(
+    c: &mut TelegramClient,
+    request: Request,
+    error: &crangram_mtproto::RpcErrorInfo,
+) {
+    let reason = if matches!(request, Request::AcceptLoginToken) {
+        match error.message.as_str() {
+            "AUTH_TOKEN_EXPIRED" => {
+                "Login QR code expired — scan the refreshed code on the other device".to_owned()
+            }
+            "AUTH_TOKEN_ALREADY_ACCEPTED" => "Login QR code was already approved".to_owned(),
+            "AUTH_TOKEN_INVALID" => "Invalid Telegram login QR token".to_owned(),
+            _ => super::format_rpc_error(error),
+        }
+    } else {
+        super::format_rpc_error(error)
+    };
+    failed(c, reason);
+}
+
 pub(super) fn failed(c: &mut TelegramClient, reason: String) {
     c.sessions_loading = false;
     c.status_banner = Some(reason);
@@ -105,16 +138,23 @@ pub(super) fn disconnected(c: &mut TelegramClient) {
 pub(super) fn receive(c: &mut TelegramClient, request: Request, body: &[u8]) {
     c.sessions_loading = false;
     c.mark_dirty_slices(DirtySlices::SESSIONS);
-    if matches!(request, Request::List) {
-        list(c, body);
-        return;
+    match request {
+        Request::List => {
+            list(c, body);
+            return;
+        }
+        Request::AcceptLoginToken => {
+            accept_login_result(c, body);
+            return;
+        }
+        _ => {}
     }
     if !matches!(bool::from_bytes(body), Ok(true)) {
         failed(c, "Telegram did not confirm the device change".into());
         return;
     }
     let notice = match request {
-        Request::List => return,
+        Request::List | Request::AcceptLoginToken => return,
         Request::Change(hash, setting) => {
             let Some(device) = c
                 .active_sessions
@@ -143,6 +183,52 @@ pub(super) fn receive(c: &mut TelegramClient, request: Request, body: &[u8]) {
     c.mark_dirty_slices(DirtySlices::BANNER);
 }
 
+fn authorization_to_summary(auth: types::Authorization) -> ActiveSessionSummary {
+    ActiveSessionSummary {
+        hash: auth.hash,
+        current: auth.current,
+        unconfirmed: auth.unconfirmed,
+        accepts_calls: !auth.call_requests_disabled,
+        accepts_secret_chats: !auth.encrypted_requests_disabled,
+        device_model: auth.device_model,
+        platform: auth.platform,
+        app_name: auth.app_name,
+        app_version: auth.app_version,
+        country: auth.country,
+        ip: auth.ip,
+        date_active: auth.date_active,
+    }
+}
+
+fn sort_sessions(sessions: &mut [ActiveSessionSummary]) {
+    sessions.sort_by(|a, b| {
+        b.current
+            .cmp(&a.current)
+            .then_with(|| b.unconfirmed.cmp(&a.unconfirmed))
+            .then_with(|| b.date_active.cmp(&a.date_active))
+    });
+}
+
+fn accept_login_result(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(auth) = types::Authorization::from_bytes(body) else {
+        failed(c, "Telegram did not confirm the QR login approval".into());
+        return;
+    };
+    let summary = authorization_to_summary(auth);
+    let label = if !summary.device_model.is_empty() {
+        summary.device_model.clone()
+    } else if !summary.app_name.is_empty() {
+        summary.app_name.clone()
+    } else {
+        "new device".to_owned()
+    };
+    c.active_sessions.retain(|s| s.hash != summary.hash);
+    c.active_sessions.push(summary);
+    sort_sessions(&mut c.active_sessions);
+    c.status_banner = Some(format!("Approved login for {label}"));
+    c.mark_dirty_slices(DirtySlices::SESSIONS.union(DirtySlices::BANNER));
+}
+
 fn list(c: &mut TelegramClient, body: &[u8]) {
     let Ok(resp) = types::account::Authorizations::from_bytes(body) else {
         failed(c, "Could not read the device list".into());
@@ -151,26 +237,8 @@ fn list(c: &mut TelegramClient, body: &[u8]) {
     let mut sessions: Vec<ActiveSessionSummary> = resp
         .authorizations
         .into_iter()
-        .map(|auth| ActiveSessionSummary {
-            hash: auth.hash,
-            current: auth.current,
-            unconfirmed: auth.unconfirmed,
-            accepts_calls: !auth.call_requests_disabled,
-            accepts_secret_chats: !auth.encrypted_requests_disabled,
-            device_model: auth.device_model,
-            platform: auth.platform,
-            app_name: auth.app_name,
-            app_version: auth.app_version,
-            country: auth.country,
-            ip: auth.ip,
-            date_active: auth.date_active,
-        })
+        .map(authorization_to_summary)
         .collect();
-    sessions.sort_by(|a, b| {
-        b.current
-            .cmp(&a.current)
-            .then_with(|| b.unconfirmed.cmp(&a.unconfirmed))
-            .then_with(|| b.date_active.cmp(&a.date_active))
-    });
+    sort_sessions(&mut sessions);
     c.active_sessions = sessions;
 }
