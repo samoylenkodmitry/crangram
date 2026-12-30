@@ -36,13 +36,15 @@ use cranpose_services::{
     LifecycleState, LocationAccuracy, LocationError, LocationFix, LocationPermission,
     LocationProvider, LocationReading, LocationStatus, PasskeyAssertionResponse,
     PasskeyAvailability, PasskeyProvider, PasskeyRegistrationResponse, PasskeyRequest,
-    clear_platform_contacts, clear_platform_location, dispatch_lifecycle_state,
-    finish_passkey_assertion, finish_passkey_registration, publish_call_ui_event, publish_contacts,
-    publish_location, set_platform_contacts, set_platform_location, set_platform_passkey_provider,
-    unix_time_ms,
+    SpeechAvailability, SpeechBackend, SpeechError, SpeechEvent, SpeechRequest,
+    clear_platform_contacts, clear_platform_location, clear_platform_speech,
+    dispatch_lifecycle_state, finish_passkey_assertion, finish_passkey_registration,
+    publish_call_ui_event, publish_contacts, publish_location, publish_speech_event,
+    set_platform_contacts, set_platform_location, set_platform_passkey_provider,
+    set_platform_speech, unix_time_ms,
 };
 use scroll::scroll_to;
-use support::{CHAT, conversation, render, render_commands};
+use support::{CHAT, conversation, render, render_commands, render_with_scheduler};
 
 static LOCATION_TEST: Mutex<()> = Mutex::new(());
 
@@ -786,4 +788,156 @@ mod system_pip_tests {
         robot.wait_for_idle();
         robot.find_by_tag("video-player-modal").assert_exists();
     }
+}
+
+static SPEECH_TEST: Mutex<()> = Mutex::new(());
+
+#[derive(Default)]
+struct StubSpeechBackend {
+    starts: Mutex<Vec<SpeechRequest>>,
+    stops: AtomicUsize,
+    cancels: AtomicUsize,
+}
+
+impl SpeechBackend for StubSpeechBackend {
+    fn availability(&self) -> SpeechAvailability {
+        SpeechAvailability::Available
+    }
+
+    fn start(&self, request: &SpeechRequest) -> Result<(), SpeechError> {
+        self.starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(request.clone());
+        publish_speech_event(SpeechEvent::Started);
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), SpeechError> {
+        self.stops.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn cancel(&self) {
+        self.cancels.fetch_add(1, Ordering::AcqRel);
+        publish_speech_event(SpeechEvent::Ended);
+    }
+}
+
+struct SpeechGuard;
+impl Drop for SpeechGuard {
+    fn drop(&mut self) {
+        clear_platform_speech();
+    }
+}
+
+#[test]
+fn speech_dictation_button_stays_hidden_when_platform_has_no_speech_backend() {
+    let _serial = SPEECH_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    clear_platform_speech();
+    let _guard = SpeechGuard;
+
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let mut robot = render(snap, |_| {});
+    robot.set_viewport(480, 800);
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("open-search-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("dialog-search-input").assert_exists();
+    assert!(
+        !robot.find_by_tag("search-dictation-btn").exists(),
+        "voice dictation button must stay hidden when speech recognition is unsupported"
+    );
+}
+
+#[test]
+fn speech_dictation_populates_editable_search_query_and_cancels_on_close() {
+    let _serial = SPEECH_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let backend = Arc::new(StubSpeechBackend::default());
+    set_platform_speech(Some(Arc::clone(&backend) as _));
+    let _guard = SpeechGuard;
+
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let mut robot = render_with_scheduler(
+        snap,
+        move |cmd| sink.borrow_mut().push(cmd),
+        Some(Rc::clone(&time)),
+    );
+    robot.set_viewport(480, 800);
+    time.run_current();
+    robot.wait_for_motion();
+
+    // Open chat list search -> trailing microphone dictation button appears.
+    assert!(robot.find_by_tag("open-search-btn").click());
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("search-dictation-btn").assert_exists();
+
+    // Start voice dictation and stream live partial + final transcripts.
+    assert!(robot.find_by_tag("search-dictation-btn").click());
+    time.run_current();
+    robot.wait_for_motion();
+    {
+        let starts = backend
+            .starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].prompt.as_deref(), Some("Search chats"));
+    }
+
+    publish_speech_event(SpeechEvent::PartialTranscript("leet".into()));
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("leet").assert_exists();
+
+    // Tapping Stop asks the recognizer to finalize and still accepts the trailing FinalTranscript.
+    assert!(robot.find_by_tag("search-dictation-btn").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(backend.stops.load(Ordering::Acquire), 1);
+
+    publish_speech_event(SpeechEvent::FinalTranscript("leetcode".into()));
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("leetcode").assert_exists();
+    // Transcript stays editable after recognition ends (clear button replaces mic).
+    robot.find_by_tag("clear-search").assert_exists();
+
+    // Search debounce dispatches global search for the dictated transcript.
+    time.advance_time_by(std::time::Duration::from_millis(300));
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::Search(q) if q == "leetcode")),
+        "dictated search query must trigger global search"
+    );
+
+    // Clear query, restart dictation, and verify closing search cancels recognition cleanly.
+    assert!(robot.find_by_tag("clear-search").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("search-dictation-btn").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("close-search-btn").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(
+        backend.cancels.load(Ordering::Acquire) >= 1,
+        "closing search while dictating must cancel speech recognition"
+    );
 }

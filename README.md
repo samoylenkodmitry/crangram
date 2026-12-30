@@ -257,7 +257,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Jump to a day in chat history | Tested | The date divider opens a calendar with marked days and retry. | [UI](crates/crangram-ui/tests/chat_menu.rs) · [Client](crates/crangram-client/tests/transfers/calendar.rs) |
 | Jump to an unread reaction or mention | Tested | Separate floating controls navigate and allow clearing all. | [UI](crates/crangram-ui/tests/unread_alerts.rs) |
 | Open a result with Enter or the Search key | Later PR | Search opens the first matching chat or the first message when no chat matches. A change to the field invalidates the previous result. Invitations still require review. | [UI](crates/crangram-ui/tests/directory_search.rs) |
-| Dictate a search query | Unverified | Check voice input permissions and an editable transcript. | — |
+| Dictate a search query | Tested | Search fields expose a microphone button via Cranpose `speech` (`SFSpeechRecognizer`, Android `SpeechRecognizer`, Windows WinRT `SpeechRecognizer`, Web Speech API), streaming live partial and editable final transcripts into the query and cancelling cleanly on close. | [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Search for related channels from a result | Unverified | Compare global recommendations with the profile suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
 
 </details>
