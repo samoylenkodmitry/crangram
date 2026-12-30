@@ -66,6 +66,10 @@ impl MessageQuote {
         &self.text
     }
 
+    pub(crate) fn spans(&self) -> &[TextSpan] {
+        &self.spans
+    }
+
     /// Returns a unique link destination when the entire excerpt is part of one label.
     #[must_use]
     pub fn link_target(&self) -> Option<&str> {

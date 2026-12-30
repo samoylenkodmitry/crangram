@@ -61,20 +61,29 @@ pub(super) fn incoming(
 }
 
 pub(super) fn forget(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
-    let active = DraftTarget::active(c, chat);
-    let mut changed = false;
-    for (target, version) in &mut c.draft_versions {
-        if target.chat == chat
-            && version
-                .reply
-                .as_ref()
-                .is_some_and(|r| message_ids.contains(&r.message_id))
-        {
-            version.reply = None;
-            changed |= *target == active;
-        }
+    forget_matching(c, |key, reply| {
+        key == chat.stable_key() && message_ids.contains(&reply.message_id)
+    });
+}
+
+/// Remove the cached header even if the original has never entered local history.
+pub(super) fn forget_matching(
+    c: &mut TelegramClient,
+    matches: impl Fn(i64, &AttachmentReply) -> bool,
+) {
+    let chats = c.drafts.forget_replies(|key, reply| matches(*key, reply));
+    let topics = c
+        .topic_drafts
+        .forget_replies(|(key, _), reply| matches(*key, reply));
+    if chats {
+        let result = crate::storage::save_drafts_for_session(&c.session, &c.drafts);
+        super::draft_target::report_write(c, result);
     }
-    if changed && active.is_active(c) {
+    if topics {
+        let result = crate::storage::save_topic_drafts_for_session(&c.session, &c.topic_drafts);
+        super::draft_target::report_write(c, result);
+    }
+    if chats || topics {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }

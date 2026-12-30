@@ -2,7 +2,7 @@
 
 pub(crate) mod downloads;
 mod draft_cache;
-pub(crate) use draft_cache::{DraftCache, DraftSync};
+pub(crate) use draft_cache::{DraftCache, DraftState, DraftSync};
 pub(crate) mod recent_searches;
 
 use core::fmt;
@@ -826,14 +826,14 @@ pub(crate) fn save_drafts_for_session(
     save_drafts_at_key(
         &scoped_key_for_session(session, DRAFTS_KEY),
         &drafts.texts,
-        &drafts.sync,
+        &drafts.states,
     )
 }
 
 fn save_drafts_at_key(
     key: &str,
     drafts: &HashMap<i64, String>,
-    sync: &HashMap<i64, DraftSync>,
+    sync: &HashMap<i64, DraftState>,
 ) -> Result<(), ClientError> {
     save_draft_map(key, DRAFTS_MAGIC, drafts, sync, |out, chat| {
         out.extend_from_slice(&chat.to_le_bytes());
@@ -874,14 +874,14 @@ pub(crate) fn save_topic_drafts_for_session(
     save_topic_drafts_at_key(
         &scoped_key_for_session(session, TOPIC_DRAFTS_KEY),
         &drafts.texts,
-        &drafts.sync,
+        &drafts.states,
     )
 }
 
 fn save_topic_drafts_at_key(
     key: &str,
     drafts: &TopicDrafts,
-    sync: &HashMap<(i64, i32), DraftSync>,
+    sync: &HashMap<(i64, i32), DraftState>,
 ) -> Result<(), ClientError> {
     save_draft_map(
         key,
@@ -1733,7 +1733,7 @@ fn save_draft_map<K>(
     key: &str,
     magic: [u8; 4],
     drafts: &HashMap<K, String>,
-    sync: &HashMap<K, DraftSync>,
+    sync: &HashMap<K, DraftState>,
     write_key: impl Fn(&mut Vec<u8>, &K),
 ) -> Result<(), ClientError> {
     if drafts.is_empty() && sync.is_empty() {
@@ -1767,7 +1767,7 @@ fn load_draft_map<K: Eq + core::hash::Hash>(
     let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
         return Ok(DraftCache {
             texts: HashMap::new(),
-            sync: HashMap::new(),
+            states: HashMap::new(),
         });
     };
     let mut r = SliceReader::new(&bytes);
@@ -1789,7 +1789,10 @@ fn load_draft_map<K: Eq + core::hash::Hash>(
     }
     Ok(DraftCache {
         texts: map,
-        sync: draft_cache::read_sync(&mut r, read_key)?,
+        states: draft_cache::read_sync(&mut r, read_key).unwrap_or_else(|error| {
+            log::warn!("invalid draft metadata, preserving local text: {error}");
+            HashMap::new()
+        }),
     })
 }
 

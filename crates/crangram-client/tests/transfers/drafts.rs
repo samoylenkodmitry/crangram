@@ -909,3 +909,237 @@ fn an_offline_preview_edit_retains_the_cloud_text_when_the_list_is_empty_after_r
         DraftPreviewPreference::Disabled
     );
 }
+
+fn after_restart(page: types::UpdateDraftMessage, local_edit: bool) -> SignedIn {
+    use super::forum::{page as topics, topic};
+    let topic_id = page.top_msg_id;
+    let mut first = true;
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut data = forum_dialogs();
+            if let enums::Dialog::Dialog(dialog) = &mut data.dialogs[0] {
+                dialog.folder_id = None;
+                if !std::mem::take(&mut first) && topic_id.is_none() {
+                    dialog.draft = Some(page.draft.clone());
+                }
+            }
+            return Reply::Result(data.to_bytes());
+        }
+        if calls::<messages::GetForumTopics>(query) {
+            let mut row = topic(42, "Projects", 90, 0);
+            if let enums::ForumTopic::ForumTopic(body) = &mut row
+                && topic_id == Some(42)
+            {
+                body.draft = Some(page.draft.clone());
+            }
+            return Reply::Result(topics(1, vec![row]).to_bytes());
+        }
+        if calls::<messages::SaveDraft>(query) {
+            assert!(local_edit, "applying the server page echoed an edit");
+            return Reply::Result(false.to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    deliver_draft(&mut app, incoming(5, Some("Last update"), topic_id));
+    if local_edit {
+        let target = crangram_client::client::DraftTarget {
+            chat: CHAT,
+            topic_id,
+        };
+        app.client.dispatch(target.command("Unsent".into()));
+        app.client.tick();
+    }
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+    app
+}
+
+#[test]
+fn a_newer_dialog_page_restores_the_new_quoted_reply_without_a_live_update() {
+    let mut update = quoted_update(6, None);
+    let enums::DraftMessage::DraftMessage(body) = &mut update.draft else {
+        panic!("draft")
+    };
+    body.message = "Read https://example.org/guide".into();
+    body.invert_media = true;
+    let mut app = after_restart(update, false);
+    assert_eq!(draft(&app), Some("Read https://example.org/guide"));
+    let snap = app.client.snapshot_ref();
+    assert_eq!(
+        snap.active_draft_preview,
+        crangram_client::DraftPreviewPreference::MediaAbove
+    );
+    let reply = snap.active_draft_reply.as_ref().expect("reply");
+    assert_eq!(reply.message_id, 93);
+    assert_eq!(reply.quote.as_ref().expect("quote").offset(), 7);
+    deliver_draft(&mut app, incoming(5, Some("late live edit"), None));
+    assert_eq!(draft(&app), Some("Read https://example.org/guide"));
+}
+
+#[test]
+fn a_newer_page_can_clear_a_confirmed_draft_but_never_an_offline_edit() {
+    for local in [true, false] {
+        for topic in [None, Some(42)] {
+            let app = after_restart(incoming(6, None, topic), local);
+            assert_eq!(
+                topic.map_or_else(|| draft(&app), |id| topic_text(&app, id)),
+                local.then_some("Unsent")
+            );
+        }
+    }
+}
+
+#[test]
+fn topic_pages_replace_only_older_confirmed_drafts_after_restart() {
+    for (date, local, expected) in [
+        (4, false, "Last update"),
+        (5, false, "Last update"),
+        (6, true, "Unsent"),
+        (6, false, "A draft"),
+    ] {
+        let app = after_restart(quoted_update(date, Some(42)), local);
+        assert_eq!(
+            topic_text(&app, 42),
+            Some(expected),
+            "date {date}, local {local}"
+        );
+        assert_eq!(draft(&app), None);
+        assert_eq!(
+            storage::load_topic_drafts().expect("storage")[&(CHAT.stable_key(), 42)],
+            expected
+        );
+    }
+}
+
+fn reopen_chat(app: &mut SignedIn) {
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+}
+
+#[test]
+fn a_rejected_edit_restores_the_local_quote_and_its_utf16_range_after_restart() {
+    use crangram_client::{AttachmentReply, MessageQuote, client::DraftTarget};
+    let mut app = open_with_draft(Some(false), Some(incoming(1, Some("Keep me"), None).draft));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+    let target = DraftTarget {
+        chat: CHAT,
+        topic_id: None,
+    };
+    let local = AttachmentReply {
+        message_id: 93,
+        quote: MessageQuote::selected("🌙 blue", &[], "🌙 ".len(), "🌙 blue".len()),
+    };
+    app.client.dispatch(ClientCommand::SetDraftReply {
+        target,
+        reply: Some(local.clone()),
+    });
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().active_draft_reply.as_ref(),
+        Some(&local)
+    );
+    reopen_chat(&mut app);
+    assert_eq!(draft(&app), Some("Keep me"));
+    assert_eq!(
+        app.client.snapshot_ref().active_draft_reply.as_ref(),
+        Some(&local)
+    );
+    app.client.dispatch(ClientCommand::SetDraftReply {
+        target,
+        reply: None,
+    });
+    app.client.tick();
+    reopen_chat(&mut app);
+    assert_eq!(draft(&app), Some("Keep me"));
+    assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+}
+
+#[test]
+fn a_topic_quote_keeps_its_formatting_when_reopened_before_the_history() {
+    let (mut app, saved) = capture_drafts();
+    deliver_draft(&mut app, quoted_update(5, Some(42)));
+    reopen_chat(&mut app);
+    assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+    app.client.dispatch(ClientCommand::SaveTopicDraft {
+        chat: CHAT,
+        topic_id: 42,
+        text: "Reopened".into(),
+    });
+    assert!(app.tick_until(|_| saved.lock().expect("capture").is_some()));
+    let req = saved.lock().expect("capture").take().expect("request");
+    let Some(enums::InputReplyTo::Message(header)) = req.reply_to else {
+        panic!("no reply")
+    };
+    assert_eq!((header.reply_to_msg_id, header.top_msg_id), (93, Some(42)));
+    assert_eq!(header.quote_text.as_deref(), Some("A🌙"));
+    assert_eq!(header.quote_offset, Some(7));
+    assert!(
+        matches!(header.quote_entities.as_deref(), Some([enums::MessageEntity::Bold(span)]) if span.offset == 0 && span.length == 3)
+    );
+}
+
+#[test]
+fn deleting_the_quoted_message_forgets_only_its_reply_even_without_loaded_history() {
+    let mut app = open(None);
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    deliver_draft(&mut app, quoted_update(5, None));
+    for channel_id in [FORUM + 1, FORUM] {
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::DeleteChannelMessages(Box::new(
+                    types::UpdateDeleteChannelMessages {
+                        channel_id,
+                        messages: vec![93],
+                        pts: 6,
+                        pts_count: 1,
+                    },
+                )),
+                date: 7,
+            }
+            .to_bytes(),
+        );
+        assert_eq!(
+            app.client.snapshot_ref().active_draft_reply.is_some(),
+            channel_id != FORUM
+        );
+        assert_eq!(draft(&app), Some("A draft"));
+    }
+    reopen_chat(&mut app);
+    assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+    assert_eq!(draft(&app), Some("A draft"));
+}
+
+#[test]
+fn enabling_protection_removes_the_saved_excerpt_without_erasing_the_unsent_answer() {
+    let mut app = open(None);
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    deliver_draft(&mut app, quoted_update(5, None));
+    assert!(app.client.snapshot_ref().active_draft_reply.is_some());
+    let mut chats = forum_dialogs().chats;
+    let enums::Chat::Channel(channel) = &mut chats[0] else {
+        panic!("forum")
+    };
+    channel.noforwards = true;
+    app.deliver(
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats,
+            date: 7,
+            seq: 0,
+        }
+        .to_bytes(),
+    );
+    assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+    reopen_chat(&mut app);
+    assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+    assert_eq!(draft(&app), Some("A draft"));
+}
