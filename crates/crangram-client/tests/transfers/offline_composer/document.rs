@@ -306,3 +306,85 @@ fn a_late_receipt_never_publishes_replaced_bytes_as_the_confirmed_file() {
     super::restart(&mut app);
     assert!(app.client.snapshot_ref().active_messages.is_empty());
 }
+
+#[test]
+fn a_captionless_document_stays_in_its_topic_and_all_messages_after_restart() {
+    use crangram_client::{ChatId, TelegramClient, TopicHistory};
+
+    use super::super::{forum::FORUM, topic_actions::forum_with};
+    let chat = ChatId::Channel(FORUM);
+    let mut original = None;
+    let mut app = forum_with(move |query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            assert!(original.is_none());
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(send) = SendMedia::from_bytes(query) {
+            if let Some(first) = &original {
+                assert_eq!(first, query);
+                return accepted();
+            }
+            assert!(send.message.is_empty());
+            assert!(send.reply_to.is_some());
+            original = Some(query.to_vec());
+            return Reply::Disconnect;
+        }
+        Reply::Silence
+    });
+    let select = |topic_id| ClientCommand::SelectForumTopic { chat, topic_id };
+    app.client.dispatch(select(Some(42)));
+    let mut command = send_document();
+    let ClientCommand::SendAttachment {
+        target, caption, ..
+    } = &mut command
+    else {
+        panic!("document");
+    };
+    target.chat = chat;
+    target.topic_id = Some(42);
+    caption.clear();
+    app.client.dispatch(command);
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    let id = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.delivery == DeliveryState::Unconfirmed)
+        .expect("pending file")
+        .id;
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    for (topic, visible) in [
+        (None, true),
+        (Some(TopicHistory::GENERAL), false),
+        (Some(42), true),
+    ] {
+        app.client.dispatch(select(topic));
+        app.client.tick();
+        assert_eq!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|m| m.id == id
+                    && m.attachment.is_some()
+                    && m.delivery == DeliveryState::Unconfirmed),
+            visible
+        );
+        if !visible {
+            app.client.dispatch(ClientCommand::RecoverMessage {
+                chat,
+                random_id: id,
+                action: MessageRecovery::Dismiss,
+            });
+        }
+    }
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        chat,
+        random_id: id,
+        action: MessageRecovery::Retry,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
+}
