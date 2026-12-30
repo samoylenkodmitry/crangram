@@ -32,6 +32,7 @@ pub(crate) struct MediaEditorSession {
 pub(crate) struct MediaEditorViewModel {
     telegram: TelegramRepository,
     session: MutableStateFlow<Option<MediaEditorSession>>,
+    effect_id: MutableStateFlow<Option<i64>>,
 }
 
 impl MediaEditorViewModel {
@@ -39,11 +40,28 @@ impl MediaEditorViewModel {
         Self {
             telegram,
             session: MutableStateFlow::new(None),
+            effect_id: MutableStateFlow::new(None),
         }
     }
 
     pub(crate) fn session(&self) -> StateFlow<Option<MediaEditorSession>> {
         self.session.as_state_flow()
+    }
+
+    pub(crate) fn effect_picker(&self, scope: coroflow::MainScope) -> super::EffectPickerViewModel {
+        super::EffectPickerViewModel::new(
+            scope,
+            self.telegram.clone(),
+            super::EffectTarget::Editor(self.effect_id.clone()),
+        )
+    }
+
+    pub(crate) fn effect_id(&self) -> StateFlow<Option<i64>> {
+        self.effect_id.as_state_flow()
+    }
+
+    pub(crate) fn profile(&self) -> StateFlow<Option<crangram_client::AccountProfile>> {
+        self.telegram.profile()
     }
 
     pub(crate) fn on_open(
@@ -54,6 +72,7 @@ impl MediaEditorViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
+        self.effect_id.set(None);
         let decoded_rgba = decode_png(&bytes).ok();
         let preview_dims = decoded_rgba.as_ref().map(|img| (img.width, img.height));
         let shared = SharedBytes::from(bytes);
@@ -325,6 +344,7 @@ impl MediaEditorViewModel {
     }
 
     pub(crate) fn on_reset(&self) {
+        self.effect_id.set(None);
         self.mutate_spec(|session| {
             session.spec = MediaEditSpec {
                 quality: MediaQuality::Original,
@@ -335,6 +355,7 @@ impl MediaEditorViewModel {
     }
 
     pub(crate) fn on_close(&self) {
+        self.effect_id.set(None);
         self.session.set(None);
     }
 
@@ -343,6 +364,7 @@ impl MediaEditorViewModel {
             return;
         };
         let request = EditedMediaRequest {
+            effect_id: self.effect_id.value(),
             file_name: session.file_name,
             mime_type: session.mime_type,
             bytes: session.original_bytes.as_slice().to_vec(),
@@ -356,7 +378,7 @@ impl MediaEditorViewModel {
             target: session.target,
             request: Box::new(request),
         });
-        self.session.set(None);
+        self.on_close();
     }
 
     fn mutate_spec(&self, update: impl FnOnce(&mut MediaEditorSession)) {

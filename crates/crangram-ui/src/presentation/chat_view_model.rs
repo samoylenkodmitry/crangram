@@ -2267,16 +2267,8 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::LoadMessageEffects);
     }
 
-    pub(crate) fn effect_picker(
-        &self,
-        scope: MainScope,
-        chat: ChatId,
-    ) -> super::EffectPickerViewModel {
-        super::EffectPickerViewModel::new(
-            scope,
-            self.telegram.clone(),
-            super::EffectTarget::Text(chat),
-        )
+    pub(crate) fn effect_picker(&self, scope: MainScope) -> super::EffectPickerViewModel {
+        super::EffectPickerViewModel::new(scope, self.telegram.clone(), super::EffectTarget::Text)
     }
 
     pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {

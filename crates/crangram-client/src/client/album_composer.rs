@@ -300,11 +300,11 @@ pub(super) fn set_schedule(
 pub(super) fn set_effect(c: &mut TelegramClient, chat: ChatId, effect_id: Option<i64>) {
     if c.album_store.state.sending
         || c.album_store.state.chat != Some(chat)
-        || !matches!(chat, ChatId::User(_))
+        || !chat.is_other_user(c.session.user_id)
     {
         return;
     }
-    let error = effect_id.and_then(|id| super::effects_dice_emoji::allowed_effect(c, id).err());
+    let error = super::effects_dice_emoji::validate_media_effect(c, chat, effect_id).err();
     if error.is_none() {
         c.album_store.state.effect_id = effect_id;
     }
@@ -346,9 +346,7 @@ pub(super) fn send_album(c: &mut TelegramClient) {
         return;
     }
     let effect_id = c.album_store.state.effect_id;
-    if let Some(id) = effect_id
-        && let Err(reason) = super::effects_dice_emoji::allowed_effect(c, id)
-    {
+    if let Err(reason) = super::effects_dice_emoji::validate_media_effect(c, chat, effect_id) {
         c.album_store.state.error = Some(reason.to_owned());
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
@@ -614,8 +612,8 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         fail_batch(c, batch_id, reason.into());
         return;
     }
-    if let Some(id) = in_flight.effect_id
-        && let Err(reason) = super::effects_dice_emoji::allowed_effect(c, id)
+    if let Err(reason) =
+        super::effects_dice_emoji::validate_media_effect(c, chat, in_flight.effect_id)
     {
         fail_batch(c, batch_id, reason.to_owned());
         return;

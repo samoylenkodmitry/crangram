@@ -1457,6 +1457,10 @@ fn send_uploaded_cloud_media(
         super::ringtones::on_ringtone_file_uploaded(c, input_file, file_name, mime_type);
         return;
     }
+    let effect = match &payload {
+        UploadPayload::EditedMedia { effect_id, .. } => *effect_id,
+        _ => None,
+    };
     let (chat, media, caption, random_id, reply_to, noforwards, invert_media) = match payload {
         UploadPayload::CloudPhoto {
             chat,
@@ -1554,6 +1558,7 @@ fn send_uploaded_cloud_media(
             spoiler,
             caption_placement,
             animation,
+            ..
         } => (
             chat,
             super::media_editor::build_edited_cloud_media(
@@ -1637,7 +1642,7 @@ fn send_uploaded_cloud_media(
         schedule_repeat_period: None,
         send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
-        effect: None,
+        effect,
         allow_paid_stars: None,
         suggested_post: None,
     };

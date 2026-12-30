@@ -117,6 +117,20 @@ pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
+pub(super) fn validate_media_effect(
+    c: &TelegramClient,
+    chat: ChatId,
+    effect_id: Option<i64>,
+) -> Result<(), &'static str> {
+    let Some(id) = effect_id else {
+        return Ok(());
+    };
+    if !chat.is_other_user(c.session.user_id) {
+        return Err("Choose a private chat to send a message effect");
+    }
+    allowed_effect(c, id)
+}
+
 pub(super) fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static str> {
     let item = c
         .effects_dice_emoji
