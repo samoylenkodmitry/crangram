@@ -841,6 +841,10 @@ fn custom_emoji_pack_search_stale_guard_emoticon_lookup_and_install_uninstall() 
         access_hash: 3000,
         short_name: "neon_cats".into(),
     });
+    // The user returns to Installed before Telegram acknowledges the install.
+    app.client.dispatch(ClientCommand::SearchCustomEmojiPacks {
+        query: String::new(),
+    });
     assert!(app.tick_until(|c| {
         c.snapshot_ref()
             .effects_dice_emoji
@@ -1177,5 +1181,95 @@ fn private_drafts_restore_effects_and_sync_a_change_without_echoing_server_updat
             ("A longer draft".to_owned(), Some(FREE_EFFECT_ID)),
             ("A longer draft".to_owned(), None),
         ]
+    );
+}
+
+#[test]
+fn changing_a_pack_query_retires_old_actions_and_stale_errors() {
+    let mut app = SignedIn::new(|body| {
+        if let Ok(req) = GetDialogs::from_bytes(body)
+            && req.folder_id != Some(1)
+        {
+            return dialogs_reply();
+        }
+        if GetEmojiStickers::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::AllStickers::AllStickers(types::messages::AllStickers {
+                    hash: 44,
+                    sets: vec![sample_sticker_set(81, "Installed", "installed", 10)],
+                })
+                .to_bytes(),
+            );
+        }
+        if GetFeaturedEmojiStickers::from_bytes(body).is_ok() {
+            return Reply::Silence;
+        }
+        if let Ok(req) = SearchEmojiStickerSets::from_bytes(body) {
+            return match req.q.as_str() {
+                "late" => Reply::Hold,
+                "new" => Reply::FlushOldestHeldError(400, "QUERY_TOO_SHORT".into()),
+                _ => Reply::Result(
+                    enums::messages::FoundStickerSets::FoundStickerSets(
+                        types::messages::FoundStickerSets {
+                            hash: 45,
+                            sets: vec![enums::StickerSetCovered::StickerSetNoCovered(
+                                types::StickerSetNoCovered {
+                                    set: sample_sticker_set(82, "First pack", "first_pack", 4),
+                                },
+                            )],
+                        },
+                    )
+                    .to_bytes(),
+                ),
+            };
+        }
+        Reply::unknown()
+    });
+    let search = |query: &str| ClientCommand::SearchCustomEmojiPacks {
+        query: query.into(),
+    };
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    app.client.dispatch(search("first"));
+    assert!(app.tick_until(|c| {
+        !c.snapshot_ref()
+            .effects_dice_emoji
+            .searched_emoji_packs
+            .is_empty()
+    }));
+    app.client.dispatch(search("late"));
+    app.client.tick();
+    let state = &app.client.snapshot_ref().effects_dice_emoji;
+    assert!(state.emoji_packs_loading);
+    assert!(
+        state.searched_emoji_packs.is_empty(),
+        "cannot install a result from the previous query"
+    );
+
+    app.client.dispatch(search("new"));
+    app.client.dispatch(ClientCommand::LoadCustomEmojiPacks);
+    assert!(app.tick_until(|c| {
+        !c.snapshot_ref()
+            .effects_dice_emoji
+            .installed_emoji_packs
+            .is_empty()
+    }));
+    let state = &app.client.snapshot_ref().effects_dice_emoji;
+    assert_eq!(state.emoji_pack_search_query, "new");
+    assert!(
+        state.error.is_none(),
+        "an older search error must not replace this search"
+    );
+    assert!(
+        state.emoji_packs_loading,
+        "an unrelated catalog response ended the search"
+    );
+    app.client.dispatch(search(""));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .emoji_pack_search_query
+            .is_empty()
     );
 }

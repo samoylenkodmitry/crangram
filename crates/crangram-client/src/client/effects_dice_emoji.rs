@@ -498,11 +498,21 @@ pub(crate) fn on_send_dice_error(
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::BANNER));
 }
 
+// Catalog responses and search results can arrive in either order.
+fn refresh_pack_loading(c: &mut TelegramClient) {
+    let store = &mut c.effects_dice_emoji;
+    let browsing = store.state.emoji_pack_search_query.is_empty();
+    store.state.emoji_packs_loading = c.pending_rpcs.values().any(|rpc| match rpc {
+        PendingRpc::GetEmojiStickers | PendingRpc::GetFeaturedEmojiStickers => browsing,
+        PendingRpc::SearchEmojiStickerSets { seq } => !browsing && *seq == store.pack_search_seq,
+        _ => false,
+    });
+}
+
 pub(crate) fn handle_load_custom_emoji_packs(c: &mut TelegramClient) {
     if !c.link.is_ready() {
         return;
     }
-    c.effects_dice_emoji.state.emoji_packs_loading = true;
     c.effects_dice_emoji.state.error = None;
     c.send_rpc_tracked(
         &functions::messages::GetEmojiStickers {
@@ -516,11 +526,12 @@ pub(crate) fn handle_load_custom_emoji_packs(c: &mut TelegramClient) {
         },
         PendingRpc::GetFeaturedEmojiStickers,
     );
+    refresh_pack_loading(c);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
 pub(crate) fn on_emoji_stickers(c: &mut TelegramClient, body: &[u8]) {
-    c.effects_dice_emoji.state.emoji_packs_loading = false;
+    refresh_pack_loading(c);
     let Ok(resp) = enums::messages::AllStickers::from_bytes(body) else {
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
         return;
@@ -546,7 +557,7 @@ pub(crate) fn on_emoji_stickers(c: &mut TelegramClient, body: &[u8]) {
 }
 
 pub(crate) fn on_featured_emoji_stickers(c: &mut TelegramClient, body: &[u8]) {
-    c.effects_dice_emoji.state.emoji_packs_loading = false;
+    refresh_pack_loading(c);
     let Ok(resp) = enums::messages::FeaturedStickers::from_bytes(body) else {
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
         return;
@@ -572,24 +583,22 @@ pub(crate) fn handle_search_custom_emoji_packs(c: &mut TelegramClient, query: St
         .emoji_pack_search_query
         .clone_from(&trimmed);
     c.effects_dice_emoji.state.error = None;
-    if trimmed.is_empty() {
-        c.effects_dice_emoji.state.searched_emoji_packs.clear();
-        c.effects_dice_emoji.state.emoji_packs_loading = false;
-        c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
-        return;
+    c.effects_dice_emoji.state.searched_emoji_packs.clear();
+    if !trimmed.is_empty() {
+        if c.link.is_ready() {
+            c.send_rpc_tracked(
+                &functions::messages::SearchEmojiStickerSets {
+                    exclude_featured: false,
+                    q: trimmed,
+                    hash: 0,
+                },
+                PendingRpc::SearchEmojiStickerSets { seq },
+            );
+        } else {
+            c.effects_dice_emoji.state.error = Some("Reconnect to search emoji packs.".into());
+        }
     }
-    if !c.link.is_ready() {
-        return;
-    }
-    c.effects_dice_emoji.state.emoji_packs_loading = true;
-    c.send_rpc_tracked(
-        &functions::messages::SearchEmojiStickerSets {
-            exclude_featured: false,
-            q: trimmed,
-            hash: 0,
-        },
-        PendingRpc::SearchEmojiStickerSets { seq },
-    );
+    refresh_pack_loading(c);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
@@ -597,7 +606,7 @@ pub(crate) fn on_search_emoji_packs(c: &mut TelegramClient, seq: u64, body: &[u8
     if seq != c.effects_dice_emoji.pack_search_seq {
         return;
     }
-    c.effects_dice_emoji.state.emoji_packs_loading = false;
+    refresh_pack_loading(c);
     let Ok(resp) = enums::messages::FoundStickerSets::from_bytes(body) else {
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
         return;
@@ -726,27 +735,8 @@ pub(crate) fn handle_install_custom_emoji_pack(
     if !c.link.is_ready() {
         return;
     }
-    let stickerset = if set_id != 0 {
-        enums::InputStickerSet::Id(types::InputStickerSetId {
-            id: set_id,
-            access_hash,
-        })
-    } else {
-        enums::InputStickerSet::ShortName(types::InputStickerSetShortName {
-            short_name: short_name.clone(),
-        })
-    };
-    c.send_rpc_tracked(
-        &functions::messages::InstallStickerSet {
-            stickerset,
-            archived: false,
-        },
-        PendingRpc::InstallCustomEmojiPack { set_id, short_name },
-    );
-}
-
-pub(crate) fn on_install_custom_emoji_pack(c: &mut TelegramClient, set_id: i64, short_name: &str) {
-    let discovered = c
+    // The picker can clear its search results before Telegram confirms the install.
+    let pack = c
         .effects_dice_emoji
         .state
         .searched_emoji_packs
@@ -754,23 +744,45 @@ pub(crate) fn on_install_custom_emoji_pack(c: &mut TelegramClient, set_id: i64, 
         .chain(c.effects_dice_emoji.state.featured_emoji_packs.iter())
         .find(|p| {
             (set_id != 0 && p.id == set_id)
-                || (!short_name.is_empty() && p.short_name == short_name)
+                || (set_id == 0 && !short_name.is_empty() && p.short_name == short_name)
         })
         .cloned();
-    if let Some(mut pack) = discovered {
+    let stickerset = if set_id != 0 {
+        enums::InputStickerSet::Id(types::InputStickerSetId {
+            id: set_id,
+            access_hash,
+        })
+    } else {
+        enums::InputStickerSet::ShortName(types::InputStickerSetShortName { short_name })
+    };
+    c.send_rpc_tracked(
+        &functions::messages::InstallStickerSet {
+            stickerset,
+            archived: false,
+        },
+        PendingRpc::InstallCustomEmojiPack { pack },
+    );
+}
+
+pub(crate) fn on_install_custom_emoji_pack(
+    c: &mut TelegramClient,
+    pack: Option<CustomEmojiPackSummary>,
+    body: &[u8],
+) {
+    let Ok(result) = enums::messages::StickerSetInstallResult::from_bytes(body) else {
+        return;
+    };
+    let Some(mut pack) = pack else {
+        handle_load_custom_emoji_packs(c);
+        return;
+    };
+    let installed = &mut c.effects_dice_emoji.state.installed_emoji_packs;
+    if !installed.iter().any(|p| p.id == pack.id) {
         pack.installed = true;
-        if !c
-            .effects_dice_emoji
-            .state
-            .installed_emoji_packs
-            .iter()
-            .any(|p| p.id == pack.id)
-        {
-            c.effects_dice_emoji
-                .state
-                .installed_emoji_packs
-                .insert(0, pack);
-        }
+        installed.insert(0, pack);
+    }
+    if !matches!(result, enums::messages::StickerSetInstallResult::Success(_)) {
+        handle_load_custom_emoji_packs(c);
     }
     sync_installed_flags(c);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
@@ -805,7 +817,7 @@ pub(crate) fn on_uninstall_custom_emoji_pack(c: &mut TelegramClient, set_id: i64
 }
 
 pub(crate) fn on_rpc_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
-    c.effects_dice_emoji.state.emoji_packs_loading = false;
+    refresh_pack_loading(c);
     let msg = format_rpc_error(error);
     c.effects_dice_emoji.state.error = Some(msg.clone());
     c.status_banner = Some(msg);

@@ -700,3 +700,126 @@ fn holding_send_keeps_locked_effects_unavailable_and_dismissal_preserves_text() 
     robot.find_by_text(support::DRAFT).assert_exists();
     assert!(!robot.find_by_tag("c08-picker-sheet").exists());
 }
+
+fn pack(id: i64, installed: bool) -> CustomEmojiPackSummary {
+    CustomEmojiPackSummary {
+        id,
+        access_hash: id * 10,
+        title: format!("Pack {id}"),
+        short_name: format!("pack_{id}"),
+        count: 8,
+        installed,
+        sample_emojis: Vec::new(),
+    }
+}
+
+fn show_packs(robot: &mut Robot) {
+    open_effects(robot);
+    assert!(robot.find_by_tag("c08-tab-emoji-packs").click());
+    robot.wait_for_motion();
+}
+
+#[test]
+fn installed_packs_remain_reachable_when_featured_packs_are_available() {
+    let mut snap = conversation();
+    snap.effects_dice_emoji.featured_emoji_packs = vec![pack(20, false)];
+    snap.effects_dice_emoji.installed_emoji_packs = vec![pack(30, true)];
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+    show_packs(&mut robot);
+    robot.find_by_text("Pack 20").assert_exists();
+    let track = robot
+        .find_by_tag("c08-pack-catalog")
+        .bounds()
+        .expect("catalog");
+    assert!(robot.click_at(track.x + track.width * 0.75, track.y + track.height * 0.9));
+    robot.wait_for_motion();
+    robot.find_by_text("Pack 30").assert_exists();
+    assert!(robot.find_by_tag("c08-emoji-pack-remove-30").click());
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UninstallCustomEmojiPack {
+            set_id: 30,
+            access_hash: 300
+        }
+    )));
+    assert!(robot.find_by_text("Featured").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Pack 20").assert_exists();
+}
+
+#[test]
+fn a_long_emoji_pack_search_reaches_the_last_result_at_large_type() {
+    let mut snap = conversation();
+    snap.effects_dice_emoji.emoji_pack_search_query = "Pack".into();
+    snap.effects_dice_emoji.searched_emoji_packs = (1..=18).map(|id| pack(id, false)).collect();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    show_packs(&mut robot);
+    let area = robot
+        .find_by_tag("c08-emoji-pack-list")
+        .bounds()
+        .expect("pack results");
+    let x = area.x + area.width / 2.0;
+    for _ in 0..18 {
+        if robot
+            .find_by_tag("c08-emoji-pack-install-18")
+            .bounds()
+            .is_some_and(|button| {
+                button.y >= area.y && button.y + button.height <= area.y + area.height
+            })
+        {
+            break;
+        }
+        robot.drag(
+            x,
+            area.y + area.height * 0.88,
+            x,
+            area.y + area.height * 0.2,
+        );
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag("c08-emoji-pack-install-18").click());
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::InstallCustomEmojiPack {
+            set_id: 18,
+            access_hash: 180,
+            short_name,
+        } if short_name == "pack_18"
+    )));
+    assert!(robot.find_by_tag("clear-search").click());
+    robot.wait_for_motion();
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SearchCustomEmojiPacks { query } if query.is_empty()
+    )));
+}
+
+#[test]
+fn large_picker_tabs_keep_their_label_width_when_the_window_narrows() {
+    let mut robot = render(conversation(), |_| {});
+    robot.set_viewport(640, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    open_effects(&mut robot);
+    let width = |robot: &mut Robot| {
+        robot
+            .find_by_tag("c08-tab-emoji-packs")
+            .bounds()
+            .expect("tab")
+            .width
+    };
+    let natural = width(&mut robot);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    assert!(width(&mut robot) >= natural);
+    assert!(robot.find_by_tag("c08-tab-emoji-packs").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("c08-emoji-pack-search").assert_exists();
+}
