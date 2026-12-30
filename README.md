@@ -188,7 +188,7 @@ This audit compares **570 individual behaviors** in [Telegram’s official apps]
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
 | Switch folders with a swipe | Tested | A horizontal swipe moves between adjacent folders. | [UI](crates/crangram-ui/tests/chat_list.rs) |
-| Jump to a distant folder | Tested | A tab tap selects a distant folder and moves the lens with it. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Jump to a distant folder | Later PR | A tap selects a distant folder. The selected tab stays visible after a rename or a badge resize. Tests cover rotation at 130% text size and manual scrolling. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Return to each folder position | Tested | Opening a chat preserves the folder scroll position. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Open chat actions without entering | Tested | A long press opens actions on the chosen row. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Keep a moving conversation identifiable | Tested | A new message moves the conversation toward the top. | [UI](crates/crangram-ui/tests/motion.rs) |

@@ -292,6 +292,61 @@ fn a_swipe_turns_to_the_next_folder_and_back() {
 }
 
 #[test]
+fn the_last_selected_folder_stays_visible_when_its_title_and_badge_grow() {
+    let snapshot = folders(9);
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let commands = PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = render_commands(snapshot, commands, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("Work").assert_exists();
+
+    let mut next = updates.value();
+    let last = next.folders.last_mut().expect("last folder");
+    last.title = "Research updates".into();
+    last.unread_count = 23;
+    updates.set(next);
+    robot.wait_for_motion();
+    robot.find_by_text("Research updates").assert_exists();
+    let tab = robot
+        .find_by_tag("folder-tab-9")
+        .bounds()
+        .expect("last folder");
+    assert!(tab.x >= 0.0 && tab.x + tab.width <= 320.0, "folder {tab:?}");
+}
+
+#[test]
+fn the_last_selected_folder_stays_visible_after_resizing_with_large_text() {
+    let mut snapshot = folders(9);
+    snapshot.appearance_prefs.text_scale_percent = 130;
+    let last = snapshot.folders.last_mut().expect("last folder");
+    last.title = "Research updates".into();
+    last.unread_count = 23;
+    let mut robot = render(snapshot, |_| {});
+    for (width, height) in [(320, 568), (568, 320), (320, 568)] {
+        robot.set_viewport(width, height);
+        robot.wait_for_motion();
+        let tab = robot
+            .find_by_tag("folder-tab-9")
+            .bounds()
+            .expect("last folder");
+        let title = robot
+            .find_by_text("Research updates")
+            .bounds()
+            .expect("selected title");
+        assert!(
+            tab.x >= 0.0 && tab.x + tab.width <= width as f32,
+            "folder {tab:?} at {width}"
+        );
+        assert!(
+            title.x >= tab.x && title.x + title.width <= tab.x + tab.width,
+            "title {title:?} in {tab:?}"
+        );
+        assert!(robot.find_by_text("Research updates").click());
+    }
+}
+
+#[test]
 fn a_tapped_tab_brings_its_folder_near_or_far() {
     let (mut robot, _) = live(full_folders());
     for (title, id) in [("Personal", 2), ("Vacancies", 6), ("Unread", 3)] {
