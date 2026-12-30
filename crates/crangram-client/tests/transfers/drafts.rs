@@ -84,46 +84,6 @@ fn draft(app: &SignedIn) -> Option<&str> {
 }
 
 #[test]
-fn edits_and_clears_follow_the_addressed_thread_and_ignore_stale_or_saved_peer_updates() {
-    let mut saved = incoming(8, Some("different folder"), None);
-    saved.saved_peer_id = Some(forum_peer());
-    let mut app = open(None);
-    let second = Some("second 🦀 ");
-    for (update, expected) in [
-        (incoming(1, Some("first"), None), Some("first")),
-        (incoming(2, second, None), second),
-        (incoming(1, None, None), second),
-        (saved, second),
-        (incoming(3, Some("topic draft"), Some(42)), second),
-        (incoming(4, None, None), None),
-        (incoming(3, Some("late"), None), None),
-    ] {
-        deliver_draft(&mut app, update);
-        assert_eq!(draft(&app), expected);
-    }
-    let key = CHAT.stable_key();
-    assert!(!storage::load_drafts().expect("chats").contains_key(&key));
-    assert_eq!(
-        storage::load_topic_drafts().expect("topics")[&(key, 42)],
-        "topic draft"
-    );
-}
-
-#[test]
-fn another_device_can_replace_a_confirmed_save_but_cannot_erase_a_rejected_edit() {
-    for accepted in [false, true] {
-        let mut app = open(Some(accepted));
-        app.client.dispatch(ClientCommand::SaveDraft {
-            chat: CHAT,
-            text: "local".into(),
-        });
-        app.client.tick();
-        deliver_draft(&mut app, incoming(6, Some("newer"), None));
-        assert_eq!(draft(&app), Some(if accepted { "newer" } else { "local" }));
-    }
-}
-
-#[test]
 fn popout_send_targets_captured_topic_preserves_main_draft_and_armed_effect_and_rejects_cleanly() {
     use std::sync::{Arc, Mutex};
 
@@ -397,6 +357,46 @@ fn popout_send_targets_captured_topic_preserves_main_draft_and_armed_effect_and_
             .selected_effect_id,
         Some(5159385139981059251)
     );
+}
+
+#[test]
+fn edits_and_clears_follow_the_addressed_thread_and_ignore_stale_or_saved_peer_updates() {
+    let mut saved = incoming(8, Some("different folder"), None);
+    saved.saved_peer_id = Some(forum_peer());
+    let mut app = open(None);
+    let second = Some("second 🦀 ");
+    for (update, expected) in [
+        (incoming(1, Some("first"), None), Some("first")),
+        (incoming(2, second, None), second),
+        (incoming(1, None, None), second),
+        (saved, second),
+        (incoming(3, Some("topic draft"), Some(42)), second),
+        (incoming(4, None, None), None),
+        (incoming(3, Some("late"), None), None),
+    ] {
+        deliver_draft(&mut app, update);
+        assert_eq!(draft(&app), expected);
+    }
+    let key = CHAT.stable_key();
+    assert!(!storage::load_drafts().expect("chats").contains_key(&key));
+    assert_eq!(
+        storage::load_topic_drafts().expect("topics")[&(key, 42)],
+        "topic draft"
+    );
+}
+
+#[test]
+fn another_device_can_replace_a_confirmed_save_but_cannot_erase_a_rejected_edit() {
+    for accepted in [false, true] {
+        let mut app = open(Some(accepted));
+        app.client.dispatch(ClientCommand::SaveDraft {
+            chat: CHAT,
+            text: "local".into(),
+        });
+        app.client.tick();
+        deliver_draft(&mut app, incoming(6, Some("newer"), None));
+        assert_eq!(draft(&app), Some(if accepted { "newer" } else { "local" }));
+    }
 }
 
 #[test]
