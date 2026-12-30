@@ -553,11 +553,11 @@ fn draw_basketball(
     let t = scene.progress.clamp(0.0, 1.0);
     let scored = scene.value >= 4;
     let bx = ox + s * (0.20 + t * if scored { 0.45 } else { 0.24 });
-    let arc = (t * core::f32::consts::PI).sin() * s * 0.36;
+    let arc = (t * core::f32::consts::PI).sin() * 0.36;
     let by = oy
         + s * (0.72 - arc
             + if scored && t > 0.65 {
-                (t - 0.65) * 0.5
+                (t - 0.65) * 0.38
             } else {
                 0.0
             });
@@ -609,7 +609,11 @@ fn draw_bowling(
 ) {
     let (ox, oy, s) = (sq.ox, sq.oy, sq.side);
     let knocked = if scene.progress > 0.65 {
-        scene.value.clamp(0, 6) as usize
+        if scene.value <= 1 {
+            0
+        } else {
+            scene.value.clamp(0, 6) as usize
+        }
     } else {
         0
     };
@@ -636,9 +640,14 @@ fn draw_bowling(
         );
     }
     let t = scene.progress.clamp(0.0, 1.0);
+    let lane_x = if scene.value == 1 {
+        0.50 + t * 0.28
+    } else {
+        0.50
+    };
     scope.draw_circle(
         Brush::solid(palette.accent),
-        Point::new(ox + s * 0.50, oy + s * (0.84 - t * 0.42)),
+        Point::new(ox + s * lane_x, oy + s * (0.84 - t * 0.42)),
         s * 0.12,
     );
 }
