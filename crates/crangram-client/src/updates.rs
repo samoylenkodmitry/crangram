@@ -2995,11 +2995,11 @@ fn extract_document_media(
         return (Some(attachment), download, None);
     }
     if let Some(alt) = sticker_alt {
-        let is_animated_sticker =
-            animated || doc.mime_type == "application/x-tgsticker" || doc.mime_type == "video/webm";
+        let is_tgs = doc.mime_type == "application/x-tgsticker";
+        let is_animated_sticker = animated || is_tgs || doc.mime_type == "video/webm";
         let is_static_image =
             !is_animated_sticker && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
-        let auto_dl = if is_static_image && doc.size <= 512 * 1024 {
+        let auto_dl = if (is_static_image || is_tgs) && doc.size <= 512 * 1024 {
             Some(DownloadTarget::CloudDocument {
                 chat,
                 message_id,
@@ -3009,7 +3009,11 @@ fn extract_document_media(
                 dc_id: doc.dc_id as i16,
                 kind: CloudDocKind::Sticker,
                 file_name: if file_name.is_empty() {
-                    "sticker.webp".to_owned()
+                    if is_tgs {
+                        "sticker.tgs".to_owned()
+                    } else {
+                        "sticker.webp".to_owned()
+                    }
                 } else {
                     file_name
                 },

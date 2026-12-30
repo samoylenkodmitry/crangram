@@ -80,6 +80,7 @@ mod paste_handler;
 mod peer_notify_dialog;
 mod photo_request;
 mod pinned_sheet;
+mod platform_effects;
 mod poll_dialogs;
 mod presentation;
 #[cfg(feature = "preview")]

@@ -2039,6 +2039,11 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::LoadMessageEffects);
     }
 
+    pub(crate) fn on_effect_visible(&self, sticker_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::LoadEffectPreview(sticker_id));
+    }
+
     pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {
         self.telegram
             .dispatch(ClientCommand::SelectMessageEffect(effect_id));

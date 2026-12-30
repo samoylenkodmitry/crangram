@@ -12,11 +12,12 @@ use cranpose::{
     MutableState,
     liquid::LiquidTheme,
     prelude::{
-        Alignment, BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec,
-        CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key, KeyEvent,
-        KeyEventType, LinearArrangement, Modifier, Row, RowSpec, Size, Text, UnhandledKeyEvents,
-        VerticalAlignment, composable, key, local_indication, local_safe_area_insets,
-        rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher, window_insets,
+        Alignment, AppBadgeCount, BackHandler, Box, BoxSpec, CollectEvents, Color, Column,
+        ColumnSpec, CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key,
+        KeyEvent, KeyEventType, LinearArrangement, Modifier, ProtectScreenCapture, Row, RowSpec,
+        Size, Text, UnhandledKeyEvents, VerticalAlignment, composable, key, local_indication,
+        local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
+        rememberOpenFileLauncher, window_insets,
     },
     text::FontWeight,
 };
@@ -181,6 +182,11 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
     let colors = palette(auth_slice.dark_theme_override, look)
         .with_accent_and_scale(appearance_prefs.accent_theme, text_scale);
     ApplySystemBars(colors.is_dark);
+    let locked = lock_state.is_some_and(|state| !state.admits_content());
+    ProtectScreenCapture(locked);
+    if !matches!(auth_slice.auth, AuthStage::Authorized) {
+        AppBadgeCount(0);
+    }
 
     cranpose::ProvideLayoutDirection(layout_direction, move || {
         LiquidTheme(colors.liquid_theme(), move || {
@@ -321,6 +327,7 @@ fn AuthorizedShell(
     );
 
     SaveExportedFiles(services);
+    crate::platform_effects::AppPrivacyAndBadgeEffects(services);
     let file_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
         if drop_gate.get().take_handled() {
@@ -798,6 +805,7 @@ fn AuthorizedShell(
                     );
                 });
             }
+            crate::platform_effects::IncomingShareSlot(services, colors);
             GlassPanelSlot(
                 glass_vm,
                 shell_size.get(),

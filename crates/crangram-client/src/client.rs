@@ -25,6 +25,7 @@ mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 mod downloads;
+mod effect_previews;
 mod effects_dice_emoji;
 mod emoji_suggestions;
 mod ephemeral_media;
@@ -2500,6 +2501,11 @@ impl TelegramClient {
             ClientCommand::DiscardSecretChat { chat_id } => {
                 secret::handle_discard_secret_chat(self, chat_id);
             }
+            ClientCommand::ReportScreenshot { chat } => {
+                if let ChatId::Secret(secret_id) = chat {
+                    secret::handle_report_screenshot(self, secret_id);
+                }
+            }
             ClientCommand::StartCall {
                 user_id,
                 access_hash,
@@ -3573,6 +3579,7 @@ impl TelegramClient {
             ClientCommand::LoadMessageEffects => {
                 effects_dice_emoji::handle_load_effects(self);
             }
+            ClientCommand::LoadEffectPreview(id) => effect_previews::request(self, id),
             ClientCommand::SelectMessageEffect(effect_id) => {
                 effects_dice_emoji::handle_select_effect(self, effect_id);
             }

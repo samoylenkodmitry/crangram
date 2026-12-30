@@ -2337,6 +2337,11 @@ pub enum ClientCommand {
         /// Secret chat ID.
         chat_id: i32,
     },
+    /// Reports a platform screenshot captured while viewing `chat` (e.g. secret chat).
+    ReportScreenshot {
+        /// Active chat visible when the screenshot occurred.
+        chat: ChatId,
+    },
     /// Places a 1:1 VoIP call.
     StartCall {
         /// Target Telegram user ID.
@@ -3998,6 +4003,8 @@ pub enum ClientCommand {
     },
     /// Loads available message effects from Telegram (`messages.getAvailableEffects`, `C08`).
     LoadMessageEffects,
+    /// Request a visible sticker from the current message effects catalog.
+    LoadEffectPreview(i64),
     /// Arms or clears a free message effect for the next outgoing message in a private chat (`C08`).
     SelectMessageEffect(Option<i64>),
     /// Replays the animated effect burst on a message bubble (`C08`).
