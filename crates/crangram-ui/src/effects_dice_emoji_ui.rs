@@ -253,15 +253,25 @@ enum C08Tab {
     EmojiPacks,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectPickerSource {
+    Attachment,
+    Send,
+}
+
 #[composable]
 pub(crate) fn EffectsDiceEmojiSheet(
     chat: ChatId,
+    source: EffectPickerSource,
     state: Arc<EffectsDiceEmojiState>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
     on_close: Callback,
 ) {
-    let active_tab = rememberMutableStateOf(|| C08Tab::Dice);
+    let active_tab = rememberMutableStateOf(move || match source {
+        EffectPickerSource::Attachment => C08Tab::Dice,
+        EffectPickerSource::Send => C08Tab::Effects,
+    });
     let search_field = rememberMutableStateOf(|| TextFieldState::new(""));
     let tab = active_tab.get();
     let state_modal = Arc::clone(&state);
@@ -360,7 +370,16 @@ pub(crate) fn EffectsDiceEmojiSheet(
 
                 match tab {
                     C08Tab::Dice => DicePickerTab(chat, palette, vm, close_body.clone()),
-                    C08Tab::Effects => EffectsPickerTab(chat, Arc::clone(&state_col), palette, vm),
+                    C08Tab::Effects => EffectsPickerTab(
+                        chat,
+                        Arc::clone(&state_col),
+                        palette,
+                        EffectSelection {
+                            vm,
+                            dismiss: (source == EffectPickerSource::Send)
+                                .then(|| close_body.clone()),
+                        },
+                    ),
                     C08Tab::EmojiPacks => {
                         EmojiPacksTab(Arc::clone(&state_col), search_field.get(), palette, vm);
                     }
@@ -420,12 +439,27 @@ fn DicePickerTab(
     );
 }
 
+#[derive(Clone, PartialEq)]
+struct EffectSelection {
+    vm: Handle<ChatViewModel>,
+    dismiss: Option<Callback>,
+}
+
+impl EffectSelection {
+    fn choose(&self, id: Option<i64>) {
+        self.vm.get().on_select_message_effect(id);
+        if let Some(close) = &self.dismiss {
+            close.call();
+        }
+    }
+}
+
 #[composable]
 fn EffectsPickerTab(
     chat: ChatId,
     state: Arc<EffectsDiceEmojiState>,
     palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
+    selection: EffectSelection,
 ) {
     let is_private = matches!(chat, ChatId::User(_));
     let selected = state.selected_effect_id;
@@ -444,12 +478,13 @@ fn EffectsPickerTab(
                 return;
             }
             if selected.is_some() {
+                let clear = selection.clone();
                 PillButton(
                     "Remove effect".to_owned(),
                     palette.surface_elevated,
                     palette.text_primary,
                     Modifier::empty().test_tag("c08-effect-clear"),
-                    move || vm.get().on_select_message_effect(None),
+                    move || clear.choose(None),
                 );
             }
             if loading && state.available_effects.is_empty() {
@@ -482,6 +517,7 @@ fn EffectsPickerTab(
                 return;
             }
             let items = Arc::clone(&state);
+            let grid_selection = selection.clone();
             LazyVerticalGrid(
                 Modifier::empty()
                     .fill_max_width()
@@ -492,6 +528,7 @@ fn EffectsPickerTab(
                 move |scope| {
                     let keys = Arc::clone(&items);
                     let entries = Arc::clone(&items);
+                    let choose = grid_selection.clone();
                     scope.items(
                         LazyItems::new(items.available_effects.len())
                             .key(move |index| keys.available_effects[index].id.cast_unsigned()),
@@ -503,7 +540,7 @@ fn EffectsPickerTab(
                                 selected == Some(item.id),
                                 entries.premium_effects_available,
                                 palette,
-                                vm,
+                                choose.clone(),
                             );
                         },
                     );
@@ -520,8 +557,9 @@ fn EffectTile(
     selected: bool,
     premium_available: bool,
     palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
+    selection: EffectSelection,
 ) {
+    let vm = selection.vm;
     let MessageEffectItem {
         id,
         emoticon: emoji,
@@ -555,7 +593,7 @@ fn EffectTile(
             selected,
             Some(description),
             Some(SemanticsWidgetRole::Checkbox),
-            move |checked| vm.get().on_select_message_effect(checked.then_some(id)),
+            move |checked| selection.choose(checked.then_some(id)),
         )
     } else {
         tile.content_description(description).semantics(|config| {

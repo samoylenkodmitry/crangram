@@ -443,3 +443,75 @@ fn a_remote_effect_change_updates_the_open_composer_without_rewriting_the_draft(
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("composer-remove-effect").exists());
 }
+
+#[test]
+fn holding_send_opens_effects_and_releasing_keeps_the_private_draft() {
+    let mut snap = selected_effect();
+    snap.effects_dice_emoji.selected_effect_id = None;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+    assert!(robot.find_by_tag("composer-send-btn").long_press());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendText { .. }))
+    );
+    robot.find_by_tag("message-effect-grid").assert_exists();
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(|cmd| matches!(cmd, ClientCommand::LoadMessageEffects))
+            .count(),
+        1
+    );
+    assert!(robot.find_by_tag("c08-effect-71").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SelectMessageEffect(Some(71))))
+    );
+    assert!(!robot.find_by_tag("c08-picker-sheet").exists());
+    robot.find_by_text(support::DRAFT).assert_exists();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendText { .. }))
+    );
+    assert!(robot.find_by_tag("composer-send-btn").click());
+    robot.wait_for_motion();
+    assert_eq!(commands.borrow().iter().filter(|cmd| matches!(cmd, ClientCommand::SendText { chat: CHAT, text, .. } if text == support::DRAFT)).count(), 1);
+}
+
+#[test]
+fn holding_send_keeps_locked_effects_unavailable_and_dismissal_preserves_text() {
+    let mut snap = selected_effect();
+    snap.effects_dice_emoji.selected_effect_id = None;
+    snap.effects_dice_emoji.premium_effects_available = false;
+    let mut robot = render(snap, |cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::SelectMessageEffect(_) | ClientCommand::SendText { .. }
+        ));
+    });
+    assert!(robot.find_by_tag("composer-send-btn").long_press());
+    robot.wait_for_motion();
+    robot.find_by_tag("c08-effect-71").assert_exists();
+    robot.find_by_tag("c08-effect-71").click();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("c08-picker-close").click());
+    robot.wait_for_motion();
+    robot.find_by_text(support::DRAFT).assert_exists();
+    assert!(!robot.find_by_tag("c08-picker-sheet").exists());
+}
