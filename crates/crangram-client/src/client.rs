@@ -2500,6 +2500,11 @@ impl TelegramClient {
             ClientCommand::DiscardSecretChat { chat_id } => {
                 secret::handle_discard_secret_chat(self, chat_id);
             }
+            ClientCommand::ReportScreenshot { chat } => {
+                if let ChatId::Secret(secret_id) = chat {
+                    secret::handle_report_screenshot(self, secret_id);
+                }
+            }
             ClientCommand::StartCall {
                 user_id,
                 access_hash,
