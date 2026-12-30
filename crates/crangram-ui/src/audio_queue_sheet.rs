@@ -11,7 +11,7 @@ use cranpose::{
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
@@ -68,7 +68,10 @@ fn QueueHeader(
                 Modifier::empty().weight(1.0),
                 text_style(16.0, FontWeight::BOLD, palette.text_primary),
             );
-            if let Some(track) = queue.current() {
+            let actions = vm.get().save_actions().collectAsStateWithLifecycle().get();
+            if let Some(track) = queue.current()
+                && actions.audio == Some((track.chat, track.message_id))
+            {
                 let (chat, id) = (track.chat, track.message_id);
                 VectorIconButtonWithModifier(
                     IconKind::Download,

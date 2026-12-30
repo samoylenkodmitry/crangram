@@ -1570,6 +1570,12 @@ impl TelegramClient {
         storage_usage::StorageScan::new(self)
     }
 
+    /// Checks the account and attachment again when a platform picker accepts a save.
+    #[must_use]
+    pub fn can_export(&self, export: &MediaExport) -> bool {
+        media_export::allowed(self, export)
+    }
+
     /// Checks the current origin, permissions and original bytes at the point of export.
     #[must_use]
     pub fn can_export_photo(&self, photo: &crate::model::GalleryPhoto) -> bool {
@@ -2459,7 +2465,8 @@ impl TelegramClient {
             }
             ClientCommand::RequestGalleryPhoto(photo, destination) => {
                 if self.can_export_photo(&photo) {
-                    self.queue_export(
+                    media_export::queue(
+                        self,
                         photo.original.photo_file_name(photo.message_id),
                         crate::model::ExportContent::Gallery(photo, destination),
                         None,

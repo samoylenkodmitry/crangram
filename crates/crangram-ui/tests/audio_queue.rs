@@ -219,3 +219,40 @@ fn check_long_queue() {
     publish_media_command(MediaCommand::Stop);
     robot.wait_for_motion();
 }
+
+#[test]
+fn a_protection_change_revokes_both_save_buttons_without_stopping_playback() {
+    #[cfg(feature = "video")]
+    session::install();
+    let mut snap = conversation();
+    snap.active_chat = Some(CHAT);
+    snap.active_messages = vec![audio_msg(17, "Harbor")];
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(
+            cmd,
+            crangram_client::ClientCommand::RequestExportMedia { .. }
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    robot.find_by_tag("audio-save-17").assert_exists();
+    assert!(robot.find_by_text("Harbor").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("audio-bar-queue-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("audio-queue-download").assert_exists();
+    snap.active_messages[0].protected = true;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot.find_by_tag("audio-queue-panel").assert_exists();
+    assert!(!robot.find_by_tag("audio-queue-download").exists());
+    assert!(robot.find_by_tag("audio-queue-close").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("global-audio-bar").assert_exists();
+    assert!(!robot.find_by_tag("audio-save-17").exists());
+    snap.active_messages[0].protected = false;
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("audio-save-17").assert_exists();
+}

@@ -440,7 +440,8 @@ fn finish(c: &mut TelegramClient, file: FileDownload) {
     }
     if let Some(file_name) = file.export_as {
         if current && exportable(c, file.chat, file.message_id).is_some() {
-            c.queue_export(
+            super::media_export::queue(
+                c,
                 file_name,
                 ExportContent::File(download.media().clone()),
                 Some((file.chat, file.message_id)),

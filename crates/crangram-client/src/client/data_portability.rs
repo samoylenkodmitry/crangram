@@ -144,7 +144,8 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
     let bytes = output.into_bytes();
     let bytes_len = bytes.len();
     let file_name = job.options.format.file_name().to_owned();
-    c.queue_export(
+    super::media_export::queue(
+        c,
         file_name.clone(),
         ExportContent::Bytes(SharedBytes::from(bytes)),
         None,

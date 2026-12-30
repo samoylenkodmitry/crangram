@@ -313,6 +313,18 @@ fn a_queued_export_survives_a_caption_edit_but_not_a_new_document() {
 }
 
 #[test]
+fn locking_the_app_revokes_the_queue_and_the_open_picker() {
+    let (mut app, retained) = queued_file_export(PART * 2);
+    let lock = app.client.app_lock();
+    lock.set_pin(None, "321098").expect("enable local test PIN");
+    assert!(app.client.can_export(&retained));
+    lock.lock_now();
+    assert!(!app.client.can_export(&retained));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+}
+
+#[test]
 fn a_picker_cannot_save_the_file_after_the_message_becomes_protected() {
     let size = PART * 2;
     let (mut app, retained) = queued_file_export(size);

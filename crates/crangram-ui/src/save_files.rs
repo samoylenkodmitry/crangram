@@ -21,7 +21,7 @@ pub(crate) fn share_photo(sheet: &dyn ShareSheet, file_name: String, bytes: &[u8
 
 // The file has to stay on the disk until the dialog is over, so its handle waits here.
 #[derive(Default)]
-struct Saved(RefCell<Option<ExportContent>>);
+struct Saved(RefCell<Option<MediaExport>>);
 
 /// Shows the Save dialog for each file that the client gives out.
 #[composable]
@@ -30,20 +30,19 @@ pub(crate) fn SaveExportedFiles(services: Handle<AppServices>) {
     let saved = rememberHandle(Saved::default);
     let scope = rememberCoroutineScope();
     let save_bytes = rememberSaveDocumentLauncher("crangram.export-media", move |result| {
-        let content = saved.get().0.take();
-        let (Ok(Some(sink)), Some(content)) = (result, content) else {
+        let (Ok(Some(sink)), Some(export)) = (result, saved.get().0.take()) else {
             return;
         };
-        let bytes = match content {
-            ExportContent::Bytes(bytes) => bytes,
-            ExportContent::Gallery(photo, PhotoDestination::Save)
-                if services.get().telegram.can_export_photo(&photo) =>
-            {
-                photo.original
-            }
-            _ => return,
-        };
+        let telegram = services.get().telegram.clone();
         scope.get().launch(async move {
+            if !telegram.can_export(&export) {
+                return;
+            }
+            let bytes = match export.content {
+                ExportContent::Bytes(bytes) => bytes,
+                ExportContent::Gallery(photo, PhotoDestination::Save) => photo.original,
+                _ => return,
+            };
             if let Err(err) = write_all(&sink, bytes.to_vec()).await {
                 log::warn!("failed to write exported media: {err}");
             }
@@ -60,23 +59,23 @@ pub(crate) fn SaveExportedFiles(services: Handle<AppServices>) {
             log::warn!("a Save dialog is open already");
             return;
         }
-        let MediaExport { file_name, content } = export;
-        if let ExportContent::Gallery(photo, destination) = &content {
-            if !services.get().telegram.can_export_photo(photo) {
-                return;
-            }
-            if *destination == PhotoDestination::Share {
-                share_photo(sheet.as_ref(), file_name, &photo.original);
-                return;
-            }
+        if !services.get().telegram.can_export(&export) {
+            return;
         }
-        let mime = mime_from_file_name(&file_name);
-        let request = SaveDocumentRequest::new(file_name, mime).with_title("Save file");
-        let path = match &content {
+        if let ExportContent::Gallery(photo, PhotoDestination::Share) = &export.content {
+            share_photo(sheet.as_ref(), export.file_name, &photo.original);
+            return;
+        }
+        let mime = mime_from_file_name(&export.file_name);
+        let request = SaveDocumentRequest::new(&export.file_name, mime).with_title("Save file");
+        let path = match &export.content {
             ExportContent::Bytes(_) | ExportContent::Gallery(..) => None,
-            ExportContent::File(media) => media.path().map(std::path::Path::to_path_buf),
+            ExportContent::File(media) => {
+                let Some(path) = media.path() else { return };
+                Some(path.to_path_buf())
+            }
         };
-        saved.get().0.replace(Some(content));
+        saved.get().0.replace(Some(export));
         match path {
             Some(path) => save_file.launch(path, request),
             None => save_bytes.launch(request),

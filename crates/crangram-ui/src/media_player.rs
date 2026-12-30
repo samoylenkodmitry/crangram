@@ -604,13 +604,20 @@ fn VideoActions(
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
-    PillButton(
-        "Save".to_string(),
-        palette.accent,
-        palette.text_on_accent,
-        Modifier::empty(),
-        move || media_vm.get().on_export_media(chat, message_id),
-    );
+    let actions = media_vm
+        .get()
+        .save_actions()
+        .collectAsStateWithLifecycle()
+        .get();
+    if actions.video == Some((chat, message_id)) {
+        PillButton(
+            "Save".to_string(),
+            palette.accent,
+            palette.text_on_accent,
+            Modifier::empty().test_tag("video-player-save"),
+            move || media_vm.get().on_export_media(chat, message_id),
+        );
+    }
     VectorIconButton(
         IconKind::Close,
         IconButtonSpec::round(
@@ -684,7 +691,7 @@ fn VideoPlayerModalBody(
             );
             VideoControlsBar(rotation, captions_enabled, quality, media_vm, palette);
             Text(
-                "Video playback is unavailable on this build — tap Save to export.",
+                "Video playback is unavailable on this build.",
                 Modifier::empty(),
                 text_style(12.5, FontWeight::MEDIUM, Color::from_rgb_u8(200, 210, 220)),
             );

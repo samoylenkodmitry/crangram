@@ -136,7 +136,7 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
     let key = message_media_cache_key(CHAT, 42);
     save_media(&key, b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isom").expect("cache video");
 
-    let snap = snapshot_with_message(
+    let mut snap = snapshot_with_message(
         message_with_attachment(
             42,
             MessageAttachment::Video {
@@ -156,12 +156,20 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
         ),
         1.0,
     );
-    let mut robot = render(snap, |_| {});
-
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.find_by_tag("video-save-42").assert_exists();
     assert!(robot.find_by_tag("video-card-42").click());
     pass_half_a_second(&mut robot);
     robot.find_by_tag("video-player-modal").assert_exists();
     robot.find_by_text("demo.mp4").assert_exists();
+    robot.find_by_tag("video-player-save").assert_exists();
+    snap.active_messages[0].protected = true;
+    updates.set(snap);
+    robot.wait_for_idle();
+    robot.find_by_tag("video-player-modal").assert_exists();
+    assert!(!robot.find_by_tag("video-player-save").exists());
 
     assert!(
         robot
@@ -170,6 +178,28 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
     );
     pass_half_a_second(&mut robot);
     assert!(!robot.find_by_tag("video-player-modal").exists());
+}
+
+#[test]
+fn protected_document_does_not_offer_a_copy() {
+    let mut message = message_with_attachment(
+        52,
+        MessageAttachment::Document {
+            file_name: "sample.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            size_bytes: 512,
+            downloaded: true,
+            downloading: false,
+        },
+    );
+    message.protected = true;
+    let mut robot = render(snapshot_with_message(message, 1.0), |cmd| {
+        assert!(!matches!(cmd, ClientCommand::RequestExportMedia { .. }));
+    });
+    robot.find_by_text("Protected content").assert_exists();
+    assert!(!robot.find_by_text("Save copy").exists());
+    robot.find_by_tag("document-card-52").click();
+    robot.wait_for_idle();
 }
 
 #[test]

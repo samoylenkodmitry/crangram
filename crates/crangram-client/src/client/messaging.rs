@@ -624,7 +624,8 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
     };
     match data {
         Ok(Some(bytes)) => {
-            c.queue_export(
+            super::media_export::queue(
+                c,
                 file_name,
                 ExportContent::Bytes(bytes),
                 Some((chat, message_id)),
