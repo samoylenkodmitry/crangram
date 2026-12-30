@@ -367,6 +367,17 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
     };
     sync::ingest_users_chats(c, &response.users, &response.chats);
     let key = chat.stable_key();
+    for entry in &response.topics {
+        if let enums::ForumTopic::ForumTopic(topic) = entry
+            && !c.topic_drafts.contains_key(&(key, topic.id))
+        {
+            super::DraftTarget {
+                chat,
+                topic_id: Some(topic.id),
+            }
+            .seed_preview(c, topic.draft.as_ref());
+        }
+    }
     let Some(list) = c.forum_topics.get_mut(&key) else {
         return;
     };

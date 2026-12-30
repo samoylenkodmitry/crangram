@@ -1,5 +1,6 @@
 //! Preview controls for a single chat or comment composer.
 
+use coroflow::FlowExt;
 use crangram_client::{ChatId, LinkPreview, PreviewSize};
 use cranpose::{
     prelude::{
@@ -29,10 +30,17 @@ pub(crate) fn PreviewBar(
 ) {
     CollectFlow(
         (field.id(), pasted),
-        snapshotFlow(move || field.text_revision()),
-        move |revision| {
+        vm.get()
+            .ui_state()
+            .map(|state| state.messages.active_draft_preview)
+            .distinct_until_changed()
+            .combine(
+                snapshotFlow(move || field.text_revision()),
+                |preference, revision| (*preference, *revision),
+            ),
+        move |(preference, revision)| {
             if revision == field.text_revision() {
-                field.with_text(|text| vm.get().on_preview_input(chat, text));
+                field.with_text(|text| vm.get().on_preview_input(chat, text, preference));
             }
         },
     );

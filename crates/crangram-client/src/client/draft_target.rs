@@ -30,7 +30,9 @@ pub enum DraftPreviewPreference {
 
 impl DraftPreviewPreference {
     pub(crate) const fn from_draft(draft: &types::DraftMessage) -> Self {
-        if draft.no_webpage {
+        if draft.message.is_empty() {
+            Self::Automatic
+        } else if draft.no_webpage {
             Self::Disabled
         } else if draft.invert_media {
             Self::MediaAbove
@@ -215,46 +217,67 @@ impl DraftTarget {
             .unwrap_or_default()
     }
 
+    // A list page can arrive after a live update or an unconfirmed local change.
+    pub(super) fn seed_preview(self, c: &mut TelegramClient, draft: Option<&enums::DraftMessage>) {
+        if c.draft_versions.contains_key(&self) {
+            return;
+        }
+        let preference = match draft {
+            Some(enums::DraftMessage::DraftMessage(body)) => {
+                DraftPreviewPreference::from_draft(body)
+            }
+            _ => DraftPreviewPreference::Automatic,
+        };
+        self.change_preview(c, preference);
+    }
+
+    fn change_preview(self, c: &mut TelegramClient, preference: DraftPreviewPreference) -> bool {
+        if self.preview_preference(c) == preference {
+            return false;
+        }
+        let key = (self.chat.stable_key(), self.topic_id);
+        if preference == DraftPreviewPreference::Automatic {
+            c.draft_preview_prefs.remove(&key);
+        } else {
+            c.draft_preview_prefs.insert(key, preference);
+        }
+        if self.is_active(c) {
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+        }
+        true
+    }
+
+    fn store_preview(self, c: &mut TelegramClient, preference: DraftPreviewPreference) -> bool {
+        if !self.change_preview(c, preference) {
+            return false;
+        }
+        if let Err(err) = save_draft_preview_prefs_for_session(&c.session, &c.draft_preview_prefs) {
+            log::warn!("failed to persist draft preview preferences: {err}");
+        }
+        true
+    }
+
     pub(super) fn set_preview_preference(
         self,
         c: &mut TelegramClient,
         preference: DraftPreviewPreference,
     ) {
-        if !matches!(c.auth_stage, AuthStage::Authorized) || !self.valid() {
+        if !matches!(c.auth_stage, AuthStage::Authorized)
+            || !self.valid()
+            || !self.store_preview(c, preference)
+        {
             return;
         }
-        let pref_key = (self.chat.stable_key(), self.topic_id);
-        let prev = c
-            .draft_preview_prefs
-            .get(&pref_key)
-            .copied()
-            .unwrap_or_default();
-        if prev == preference {
-            return;
-        }
-        if preference == DraftPreviewPreference::Automatic {
-            c.draft_preview_prefs.remove(&pref_key);
-        } else {
-            c.draft_preview_prefs.insert(pref_key, preference);
-        }
-        if let Err(err) = save_draft_preview_prefs_for_session(&c.session, &c.draft_preview_prefs) {
-            log::warn!("failed to persist draft preview preferences: {err}");
-        }
-        if let Some(existing_text) = self.text(c).map(str::to_owned)
+        if let Some(existing_text) = self.text(c)
             && !existing_text.is_empty()
             && !self.chat.is_secret()
         {
-            self.send_cloud_draft(c, &existing_text, preference);
+            let parsed = crate::parse_markdown(existing_text);
+            self.send_cloud_draft(c, parsed);
         }
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 
-    fn send_cloud_draft(
-        self,
-        c: &mut TelegramClient,
-        text: &str,
-        preference: DraftPreviewPreference,
-    ) {
+    fn send_cloud_draft(self, c: &mut TelegramClient, parsed: crate::RichText) {
         let version = c.draft_versions.entry(self).or_default();
         version.revision += 1;
         version.unsynced = true;
@@ -263,7 +286,7 @@ impl DraftTarget {
             revision: version.revision,
         };
         if let Some(peer) = c.input_peer_for(self.chat) {
-            let parsed = crate::parse_markdown(text);
+            let preference = self.preview_preference(c);
             let entities = crate::rich_text::encode_entities_with_users(
                 &parsed.text,
                 &parsed.entities,
@@ -309,21 +332,20 @@ impl DraftTarget {
         if !self.store(c, &text) {
             return;
         }
-        if self.chat.is_secret() {
-            return;
+        let parsed = crate::parse_markdown(&text);
+        if self.preview_preference(c) != DraftPreviewPreference::Automatic
+            && crate::preview_links(&parsed.text, &parsed.entities).is_empty()
+        {
+            self.store_preview(c, DraftPreviewPreference::Automatic);
         }
-        let preference = self.preview_preference(c);
-        self.send_cloud_draft(c, &text, preference);
+        if !self.chat.is_secret() {
+            self.send_cloud_draft(c, parsed);
+        }
     }
 
     pub(super) fn clear(self, c: &mut TelegramClient) {
         self.store(c, "");
-        if c.draft_preview_prefs
-            .remove(&(self.chat.stable_key(), self.topic_id))
-            .is_some()
-        {
-            let _ = save_draft_preview_prefs_for_session(&c.session, &c.draft_preview_prefs);
-        }
+        self.store_preview(c, DraftPreviewPreference::Automatic);
         if let Some(version) = c.draft_versions.get_mut(&self) {
             version.revision += 1;
             version.unsynced = false;
@@ -375,13 +397,7 @@ impl DraftTarget {
             version.unsynced = false;
         } else if !version.unsynced {
             target.store(c, text);
-            let pref_key = (key, target.topic_id);
-            if text.is_empty() || incoming_pref == DraftPreviewPreference::Automatic {
-                c.draft_preview_prefs.remove(&pref_key);
-            } else {
-                c.draft_preview_prefs.insert(pref_key, incoming_pref);
-            }
-            let _ = save_draft_preview_prefs_for_session(&c.session, &c.draft_preview_prefs);
+            target.store_preview(c, incoming_pref);
         }
     }
 
