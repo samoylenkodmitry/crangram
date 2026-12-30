@@ -270,11 +270,12 @@ fn a_private_picker_never_submits_a_view_once_or_timed_photo_as_a_normal_file() 
                     .bounds()
                     .expect("timer");
                 let y = slider.y + slider.height / 2.0;
-                robot.mouse_move(slider.x + slider.height / 2.0, y);
-                robot.mouse_down();
-                robot.mouse_move(slider.x + slider.width, y);
-                robot.mouse_up();
-                robot.wait_for_motion();
+                robot.drag(
+                    slider.x + slider.height / 2.0,
+                    y,
+                    slider.x + slider.width,
+                    y,
+                );
             }
             assert!(robot.find_by_text(&format!("Timer {seconds}s")).exists());
         }
@@ -283,7 +284,7 @@ fn a_private_picker_never_submits_a_view_once_or_timed_photo_as_a_normal_file() 
         assert!(!robot.find_by_tag("composer-attach-edit-media").exists());
         assert!(!robot.find_by_tag("composer-schedule-1h").exists());
         assert!(robot.find_by_text("Photo").click());
-        robot.wait_for_motion();
+        robot.wait_for_idle();
         assert_eq!(*sent.borrow(), [expected]);
         assert_eq!(editor_text(&mut robot), DRAFT);
     }
