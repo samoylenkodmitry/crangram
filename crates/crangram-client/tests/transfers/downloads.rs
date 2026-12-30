@@ -271,6 +271,68 @@ fn replacing_a_file_with_another_of_the_same_size_during_save_keeps_the_old_file
     });
 }
 
+fn queued_file_export(size: usize) -> (SignedIn, crangram_client::model::MediaExport) {
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|client| client.snapshot_ref().pending_export.is_some()));
+    let retained = app
+        .client
+        .snapshot_ref()
+        .pending_export
+        .clone()
+        .expect("file for Save");
+    (app, retained)
+}
+
+#[test]
+fn a_queued_export_survives_a_caption_edit_but_not_a_new_document() {
+    let size = PART * 2;
+    let (mut app, retained) = queued_file_export(size);
+
+    for (pts, document) in [(1, FILM), (2, COPY)] {
+        let enums::Update::EditMessage(mut edit) = film_edit(document, size) else {
+            panic!("expected a message edit");
+        };
+        edit.pts = pts;
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::EditMessage(edit),
+                date: pts,
+            }
+            .to_bytes(),
+        );
+        assert_eq!(
+            app.client.snapshot_ref().pending_export.is_some(),
+            document == FILM
+        );
+        assert_eq!(app.client.can_export(&retained), document == FILM);
+    }
+    assert!(matches!(retained.content, ExportContent::File(_)));
+}
+
+#[test]
+fn a_picker_cannot_save_the_file_after_the_message_becomes_protected() {
+    let size = PART * 2;
+    let (mut app, retained) = queued_file_export(size);
+    app.client.dispatch(ClientCommand::ClearPendingExport);
+    app.client.tick();
+    assert!(app.client.can_export(&retained));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::EditMessage(types::UpdateEditMessage {
+                message: protected_film(size),
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert!(!app.client.can_export(&retained));
+}
+
 #[test]
 fn a_stopped_download_goes_on_from_its_last_part() {
     let size = (8 << 20) + 5;

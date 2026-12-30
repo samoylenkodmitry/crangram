@@ -1076,6 +1076,18 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Whether this message allows saving a copy of its attachment.
+    #[must_use]
+    pub fn can_save_attachment(&self) -> bool {
+        !self.protected
+            && self.ttl_seconds == 0
+            && self.ttl_remaining_secs.is_none()
+            && !matches!(
+                self.attachment,
+                None | Some(MessageAttachment::EphemeralMedia(_))
+            )
+    }
+
     /// Clipboard text for a copyable message. Labels retain their destinations.
     #[must_use]
     pub fn clipboard_text(&self) -> Option<String> {
@@ -1820,6 +1832,7 @@ pub enum PhotoDestination {
 /// A file that waits for the platform Save dialog or share sheet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaExport {
+    pub(crate) origin: crate::client::ExportOrigin,
     /// The name that the dialog suggests.
     pub file_name: String,
     /// The bytes or their place.

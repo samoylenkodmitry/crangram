@@ -59,6 +59,7 @@ mod jump_date;
 mod localization;
 mod location_contact;
 mod media_editor;
+mod media_export;
 mod member_actions;
 mod mentions;
 mod messaging;
@@ -124,6 +125,7 @@ use cranpose_services::{
     observe_push_payloads, push_token, request_push_registration, unix_time_ms,
 };
 use downloads::FileDownload;
+pub(crate) use media_export::ExportOrigin;
 use sync::{ArchiveState, DialogPageMode, MuteState, PinState};
 use transfers::MediaDcLink;
 use voip::{CallUiState, CallVideoPipeline};
@@ -1584,7 +1586,7 @@ impl TelegramClient {
         let Some(message) = current else {
             return false;
         };
-        !message.protected
+        message.can_save_attachment()
             && matches!(
                 &message.attachment,
                 Some(MessageAttachment::Photo { bytes: Some(bytes), downloading: false, .. })
@@ -2441,10 +2443,11 @@ impl TelegramClient {
             }
             ClientCommand::RequestGalleryPhoto(photo, destination) => {
                 if self.can_export_photo(&photo) {
-                    self.pending_export = Some(MediaExport {
-                        file_name: photo.original.photo_file_name(photo.message_id),
-                        content: crate::model::ExportContent::Gallery(photo, destination),
-                    });
+                    self.queue_export(
+                        photo.original.photo_file_name(photo.message_id),
+                        crate::model::ExportContent::Gallery(photo, destination),
+                        None,
+                    );
                     self.mark_dirty();
                 }
             }
@@ -3930,6 +3933,14 @@ impl TelegramClient {
             mutes::tick_expired(self, (now_ms / 1000) as i32);
         }
 
+        if self
+            .pending_export
+            .as_ref()
+            .is_some_and(|export| !self.can_export(export))
+        {
+            self.pending_export = None;
+            self.mark_dirty_slices(DirtySlices::EXPORT);
+        }
         if !self.dirty_rebuild.is_empty() {
             let mask = self.dirty_rebuild;
             self.dirty_rebuild = DirtySlices::NONE;

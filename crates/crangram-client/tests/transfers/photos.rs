@@ -128,6 +128,42 @@ fn an_available_photo_can_be_exported_but_a_protected_photo_cannot() {
 }
 
 #[test]
+fn a_photo_in_the_picker_loses_access_after_its_message_is_deleted() {
+    use crangram_client::ClientCommand;
+    use crangram_tl::{
+        TlSerialize,
+        api::{enums, types},
+    };
+    let mut app = gallery_app();
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: 1,
+    });
+    app.client.tick();
+    let retained = app
+        .client
+        .snapshot_ref()
+        .pending_export
+        .clone()
+        .expect("photo for Save");
+    app.client.dispatch(ClientCommand::ClearPendingExport);
+    app.client.tick();
+    assert!(app.client.can_export(&retained));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+                messages: vec![1],
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert!(!app.client.can_export(&retained));
+}
+
+#[test]
 fn gallery_requires_the_current_original_and_conversation_at_handoff() {
     use crangram_client::{
         ClientCommand, DiscussionTarget,
