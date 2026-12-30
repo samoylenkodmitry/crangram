@@ -42,17 +42,32 @@ impl BaselineH264Encoder {
 
     /// Encodes an RGBA8 frame (`src_w x src_h`) into an Annex-B H.264 IDR access unit (SPS+PPS+IDR).
     pub fn encode_rgba(&mut self, rgba: &[u8], src_w: u32, src_h: u32) -> Vec<u8> {
+        let (target_w, target_h) = if src_h > src_w {
+            (SHORT_EDGE as u32, LONG_EDGE as u32)
+        } else {
+            (LONG_EDGE as u32, SHORT_EDGE as u32)
+        };
+        self.encode_rgba_sized(rgba, src_w, src_h, target_w, target_h)
+    }
+
+    /// Encodes an RGBA8 frame (`src_w x src_h`) into an Annex-B H.264 IDR access unit
+    /// at the requested dimensions (rounded to macroblock multiples of 16, minimum 16x16).
+    pub fn encode_rgba_sized(
+        &mut self,
+        rgba: &[u8],
+        src_w: u32,
+        src_h: u32,
+        target_w: u32,
+        target_h: u32,
+    ) -> Vec<u8> {
         let sw = (src_w as usize).max(1);
         let sh = (src_h as usize).max(1);
         if rgba.len() < sw.saturating_mul(sh).saturating_mul(4) {
             return Vec::new();
         }
-        let (target_w, target_h) = if sh > sw {
-            (SHORT_EDGE, LONG_EDGE)
-        } else {
-            (LONG_EDGE, SHORT_EDGE)
-        };
-        self.ensure_dimensions(target_w, target_h);
+        let ew = ((target_w as usize).max(16) / 16) * 16;
+        let eh = ((target_h as usize).max(16) / 16) * 16;
+        self.ensure_dimensions(ew, eh);
         self.fill_yuv420_from_rgba(rgba, sw, sh);
         self.encode_current_planes()
     }

@@ -1037,6 +1037,32 @@ impl ChatViewModel {
             .send(AppEvent::PickRoundVideo(draft_target, options));
     }
 
+    pub(crate) fn on_send_recorded_round_video(
+        &self,
+        chat: ChatId,
+        video: crangram_client::EncodedCameraVideo,
+    ) {
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        let draft_target = match target {
+            AttachmentTarget::Chat(draft) => draft,
+            _ => self.ui_state.value().draft_target(chat),
+        };
+        let upload = crangram_client::RoundVideoUpload {
+            file_name: "video_note.mp4".to_owned(),
+            mime_type: "video/mp4".to_owned(),
+            bytes: video.bytes,
+            duration_secs: video.duration_secs,
+            width: i32::try_from(video.width).unwrap_or(240),
+            height: i32::try_from(video.height).unwrap_or(240),
+            delivery: options.delivery,
+            reply: options.reply,
+        };
+        self.telegram.dispatch(ClientCommand::SendRoundVideo {
+            target: draft_target,
+            video: Box::new(upload),
+        });
+    }
+
     pub(crate) fn on_send_attachment(
         &self,
         chat: ChatId,

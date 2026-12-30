@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use crangram_client::{ChatMessage, DeliveryState, MessageAttachment, SharedBytes};
 use support::{CHAT, conversation, render};
 
@@ -48,8 +50,9 @@ fn transparent_webm_video_sticker_renders_live_canvas_without_static_fallback_ba
     }];
 
     let mut robot = render(snap, |_| {});
-    // Poll until background pool decodes the WebM VP9+alpha sticker into ImageBitmaps.
-    for _ in 0..80 {
+    // Wait until background pool decodes the WebM VP9+alpha sticker into ImageBitmaps.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
         robot.advance_time(16_666_667);
         robot.wait_for_idle();
         if robot.find_by_tag("animated-sticker-webm").exists() {

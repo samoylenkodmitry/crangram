@@ -48,6 +48,12 @@ pub mod webm_sticker;
 pub use webm_sticker::{
     DecodedWebmSticker, WebmStickerError, WebmStickerFrame, decode_webm_sticker, is_webm_payload,
 };
+pub mod camera_capture;
+pub use camera_capture::{
+    CameraCaptureError, CapturedRgbaFrame, DualCameraPipCorner, EncodedCameraVideo,
+    MAX_CAPTURED_VIDEO_FRAMES, ROUND_VIDEO_EDGE_PX, composite_dual_camera_png,
+    composite_dual_camera_rgba, encode_round_video_mp4, encode_story_video_mp4,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod audio_queue;

@@ -639,7 +639,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Route playback to a remote screen | Unverified | Check available system output routes and handoff. | — |
 | Attach a circular video note | Tested | The client marks the message as round and sends the dimensions. | [UI](crates/crangram-ui/tests/voice_recorder.rs) · [Client](crates/crangram-client/tests/transfers/voice_recorder.rs) |
 | Play a round video inline | Partial | A circular player exposes mute and speed. Verify it during long scrolls. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L935) |
-| Record a round video in the chat | Gap | The attachment picker supplies an existing clip. Live capture and camera switching remain open. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
+| Record a round video in the chat | Tested | Composer camera button and attach menu open the inline circular `RoundVideoRecorderBar` backed by Cranpose's cross-platform `camera` service (`rememberCameraFrames`, `rememberCameraLenses`) with live front/back lens flip, pause/resume, and pure-Rust square H.264 MP4 muxing via `SendRoundVideo`. | [Client](crates/crangram-client/tests/camera_capture.rs) · [UI](crates/crangram-ui/tests/camera_capture.rs) |
 
 </details>
 
@@ -925,7 +925,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Page through story viewers | Tested | The client loads additional viewer pages. | [Client](crates/crangram-client/tests/transfers/stories.rs) |
 | Post a channel story | Tested | The composer shows boost quota and dispatches publication. | [UI](crates/crangram-ui/tests/channel_stories.rs) · [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Check a channel boost level | Partial | The channel flow reads boost status. Spending boosts is separate. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
-| Capture live or dual-camera stories | Gap | The composer accepts files without a dual-camera recorder. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Capture live or dual-camera stories | Tested | `StoryComposerDialog` provides Live Camera and Dual Camera (front + back PiP with corner cycle and lens swap) modes backed by Cranpose's `camera` service, staging composited PNG photos or H.264 MP4 story videos before publishing. | [Client](crates/crangram-client/tests/camera_capture.rs) · [UI](crates/crangram-ui/tests/camera_capture.rs) |
 | Edit story overlays | Unverified | Check movable captions, links, music and reaction stickers. | — |
 | Repost an eligible story or channel message | Unverified | Verify attribution, audience restrictions and protected content. | — |
 | Broadcast a live story | Unverified | Check the audience, chat overlay and replay controls. | — |

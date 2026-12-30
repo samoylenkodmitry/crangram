@@ -4044,6 +4044,7 @@ pub(crate) fn ComposerArea(
     let on_open_reply = bindings.on_open_reply;
     let show_emojis = bindings.show_emojis;
     let show_attach = bindings.show_attach;
+    let recording_round_video = rememberMutableStateOf(|| false);
     let recording = bindings.recording;
     let input_placeholder = bindings.input_placeholder;
     let input_test_tag = bindings.input_test_tag;
@@ -4536,6 +4537,23 @@ pub(crate) fn ComposerArea(
                                         );
                                     },
                                 );
+                                Box(
+                                    Modifier::empty()
+                                        .test_tag("composer-attach-record-round-video"),
+                                    BoxSpec::new(),
+                                    move || {
+                                        AttachmentAction(
+                                            IconKind::Video,
+                                            "Record Video Note",
+                                            palette,
+                                            move || {
+                                                show_attach.set(false);
+                                                show_emojis.set(false);
+                                                recording_round_video.set(true);
+                                            },
+                                        );
+                                    },
+                                );
                                 if !chat_id.is_secret() {
                                     Box(
                                         Modifier::empty().test_tag("composer-attach-rich-doc"),
@@ -4676,6 +4694,7 @@ pub(crate) fn ComposerArea(
                     }),
                     show_emojis,
                     show_attach,
+                    recording_round_video,
                     send_as: send_as_for_slot,
                     on_open_send_as: Callback::new(move || pick_send_as.set(true)),
                     recording: recording.clone(),
@@ -4826,6 +4845,7 @@ struct ComposerInputSlot {
     choose_effect: Option<Callback>,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
+    recording_round_video: MutableState<bool>,
     send_as: Option<crangram_client::SendAsState>,
     on_open_send_as: Callback,
     recording: RecordingSlice,
@@ -4845,6 +4865,16 @@ fn ComposerInputOrRecordingSlot(
         RecordingBar(slot.chat_id, slot.recording, palette, vm);
         return;
     }
+    if slot.recording_round_video.get() {
+        let round_toggle = slot.recording_round_video;
+        crate::round_video_recorder::RoundVideoRecorderBar(
+            slot.chat_id,
+            palette,
+            vm,
+            Callback::new(move || round_toggle.set(false)),
+        );
+        return;
+    }
 
     let has_text = !slot.composer_state.with_text(|t| t.trim().is_empty());
     let composer_state = slot.composer_state;
@@ -4853,6 +4883,7 @@ fn ComposerInputOrRecordingSlot(
     let send_cb = slot.send_cb;
     let show_emojis = slot.show_emojis;
     let show_attach = slot.show_attach;
+    let recording_round_video = slot.recording_round_video;
     let send_as = slot.send_as;
     let on_open_send_as = slot.on_open_send_as;
     let input_placeholder = slot.input_placeholder;
@@ -4941,6 +4972,23 @@ fn ComposerInputOrRecordingSlot(
                     );
                 },
             );
+            if !has_text {
+                Box(
+                    Modifier::empty().test_tag("composer-round-video-btn"),
+                    BoxSpec::new(),
+                    move || {
+                        VectorIconButton(
+                            IconKind::Video,
+                            IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                            move || {
+                                show_attach.set(false);
+                                show_emojis.set(false);
+                                recording_round_video.set(true);
+                            },
+                        );
+                    },
+                );
+            }
             let send = send_cb.clone();
             let kind = if has_text {
                 IconKind::Send
