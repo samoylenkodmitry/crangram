@@ -804,7 +804,7 @@ fn a_comment_album_opens_in_the_thread() {
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(with_comments(DiscussionStatus::Ready), move |cmd| {
-        sink.borrow_mut().push(cmd)
+        sink.borrow_mut().push(cmd);
     });
     assert!(robot.find_by_tag("composer-attach-btn").click());
     robot.wait_for_motion();
