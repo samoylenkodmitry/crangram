@@ -370,11 +370,11 @@ pub(crate) fn reload_account_stores(c: &mut TelegramClient) {
 
     c.drafts = load_drafts_for_session(&c.session).unwrap_or_else(|err| {
         log::warn!("failed to load drafts for account: {err}");
-        HashMap::new()
+        crate::storage::DraftCache::default()
     });
     c.topic_drafts = load_topic_drafts_for_session(&c.session).unwrap_or_else(|err| {
         log::warn!("failed to load forum drafts for account: {err}");
-        HashMap::new()
+        crate::storage::DraftCache::default()
     });
     c.draft_preview_prefs =
         load_draft_preview_prefs_for_session(&c.session).unwrap_or_else(|err| {

@@ -265,3 +265,83 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
                 == vec![5, 2]
     }));
 }
+
+#[test]
+fn saving_regular_and_shared_folders_keeps_their_server_appearance() {
+    let title = types::TextWithEntities {
+        text: "⭐ Work".to_owned(),
+        entities: vec![enums::MessageEntity::CustomEmoji(
+            types::MessageEntityCustomEmoji {
+                offset: 0,
+                length: 1,
+                document_id: 801,
+            },
+        )],
+    };
+    let mut plain = dialog_filter_tl(2, "Work", true, vec![]);
+    if let enums::DialogFilter::DialogFilter(rule) = &mut plain {
+        rule.title = title.clone();
+        rule.title_noanimate = true;
+        rule.emoticon = Some("☕".into());
+        rule.color = Some(0);
+    }
+    let shared = enums::DialogFilter::Chatlist(Box::new(types::DialogFilterChatlist {
+        has_my_invites: true,
+        title_noanimate: true,
+        id: 3,
+        title,
+        emoticon: Some("🚀".into()),
+        color: Some(-1),
+        pinned_peers: vec![],
+        include_peers: vec![enums::InputPeer::User(types::InputPeerUser {
+            user_id: 77,
+            access_hash: 77_001,
+        })],
+    }));
+    let filters = types::messages::DialogFilters {
+        tags_enabled: true,
+        filters: vec![plain, shared],
+    };
+    let mut expected = Vec::new();
+    for filter in &filters.filters {
+        let mut edited = filter.clone();
+        match &mut edited {
+            enums::DialogFilter::DialogFilter(rule) => rule.exclude_read = true,
+            enums::DialogFilter::Chatlist(rule) => rule.title.text.push('s'),
+            _ => panic!("custom folder"),
+        }
+        expected.push(edited.to_bytes());
+    }
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&writes);
+    let mut app = SignedIn::new(move |query| {
+        if functions::messages::GetDialogFilters::from_bytes(query).is_ok() {
+            return Reply::Result(filters.to_bytes());
+        }
+        if let Ok(req) = functions::messages::UpdateDialogFilter::from_bytes(query) {
+            sent.lock()
+                .expect("writes")
+                .push(req.filter.expect("edit").to_bytes());
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().folder_rules.len() == 2));
+    for (index, mut rule) in app.client.snapshot().folder_rules.into_iter().enumerate() {
+        if rule.is_chatlist {
+            rule.title.push('s');
+        } else {
+            rule.exclude_read = true;
+        }
+        app.client.dispatch(ClientCommand::SaveFolder(rule));
+        assert!(app.tick_until(|c| {
+            let editor = &c.snapshot_ref().folder_editor;
+            assert_eq!(editor.error, None);
+            writes.lock().expect("writes").len() > index && !editor.busy
+        }));
+    }
+    assert_eq!(*writes.lock().expect("writes"), expected);
+    let tabs = &app.client.snapshot_ref().folders;
+    assert!(tabs.iter().any(|t| t.title == "☕ ⭐ Work"));
+    assert!(tabs.iter().any(|t| t.title == "🚀 ⭐ Works"));
+}

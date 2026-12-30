@@ -84,7 +84,7 @@ pub(crate) use data_portability_view_model::DataPortabilityViewModel;
 pub(crate) use data_usage_view_model::DataUsageViewModel;
 pub(crate) use deep_link_view_model::DeepLinkViewModel;
 pub(crate) use dialog_list_view_model::{
-    ChatList, DialogListUiState, DialogListViewModel, ListPlace,
+    ChatList, DialogListUiState, DialogListViewModel, ListPlace, SearchStep,
 };
 pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use effect_picker_view_model::{EffectPickerViewModel, EffectTarget};

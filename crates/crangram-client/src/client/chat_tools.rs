@@ -376,7 +376,11 @@ pub(crate) fn on_jump_history(
     quote: Option<quote_jump::Origin>,
     body: &[u8],
 ) {
-    if quote.is_some_and(|origin| !origin.current(c, chat, target_id)) {
+    // A revocation update can precede a previously authorised history window.
+    // Discard the stale peer records as well as the posts in that window.
+    if quote.is_some_and(|origin| {
+        !origin.current(c, chat, target_id) || !quote_jump::check_access(c, chat)
+    }) {
         return;
     }
     let (messages, chats, users) = match enums::messages::Messages::from_bytes(body) {
@@ -391,16 +395,19 @@ pub(crate) fn on_jump_history(
         }
     };
     // A history window for a deleted message may contain only neighboring messages.
-    if quote.is_some()
-        && !messages.iter().any(|row| {
-            crate::updates::message_date(row)
-                .is_some_and(|(peer, id, _)| peer == chat && i64::from(id) == target_id)
-        })
-    {
+    let target = messages.iter().find(|row| {
+        crate::updates::message_date(row)
+            .is_some_and(|(peer, id, _)| peer == chat && i64::from(id) == target_id)
+    });
+    if quote.is_some() && target.is_none() {
         quote_jump::unavailable(c);
         return;
     }
     sync::ingest_users_chats(c, &users, &chats);
+    // The history reply itself may contain a forbidden peer with a valid access hash.
+    if quote.is_some() && !quote_jump::check_access(c, chat) {
+        return;
+    }
     let now_secs = unix_time_secs() as i32;
     for raw in &messages {
         if crate::updates::message_date(raw).is_some_and(|(peer, _, _)| peer == chat) {
@@ -408,23 +415,16 @@ pub(crate) fn on_jump_history(
         }
     }
     if quote.is_some() {
-        quote_jump::reveal(c, chat, target_id);
+        quote_jump::reveal(c, chat, target_id, target);
         return;
     }
     if c.active_chat == Some(chat) {
         if let ChatId::Channel(id) = chat
             && c.chats.get(&id).is_some_and(|peer| peer.is_forum)
-            && let Some(root) = messages.iter().find_map(|message| {
-                let enums::Message::Service(service) = message else {
-                    return None;
-                };
-                (i64::from(service.id) == target_id
-                    && crate::updates::peer_to_chat_id(&service.peer_id) == chat
-                    && matches!(service.action, enums::MessageAction::TopicCreate(_)))
-                .then_some(service.id)
-            })
+            && let Some(enums::Message::Service(service)) = target
+            && matches!(service.action, enums::MessageAction::TopicCreate(_))
         {
-            super::expressions::handle_select_forum_topic(c, chat, Some(root));
+            super::expressions::handle_select_forum_topic(c, chat, Some(service.id));
             return;
         }
         if c.messages

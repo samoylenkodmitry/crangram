@@ -78,15 +78,19 @@ impl NestedScrollConnection for ArchivePullConnection {
     fn on_post_scroll(
         &self,
         axis: Axis,
-        _consumed: f32,
+        consumed: f32,
         available: f32,
         source: NestedScrollSource,
     ) -> f32 {
-        if !self.enabled.get()
-            || axis != Axis::Vertical
-            || available <= 0.0
+        if axis != Axis::Vertical
             || !matches!(source, NestedScrollSource::Drag | NestedScrollSource::Wheel)
         {
+            return 0.0;
+        }
+        if consumed != 0.0 {
+            self.vm.get().on_clear_search_row();
+        }
+        if !self.enabled.get() || available <= 0.0 {
             return 0.0;
         }
         let at_start = self.list.first_visible_item_index_non_reactive() == 0
@@ -154,6 +158,7 @@ pub(crate) struct DialogRowsContext {
     pub(crate) top: f32,
     pub(crate) bottom: f32,
     pub(crate) active_chat: Option<ChatId>,
+    pub(crate) search_index: Option<usize>,
     pub(crate) introduced: MutableState<bool>,
     pub(crate) quick_actions: MutableState<Option<DialogSummary>>,
     pub(crate) selected_chats: MutableState<BTreeSet<ChatId>>,
@@ -164,6 +169,31 @@ pub(crate) struct DialogRowsContext {
     pub(crate) swipe_right: ChatSwipeAction,
     pub(crate) swipe_left: ChatSwipeAction,
     pub(crate) available_swipe: Option<SwipeDismissDirection>,
+}
+
+// Rows scroll behind both floating bars. Measure the visible space between them.
+fn reveal_search_row(list: LazyListState, index: usize) {
+    let delta = list
+        .with_layout_info_non_reactive(|info| {
+            let row = info
+                .visible_items_info
+                .iter()
+                .find(|item| item.index == index)?;
+            let bottom = info.viewport_end_offset - info.after_content_padding;
+            Some(if row.offset < 0.0 {
+                -row.offset
+            } else {
+                (bottom - row.offset - row.size).min(0.0)
+            })
+        })
+        .flatten();
+    match delta {
+        None => list.scroll_to_item(index, 0.0),
+        Some(shift) if shift != 0.0 => {
+            list.dispatch_scroll_delta(shift);
+        }
+        Some(_) => {}
+    }
 }
 
 /// A list of chats that comes back to the place where the reader left it.
@@ -177,8 +207,28 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
     })
     .with(|list| *list);
     // The results of another query start at the top.
-    if which == ChatList::Search && vm.get().place_of(which) == ListPlace::default() {
-        list.scroll_to_item(0, 0.0);
+    if which == ChatList::Search {
+        if ctx.search_index.is_none() && vm.get().place_of(which) == ListPlace::default() {
+            list.scroll_to_item(0, 0.0);
+        }
+        if let Some(index) = ctx.search_index {
+            // The keyboard and rotation can shrink the usable viewport without
+            // changing selection. Scrolling alone must not trigger another jump.
+            CollectFlow(
+                index,
+                snapshotFlow(move || {
+                    list.with_layout_info(|info| {
+                        info.viewport_end_offset - info.after_content_padding
+                    })
+                })
+                .distinct_until_changed(),
+                move |height| {
+                    if height.is_some_and(|h| h > 0.0) {
+                        reveal_search_row(list, index);
+                    }
+                },
+            );
+        }
     }
 
     let focus_manager = local_focus_manager().current();
@@ -193,6 +243,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
         move |place| {
             vm.get().on_list_scrolled(which, place);
             if let Some(last) = last_place.replace(Some(place))
+                && (which != ChatList::Search || vm.get().search_row().value().is_none())
                 && (last.row != place.row || (last.offset - place.offset).abs() >= FOCUS_SLOP)
             {
                 let _ = focus_manager.clear_focus();
@@ -423,6 +474,8 @@ fn ChatRow(
     let checked = multi_select && selected_set.contains(&chat.id);
     let selected = if multi_select {
         checked
+    } else if searching && ctx.search_index.is_some() {
+        ctx.search_index == Some(index)
     } else {
         message_id.is_none() && ctx.active_chat == Some(chat.id)
     };
@@ -759,6 +812,7 @@ fn DialogRow(
         ROW_RADIUS,
         light,
     );
+    let row_modifier = row_modifier.semantics(move |config| config.selected = Some(selected));
     let mut row_modifier = if let Some(id) = ctx.message_id {
         row_modifier.test_tag(format!("global-hit-{}-{id}", chat_id.stable_key()))
     } else {

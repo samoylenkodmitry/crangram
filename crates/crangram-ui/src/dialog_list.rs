@@ -162,7 +162,9 @@ pub(crate) fn DialogListPane(
         .look()
         .collectAsStateWithLifecycle()
         .get();
+    let search_row = vm.get().search_row().collectAsStateWithLifecycle().get();
     let rows = DialogRowsContext {
+        search_index: search_row.and_then(|row| state.result_index(row)),
         top: header_size.get().height.max(top_inset),
         bottom,
         active_chat: state.active_chat,

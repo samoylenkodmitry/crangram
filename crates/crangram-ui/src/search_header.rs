@@ -6,9 +6,9 @@ use cranpose::{
     liquid::LiquidMotion,
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Color,
-        Constraints, GraphicsLayer, LaunchedEffect, LayoutModifierMeasureResult, Modifier, Row,
-        RowSpec, Size, Spacer, TextFieldBuffer, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, derivedStateOf, local_focus_manager, mutableStateOf,
+        Constraints, GraphicsLayer, Key, KeyEventType, LaunchedEffect, LayoutModifierMeasureResult,
+        Modifier, Row, RowSpec, Size, Spacer, TextFieldBuffer, TextFieldState, TextWithOptions,
+        VerticalAlignment, composable, derivedStateOf, local_focus_manager, mutableStateOf,
     },
     text::FontWeight,
 };
@@ -17,7 +17,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
-    presentation::DialogListViewModel,
+    presentation::{DialogListViewModel, SearchStep},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, ConnectionDot, FocusRef, StyledSearchField, single_line_options},
 };
@@ -247,7 +247,26 @@ fn OpenSearch(
                 Some(search.focus.clone()),
                 Modifier::empty()
                     .fill_max_width()
-                    .test_tag("dialog-search-input"),
+                    .test_tag("dialog-search-input")
+                    .on_preview_key_event(move |event| {
+                        if !can_submit
+                            || event.type_() != KeyEventType::KeyDown
+                            || event.is_ctrl_pressed()
+                            || event.is_alt_pressed()
+                            || event.is_meta_pressed()
+                            || event.is_shift_pressed()
+                        {
+                            return false;
+                        }
+                        let step = match event.key() {
+                            Key::DirectionDown => SearchStep::Next,
+                            Key::DirectionUp => SearchStep::Previous,
+                            _ => return false,
+                        };
+                        search
+                            .text
+                            .with_text(|text| vm.get().on_move_search(text, step))
+                    }),
                 palette,
                 Some(Callback::new(move || on_clear.clear(vm))),
                 can_submit.then(|| {

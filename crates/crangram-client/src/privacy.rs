@@ -8,6 +8,8 @@ use crangram_tl::api::{enums, types};
 pub enum PrivacySettingKind {
     /// Who can see my phone number.
     PhoneNumber,
+    /// Who can find the account by adding its hidden number.
+    PhoneDiscovery,
     /// Who can see my last seen & online status.
     LastSeen,
     /// Who can call me.
@@ -23,9 +25,10 @@ pub enum PrivacySettingKind {
 }
 
 impl PrivacySettingKind {
-    /// All seven privacy categories in Settings display order.
-    pub const ALL: [Self; 7] = [
+    /// Privacy categories in Settings display order.
+    pub const ALL: [Self; 8] = [
         Self::PhoneNumber,
+        Self::PhoneDiscovery,
         Self::LastSeen,
         Self::Calls,
         Self::Invites,
@@ -39,6 +42,7 @@ impl PrivacySettingKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::PhoneNumber => "Phone Number",
+            Self::PhoneDiscovery => "Find Me by Number",
             Self::LastSeen => "Last Seen & Online",
             Self::Calls => "Calls",
             Self::Invites => "Groups & Channels",
@@ -53,6 +57,7 @@ impl PrivacySettingKind {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::PhoneNumber => "phone-number",
+            Self::PhoneDiscovery => "phone-discovery",
             Self::LastSeen => "last-seen",
             Self::Calls => "calls",
             Self::Invites => "invites",
@@ -68,6 +73,9 @@ impl PrivacySettingKind {
         match self {
             Self::PhoneNumber => {
                 enums::InputPrivacyKey::PhoneNumber(types::InputPrivacyKeyPhoneNumber)
+            }
+            Self::PhoneDiscovery => {
+                enums::InputPrivacyKey::AddedByPhone(types::InputPrivacyKeyAddedByPhone)
             }
             Self::LastSeen => {
                 enums::InputPrivacyKey::StatusTimestamp(types::InputPrivacyKeyStatusTimestamp)
@@ -89,6 +97,7 @@ impl PrivacySettingKind {
     pub const fn from_tl(key: &enums::PrivacyKey) -> Option<Self> {
         match key {
             enums::PrivacyKey::PhoneNumber(_) => Some(Self::PhoneNumber),
+            enums::PrivacyKey::AddedByPhone(_) => Some(Self::PhoneDiscovery),
             enums::PrivacyKey::StatusTimestamp(_) => Some(Self::LastSeen),
             enums::PrivacyKey::PhoneCall(_) => Some(Self::Calls),
             enums::PrivacyKey::ChatInvite(_) => Some(Self::Invites),
@@ -207,6 +216,15 @@ impl Default for PrivacySettingsState {
 }
 
 impl PrivacySettingsState {
+    /// Telegram offers phone lookup choices only when number visibility is Nobody.
+    #[must_use]
+    pub fn offers(&self, kind: PrivacySettingKind) -> bool {
+        kind != PrivacySettingKind::PhoneDiscovery
+            || self
+                .rule(PrivacySettingKind::PhoneNumber)
+                .is_some_and(|phone| phone.loaded && phone.audience == PrivacyAudience::Nobody)
+    }
+
     /// Returns the rule view for `kind`.
     #[must_use]
     pub fn rule(&self, kind: PrivacySettingKind) -> Option<&PrivacyRuleView> {

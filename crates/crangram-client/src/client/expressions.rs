@@ -380,14 +380,17 @@ pub(super) fn disconnect_forums(c: &mut TelegramClient) {
 }
 
 pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
-    let Ok(response) = types::messages::ForumTopics::from_bytes(body) else {
+    let Ok(mut response) = types::messages::ForumTopics::from_bytes(body) else {
         fail_forum_page(c, chat);
         return;
     };
     sync::ingest_users_chats(c, &response.users, &response.chats);
     let key = chat.stable_key();
-    for entry in &response.topics {
+    for entry in &mut response.topics {
         if let enums::ForumTopic::ForumTopic(topic) = entry {
+            if c.topic_drafts.pending_clear(&(key, topic.id)) {
+                topic.draft = None;
+            }
             super::DraftTarget {
                 chat,
                 topic_id: Some(topic.id),

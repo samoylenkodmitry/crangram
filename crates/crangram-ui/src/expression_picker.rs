@@ -193,7 +193,9 @@ pub(crate) fn ExpressionPickerPanel(
                                     palette,
                                     vm,
                                 );
-                                EmojiGrid(composer_state, palette);
+                                EmojiGrid(palette, move |glyph| {
+                                    composer_state.edit(|buffer| buffer.insert(glyph));
+                                });
                             }
                             ExpressionTab::Stickers => {
                                 crate::emoji_suggestions_ui::EmojiSuggestionsControls(
@@ -239,7 +241,11 @@ pub(crate) fn ExpressionPickerPanel(
 }
 
 #[composable]
-fn EmojiKey(glyph: &'static str, composer_state: TextFieldState, palette: CrangramPalette) {
+fn EmojiKey(
+    glyph: &'static str,
+    palette: CrangramPalette,
+    choose: impl Fn(&'static str) + 'static,
+) {
     let touch = rememberTouch();
     let key = touch.wash(
         Modifier::empty().size_points(38.0, 38.0),
@@ -247,8 +253,8 @@ fn EmojiKey(glyph: &'static str, composer_state: TextFieldState, palette: Crangr
         palette.accent_soft,
     );
     Box(
-        touch.clickable(key, move |_: Point| {
-            composer_state.edit(|buf| buf.insert(glyph));
+        touch.clickable(key.content_description(glyph), move |_: Point| {
+            choose(glyph);
         }),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
@@ -262,7 +268,7 @@ fn EmojiKey(glyph: &'static str, composer_state: TextFieldState, palette: Crangr
 }
 
 #[composable]
-fn EmojiGrid(composer_state: TextFieldState, palette: CrangramPalette) {
+pub(crate) fn EmojiGrid(palette: CrangramPalette, choose: impl Fn(&'static str) + Copy + 'static) {
     FlowRow(
         Modifier::empty().fill_max_width(),
         FlowSpec::new()
@@ -270,7 +276,7 @@ fn EmojiGrid(composer_state: TextFieldState, palette: CrangramPalette) {
             .cross_axis_spacing(4.0),
         move || {
             for glyph in QUICK_EMOJIS {
-                EmojiKey(glyph, composer_state, palette);
+                EmojiKey(glyph, palette, choose);
             }
         },
     );

@@ -1486,8 +1486,8 @@ pub struct TelegramClient {
     pub(crate) cached_media_keys: HashSet<String>,
     pub(crate) queued_avatars: HashSet<String>,
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
-    pub(crate) drafts: HashMap<i64, String>,
-    pub(crate) topic_drafts: crate::storage::TopicDrafts,
+    pub(crate) drafts: crate::storage::DraftCache<i64>,
+    pub(crate) topic_drafts: crate::storage::DraftCache<(i64, i32)>,
     pub(crate) draft_preview_prefs: crate::storage::DraftPreviewPrefs,
     draft_versions: HashMap<DraftTarget, draft_target::Version>,
     pub(crate) contacts: Vec<ContactSummary>,
@@ -1706,11 +1706,11 @@ impl TelegramClient {
         });
         let drafts = load_drafts_for_session(&session).unwrap_or_else(|err| {
             log::warn!("failed to load drafts: {err}");
-            HashMap::new()
+            crate::storage::DraftCache::default()
         });
         let topic_drafts = load_topic_drafts_for_session(&session).unwrap_or_else(|err| {
             log::warn!("failed to load forum drafts: {err}");
-            HashMap::new()
+            crate::storage::DraftCache::default()
         });
         let draft_preview_prefs =
             load_draft_preview_prefs_for_session(&session).unwrap_or_else(|err| {
