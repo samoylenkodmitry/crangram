@@ -106,7 +106,7 @@ pub(crate) fn save_app_lock_record(record: &AppLockRecord) -> Result<(), ClientE
 }
 
 const CACHE_RETENTION_KEY: &str = "cache_retention_v1";
-const MEDIA_TIMES_KEY: &str = "media_cache_times_v1";
+const MEDIA_TIMES_KEY: &str = "cache_timestamps_v1";
 const MEDIA_TIMES_MAGIC: [u8; 4] = *b"CGMT";
 const MEDIA_TIMES_VERSION: u8 = 1;
 
