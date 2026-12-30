@@ -491,11 +491,7 @@ fn rich_draft_entities_and_link_preview_preferences_sync_and_survive_restart() {
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = messages::GetDialogs::from_bytes(query) {
             return Reply::Result(if req.folder_id != Some(1) {
-                let mut dialogs = forum_dialogs();
-                if let enums::Dialog::Dialog(chat) = &mut dialogs.dialogs[0] {
-                    chat.folder_id = None;
-                }
-                dialogs.to_bytes()
+                unarchived_forum()
             } else {
                 types::messages::Dialogs {
                     dialogs: vec![],
@@ -592,4 +588,166 @@ fn rich_draft_entities_and_link_preview_preferences_sync_and_survive_restart() {
         storage::load_drafts().expect("drafts")[&CHAT.stable_key()],
         "Hello __italic__ ||secret||"
     );
+}
+
+fn unarchived_forum() -> Vec<u8> {
+    let mut dialogs = forum_dialogs();
+    if let enums::Dialog::Dialog(chat) = &mut dialogs.dialogs[0] {
+        chat.folder_id = None;
+    }
+    dialogs.to_bytes()
+}
+
+fn quoted_update(date: i32, topic: Option<i32>) -> types::UpdateDraftMessage {
+    let mut update = incoming(date, Some("A draft"), topic);
+    let target = crangram_client::client::DraftTarget {
+        chat: CHAT,
+        topic_id: topic,
+    };
+    let enums::DraftMessage::DraftMessage(body) = &mut update.draft else {
+        panic!("text draft")
+    };
+    body.reply_to = target.reply_header(Some(93));
+    let Some(enums::InputReplyTo::Message(header)) = &mut body.reply_to else {
+        panic!("reply")
+    };
+    header.quote_text = Some("A🌙".into());
+    header.quote_offset = Some(7);
+    header.quote_entities = Some(vec![enums::MessageEntity::Bold(types::MessageEntityBold {
+        offset: 0,
+        length: 3,
+    })]);
+    update
+}
+
+type SavedRequest = std::sync::Arc<std::sync::Mutex<Option<messages::SaveDraft>>>;
+
+fn capture_drafts() -> (SignedIn, SavedRequest) {
+    use std::sync::{Arc, Mutex};
+    let saved = Arc::new(Mutex::new(None));
+    let captured = Arc::clone(&saved);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(unarchived_forum());
+        }
+        if let Ok(req) = messages::SaveDraft::from_bytes(query) {
+            *captured.lock().expect("capture") = Some(req);
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    (app, saved)
+}
+
+#[test]
+fn editing_a_synced_topic_draft_preserves_parent_excerpt_and_utf16_formatting() {
+    let (mut app, saved) = capture_drafts();
+    deliver_draft(&mut app, quoted_update(5, Some(42)));
+    assert!(saved.lock().expect("capture").is_none());
+    app.client.dispatch(ClientCommand::SaveTopicDraft {
+        chat: CHAT,
+        topic_id: 42,
+        text: "Edited".into(),
+    });
+    assert!(app.tick_until(|_| saved.lock().expect("capture").is_some()));
+    let req = saved.lock().expect("capture").take().expect("request");
+    let Some(enums::InputReplyTo::Message(reply)) = req.reply_to else {
+        panic!("missing reply")
+    };
+    assert_eq!((reply.reply_to_msg_id, reply.top_msg_id), (93, Some(42)));
+    assert_eq!(reply.quote_text.as_deref(), Some("A🌙"));
+    assert_eq!(reply.quote_offset, Some(7));
+    assert!(
+        matches!(reply.quote_entities.as_deref(), Some([enums::MessageEntity::Bold(span)]) if span.offset == 0 && span.length == 3)
+    );
+}
+
+#[test]
+fn dialog_replies_respect_server_order_and_never_retarget_an_external_quote() {
+    let mut app = open_with_draft(None, Some(quoted_update(6, None).draft));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+    let reply = app
+        .client
+        .snapshot_ref()
+        .active_draft_reply
+        .as_ref()
+        .expect("seeded reply");
+    assert_eq!(reply.message_id, 93);
+    assert_eq!(reply.quote.as_ref().expect("excerpt").offset(), 7);
+
+    deliver_draft(&mut app, incoming(7, Some("A draft"), None));
+    deliver_draft(&mut app, quoted_update(6, None));
+    assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+    deliver_draft(&mut app, quoted_update(8, None));
+    assert!(app.client.snapshot_ref().active_draft_reply.is_some());
+    let mut external = quoted_update(9, None);
+    let enums::DraftMessage::DraftMessage(body) = &mut external.draft else {
+        panic!("draft")
+    };
+    let Some(enums::InputReplyTo::Message(header)) = &mut body.reply_to else {
+        panic!("reply")
+    };
+    header.reply_to_peer_id = Some(enums::InputPeer::Chat(types::InputPeerChat { chat_id: 11 }));
+    deliver_draft(&mut app, external);
+    assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+    assert_eq!(draft(&app), Some("A draft"));
+}
+
+#[test]
+fn selecting_then_cancelling_a_quote_syncs_the_header_without_retyping() {
+    use crangram_client::{AttachmentReply, MessageQuote, client::DraftTarget};
+
+    let (mut app, saved) = capture_drafts();
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    deliver_draft(&mut app, incoming(1, Some("Keep me"), None));
+    let target = DraftTarget {
+        chat: CHAT,
+        topic_id: None,
+    };
+    let excerpt = AttachmentReply {
+        message_id: 93,
+        quote: MessageQuote::selected("🌙 blue", &[], "🌙 ".len(), "🌙 blue".len()),
+    };
+    for reply in [Some(excerpt), None] {
+        app.client.dispatch(ClientCommand::SetDraftReply {
+            target,
+            reply: reply.clone(),
+        });
+        assert!(app.tick_until(|_| saved.lock().expect("capture").is_some()));
+        let req = saved.lock().expect("capture").take().expect("request");
+        assert_eq!(req.message, "Keep me");
+        assert_eq!(app.client.snapshot_ref().active_draft_reply, reply);
+        match req.reply_to {
+            Some(enums::InputReplyTo::Message(header)) if reply.is_some() => {
+                assert_eq!((header.reply_to_msg_id, header.top_msg_id), (93, None));
+                assert_eq!(header.quote_text.as_deref(), Some("blue"));
+                assert_eq!(header.quote_offset, Some(3));
+            }
+            None if reply.is_none() => {}
+            _ => panic!("wrong reply header"),
+        }
+    }
+}
+
+#[test]
+fn a_restarted_client_restores_only_a_matching_cloud_reply() {
+    for text in ["A draft", "An independent edit"] {
+        let mut app = open_with_draft(None, Some(quoted_update(6, None).draft));
+        storage::save_drafts(&[(CHAT.stable_key(), text.to_owned())].into_iter().collect())
+            .expect("local draft");
+        app.client = crangram_client::TelegramClient::new();
+        assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+        app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+        app.client.tick();
+        assert_eq!(draft(&app), Some(text));
+        assert_eq!(
+            app.client.snapshot_ref().active_draft_reply.is_some(),
+            text == "A draft"
+        );
+    }
 }

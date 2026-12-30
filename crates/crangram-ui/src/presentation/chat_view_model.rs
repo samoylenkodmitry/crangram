@@ -57,6 +57,24 @@ pub(crate) enum ComposerMode {
     },
 }
 
+impl ComposerMode {
+    fn into_reply(self) -> Option<crangram_client::AttachmentReply> {
+        match self {
+            Self::Reply {
+                message_id,
+                preview,
+            } => {
+                let quote = match preview {
+                    ReplyPreview::Message(_) => None,
+                    ReplyPreview::Quote(quote) => Some(quote),
+                };
+                Some(crangram_client::AttachmentReply { message_id, quote })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// What the pane of a forum shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForumPage {
@@ -459,19 +477,84 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_quote(&self, message_id: i64, quote: crangram_client::MessageQuote) {
-        self.composer_mode.set(ComposerMode::Reply {
+        self.on_set_composer_mode(ComposerMode::Reply {
             message_id,
             preview: ReplyPreview::Quote(quote),
         });
     }
 
     pub(crate) fn on_set_composer_mode(&self, mode: ComposerMode) {
+        let save = matches!(mode, ComposerMode::Reply { .. });
+        self.composer_mode.set(mode);
+        if save {
+            self.save_reply(self.composer_mode.value().into_reply());
+        }
+    }
+
+    fn can_sync_reply(&self, state: &ChatUiState) -> bool {
+        self.discussion_target.is_none()
+            && !self.chat.is_secret()
+            && state.active_chat == Some(self.chat)
+            && state.dialog.as_ref().is_none_or(|d| d.can_post)
+    }
+
+    fn save_reply(&self, reply: Option<crangram_client::AttachmentReply>) {
+        let state = self.ui_state.value();
+        if self.can_sync_reply(&state) {
+            self.telegram.dispatch(ClientCommand::SetDraftReply {
+                target: state.draft_target(self.chat),
+                reply,
+            });
+        }
+    }
+
+    pub(crate) fn on_draft_reply_changed(&self, target: DraftTarget) {
+        let state = self.ui_state.value();
+        if state.active_chat == Some(target.chat)
+            && state.draft_target(target.chat) == target
+            && !matches!(self.composer_mode.value(), ComposerMode::Edit { .. })
+        {
+            self.restore_reply(state);
+        }
+    }
+
+    fn restore_reply(&self, state: ChatUiState) {
+        let can_sync = self.can_sync_reply(&state);
+        let mode = match state.messages.active_draft_reply {
+            Some(reply) if can_sync => {
+                let message_id = reply.message_id;
+                let preview = match reply.quote {
+                    Some(quote) => ReplyPreview::Quote(quote),
+                    None => ReplyPreview::Message(
+                        state
+                            .messages
+                            .active_messages
+                            .iter()
+                            .find(|msg| msg.id == message_id)
+                            .filter(|msg| !msg.protected && !msg.text.is_empty())
+                            .map_or_else(|| "Message".to_owned(), |msg| msg.text.clone()),
+                    ),
+                };
+                ComposerMode::Reply {
+                    message_id,
+                    preview,
+                }
+            }
+            _ => ComposerMode::Normal,
+        };
         self.composer_mode.set(mode);
     }
 
     pub(crate) fn on_clear_composer_mode(&self) {
         self.links.cancel_edit();
-        self.composer_mode.set(ComposerMode::Normal);
+        match self.composer_mode.value() {
+            ComposerMode::Edit { .. } => self.restore_reply(self.ui_state.value()),
+            ComposerMode::Reply { .. } => {
+                self.composer_mode.set(ComposerMode::Normal);
+                self.save_reply(None);
+            }
+            ComposerMode::Normal => {}
+        }
     }
 
     pub(crate) fn on_set_pasted_rich(&self, rich: RichText) {
@@ -720,19 +803,9 @@ impl ChatViewModel {
                 }
             }
             mode => {
-                let (reply_to_id, quote) = match mode {
-                    ComposerMode::Reply {
-                        message_id,
-                        preview,
-                    } => (
-                        Some(message_id),
-                        match preview {
-                            ReplyPreview::Message(_) => None,
-                            ReplyPreview::Quote(quote) => Some(quote),
-                        },
-                    ),
-                    _ => (None, None),
-                };
+                let (reply_to_id, quote) = mode
+                    .into_reply()
+                    .map_or((None, None), |reply| (Some(reply.message_id), reply.quote));
                 let RichText {
                     text: final_text,
                     entities,
@@ -796,7 +869,11 @@ impl ChatViewModel {
             }
         }
         self.links.clear(target);
-        self.composer_mode.set(ComposerMode::Normal);
+        if target.edit.is_some() {
+            self.restore_reply(self.ui_state.value());
+        } else {
+            self.composer_mode.set(ComposerMode::Normal);
+        }
         true
     }
 
@@ -864,18 +941,10 @@ impl ChatViewModel {
             Some(target) => AttachmentTarget::Discussion(target),
             None => AttachmentTarget::Chat(self.ui_state.value().draft_target(chat)),
         };
-        let reply = match self.composer_mode.value() {
-            ComposerMode::Reply {
-                message_id,
-                preview,
-            } if !chat.is_secret() => {
-                let quote = match preview {
-                    ReplyPreview::Message(_) => None,
-                    ReplyPreview::Quote(quote) => Some(quote),
-                };
-                Some(crangram_client::AttachmentReply { message_id, quote })
-            }
-            _ => None,
+        let reply = if chat.is_secret() {
+            None
+        } else {
+            self.composer_mode.value().into_reply()
         };
         let delivery = if chat.is_secret()
             || matches!(self.composer_mode.value(), ComposerMode::Edit { .. })
@@ -1772,7 +1841,8 @@ impl ChatViewModel {
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
         self.forum_page.set(ForumPage::Messages);
         if self.ui_state.value().draft_target(chat).topic_id != topic_id {
-            self.on_clear_composer_mode();
+            self.links.cancel_edit();
+            self.composer_mode.set(ComposerMode::Normal);
             self.on_clear_pasted_rich();
             self.delivery_mode.set(SendDeliveryMode::Normal);
         }

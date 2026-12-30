@@ -7,9 +7,9 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::{PendingRpc, TelegramClient, messaging};
+use super::{PendingRpc, TelegramClient, draft_reply, messaging};
 use crate::{
-    AuthStage, ChatId, ClientCommand, DirtySlices,
+    AttachmentReply, AuthStage, ChatId, ClientCommand, DirtySlices,
     storage::{
         save_draft_preview_prefs_for_session, save_drafts_for_session,
         save_topic_drafts_for_session,
@@ -77,6 +77,7 @@ pub(super) struct Version {
     date: Option<i32>,
     revision: u64,
     unsynced: bool,
+    pub(super) reply: Option<AttachmentReply>,
 }
 
 pub(crate) struct Write {
@@ -140,7 +141,7 @@ impl DraftTarget {
         }
     }
 
-    fn thread_root(self) -> Option<i32> {
+    pub(super) fn thread_root(self) -> Option<i32> {
         self.topic_id
             .filter(|&id| id > crate::TopicHistory::GENERAL)
     }
@@ -222,18 +223,70 @@ impl DraftTarget {
         if c.draft_versions.contains_key(&self) {
             return;
         }
+        // A restarted client may have the same text on disk without a reply header.
+        let cached = self.cached_text(c);
+        if cached.is_some() && cached != crate::updates::draft_text(draft).as_deref() {
+            return;
+        }
+        let preserve_preview = cached.is_some();
         let preference = match draft {
             Some(enums::DraftMessage::DraftMessage(body)) => {
+                let reply = draft_reply::incoming(self, c, body);
                 c.draft_versions.entry(self).or_default().date = Some(body.date);
+                self.store_reply(c, reply);
                 DraftPreviewPreference::from_draft(body)
             }
             _ => DraftPreviewPreference::Automatic,
         };
-        self.change_preview(c, preference);
+        if !preserve_preview {
+            self.change_preview(c, preference);
+        }
         if let Some(draft) = draft
             && self.effect(c).is_none()
         {
             self.apply_effect(c, self.incoming_effect(draft));
+        }
+    }
+
+    pub(super) fn reply(self, c: &TelegramClient) -> Option<&AttachmentReply> {
+        c.draft_versions.get(&self)?.reply.as_ref()
+    }
+
+    fn store_reply(self, c: &mut TelegramClient, reply: Option<AttachmentReply>) -> bool {
+        if self.reply(c) == reply.as_ref() {
+            return false;
+        }
+        c.draft_versions.entry(self).or_default().reply = reply;
+        if self.is_active(c) {
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+        }
+        true
+    }
+
+    pub(super) fn set_reply(self, c: &mut TelegramClient, reply: Option<AttachmentReply>) {
+        if !matches!(c.auth_stage, AuthStage::Authorized)
+            || !self.valid()
+            || self.chat.is_secret()
+            || !self.is_active(c)
+            || reply
+                .as_ref()
+                .is_some_and(|r| !draft_reply::accepts(self, c, r))
+            || !self.store_reply(c, reply)
+        {
+            return;
+        }
+        let parsed = crate::parse_markdown(self.text(c).unwrap_or_default());
+        self.send_cloud_draft(c, parsed);
+    }
+
+    fn attach_reply(self, c: &TelegramClient, header: &mut Option<enums::InputReplyTo>) {
+        if let Some(reply) = self.reply(c).filter(|r| draft_reply::accepts(self, c, r)) {
+            *header = self.reply_header(Some(reply.message_id));
+            if let Some(quote) = &reply.quote {
+                quote
+                    .clone()
+                    .apply_with_users(header, |uid| c.input_user_for(uid));
+            }
         }
     }
 
@@ -329,6 +382,7 @@ impl DraftTarget {
             if let Some(mut req) =
                 self.cloud_request_with_options(peer, parsed.text, entities, preference)
             {
+                self.attach_reply(c, &mut req.reply_to);
                 if !req.message.is_empty() {
                     req.effect = self.effect(c);
                 }
@@ -337,28 +391,28 @@ impl DraftTarget {
         }
     }
 
-    pub(super) fn text(self, c: &TelegramClient) -> Option<&str> {
+    fn cached_text(self, c: &TelegramClient) -> Option<&str> {
         let key = self.chat.stable_key();
         match self.topic_id {
-            Some(id) => c
-                .topic_drafts
-                .get(&(key, id))
-                .map(String::as_str)
-                .or_else(|| {
-                    c.forum_topics
-                        .get(&key)?
-                        .rows()
-                        .iter()
-                        .find(|t| t.id == id)?
-                        .draft
-                        .as_deref()
-                }),
-            None => c
-                .drafts
-                .get(&key)
-                .map(String::as_str)
-                .or_else(|| c.dialogs.get(&key)?.draft.as_deref()),
+            Some(id) => c.topic_drafts.get(&(key, id)),
+            None => c.drafts.get(&key),
         }
+        .map(String::as_str)
+    }
+
+    pub(super) fn text(self, c: &TelegramClient) -> Option<&str> {
+        let key = self.chat.stable_key();
+        self.cached_text(c).or_else(|| match self.topic_id {
+            Some(id) => c
+                .forum_topics
+                .get(&key)?
+                .rows()
+                .iter()
+                .find(|t| t.id == id)?
+                .draft
+                .as_deref(),
+            None => c.dialogs.get(&key)?.draft.as_deref(),
+        })
     }
 
     pub(super) fn save(self, c: &mut TelegramClient, text: String) {
@@ -385,6 +439,7 @@ impl DraftTarget {
 
     pub(super) fn clear(self, c: &mut TelegramClient) {
         self.store(c, "");
+        self.store_reply(c, None);
         self.apply_effect(c, None);
         self.store_preview(c, DraftPreviewPreference::Automatic);
         if let Some(version) = c.draft_versions.get_mut(&self) {
@@ -404,23 +459,24 @@ impl DraftTarget {
         if !target.valid() {
             return;
         }
-        let (date, incoming_pref) = match &update.draft {
-            enums::DraftMessage::DraftMessage(draft) => {
-                (Some(draft.date), DraftPreviewPreference::from_draft(draft))
+        let (date, incoming_pref, reply) = match &update.draft {
+            enums::DraftMessage::DraftMessage(draft) => (
+                Some(draft.date),
+                DraftPreviewPreference::from_draft(draft),
+                draft_reply::incoming(target, c, draft),
+            ),
+            enums::DraftMessage::Empty(empty) => {
+                (empty.date, DraftPreviewPreference::Automatic, None)
             }
-            enums::DraftMessage::Empty(empty) => (empty.date, DraftPreviewPreference::Automatic),
         };
         let decoded = crate::updates::draft_text(Some(&update.draft));
         let text = decoded.as_deref().unwrap_or_default();
-        let key = target.chat.stable_key();
         // An existing local file may predate this session. A matching update
         // acknowledges it. An unrelated update cannot discard an offline edit.
-        let cached = match target.topic_id {
-            Some(id) => c.topic_drafts.contains_key(&(key, id)),
-            None => c.drafts.contains_key(&key),
-        };
+        let cached = target.cached_text(c).is_some_and(|local| local != text);
         let effect = target.incoming_effect(&update.draft);
         let matching = target.text(c).unwrap_or_default() == text
+            && target.reply(c) == reply.as_ref()
             && target.effect(c) == effect
             && target.preview_preference(c) == incoming_pref;
         let version = c.draft_versions.entry(target).or_insert_with(|| Version {
@@ -440,6 +496,7 @@ impl DraftTarget {
             version.unsynced = false;
         } else if !version.unsynced {
             target.store(c, text);
+            target.store_reply(c, reply);
             target.store_preview(c, incoming_pref);
             target.apply_effect(c, effect);
         }

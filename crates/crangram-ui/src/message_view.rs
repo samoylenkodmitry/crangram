@@ -356,6 +356,19 @@ fn DraftEffects(target: DraftTarget, draft: TextFieldState, vm: Handle<ChatViewM
         }
     };
     let field = draft.id();
+    // A quote can change on another device without a text edit.
+    CollectFlow(
+        field,
+        vm.get()
+            .ui_state()
+            .filter_map(move |state| {
+                (state.active_chat == Some(target.chat)
+                    && state.draft_target(target.chat) == target)
+                    .then_some(state.messages.active_draft_reply)
+            })
+            .distinct_until_changed(),
+        move |_| vm.get().on_draft_reply_changed(target),
+    );
     // A remote edit may arrive while the local save is still debouncing.
     // Only a clean editor follows the server. Local deletions count as edits.
     CollectFlow(
@@ -5006,13 +5019,14 @@ fn ModeBanner(
                 );
             }
             let close = Rc::clone(&dismiss);
-            VectorIconButton(
+            VectorIconButtonWithModifier(
                 IconKind::Close,
-                IconButtonSpec::compact(
+                IconButtonSpec::round(
                     Color::from_rgba_u8(0, 0, 0, 0),
                     palette.text_secondary,
                     30.0,
                 ),
+                Modifier::empty().test_tag("dismiss-composer-mode"),
                 move || close(),
             );
         },
