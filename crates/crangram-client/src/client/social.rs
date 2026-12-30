@@ -96,6 +96,10 @@ pub(crate) enum Destination {
 }
 
 pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
+    if let Some(passport_req) = crate::parse_passport_deep_link(&raw) {
+        super::passport::handle_open_auth_request(c, passport_req);
+        return;
+    }
     let Some(link) = parse_telegram_link(&raw) else {
         c.status_banner = Some("Unrecognized Telegram link or @username".into());
         c.mark_dirty_slices(DirtySlices::BANNER);

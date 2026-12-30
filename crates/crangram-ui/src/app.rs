@@ -786,6 +786,7 @@ fn AuthorizedShell(
             ReportSlot(services, colors);
             DeepLinkSlot(services, colors);
             InstantViewSlot(services, colors);
+            crate::passport_dialog::PassportSlot(services, colors);
             crate::mini_apps_ui::MiniAppsSlot(services, colors);
             crate::desktop_host_ui::DesktopHostSlot(services, messages, colors);
             crate::rich_documents_ui::RichDocumentsSlot(services, colors);

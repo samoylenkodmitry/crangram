@@ -190,6 +190,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         localization: crangram_client::LocalizationState::default(),
         mini_apps: crangram_client::MiniAppsState::default(),
         passkeys: crangram_client::PasskeysState::default(),
+        passport: crangram_client::PassportState::default(),
         rich_documents: crangram_client::RichDocumentsState::default(),
         album_composer: crangram_client::AlbumComposerState::default(),
         channel_direct_messages: crangram_client::ChannelDirectMessagesState::default(),

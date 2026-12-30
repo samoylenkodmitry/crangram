@@ -70,6 +70,7 @@ mod notifications;
 mod notify_settings;
 mod outgoing;
 mod passkeys;
+mod passport;
 mod pinned;
 mod polls;
 mod privacy;
@@ -601,6 +602,17 @@ pub(crate) enum PendingRpc {
     FinishPasskeyLogin {
         assertion: Box<crate::PasskeyLoginAssertion>,
     },
+    GetAllSecureValues,
+    SaveSecureValue {
+        kind: crate::PassportValueKind,
+        fields: Box<crate::PassportFieldValues>,
+        value_secret: Option<[u8; 32]>,
+    },
+    DeleteSecureValue {
+        kind: crate::PassportValueKind,
+    },
+    GetPassportAuthForm(Box<crate::PassportAuthRequest>),
+    AcceptPassportAuthorization,
     GetRichMessage {
         chat: ChatId,
         message_id: i64,
@@ -1518,6 +1530,10 @@ pub struct TelegramClient {
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
     pub(crate) passkeys: crate::PasskeysState,
+    pub(crate) passport: crate::PassportState,
+    pub(crate) passport_master_secret: Option<[u8; 32]>,
+    pub(crate) passport_value_secrets: HashMap<crate::PassportValueKind, [u8; 32]>,
+    pub(crate) passport_raw_values: Vec<types::SecureValue>,
     pub(crate) rich_docs: rich_documents::RichDocumentsStore,
     pub(crate) album_store: album_composer::AlbumComposerStore,
     pub(crate) poll_uploads: polls::PollUploadStore,
@@ -1949,6 +1965,10 @@ impl TelegramClient {
             localization,
             mini_apps: crate::MiniAppsState::default(),
             passkeys: crate::PasskeysState::default(),
+            passport: crate::PassportState::default(),
+            passport_master_secret: None,
+            passport_value_secrets: HashMap::new(),
+            passport_raw_values: Vec::new(),
             rich_docs: rich_documents::RichDocumentsStore::default(),
             album_store: album_composer::AlbumComposerStore::default(),
             poll_uploads: polls::PollUploadStore::default(),
@@ -3858,6 +3878,30 @@ impl TelegramClient {
             ClientCommand::CancelPasskeyLogin => {
                 passkeys::cancel_login(self);
             }
+            ClientCommand::OpenPassport => {
+                passport::handle_open(self);
+            }
+            ClientCommand::ClosePassport => {
+                passport::handle_close(self);
+            }
+            ClientCommand::UnlockPassport { password } => {
+                passport::handle_unlock(self, password);
+            }
+            ClientCommand::SavePassportValue { kind, fields } => {
+                passport::handle_save_value(self, kind, *fields);
+            }
+            ClientCommand::DeletePassportValue { kind } => {
+                passport::handle_delete_value(self, kind);
+            }
+            ClientCommand::OpenPassportAuthRequest(request) => {
+                passport::handle_open_auth_request(self, *request);
+            }
+            ClientCommand::AcceptPassportAuthorization => {
+                passport::handle_accept_authorization(self);
+            }
+            ClientCommand::DismissPassportAuthForm => {
+                passport::handle_dismiss_auth_form(self);
+            }
             ClientCommand::OpenRichDocument { chat, message_id } => {
                 rich_documents::open_reader(self, chat, message_id);
             }
@@ -4540,6 +4584,21 @@ impl TelegramClient {
             PendingRpc::DeletePasskey { id } => passkeys::on_passkey_deleted(self, id, body),
             PendingRpc::InitPasskeyLogin => passkeys::on_login_options(self, body),
             PendingRpc::FinishPasskeyLogin { .. } => passkeys::on_login_finished(self, body),
+            PendingRpc::GetAllSecureValues => passport::on_all_secure_values(self, body),
+            PendingRpc::SaveSecureValue {
+                kind,
+                fields,
+                value_secret,
+            } => passport::on_secure_value_saved(self, kind, *fields, value_secret, body),
+            PendingRpc::DeleteSecureValue { kind } => {
+                passport::on_secure_value_deleted(self, kind, body);
+            }
+            PendingRpc::GetPassportAuthForm(request) => {
+                passport::on_authorization_form(self, *request, body);
+            }
+            PendingRpc::AcceptPassportAuthorization => {
+                passport::on_authorization_accepted(self, body);
+            }
             PendingRpc::GetRichMessage { chat, message_id } => {
                 rich_documents::on_rich_message_loaded(self, chat, message_id, body);
             }
@@ -6280,6 +6339,18 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetAllSecureValues
+            | PendingRpc::SaveSecureValue { .. }
+            | PendingRpc::DeleteSecureValue { .. }
+            | PendingRpc::GetPassportAuthForm(_)
+            | PendingRpc::AcceptPassportAuthorization => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    passport::on_rpc_error(self, &error);
+                }
+                return;
+            }
             PendingRpc::GetRichMessage { .. }
             | PendingRpc::SendRichDocument
             | PendingRpc::EditRichDocument { .. } => {
@@ -7199,6 +7270,7 @@ impl TelegramClient {
                 .clone_from(&self.localization);
             self.cached_snapshot.mini_apps.clone_from(&self.mini_apps);
             self.cached_snapshot.passkeys.clone_from(&self.passkeys);
+            self.cached_snapshot.passport.clone_from(&self.passport);
             self.cached_snapshot.accounts.clone_from(&self.accounts);
         }
 
@@ -7418,6 +7490,7 @@ fn empty_snapshot() -> AppSnapshot {
         localization: crate::LocalizationState::default(),
         mini_apps: crate::MiniAppsState::default(),
         passkeys: crate::PasskeysState::default(),
+        passport: crate::PassportState::default(),
         rich_documents: crate::RichDocumentsState::default(),
         album_composer: crate::AlbumComposerState::default(),
         channel_direct_messages: crate::ChannelDirectMessagesState::default(),

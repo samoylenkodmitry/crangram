@@ -252,6 +252,7 @@ struct TelegramRepositoryInner {
     localization: MutableStateFlow<crangram_client::LocalizationState>,
     mini_apps: MutableStateFlow<crangram_client::MiniAppsState>,
     passkeys: MutableStateFlow<crangram_client::PasskeysState>,
+    passport: MutableStateFlow<crangram_client::PassportState>,
     accounts: MutableStateFlow<crangram_client::AccountsState>,
     rich_documents: MutableStateFlow<Arc<crangram_client::RichDocumentsState>>,
     album_composer: MutableStateFlow<Arc<crangram_client::AlbumComposerState>>,
@@ -332,6 +333,7 @@ impl TelegramRepository {
         let localization = client.snapshot_ref().localization.clone();
         let mini_apps = client.snapshot_ref().mini_apps.clone();
         let passkeys = client.snapshot_ref().passkeys.clone();
+        let passport = client.snapshot_ref().passport.clone();
         let accounts = client.snapshot_ref().accounts.clone();
         let rich_documents = Arc::new(client.snapshot_ref().rich_documents.clone());
         let album_composer = Arc::new(client.snapshot_ref().album_composer.clone());
@@ -401,6 +403,7 @@ impl TelegramRepository {
                 localization: MutableStateFlow::new(localization),
                 mini_apps: MutableStateFlow::new(mini_apps),
                 passkeys: MutableStateFlow::new(passkeys),
+                passport: MutableStateFlow::new(passport),
                 accounts: MutableStateFlow::new(accounts),
                 rich_documents: MutableStateFlow::new(rich_documents),
                 album_composer: MutableStateFlow::new(album_composer),
@@ -487,6 +490,7 @@ impl TelegramRepository {
                 localization: MutableStateFlow::new(initial.localization.clone()),
                 mini_apps: MutableStateFlow::new(initial.mini_apps.clone()),
                 passkeys: MutableStateFlow::new(initial.passkeys.clone()),
+                passport: MutableStateFlow::new(initial.passport.clone()),
                 accounts: MutableStateFlow::new(initial.accounts.clone()),
                 rich_documents: MutableStateFlow::new(Arc::new(initial.rich_documents.clone())),
                 album_composer: MutableStateFlow::new(Arc::new(initial.album_composer.clone())),
@@ -629,6 +633,7 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::AUTH) {
             self.inner.auth.set(auth_slice_from(snap));
             self.inner.passkeys.set(snap.passkeys.clone());
+            self.inner.passport.set(snap.passport.clone());
             self.inner.accounts.set(snap.accounts.clone());
         }
         if dirty.intersects(DirtySlices::CONNECTION) {
@@ -729,6 +734,7 @@ impl TelegramRepository {
             self.inner.localization.set(snap.localization.clone());
             self.inner.mini_apps.set(snap.mini_apps.clone());
             self.inner.passkeys.set(snap.passkeys.clone());
+            self.inner.passport.set(snap.passport.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -988,6 +994,10 @@ impl TelegramRepository {
 
     pub(crate) fn passkeys(&self) -> StateFlow<crangram_client::PasskeysState> {
         self.inner.passkeys.as_state_flow()
+    }
+
+    pub(crate) fn passport(&self) -> StateFlow<crangram_client::PassportState> {
+        self.inner.passport.as_state_flow()
     }
 
     pub(crate) fn rich_documents(&self) -> StateFlow<Arc<crangram_client::RichDocumentsState>> {

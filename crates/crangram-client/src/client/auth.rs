@@ -443,6 +443,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     super::appearance_prefs::clear_on_auth_reset(c);
     super::mini_apps::clear_on_auth_reset(c);
     super::passkeys::clear_state(c);
+    super::passport::clear_state(c);
     super::rich_documents::clear_state(c);
     super::album_composer::clear_state(c);
     super::channel_direct_messages::clear_state(c);

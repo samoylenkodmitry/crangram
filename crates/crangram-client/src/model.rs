@@ -2190,6 +2190,8 @@ pub struct AppSnapshot {
     pub mini_apps: crate::MiniAppsState,
     /// Telegram Passkey sign-in and account passkey management state (`A04`).
     pub passkeys: crate::PasskeysState,
+    /// Telegram Passport encrypted identity vault and bot authorization review state (`README.md:1137`).
+    pub passport: crate::PassportState,
     /// Inline rich documents, rich document editor, and editable message buttons (`B07`).
     pub rich_documents: crate::RichDocumentsState,
     /// Multi-photo/video album composer state (`M01`).
@@ -4494,6 +4496,33 @@ pub enum ClientCommand {
     FinishPasskeyLogin(crate::PasskeyLoginAssertion),
     /// Cancels an active pre-auth passkey sign-in challenge.
     CancelPasskeyLogin,
+    /// Opens the Telegram Passport secure document vault (`account.getAllSecureValues`).
+    OpenPassport,
+    /// Closes the Telegram Passport vault and request review dialog.
+    ClosePassport,
+    /// Unlocks the Telegram Passport master secret using the user's cloud password.
+    UnlockPassport {
+        /// User password used to derive/decrypt the Passport master secret.
+        password: String,
+    },
+    /// Encrypts and saves one Telegram Passport document or detail entry (`account.saveSecureValue`).
+    SavePassportValue {
+        /// Category of the Passport record.
+        kind: crate::PassportValueKind,
+        /// Populated structured fields for the record.
+        fields: Box<crate::PassportFieldValues>,
+    },
+    /// Deletes a stored Telegram Passport value (`account.deleteSecureValue`).
+    DeletePassportValue {
+        /// Category of the Passport record to remove.
+        kind: crate::PassportValueKind,
+    },
+    /// Opens a Telegram Passport third-party bot authorization request (`account.getAuthorizationForm`).
+    OpenPassportAuthRequest(Box<crate::PassportAuthRequest>),
+    /// Encrypts credentials for the requesting bot and approves sharing (`account.acceptAuthorization`).
+    AcceptPassportAuthorization,
+    /// Dismisses the pending Telegram Passport bot authorization request without sharing data.
+    DismissPassportAuthForm,
     /// Opens an inline rich document reader and fetches the full body via `messages.getRichMessage` if partial.
     OpenRichDocument {
         /// Chat containing the message.

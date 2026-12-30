@@ -44,6 +44,12 @@ pub use passkeys::{
     PasskeyChallengeView, PasskeyEntry, PasskeyLoginAssertion, PasskeyRegistrationCredential,
     PasskeysState, parse_passkey_challenge,
 };
+mod passport;
+pub use passport::{
+    PassportAuthFormView, PassportAuthRequest, PassportFieldValues, PassportRequiredItem,
+    PassportState, PassportValueKind, PassportVaultEntry, build_credentials_json,
+    parse_passport_deep_link,
+};
 pub mod webm_sticker;
 pub use webm_sticker::{
     DecodedWebmSticker, WebmStickerError, WebmStickerFrame, decode_webm_sticker, is_webm_payload,

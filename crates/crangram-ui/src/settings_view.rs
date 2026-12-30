@@ -457,6 +457,20 @@ pub(crate) fn SettingsDialog(
                                 move || show_passkeys.set(true),
                             );
                             PillButton(
+                                "Telegram Passport".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-passport"),
+                                move || {
+                                    services
+                                        .get()
+                                        .telegram
+                                        .dispatch(crangram_client::ClientCommand::OpenPassport);
+                                },
+                            );
+                            PillButton(
                                 "Downloads".into(),
                                 palette.surface,
                                 palette.accent_text,

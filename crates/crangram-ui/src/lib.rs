@@ -87,6 +87,7 @@ mod message_view;
 mod mini_app_bridge;
 mod mini_apps_ui;
 mod motion;
+mod passport_dialog;
 mod paste_handler;
 mod peer_notify_dialog;
 mod photo_request;

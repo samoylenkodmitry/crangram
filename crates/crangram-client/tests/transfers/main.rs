@@ -76,6 +76,7 @@ mod member_actions;
 mod mini_apps;
 mod multi_account;
 mod passkeys;
+mod passport;
 mod peer_mentions;
 mod polls;
 mod privacy;
