@@ -455,7 +455,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Allow new choices after publication | Tested | Authoring sets `open_answers` on non-quiz polls, and participants can append new options live via `messages.addPollAnswer`. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Read vote times in the voter list | Tested | Public voter rows format each `MessagePeerVote` timestamp beside voter details. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Follow a link inside a poll option | Unverified | Check link activation without accidentally casting a vote. | — |
-| Inspect past polls in the chat profile | Unverified | Verify the dedicated poll history and jump back to a message. | — |
+| Inspect past polls in the chat profile | Tested | Chat info includes a dedicated `Polls` shared-media tab backed by `InputMessagesFilterPoll` (`SharedMediaTab::Polls`) showing poll questions, vote totals, quiz/closed status, and direct jump back to the source message. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) · [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Receive a visible-vote alert | Unverified | Check creator alerts without leaking anonymous votes. | — |
 
 </details>
@@ -662,7 +662,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Restore pending transfers on restart | Tested | The user must resume. A previous save dialog cannot reopen automatically. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Reject a changed or deleted source | Tested | Restoration drops stale files and protected content. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Prioritize active playback | Tested | Player requests take precedence over background downloads. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
-| Reorder download priority manually | Unverified | Check dragging a lower queue entry to the top. | — |
+| Reorder download priority manually | Tested | Lower entries in the Downloads queue support dragging upward or tapping Top (`DownloadAction::MoveToTop`), promoting both queue order and `StreamQueue` part fetch priority ahead of other background downloads while keeping active playback first. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) · [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | See storage usage by chat | Tested | The report excludes account records and recognizes shared documents. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Confirm a full cache clear | Tested | The settings panel allows cancellation before removal. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
 | Clear one conversation’s cache | In v0.1.20 | The new confirmation preserves shared files and unsent media. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
@@ -717,8 +717,8 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Page through overlapping results | Tested | The client removes duplicates and keeps the cursor after failure. | [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
 | Play a shared track | Tested | A readable label opens playback from the profile. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
 | Forward a selection from older pages | Tested | Restricted rows stay outside the selection. | [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
-| Pinch to change gallery column count | Unverified | Check zoom levels and preservation of the current month. | — |
-| Scrub years of shared media by month | Unverified | Verify the timeline handle, date overlay and item anchor. | — |
+| Pinch to change gallery column count | Tested | Shared media gallery tabs render a multi-column grid supporting two-finger/trackpad pinch zoom and density controls (`2`–`5` columns) while preserving the anchored month header. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) |
+| Scrub years of shared media by month | Tested | Shared media tabs spanning multiple months display an interactive timeline scrubber with a floating month/year date overlay pill that jumps directly to any month section. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) |
 | Open a Markdown file in a formatted reader | Tested | Downloaded `.md` / `.markdown` attachments expose a formatted Liquid Glass reader supporting headings, bold/italic/inline code, lists, blockquotes, copyable fenced code blocks, and clickable links via Cranpose `UriHandler`. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 
 </details>

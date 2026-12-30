@@ -889,6 +889,11 @@ impl MediaQueue {
         self.streams.open(self.ids.next(), media, target, reader);
     }
 
+    /// Moves a queued background download ahead of other downloads while keeping active playback first.
+    pub(crate) fn prioritize_parts(&mut self, target: &DownloadTarget) {
+        self.streams.prioritize(target);
+    }
+
     /// Returns the next stream that waits for a new file reference, with its old target.
     pub(crate) fn next_expired_stream(&mut self) -> Option<(u64, &DownloadTarget)> {
         self.streams.next_expired()

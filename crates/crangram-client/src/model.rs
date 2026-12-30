@@ -1424,6 +1424,8 @@ pub enum SharedMediaTab {
     Links,
     /// Shared audio tracks and music.
     Audio,
+    /// Shared polls and quizzes.
+    Polls,
 }
 
 /// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
@@ -1433,6 +1435,8 @@ pub struct SharedMediaItem {
     pub forward_id: Option<i32>,
     /// Source message ID (tap jumps to this message in chat).
     pub message_id: i64,
+    /// Unix timestamp in seconds when the message was posted (`0` if unknown).
+    pub date: i32,
     /// Sender display name.
     pub sender_name: String,
     /// Primary row title or URL.
@@ -1927,6 +1931,8 @@ pub enum DownloadAction {
     Pause,
     /// Fetch missing parts of a paused or failed transfer.
     Resume,
+    /// Move this transfer to the front of the download queue so its parts fetch next.
+    MoveToTop,
     /// Remove the transfer and any pending save request from the queue.
     Cancel,
 }
