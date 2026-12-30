@@ -4000,6 +4000,8 @@ pub enum ClientCommand {
     },
     /// Loads available message effects from Telegram (`messages.getAvailableEffects`, `C08`).
     LoadMessageEffects,
+    /// Request a visible sticker from the current message effects catalog.
+    LoadEffectPreview(i64),
     /// Arms or clears a free message effect for the next outgoing message in a private chat (`C08`).
     SelectMessageEffect(Option<i64>),
     /// Replays the animated effect burst on a message bubble (`C08`).

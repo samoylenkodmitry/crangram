@@ -856,6 +856,9 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
 fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> DirtySlices {
     super::data_usage::record_completed_download(c, &done.target, done.bytes.len());
     match done.target {
+        DownloadTarget::EffectSticker { doc_id, .. } => {
+            super::effect_previews::loaded(c, doc_id, done.bytes)
+        }
         DownloadTarget::PeerAvatar { chat, .. } => {
             let shared = SharedBytes::from(done.bytes);
             let key = chat.stable_key();
@@ -1151,6 +1154,7 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
             ..
         }
         | DownloadTarget::CloudDocumentThumb { .. }
+        | DownloadTarget::EffectSticker { .. }
         | DownloadTarget::PeerAvatar { .. } => {}
     }
     dirty

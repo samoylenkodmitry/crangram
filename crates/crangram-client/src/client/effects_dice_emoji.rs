@@ -26,6 +26,7 @@ use crate::{
 pub(crate) struct EffectsDiceEmojiStore {
     pub(crate) state: EffectsDiceEmojiState,
     pub(crate) effects_hash: i32,
+    pub(super) preview_documents: HashMap<i64, crate::media::DownloadTarget>,
     selected_by_chat: HashMap<i64, i64>,
     pub(crate) installed_emoji_hash: i64,
     pub(crate) featured_emoji_hash: i64,
@@ -50,6 +51,7 @@ impl EffectsDiceEmojiStore {
     pub(crate) fn clear(&mut self) {
         self.state = EffectsDiceEmojiState::default();
         self.effects_hash = 0;
+        self.preview_documents.clear();
         self.installed_emoji_hash = 0;
         self.featured_emoji_hash = 0;
         self.pack_search_seq = 0;
@@ -82,6 +84,11 @@ pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
         enums::messages::AvailableEffects::NotModified(_) => {}
         enums::messages::AvailableEffects::AvailableEffects(avail) => {
             c.effects_dice_emoji.effects_hash = avail.hash;
+            super::effect_previews::catalog(
+                &mut c.effects_dice_emoji,
+                &avail.effects,
+                avail.documents,
+            );
             c.effects_dice_emoji.state.available_effects = avail
                 .effects
                 .into_iter()

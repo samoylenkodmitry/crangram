@@ -241,11 +241,22 @@ pub struct CustomEmojiMatch {
     pub alt: String,
 }
 
+/// Availability of an animated sticker in the message effect picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EffectPreview {
+    /// Telegram supplied a sticker reference. The visible tile may request it.
+    Available,
+    /// The complete TGS document for a visible effect.
+    Ready(crate::SharedBytes),
+}
+
 /// Snapshot slice for `C08`: custom emoji packs, message effects, and animated bursts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EffectsDiceEmojiState {
     /// Available message effects loaded from Telegram (`messages.getAvailableEffects`).
     pub available_effects: Vec<MessageEffectItem>,
+    /// Preview state by effect sticker document ID.
+    pub previews: std::collections::BTreeMap<i64, EffectPreview>,
     /// Whether `messages.getAvailableEffects` is currently loading.
     pub effects_loading: bool,
     /// Whether this account can select effects marked as Premium.
