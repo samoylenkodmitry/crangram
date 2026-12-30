@@ -1159,6 +1159,7 @@ fn DiscussionPane(
         }
     });
 
+    crate::forward_dialog::QuotePickerSlot(vm, deps.services, palette);
     if let Some(MessageSelection::Forward(_, ids)) = selection {
         crate::forward_dialog::ForwardDialog(source, ids, deps.services, palette, move || {
             selected_msg.set(None);

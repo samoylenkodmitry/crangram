@@ -1607,6 +1607,7 @@ pub(crate) fn MessagePane(
         );
     }
 
+    crate::forward_dialog::QuotePickerSlot(vm, services, palette);
     if let Some(MessageSelection::Forward(_, ids)) = selection {
         crate::forward_dialog::ForwardDialog(chat_id, ids, services, palette, move || {
             selected_msg.set(None);

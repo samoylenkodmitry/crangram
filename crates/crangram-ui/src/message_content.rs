@@ -603,6 +603,7 @@ fn MessagePart(
         body();
         return;
     }
+    let external_id = message.external_quote_id(chat);
     let prefix_units = message.text[..range.start].encode_utf16().count();
     let text = message.text[range.clone()].to_owned();
     let entities = spans.into_owned();
@@ -637,8 +638,19 @@ fn MessagePart(
                 }
             }
             if let Some(id) = vm.get().quote_target(chat, message_id) {
+                let local = quote.clone();
                 actions.push(TextMenuItem::new("Quote", move || {
-                    vm.get().on_quote(id, quote.clone());
+                    vm.get().on_quote(id, local.clone());
+                }));
+            }
+            if let Some(message_id) = external_id {
+                let selection = crangram_client::SelectedQuote {
+                    source: chat,
+                    message_id,
+                    excerpt: quote,
+                };
+                actions.push(TextMenuItem::new("Reply in…", move || {
+                    vm.get().on_quote_picker(Some(selection.clone()));
                 }));
             }
             actions

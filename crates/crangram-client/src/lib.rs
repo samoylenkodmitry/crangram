@@ -222,7 +222,7 @@ mod reply_excerpt;
 pub use reply_excerpt::{QuoteSource, ReplyExcerpt};
 
 mod message_quote;
-pub use message_quote::MessageQuote;
+pub use message_quote::{MessageQuote, SelectedQuote};
 pub mod admin_log;
 pub use admin_log::{
     AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState,

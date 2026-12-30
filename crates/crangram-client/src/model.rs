@@ -1000,6 +1000,12 @@ impl ChatMessage {
             .then(|| crate::message_quote::expand_links(&self.text, &self.entities))
     }
 
+    /// Returns the quote source ID for a shareable, non-expiring cloud message.
+    #[must_use]
+    pub fn external_quote_id(&self, source: ChatId) -> Option<i32> {
+        self.forward_id(source).filter(|_| self.ttl_seconds == 0)
+    }
+
     /// Returns a server ID only for cloud messages eligible for forwarding.
     #[must_use]
     pub fn forward_id(&self, source: ChatId) -> Option<i32> {
@@ -2122,6 +2128,15 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Target message within the conversation.
         message_id: i64,
+    },
+    /// Replies to a selected passage from another cloud chat without changing either draft.
+    ReplyInChat {
+        /// Source message and exact selection.
+        selection: crate::SelectedQuote,
+        /// Writable destination conversation.
+        destination: ChatId,
+        /// Reply typed in the recipient picker.
+        response: crate::RichText,
     },
     /// Sends a text message (optionally with rich formatting entities and reply target).
     SendText {

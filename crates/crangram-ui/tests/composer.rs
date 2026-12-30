@@ -616,11 +616,20 @@ fn a_read_only_post_still_offers_copy_link_for_a_selected_label() {
         kind: TextStyleKind::Link("https://example.org/plan?lang=en".into()),
     }];
     let mut robot = render(snap, |_| {});
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
     selection::hold_message(&mut robot, "Roadmap");
+    assert!(!robot.find_by_text("Quote").exists());
     robot.find_by_text("Copy link").assert_exists();
     assert!(robot.find_by_text("Copy link").click());
     robot.wait_for_motion();
     assert!(!robot.find_by_text("Copy link").exists());
+    selection::hold_message(&mut robot, "Roadmap");
+    if !robot.find_by_text("Reply in…").exists() {
+        assert!(robot.find_by_text("›").click());
+        robot.wait_for_motion();
+    }
+    robot.find_by_text("Reply in…").assert_exists();
     assert_eq!(
         robot
             .shell_mut()
@@ -906,4 +915,87 @@ fn a_live_protection_change_dismisses_forwarding_and_rechecks_selection() {
     updates.set(snap);
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("selection-bar").exists());
+}
+
+#[test]
+fn quoting_in_another_chat_keeps_the_composer_draft() {
+    use crangram_client::ChatId;
+
+    let mut snap = conversation();
+    snap.active_messages[0].text = "🦀 цитата конце".to_owned();
+    let mut destination = snap.dialogs[0].clone();
+    destination.id = ChatId::User(88);
+    destination.title = "Study group".into();
+    let mut readonly = destination.clone();
+    readonly.id = ChatId::Channel(89);
+    readonly.title = "Announcements".into();
+    readonly.can_post = false;
+    snap.dialogs.extend([destination, readonly]);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let commands = Rc::clone(&log);
+    let mut robot = render(snap, move |cmd| commands.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    selection::hold_message(&mut robot, "🦀 цитата конце");
+    robot.find_by_text("Quote").assert_exists();
+    if !robot.find_by_text("Reply in…").exists() {
+        assert!(robot.find_by_text("›").click());
+        robot.wait_for_motion();
+    }
+    let action = robot
+        .find_by_text("Reply in…")
+        .bounds()
+        .expect("quote in another chat");
+    assert!(
+        action.x >= 0.0 && action.x + action.width <= 320.0,
+        "{action:?}"
+    );
+    assert!(robot.find_by_text("Reply in…").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("quote-dialog").assert_exists();
+    assert!(!robot.find_by_text("Announcements").exists());
+    assert!(robot.find_by_tag("forward-search").click());
+    assert!(robot.shell_mut().on_paste("study"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Study group").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("forward-hide-author").exists());
+    assert!(robot.find_by_tag("quote-response").click());
+    assert!(robot.shell_mut().on_paste("A different reply"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("quote-change-chat").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Study group").click());
+    robot.wait_for_motion();
+    robot.find_by_text("A different reply").assert_exists();
+    assert!(robot.find_by_tag("send-quote").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quote-dialog").exists());
+    assert_eq!(editor_text(&mut robot), DRAFT);
+    let commands = log.borrow();
+    let mut selection_commands = commands.iter().filter(|cmd| {
+        matches!(
+            cmd,
+            ClientCommand::ReplyInChat { .. }
+                | ClientCommand::SendText { .. }
+                | ClientCommand::ForwardMessage { .. }
+                | ClientCommand::ForwardMessages { .. }
+                | ClientCommand::ForwardBatch(_)
+        )
+    });
+    let Some(ClientCommand::ReplyInChat {
+        destination,
+        selection,
+        response,
+    }) = selection_commands.next()
+    else {
+        panic!("missing cross-chat reply")
+    };
+    assert_eq!(*destination, ChatId::User(88));
+    assert_eq!(selection.source, CHAT);
+    assert_eq!(selection.message_id, 1);
+    assert_eq!(selection.excerpt.text(), "цитата");
+    assert_eq!(selection.excerpt.offset(), 3);
+    assert_eq!(response.text, "A different reply");
+    assert!(selection_commands.next().is_none());
 }

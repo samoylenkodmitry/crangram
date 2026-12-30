@@ -17,12 +17,12 @@ pub(crate) struct Recipient {
     pub(crate) name: String,
 }
 
-fn recipients(dialogs: &DialogsSlice, query: &str) -> Arc<[Recipient]> {
+fn recipients(dialogs: &DialogsSlice, query: &str, excluded: Option<ChatId>) -> Arc<[Recipient]> {
     let needle = query.trim().trim_start_matches('@').to_lowercase();
     dialogs
         .dialogs
         .iter()
-        .filter(|d| d.accepts_forwards())
+        .filter(|d| d.accepts_forwards() && Some(d.id) != excluded)
         .filter(|d| {
             needle.is_empty()
                 || d.title.to_lowercase().contains(&needle)
@@ -43,6 +43,7 @@ fn recipients(dialogs: &DialogsSlice, query: &str) -> Arc<[Recipient]> {
 pub(crate) struct ForwardViewModel {
     telegram: TelegramRepository,
     source: ChatId,
+    selection: Option<crangram_client::SelectedQuote>,
     message_ids: Vec<i32>,
     album_expanded: bool,
     allow_hide_author: bool,
@@ -60,7 +61,32 @@ impl ForwardViewModel {
         message_ids: Vec<i32>,
         telegram: TelegramRepository,
     ) -> Self {
-        let same_chat = telegram.active_chat().value() == Some(source);
+        Self::picker(scope, source, message_ids, None, telegram)
+    }
+
+    pub(crate) fn for_quote(
+        scope: MainScope,
+        selection: crangram_client::SelectedQuote,
+        telegram: TelegramRepository,
+    ) -> Self {
+        Self::picker(
+            scope,
+            selection.source,
+            Vec::new(),
+            Some(selection),
+            telegram,
+        )
+    }
+
+    fn picker(
+        scope: MainScope,
+        source: ChatId,
+        message_ids: Vec<i32>,
+        selection: Option<crangram_client::SelectedQuote>,
+        telegram: TelegramRepository,
+    ) -> Self {
+        let excluded = selection.as_ref().map(|q| q.source);
+        let same_chat = selection.is_none() && telegram.active_chat().value() == Some(source);
         let active_msgs = if same_chat {
             telegram.messages().value().active_messages
         } else {
@@ -80,23 +106,24 @@ impl ForwardViewModel {
             .iter()
             .filter_map(|id| active_msgs.iter().find(|m| m.id == i64::from(*id)))
             .collect();
-        let allow_hide_author = matched.is_empty() || can_hide_author(&matched);
+        let allow_hide_author =
+            selection.is_none() && (matched.is_empty() || can_hide_author(&matched));
         let allow_hide_captions = matched.iter().any(|msg| message_has_media_caption(msg));
 
         let query = MutableStateFlow::new(String::new());
         let dialogs = telegram.dialogs();
-        let initial_all = recipients(&dialogs.value(), "");
+        let initial_all = recipients(&dialogs.value(), "", excluded);
         let all_recipients = dialogs
             .clone()
-            .map(|dialogs| recipients(&dialogs, ""))
+            .map(move |dialogs| recipients(&dialogs, "", excluded))
             .state_in(
                 &scope,
                 SharingStarted::while_subscribed(Duration::ZERO),
                 Arc::clone(&initial_all),
             );
         let filtered = dialogs
-            .combine(query.as_state_flow(), |dialogs, text| {
-                recipients(dialogs, text)
+            .combine(query.as_state_flow(), move |dialogs, text| {
+                recipients(dialogs, text, excluded)
             })
             .state_in(
                 &scope,
@@ -106,6 +133,7 @@ impl ForwardViewModel {
         Self {
             telegram,
             source,
+            selection,
             message_ids: resolved_ids,
             album_expanded,
             allow_hide_author,
@@ -114,6 +142,44 @@ impl ForwardViewModel {
             all_recipients,
             recipients: filtered,
             _scope: scope,
+        }
+    }
+
+    pub(crate) fn quote_text(&self) -> Option<&str> {
+        self.selection.as_ref().map(|q| q.excerpt.text())
+    }
+
+    pub(crate) fn on_send_quote(&self, destination: ChatId, text: &str) -> Result<(), String> {
+        let Some(selection) = &self.selection else {
+            return Err("Select a passage to reply.".into());
+        };
+        if !self
+            .all_recipients
+            .value()
+            .iter()
+            .any(|row| row.id == destination)
+        {
+            return Err("Choose another chat.".into());
+        }
+        let response = crangram_client::parse_markdown(text.trim());
+        if response.text.trim().is_empty() {
+            return Err("Enter a reply.".into());
+        }
+        let result = self
+            .telegram
+            .dispatch_with_feedback(ClientCommand::ReplyInChat {
+                selection: selection.clone(),
+                destination,
+                response,
+            });
+        if result == crangram_client::client::DispatchFeedback::Handled {
+            Ok(())
+        } else {
+            Err(self
+                .telegram
+                .banner()
+                .value()
+                .unwrap_or_else(|| "Could not send this reply.".into()))
         }
     }
 

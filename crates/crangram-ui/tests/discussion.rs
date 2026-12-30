@@ -753,3 +753,48 @@ fn search_comments_keeps_the_channel_query_and_draft_separate() {
             | ClientCommand::Discussion(_, DiscussionAction::Close)
     )));
 }
+
+#[test]
+fn external_replies_use_the_actual_comment_instead_of_the_post_or_thread_root() {
+    let mut snapshot = with_comments(DiscussionStatus::Ready);
+    let thread = Arc::make_mut(snapshot.discussion.as_mut().expect("thread"));
+    thread.messages[0].text = "a цитата b".into();
+    let mut target = snapshot.dialogs[0].clone();
+    target.id = ChatId::User(88);
+    target.title = "Reading circle".into();
+    target.is_channel = false;
+    target.can_post = true;
+    snapshot.dialogs.push(target);
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&commands);
+    let mut robot = render(snapshot, move |cmd| {
+        if let ClientCommand::ReplyInChat {
+            destination,
+            selection,
+            response,
+        } = cmd
+        {
+            record.borrow_mut().push((destination, selection, response));
+        }
+    });
+    selection::hold_message(&mut robot, "a цитата b");
+    assert!(robot.find_by_text("Reply in…").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Reading circle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("quote-response").click());
+    assert!(robot.shell_mut().on_paste("Reply"));
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quote-dialog").exists());
+    let log = commands.borrow();
+    let [(destination, selection, response)] = log.as_slice() else {
+        panic!("one quote reply")
+    };
+    assert_eq!(*destination, ChatId::User(88));
+    assert_eq!(selection.source, ChatId::Channel(GROUP));
+    assert_eq!(selection.message_id, 71);
+    assert_eq!(selection.excerpt.text(), "цитата");
+    assert_eq!(response.text, "Reply");
+}

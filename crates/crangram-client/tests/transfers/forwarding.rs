@@ -457,3 +457,261 @@ fn forward_respects_author_caption_permissions_and_partial_failure_summary() {
     assert_eq!(sent[1], (Some(88), vec![21], true, false));
     assert_eq!(sent[2], (Some(89), vec![21], true, false));
 }
+
+fn selected_passage() -> crangram_client::SelectedQuote {
+    let rich = crangram_client::parse_markdown("🦀 цитата **цитата**");
+    let excerpt = crangram_client::MessageQuote::selected(
+        &rich.text,
+        &rich.entities,
+        "🦀 цитата ".len(),
+        rich.text.len(),
+    )
+    .expect("second occurrence");
+    crangram_client::SelectedQuote {
+        source: CHAT,
+        message_id: 42,
+        excerpt,
+    }
+}
+
+fn quoted_message() -> enums::Message {
+    let mut original = make_message(42, "🦀 цитата цитата", None, None);
+    if let enums::Message::Message(row) = &mut original {
+        row.entities = Some(vec![enums::MessageEntity::Bold(types::MessageEntityBold {
+            offset: 10,
+            length: 6,
+        })]);
+    }
+    original
+}
+
+fn quote_client(sent: Arc<Mutex<Vec<functions::messages::SendMessage>>>) -> SignedIn {
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(body)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(dialogs_reply());
+        }
+        if let Ok(req) = functions::messages::GetHistory::from_bytes(body)
+            && input_peer_user_id(&req.peer) == Some(77)
+        {
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![quoted_message()],
+                    topics: Vec::new(),
+                    chats: Vec::new(),
+                    users: vec![user(77, "Source")],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::SendMessage::from_bytes(body) {
+            sent.lock().expect("send log").push(req);
+            return Reply::Result(empty_updates());
+        }
+        assert!(functions::messages::ForwardMessages::from_bytes(body).is_err());
+        Reply::Silence
+    });
+    assert!(app.tick_until(|client| {
+        let snapshot = client.snapshot_ref();
+        snapshot.dialogs.len() >= 3 && snapshot.active_messages.iter().any(|m| m.id == 42)
+    }));
+    app
+}
+
+fn cross_chat_reply(destination: ChatId) -> ClientCommand {
+    ClientCommand::ReplyInChat {
+        selection: selected_passage(),
+        destination,
+        response: crangram_client::parse_markdown("**Answer**"),
+    }
+}
+
+#[test]
+fn external_reply_preserves_the_source_and_both_drafts() {
+    use crangram_client::client::DispatchFeedback;
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut app = quote_client(Arc::clone(&sent));
+    for (chat, draft) in [(CHAT, "Source draft"), (DEST_A, "Destination draft")] {
+        app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+        app.client.dispatch(ClientCommand::SaveDraft {
+            chat,
+            text: draft.into(),
+        });
+    }
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert_eq!(
+        app.client.dispatch_with_feedback(cross_chat_reply(DEST_A)),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|_| !sent.lock().expect("log").is_empty()));
+    let requests = sent.lock().expect("log");
+    let [request] = requests.as_slice() else {
+        panic!("expected one reply")
+    };
+    assert_eq!(input_peer_user_id(&request.peer), Some(88));
+    assert!(!request.clear_draft);
+    assert_eq!(request.message, "Answer");
+    assert!(matches!(
+        request.entities.as_deref(),
+        Some([enums::MessageEntity::Bold(_)])
+    ));
+    let Some(enums::InputReplyTo::Message(header)) = &request.reply_to else {
+        panic!("missing source")
+    };
+    assert_eq!(
+        header
+            .reply_to_peer_id
+            .as_ref()
+            .and_then(input_peer_user_id),
+        Some(77)
+    );
+    assert_eq!(header.reply_to_msg_id, 42);
+    assert_eq!(header.top_msg_id, None);
+    assert_eq!(header.quote_text.as_deref(), Some("цитата"));
+    assert_eq!(header.quote_offset, Some(10));
+    assert!(
+        matches!(header.quote_entities.as_deref(), Some([enums::MessageEntity::Bold(span)]) if span.offset == 0 && span.length == 6)
+    );
+    let local_id = request.random_id;
+    drop(requests);
+    let snap = app.client.snapshot_ref();
+    assert!(snap.active_messages.iter().all(|m| m.id != local_id));
+    for (chat, draft) in [(CHAT, "Source draft"), (DEST_A, "Destination draft")] {
+        let dialog = snap.dialogs.iter().find(|d| d.id == chat).expect("dialog");
+        assert_eq!(dialog.draft.as_deref(), Some(draft));
+    }
+    app.client.dispatch(ClientCommand::OpenChat(Some(DEST_A)));
+    app.client.tick();
+    let row = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.id == local_id)
+        .expect("optimistic reply");
+    assert_eq!(row.reply_to_id, None);
+    let preview = row.reply_preview.as_ref().expect("reply");
+    assert_eq!(&*preview.text, "цитата");
+    let source = preview.source.as_ref().expect("attribution");
+    assert_eq!(source.chat, CHAT);
+    assert_eq!(source.message_id, Some(42));
+    assert_eq!(source.author, "Source");
+}
+
+#[test]
+fn external_reply_rechecks_text_entities_protection_and_removal_before_sending() {
+    use crangram_client::client::DispatchFeedback;
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut app = quote_client(Arc::clone(&sent));
+    for destination in [CHAT, ChatId::User(90), ChatId::Secret(1)] {
+        assert_eq!(
+            app.client
+                .dispatch_with_feedback(cross_chat_reply(destination)),
+            DispatchFeedback::KeepDraft
+        );
+    }
+    let mut protected = quoted_message();
+    if let enums::Message::Message(row) = &mut protected {
+        row.noforwards = true;
+    }
+    for (pts, original) in [
+        (1, make_message(42, "🦀 цитата цитата", None, None)),
+        (2, make_message(42, "🦀 цитата другая", None, None)),
+        (3, protected),
+    ] {
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::EditMessage(types::UpdateEditMessage {
+                    message: original,
+                    pts,
+                    pts_count: 1,
+                }),
+                date: 10,
+            }
+            .to_bytes(),
+        );
+        assert_eq!(
+            app.client.dispatch_with_feedback(cross_chat_reply(DEST_A)),
+            DispatchFeedback::KeepDraft
+        );
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+                messages: vec![42],
+                pts: 4,
+                pts_count: 1,
+            }),
+            date: 10,
+        }
+        .to_bytes(),
+    );
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.id == 42)
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(cross_chat_reply(DEST_A)),
+        DispatchFeedback::KeepDraft
+    );
+    app.client.tick();
+    assert!(sent.lock().expect("log").is_empty());
+}
+
+#[test]
+fn external_reply_cannot_retry_after_deletion_but_can_be_dismissed() {
+    use crangram_client::{DeliveryState, MessageRecovery};
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut app = quote_client(Arc::clone(&sent));
+    app.client.dispatch(cross_chat_reply(DEST_A));
+    assert!(app.tick_until(|_| !sent.lock().expect("log").is_empty()));
+    let random_id = sent.lock().expect("log")[0].random_id;
+    app.client.dispatch(ClientCommand::OpenChat(Some(DEST_A)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.id == random_id && m.delivery == DeliveryState::Unconfirmed)
+    }));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+                messages: vec![42],
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 10,
+        }
+        .to_bytes(),
+    );
+    let recover = |action| ClientCommand::RecoverMessage {
+        chat: DEST_A,
+        random_id,
+        action,
+    };
+    app.client.dispatch(recover(MessageRecovery::Retry));
+    app.client.tick();
+    assert_eq!(sent.lock().expect("log").len(), 1);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|s| s.contains("original"))
+    );
+    app.client.dispatch(recover(MessageRecovery::Dismiss));
+    app.client.tick();
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.id == random_id)
+    );
+}

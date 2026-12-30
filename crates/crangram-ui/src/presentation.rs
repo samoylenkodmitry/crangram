@@ -87,7 +87,7 @@ pub(crate) use dialog_list_view_model::{
 };
 pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use extended_profile_view_model::ExtendedProfileViewModel;
-pub(crate) use forward_view_model::ForwardViewModel;
+pub(crate) use forward_view_model::{ForwardViewModel, Recipient};
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
 pub(crate) use group_call_view_model::GroupCallViewModel;
 pub(crate) use group_ephemeral_view_model::GroupEphemeralViewModel;
