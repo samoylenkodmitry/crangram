@@ -378,20 +378,56 @@ impl Default for Appearance {
 
 impl Appearance {
     fn to_text(self) -> String {
-        format!(
-            "backdrop = {}\ntint = {}\nswipe_right = {}\nswipe_left = {}\nnight_mode = {}\nnight_start_hour = {}\nnight_end_hour = {}\npower_threshold = {}\npower_animations = {}\npower_gifs = {}\npower_videos = {}\n",
+        use std::fmt::Write as _;
+
+        let defaults = Self::default();
+        let mut out = format!(
+            "backdrop = {}\ntint = {}\nswipe_right = {}\nswipe_left = {}\n",
             self.backdrop.key(),
             self.tint.key(),
             self.swipe_right.key(),
             self.swipe_left.key(),
-            self.night_mode.key(),
-            self.night_start_hour % 24,
-            self.night_end_hour % 24,
-            self.power_saving.threshold.key(),
-            self.power_saving.disable_animations,
-            self.power_saving.disable_autoplay_gifs,
-            self.power_saving.disable_autoplay_videos,
-        )
+        );
+        if self.night_mode != defaults.night_mode {
+            let _ = writeln!(out, "night_mode = {}", self.night_mode.key());
+        }
+        if self.night_start_hour % 24 != defaults.night_start_hour {
+            let _ = writeln!(out, "night_start_hour = {}", self.night_start_hour % 24);
+        }
+        if self.night_end_hour % 24 != defaults.night_end_hour {
+            let _ = writeln!(out, "night_end_hour = {}", self.night_end_hour % 24);
+        }
+        if self.power_saving.threshold != defaults.power_saving.threshold {
+            let _ = writeln!(
+                out,
+                "power_threshold = {}",
+                self.power_saving.threshold.key()
+            );
+        }
+        if self.power_saving.disable_animations != defaults.power_saving.disable_animations {
+            let _ = writeln!(
+                out,
+                "power_animations = {}",
+                self.power_saving.disable_animations
+            );
+        }
+        if self.power_saving.disable_autoplay_gifs != defaults.power_saving.disable_autoplay_gifs {
+            let _ = writeln!(
+                out,
+                "power_gifs = {}",
+                self.power_saving.disable_autoplay_gifs
+            );
+        }
+        if self.power_saving.disable_autoplay_videos
+            != defaults.power_saving.disable_autoplay_videos
+        {
+            let _ = writeln!(
+                out,
+                "power_videos = {}",
+                self.power_saving.disable_autoplay_videos
+            );
+        }
+        out
     }
 
     // A line that names nothing known is skipped, so an older version of the app can read the
