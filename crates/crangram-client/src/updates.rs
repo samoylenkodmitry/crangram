@@ -2661,36 +2661,50 @@ pub(crate) fn extract_media(
                 return (Some(card), None, None);
             };
             let (bytes, download, width, height) = photo_source(chat, message_id, photo);
-            if p.live_photo || p.video.is_some() {
-                let (video_mime_type, duration_secs) = match p.video.as_ref() {
-                    Some(enums::Document::Document(doc)) => {
-                        let dur = doc
-                            .attributes
-                            .iter()
-                            .find_map(|attr| match attr {
-                                enums::DocumentAttribute::Video(v) => {
-                                    Some(v.duration.ceil() as i32)
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or(2);
-                        (doc.mime_type.clone(), dur.max(1))
-                    }
-                    _ => ("video/mp4".to_owned(), 2),
+            if let Some(enums::Document::Document(doc)) = p.video.as_ref()
+                && p.ttl_seconds.is_none()
+                && doc.id != 0
+                && let Ok(size) = usize::try_from(doc.size)
+                && (1..=crate::media::MAX_FILE_BYTES).contains(&size)
+                && doc.mime_type.eq_ignore_ascii_case("video/mp4")
+                && let Ok(dc_id) = i16::try_from(doc.dc_id)
+            {
+                let duration_secs = doc
+                    .attributes
+                    .iter()
+                    .find_map(|attr| match attr {
+                        enums::DocumentAttribute::Video(v)
+                            if v.duration.is_finite() && v.duration > 0.0 =>
+                        {
+                            Some(v.duration.ceil() as i32)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let motion = DownloadTarget::CloudDocument {
+                    chat,
+                    message_id,
+                    doc_id: doc.id,
+                    access_hash: doc.access_hash,
+                    file_reference: doc.file_reference.clone(),
+                    dc_id,
+                    kind: CloudDocKind::Motion { size },
+                    file_name: format!("motion_{}.mp4", doc.id),
+                    mime_type: doc.mime_type.clone(),
                 };
                 let attachment = MessageAttachment::LivePhoto {
                     bytes,
                     width,
                     height,
                     video_bytes: None,
-                    video_mime_type,
+                    video_mime_type: doc.mime_type.clone(),
                     duration_secs,
                     mode: crate::LivePhotoMode::Motion,
                     caption: String::new(),
-                    downloading: download.is_some(),
+                    downloading: false,
                     spoiler: p.spoiler,
                 };
-                return (Some(attachment), download, None);
+                return (Some(attachment), download, Some(motion));
             }
             let attachment = MessageAttachment::Photo {
                 bytes,

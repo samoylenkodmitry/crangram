@@ -183,14 +183,63 @@ fn external_verification_handles_provider_handoff_fallback_and_cancellation() {
 }
 
 #[test]
+fn live_photo_only_requests_the_motion_document_after_the_spoiler_is_revealed() {
+    let mut snap = conversation();
+    let mut live_msg = sample_message(601, "");
+    live_msg.attachment = Some(MessageAttachment::LivePhoto {
+        bytes: None,
+        width: 640,
+        height: 480,
+        video_bytes: None,
+        video_mime_type: "video/mp4".into(),
+        duration_secs: 3,
+        mode: LivePhotoMode::Motion,
+        caption: String::new(),
+        downloading: false,
+        spoiler: true,
+    });
+    snap.active_messages = vec![live_msg];
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&requests);
+    let chat = snap.active_chat.expect("active chat");
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::DownloadDocument { chat, message_id } = cmd {
+            observed.borrow_mut().push((chat, message_id));
+        }
+    });
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("live-photo-surface-601").click());
+    robot.wait_for_motion();
+    assert!(requests.borrow().is_empty());
+    assert!(robot.find_by_tag("live-photo-surface-601").click());
+    robot.wait_for_motion();
+    assert_eq!(requests.borrow().as_slice(), [(chat, 601)]);
+    assert!(!robot.find_by_text("LIVE PLAYING · 3s").exists());
+}
+
+#[test]
 fn live_photo_bubble_switches_between_still_motion_and_loop() {
     let mut snap = conversation();
+    let frames: Vec<_> = (0..4)
+        .map(|id| {
+            crangram_client::CapturedRgbaFrame::new(
+                64,
+                48,
+                vec![id * 48; 64 * 48 * 4],
+                u64::from(id) * 250,
+            )
+            .expect("captured frame")
+        })
+        .collect();
+    let clip =
+        crangram_client::recompress_rgba_video(&frames, crangram_client::MediaQuality::Original)
+            .expect("motion clip");
     let mut live_msg = sample_message(601, "");
     live_msg.attachment = Some(MessageAttachment::LivePhoto {
         bytes: None,
         width: 800,
         height: 600,
-        video_bytes: Some(crangram_client::SharedBytes::from(b"mp4".to_vec())),
+        video_bytes: Some(crangram_client::SharedBytes::from(clip)),
         video_mime_type: "video/mp4".into(),
         duration_secs: 3,
         mode: LivePhotoMode::Motion,
@@ -201,18 +250,39 @@ fn live_photo_bubble_switches_between_still_motion_and_loop() {
     snap.active_messages = vec![live_msg];
 
     let mut robot = render(snap, |_| {});
-    robot.find_by_tag("live-photo-card-601").assert_exists();
+    let mut bounds = |tag: &str| robot.find_by_tag(tag).bounds().expect("visible mode");
+    let card = bounds("live-photo-card-601");
+    let still = bounds("live-photo-mode-still-601");
+    let motion = bounds("live-photo-mode-motion-601");
+    let repeat = bounds("live-photo-mode-loop-601");
+    assert!(
+        motion.width > still.width,
+        "Motion needs more space than Still"
+    );
+    for item in [still, motion, repeat] {
+        assert!(item.x >= card.x && item.x + item.width <= card.x + card.width);
+        assert!(item.y >= card.y && item.y + item.height <= card.y + card.height);
+    }
     robot
         .find_by_text("LIVE · tap to play (3s)")
         .assert_exists();
 
     robot.find_by_tag("live-photo-mode-loop-601").click();
     robot.wait_for_motion();
-    robot.find_by_text("LOOP · 3s motion").assert_exists();
+    #[cfg(feature = "video")]
+    {
+        robot.find_by_text("LOOP · 3s motion").assert_exists();
+        robot.find_by_tag("live-photo-player-601").assert_exists();
+    }
+    #[cfg(not(feature = "video"))]
+    robot
+        .find_by_text("Playback failed · tap to retry")
+        .assert_exists();
 
     robot.find_by_tag("live-photo-mode-still-601").click();
     robot.wait_for_motion();
     robot.find_by_text("Still photo").assert_exists();
+    assert!(!robot.find_by_tag("live-photo-player-601").exists());
 }
 
 #[test]
