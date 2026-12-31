@@ -1,6 +1,10 @@
 //! Automatic media download rules per network profile (Wi-Fi, Cellular, Roaming)
 //! and persisted local data usage totals with explicit reset (`M13`).
 
+use std::collections::BTreeMap;
+
+use crate::ChatId;
+
 /// Network class selecting which automatic download rules apply.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NetworkKind {
@@ -327,6 +331,43 @@ pub fn format_byte_size(bytes: u64) -> String {
     }
 }
 
+/// Retention rules apply to a class of conversations or to a specific cloud peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CacheScope {
+    /// Cloud conversations with individual users.
+    Private,
+    /// Basic groups and supergroups.
+    Groups,
+    /// Broadcast channels.
+    Channels,
+    /// An override for one cloud chat.
+    Chat(ChatId),
+}
+
+impl CacheScope {
+    /// Classifies a known peer. Telegram uses the channel constructor for supergroups too.
+    #[must_use]
+    pub const fn for_dialog(dialog: &crate::model::DialogSummary) -> Option<Self> {
+        match dialog.id {
+            ChatId::User(_) => Some(Self::Private),
+            ChatId::Channel(_) if dialog.is_channel => Some(Self::Channels),
+            ChatId::Channel(_) | ChatId::Group(_) => Some(Self::Groups),
+            ChatId::Secret(_) => None,
+        }
+    }
+
+    /// Name used when editing the interval in Storage settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Private => "Private chats",
+            Self::Groups => "Groups",
+            Self::Channels => "Channels",
+            Self::Chat(_) => "This chat",
+        }
+    }
+}
+
 /// Automatic eviction policy for locally cached media blobs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CacheRetention {
@@ -375,15 +416,6 @@ impl CacheRetention {
             Self::Forever => 4,
         }
     }
-
-    pub(crate) const fn from_byte(byte: u8) -> Self {
-        match byte {
-            1 => Self::OneDay,
-            2 => Self::OneWeek,
-            4 => Self::Forever,
-            _ => Self::OneMonth,
-        }
-    }
 }
 
 /// Public snapshot slice for automatic download rules and local data usage (`M13`).
@@ -401,6 +433,8 @@ pub struct DataUsageSettingsState {
     pub usage: DataUsageTotals,
     /// Automatic age-based eviction policy for locally cached media blobs.
     pub cache_retention: CacheRetention,
+    /// Category defaults and chat exceptions. Missing entries inherit their parent interval.
+    pub cache_exceptions: BTreeMap<CacheScope, CacheRetention>,
     /// Number of expired cached blobs evicted during the latest retention sweep.
     pub last_pruned_count: usize,
     /// Whether `account.getAutoDownloadSettings` is currently in flight.
@@ -416,6 +450,15 @@ pub struct DataUsageSettingsState {
 }
 
 impl DataUsageSettingsState {
+    /// The explicit interval for this scope or the account interval if absent.
+    #[must_use]
+    pub fn category_retention(&self, category: CacheScope) -> CacheRetention {
+        self.cache_exceptions
+            .get(&category)
+            .copied()
+            .unwrap_or(self.cache_retention)
+    }
+
     /// Returns the rules for `network`.
     #[must_use]
     pub const fn rules_for(&self, network: NetworkKind) -> AutoDownloadRuleSet {
@@ -443,6 +486,7 @@ impl Default for DataUsageSettingsState {
             roaming: AutoDownloadRuleSet::default_roaming(),
             usage: DataUsageTotals::default(),
             cache_retention: CacheRetention::default(),
+            cache_exceptions: BTreeMap::new(),
             last_pruned_count: 0,
             loading: false,
             saving: false,

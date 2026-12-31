@@ -3965,6 +3965,9 @@ impl TelegramClient {
             ClientCommand::SetCacheRetention(retention) => {
                 data_usage::handle_set_cache_retention(self, retention);
             }
+            ClientCommand::SetCacheException { scope, retention } => {
+                data_usage::handle_exception(self, scope, retention);
+            }
             ClientCommand::PruneExpiredCache => {
                 data_usage::handle_prune_expired_cache(self);
             }

@@ -10,8 +10,8 @@ use cranpose_services::{blob_store, unix_time_ms};
 
 use super::{PendingRpc, TelegramClient, downloads, format_rpc_error, tracked_rpc};
 use crate::{
-    AutoDownloadRuleSet, CacheRetention, DataUsageSettingsState, DataUsageTotals, DirtySlices,
-    MediaUsageKind, NetworkKind, TransferDirection,
+    AutoDownloadRuleSet, CacheRetention, CacheScope, ChatId, DataUsageSettingsState,
+    DataUsageTotals, DirtySlices, MediaUsageKind, NetworkKind, TransferDirection,
     media::{CloudDocKind, DownloadTarget},
 };
 
@@ -27,10 +27,13 @@ pub(crate) struct DataUsageRuntime {
 
 impl DataUsageRuntime {
     pub(crate) fn for_session(session: &crate::storage::SessionRecord) -> Self {
+        let (cache_retention, cache_exceptions) =
+            crate::storage::load_cache_retention_for_session(session);
         Self {
             state: DataUsageSettingsState {
                 usage: load_persisted_totals(session),
-                cache_retention: crate::storage::load_cache_retention_for_session(session),
+                cache_retention,
+                cache_exceptions,
                 ..DataUsageSettingsState::default()
             },
             load_seq: 0,
@@ -176,79 +179,149 @@ pub(crate) fn handle_reset_usage(c: &mut TelegramClient) {
     c.mark_dirty_slices(DirtySlices::DATA_USAGE);
 }
 
-pub(crate) fn prune_expired_on_startup(c: &mut TelegramClient) {
-    let Some(max_age) = c.data_usage.state.cache_retention.max_age_secs() else {
-        return;
+// Only a full sweep may touch unclassified files. During sign-in the channel
+// directory can be empty. Never assume a supergroup is a broadcast channel.
+fn retention_for(
+    c: &TelegramClient,
+    owner: Option<ChatId>,
+    only: Option<CacheScope>,
+) -> Option<CacheRetention> {
+    let policy = &c.data_usage.state;
+    let Some(chat) = owner else {
+        return only.is_none().then_some(policy.cache_retention);
     };
-    let now = unix_time_ms() / 1000;
-    let keep = downloads::unsent_files(c);
-    if let Ok(pruned) =
-        crate::storage::prune_media_cache_for_session(&c.session, now, max_age, &keep)
+    let scope = CacheScope::Chat(chat);
+    if matches!(only, Some(CacheScope::Chat(selected)) if selected != chat) {
+        return None;
+    }
+    if let Some(window) = policy.cache_exceptions.get(&scope) {
+        return (only.is_none() || only == Some(scope)).then_some(*window);
+    }
+    let category = match chat {
+        ChatId::User(_) => Some(CacheScope::Private),
+        ChatId::Group(_) => Some(CacheScope::Groups),
+        ChatId::Secret(_) => None,
+        ChatId::Channel(id) => {
+            let Some(info) = c.chats.get(&id).filter(|entry| entry.is_channel) else {
+                let groups = policy.category_retention(CacheScope::Groups);
+                let channels = policy.category_retention(CacheScope::Channels);
+                return (groups == channels && (only.is_none() || only == Some(scope)))
+                    .then_some(groups);
+            };
+            Some(if info.is_broadcast {
+                CacheScope::Channels
+            } else {
+                CacheScope::Groups
+            })
+        }
+    };
+    if only.is_some() && only != Some(scope) && only != category {
+        return None;
+    }
+    Some(category.map_or(policy.cache_retention, |kind| {
+        policy.category_retention(kind)
+    }))
+}
+
+fn prune_expired(
+    c: &mut TelegramClient,
+    only: Option<CacheScope>,
+) -> Result<usize, crate::error::ClientError> {
+    let policy = &c.data_usage.state;
+    let default = policy.cache_retention;
+    if default == CacheRetention::Forever && policy.cache_exceptions.values().all(|r| *r == default)
+    {
+        return Ok(0);
+    }
+    let keep = downloads::retained_files(c);
+    let removed = crate::storage::prune_media_cache_for_session(
+        &c.session,
+        unix_time_ms() / 1000,
+        |media| retention_for(c, crate::storage::media_owner(media), only)?.max_age_secs(),
+        &keep,
+    )?;
+    if removed > 0 {
+        c.cached_media_keys = crate::storage::list_media_keys();
+    }
+    Ok(removed)
+}
+
+pub(crate) fn prune_expired_on_startup(c: &mut TelegramClient) {
+    if let Ok(pruned) = prune_expired(c, None)
         && pruned > 0
     {
-        c.cached_media_keys = crate::storage::list_media_keys();
         c.data_usage.state.last_pruned_count = pruned;
         c.mark_dirty_slices(DirtySlices::DATA_USAGE);
     }
 }
 
 pub(crate) fn handle_set_cache_retention(c: &mut TelegramClient, retention: CacheRetention) {
-    c.data_usage.state.cache_retention = retention;
-    c.data_usage.state.error = None;
-    if let Err(err) = crate::storage::save_cache_retention_for_session(&c.session, retention) {
-        log::warn!("failed to persist cache retention policy: {err}");
+    apply_policy(c, retention, None);
+}
+
+pub(crate) fn handle_exception(
+    c: &mut TelegramClient,
+    scope: CacheScope,
+    retention: Option<CacheRetention>,
+) {
+    if !matches!(scope, CacheScope::Chat(chat) if chat.is_secret()) {
+        apply_policy(
+            c,
+            c.data_usage.state.cache_retention,
+            Some((scope, retention)),
+        );
     }
-    let Some(max_age) = retention.max_age_secs() else {
-        c.data_usage.state.status_message =
-            Some("Keep media set to Forever (no automatic eviction).".into());
+}
+
+fn apply_policy(
+    c: &mut TelegramClient,
+    default: CacheRetention,
+    change: Option<(CacheScope, Option<CacheRetention>)>,
+) {
+    let mut overrides = c.data_usage.state.cache_exceptions.clone();
+    if let Some((scope, window)) = change {
+        if let Some(window) = window {
+            overrides.insert(scope, window);
+        } else {
+            overrides.remove(&scope);
+        }
+    }
+    // Preserve the previous policy and all files if durable storage rejects the edit.
+    if let Err(err) =
+        crate::storage::save_cache_retention_for_session(&c.session, default, &overrides)
+    {
+        c.data_usage.state.status_message = None;
+        c.data_usage.state.error = Some(format!("Could not save media retention. {err}"));
         c.mark_dirty_slices(DirtySlices::DATA_USAGE);
         return;
-    };
-    let now = unix_time_ms() / 1000;
-    let keep = downloads::unsent_files(c);
-    match crate::storage::prune_media_cache_for_session(&c.session, now, max_age, &keep) {
-        Ok(pruned) => {
-            if pruned > 0 {
-                c.cached_media_keys = crate::storage::list_media_keys();
-            }
-            c.data_usage.state.last_pruned_count = pruned;
-            c.data_usage.state.status_message = Some(if pruned == 0 {
-                format!("Keep media set to {}.", retention.label())
-            } else {
-                format!(
-                    "Keep media set to {} (evicted {pruned} expired items).",
-                    retention.label()
-                )
-            });
-        }
-        Err(err) => {
-            c.data_usage.state.error = Some(format!("Failed to prune old media cache: {err}"));
-        }
     }
-    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+    c.data_usage.state.cache_retention = default;
+    c.data_usage.state.cache_exceptions = overrides;
+    let status = match change {
+        None => format!("Keep media set to {}.", default.label()),
+        Some((scope, Some(window))) => {
+            format!("{} · Keep media for {}.", scope.label(), window.label())
+        }
+        Some((scope, None)) => format!("{} · Restored the default interval.", scope.label()),
+    };
+    report_pruning(c, Some(status), change.map(|(scope, _)| scope));
 }
 
 pub(crate) fn handle_prune_expired_cache(c: &mut TelegramClient) {
+    report_pruning(c, None, None);
+}
+
+fn report_pruning(c: &mut TelegramClient, status: Option<String>, only: Option<CacheScope>) {
     c.data_usage.state.error = None;
-    let Some(max_age) = c.data_usage.state.cache_retention.max_age_secs() else {
-        c.data_usage.state.last_pruned_count = 0;
-        c.data_usage.state.status_message =
-            Some("Cache retention is set to Forever; nothing expired.".into());
-        c.mark_dirty_slices(DirtySlices::DATA_USAGE);
-        return;
-    };
-    let now = unix_time_ms() / 1000;
-    let keep = downloads::unsent_files(c);
-    match crate::storage::prune_media_cache_for_session(&c.session, now, max_age, &keep) {
+    c.data_usage.state.status_message = None;
+    match prune_expired(c, only) {
         Ok(pruned) => {
-            if pruned > 0 {
-                c.cached_media_keys = crate::storage::list_media_keys();
-            }
             c.data_usage.state.last_pruned_count = pruned;
             c.data_usage.state.status_message = Some(if pruned == 0 {
-                "No expired cached media to remove.".into()
+                status.unwrap_or_else(|| "No expired cached media to remove.".into())
             } else {
-                format!("Evicted {pruned} expired cached media items.")
+                let prefix = status.map_or_else(String::new, |s| format!("{s} "));
+                format!("{prefix}Removed {pruned} expired items.")
             });
         }
         Err(err) => {

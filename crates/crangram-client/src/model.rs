@@ -4830,6 +4830,13 @@ pub enum ClientCommand {
     ResetDataUsage,
     /// Updates the automatic age-based eviction policy for locally cached media and prunes old blobs.
     SetCacheRetention(crate::CacheRetention),
+    /// Sets or removes a category default or a single chat exception.
+    SetCacheException {
+        /// The cloud conversation or category whose cached media is affected.
+        scope: crate::CacheScope,
+        /// An explicit interval or none to inherit the parent interval.
+        retention: Option<crate::CacheRetention>,
+    },
     /// Immediately prunes locally cached media blobs older than the active retention window.
     PruneExpiredCache,
     /// Adds a validated MTProto or SOCKS5 proxy configuration (`X05`).

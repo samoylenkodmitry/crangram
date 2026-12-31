@@ -162,25 +162,15 @@ impl StorageScan {
             };
             if self.unsent.contains(&key) {
                 usage.unsent_bytes += bytes;
-            } else if let Some(row) = blob_chat(media).and_then(|id| self.dialogs.get_mut(&id)) {
+            } else if let Some(row) = crate::storage::media_owner(media)
+                .and_then(|id| self.dialogs.get_mut(&id.stable_key()))
+            {
                 row.bytes += bytes;
             } else {
                 usage.other_bytes += bytes;
             }
         }
     }
-}
-
-// Keep unrecognised cache formats in the total without guessing the owner.
-fn blob_chat(media: &str) -> Option<i64> {
-    if let Some(secret) = media.strip_prefix("sec_") {
-        let (chat, _) = secret.split_once('_')?;
-        return Some(ChatId::Secret(chat.parse().ok()?).stable_key());
-    }
-    let rest = ["cloud_thumb_", "cloud_", "photo_", "motion_", "avatar_"]
-        .into_iter()
-        .find_map(|prefix| media.strip_prefix(prefix))?;
-    rest.split_once('_')?.0.parse().ok()
 }
 
 fn document_owners(
@@ -235,7 +225,10 @@ pub(super) fn clear_chat(
     let unsent = unsent_files(c);
     let mut changed = false;
     for blob in store.list_keys(STORE_NAMESPACE)? {
-        if blob.strip_prefix(MEDIA_KEY_PREFIX).and_then(blob_chat) != Some(key)
+        if blob
+            .strip_prefix(MEDIA_KEY_PREFIX)
+            .and_then(crate::storage::media_owner)
+            != Some(chat)
             || unsent.contains(&blob)
         {
             continue;

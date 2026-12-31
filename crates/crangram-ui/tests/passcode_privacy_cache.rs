@@ -238,3 +238,71 @@ fn data_usage_dialog_selects_cache_retention_and_triggers_prune() {
         "expected PruneExpiredCache, got {recorded:?}"
     );
 }
+
+#[test]
+fn chat_cache_exception_search_changes_only_the_selected_chat_and_restores_the_default() {
+    use crangram_client::{CacheScope, ChatId};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let mut target = snap.dialogs[0].clone();
+    target.id = ChatId::Channel(55);
+    target.title = "Reading Group".into();
+    let id = target.id;
+    target.is_channel = false;
+    snap.dialogs.push(target);
+    let source = coroflow::MutableStateFlow::new(snap.clone());
+    let updates = source.clone();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&changes);
+    let commands = PreviewCommands::new(move |command| match command {
+        ClientCommand::SetCacheException { scope, retention } => {
+            log.borrow_mut().push((scope, retention));
+            let mut snapshot = updates.value();
+            if let Some(window) = retention {
+                snapshot.data_usage.cache_exceptions.insert(scope, window);
+            } else {
+                snapshot.data_usage.cache_exceptions.remove(&scope);
+            }
+            updates.set(snapshot);
+        }
+        ClientCommand::SetCacheRetention(_) => panic!("editing one chat must preserve the default"),
+        _ => {}
+    })
+    .with_snapshots(source.as_state_flow());
+    let mut robot = render_commands(snap, commands, None);
+    tap(&mut robot, "open-settings-btn");
+    scroll_to(&mut robot, "settings-data-usage", 600.0);
+    tap(&mut robot, "settings-data-usage");
+    scroll_to(&mut robot, "data-retention-groups", 560.0);
+    tap(&mut robot, "data-retention-groups");
+    tap(&mut robot, "data-exception-week");
+    scroll_to(&mut robot, "data-chat-exceptions", 560.0);
+    robot.find_by_text("Chat exceptions (0)").assert_exists();
+    tap(&mut robot, "data-chat-exceptions");
+    type_into(&mut robot, "data-exception-search", "READING");
+    let target = format!("data-exception-chat-{}", id.stable_key());
+    let original = format!("data-exception-chat-{}", support::CHAT.stable_key());
+    assert!(!robot.find_by_tag(&original).exists());
+    tap(&mut robot, &target);
+    robot
+        .find_by_text(format!("Use default ({})", CacheRetention::OneWeek.label()).as_str())
+        .assert_exists();
+    tap(&mut robot, "data-exception-forever");
+    robot.find_by_text("Forever").assert_exists();
+    tap(&mut robot, &target);
+    tap(&mut robot, "data-exception-default");
+    assert_eq!(
+        &*changes.borrow(),
+        &[
+            (CacheScope::Groups, Some(CacheRetention::OneWeek)),
+            (CacheScope::Chat(id), Some(CacheRetention::Forever)),
+            (CacheScope::Chat(id), None)
+        ]
+    );
+    let snapshot = source.value();
+    assert_eq!(snapshot.data_usage.cache_exceptions.len(), 1);
+    assert_eq!(
+        snapshot.data_usage.category_retention(CacheScope::Groups),
+        CacheRetention::OneWeek
+    );
+}

@@ -160,7 +160,7 @@ pub use community_discovery::{
 pub mod contacts_manage;
 mod data_usage;
 pub use data_usage::{
-    AutoDownloadRuleSet, CacheRetention, DataUsageCounters, DataUsageSettingsState,
+    AutoDownloadRuleSet, CacheRetention, CacheScope, DataUsageCounters, DataUsageSettingsState,
     DataUsageTotals, FILE_LIMIT_PRESETS, MediaUsageKind, NetworkKind, PHOTO_LIMIT_PRESETS,
     TransferDirection, VIDEO_LIMIT_PRESETS, format_byte_size,
 };

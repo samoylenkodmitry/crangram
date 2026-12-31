@@ -1,6 +1,7 @@
 //! A Telegram data center in memory. It speaks the encrypted protocol over the socket service.
 
 pub(crate) mod blobs;
+pub(crate) mod channel;
 pub(crate) mod cinema;
 pub(crate) mod effect_catalog;
 mod folders;

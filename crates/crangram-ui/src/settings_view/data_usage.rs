@@ -1,10 +1,11 @@
 // Liquid Glass Data & Auto-Download settings dialog: per-network auto-download rules
 // (Wi-Fi / Cellular / Roaming), media size limits, preload toggles, and data usage totals + reset (M13).
 
+mod retention;
 use std::sync::Arc;
 
 use crangram_client::{
-    AutoDownloadRuleSet, CacheRetention, DataUsageCounters, DataUsageSettingsState,
+    AutoDownloadRuleSet, CacheRetention, CacheScope, DataUsageCounters, DataUsageSettingsState,
     FILE_LIMIT_PRESETS, NetworkKind, PHOTO_LIMIT_PRESETS, VIDEO_LIMIT_PRESETS, format_byte_size,
 };
 use cranpose::{
@@ -17,6 +18,7 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
+use retention::{CachePage, RetentionChats};
 
 use crate::{
     data::AppServices,
@@ -64,12 +66,19 @@ fn DataUsageDialogBody(
         draft_cellular.set(state.cellular);
         draft_roaming.set(state.roaming);
     }
+    let page = rememberMutableStateOf(|| CachePage::Account);
+    let close = Callback::new(move || match page.get_non_reactive() {
+        CachePage::Account => on_close.call(),
+        CachePage::Chats => page.set(CachePage::Account),
+        CachePage::Edit(CacheScope::Chat(_)) => page.set(CachePage::Chats),
+        CachePage::Edit(_) => page.set(CachePage::Account),
+    });
     let confirm_reset = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
-    crate::list_actions::ActionDialog(on_close.clone(), move |place| {
+    crate::list_actions::ActionDialog(close.clone(), move |place| {
         let state = Arc::clone(&state);
-        let on_close = on_close.clone();
+        let on_close = close.clone();
         LiquidTheme(palette.liquid_theme(), move || {
             let state = Arc::clone(&state);
             let close_btn = on_close.clone();
@@ -95,12 +104,20 @@ fn DataUsageDialogBody(
                         move || {
                             let c = close_row.clone();
                             Text(
-                                "Data & Auto-Download",
+                                match page.get() {
+                                    CachePage::Account => "Data & Auto-Download",
+                                    CachePage::Chats => "Chat exceptions",
+                                    CachePage::Edit(_) => "Keep cached media",
+                                },
                                 Modifier::empty(),
                                 text_style(16.0, FontWeight::BOLD, palette.text_primary),
                             );
                             VectorIconButtonWithModifier(
-                                IconKind::Close,
+                                if page.get() == CachePage::Account {
+                                    IconKind::Close
+                                } else {
+                                    IconKind::Back
+                                },
                                 IconButtonSpec::round(
                                     palette.surface,
                                     palette.text_secondary,
@@ -127,6 +144,10 @@ fn DataUsageDialogBody(
                         );
                     }
 
+                    if page.get() != CachePage::Account {
+                        RetentionChats(page, vm, &state, palette);
+                        return;
+                    }
                     let st_scroll = Arc::clone(&state);
                     Box(
                         Modifier::empty()
@@ -167,6 +188,36 @@ fn DataUsageDialogBody(
 
                                     GlassHairline(palette, 2.0, 2.0);
                                     CacheRetentionSection(st.cache_retention, vm, palette);
+                                    for (scope, tag) in [
+                                        (CacheScope::Private, "private"),
+                                        (CacheScope::Groups, "groups"),
+                                        (CacheScope::Channels, "channels"),
+                                    ] {
+                                        let value = st.category_retention(scope).label();
+                                        PillButton(
+                                            format!("{} · {value}", scope.label()),
+                                            palette.surface_elevated,
+                                            palette.text_primary,
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .test_tag(format!("data-retention-{tag}")),
+                                            move || page.set(CachePage::Edit(scope)),
+                                        );
+                                    }
+                                    let count = st
+                                        .cache_exceptions
+                                        .keys()
+                                        .filter(|entry| matches!(entry, CacheScope::Chat(_)))
+                                        .count();
+                                    PillButton(
+                                        format!("Chat exceptions ({count})"),
+                                        palette.surface_elevated,
+                                        palette.accent_text,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("data-chat-exceptions"),
+                                        move || page.set(CachePage::Chats),
+                                    );
 
                                     GlassHairline(palette, 2.0, 2.0);
                                     DataUsageTotalsSection(
