@@ -812,3 +812,64 @@ fn collectible_receipts_show_the_number_and_prioritize_a_refund_over_a_transfer(
         "Gift offer expired · Tulip #16"
     );
 }
+
+#[test]
+fn service_messages_keep_combined_topic_changes_and_conference_state() {
+    let action = types::MessageActionTopicEdit {
+        title: Some("Events".into()),
+        closed: Some(false),
+        hidden: Some(true),
+        icon_emoji_id: None,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::TopicEdit(Box::new(action))),
+        "Topic renamed to “Events” · Reopened · Hidden"
+    );
+    let call = types::MessageActionConferenceCall {
+        missed: false,
+        active: false,
+        video: true,
+        call_id: 789,
+        duration: Some(85),
+        other_participants: None,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::ConferenceCall(call)),
+        "Group video call ended (1:25)"
+    );
+}
+
+#[test]
+fn service_updates_show_the_refund_and_keep_app_and_wallet_data_private() {
+    let refund = types::MessageActionPaidMessagesRefunded {
+        count: 2,
+        stars: 100,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::PaidMessagesRefunded(refund)),
+        "2 paid messages refunded · 100 Stars"
+    );
+    let request = types::MessageActionWebViewDataSentMe {
+        text: "button".into(),
+        data: "private".into(),
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::WebViewDataSentMe(request)),
+        "Received Mini App data"
+    );
+    let wallet = types::MessageActionWalletTonConnectRequest {
+        accepted: false,
+        declined: true,
+        session_id: 789,
+        expires: 123,
+        topic: Some("private".into()),
+        trace_id: Some("private".into()),
+        dapp_name: None,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::WalletTonConnectRequest(Box::new(
+            wallet
+        ))),
+        "Wallet connection declined"
+    );
+}
