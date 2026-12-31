@@ -3,9 +3,10 @@
 
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
-    ChatId, ClientCommand, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallRecordAction, GroupCallRef, GroupCallScreenShareAction,
-    GroupCallSettingsAction, GroupCallState, ScheduledReminderAction,
+    ChatId, ClientCommand, GroupCallCommentModeration, GroupCallInviteScope, GroupCallJoinMode,
+    GroupCallKind, GroupCallParticipantAction, GroupCallRecordAction, GroupCallRef,
+    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState, RtmpKeyVisibility,
+    RtmpUrlAction, ScheduledReminderAction,
 };
 
 use crate::data::TelegramRepository;
@@ -119,5 +120,28 @@ impl GroupCallViewModel {
     pub(crate) fn on_seek_replay(&self, timestamp_ms: Option<i64>) {
         self.telegram
             .dispatch(ClientCommand::SeekGroupCallReplay(timestamp_ms));
+    }
+
+    pub(crate) fn on_send_comment(&self, text: String) {
+        self.telegram
+            .dispatch(ClientCommand::SendGroupCallComment { text });
+    }
+
+    pub(crate) fn on_delete_comment(&self, id: i32, moderation: GroupCallCommentModeration) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteGroupCallComments {
+                message_ids: vec![id],
+                moderation,
+            });
+    }
+
+    pub(crate) fn on_load_rtmp_url(&self, action: RtmpUrlAction) {
+        self.telegram
+            .dispatch(ClientCommand::LoadGroupCallRtmpUrl(action));
+    }
+
+    pub(crate) fn on_set_rtmp_key_visibility(&self, visibility: RtmpKeyVisibility) {
+        self.telegram
+            .dispatch(ClientCommand::SetGroupCallRtmpKeyVisibility(visibility));
     }
 }

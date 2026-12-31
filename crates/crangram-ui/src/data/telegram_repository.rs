@@ -242,6 +242,7 @@ struct TelegramRepositoryInner {
     admin_log: MutableStateFlow<crangram_client::AdminLogState>,
     chat_stats: MutableStateFlow<Arc<crangram_client::ChatStatsState>>,
     community_discovery: MutableStateFlow<Arc<crangram_client::CommunityDiscoveryState>>,
+    channel_feed: MutableStateFlow<Arc<crangram_client::ChannelFeedState>>,
     stories: MutableStateFlow<Arc<crangram_client::StoriesState>>,
     group_moderation: MutableStateFlow<crangram_client::GroupModerationState>,
     member_actions: MutableStateFlow<crangram_client::MemberActionsState>,
@@ -326,6 +327,7 @@ impl TelegramRepository {
         let admin_log = client.snapshot_ref().admin_log.clone();
         let chat_stats = Arc::new(client.snapshot_ref().chat_stats.clone());
         let community_discovery = Arc::new(client.snapshot_ref().community_discovery.clone());
+        let channel_feed = Arc::new(client.snapshot_ref().channel_feed.clone());
         let stories = Arc::new(client.snapshot_ref().stories.clone());
         let group_moderation = client.snapshot_ref().group_moderation.clone();
         let member_actions = client.snapshot_ref().member_actions.clone();
@@ -395,6 +397,7 @@ impl TelegramRepository {
                 admin_log: MutableStateFlow::new(admin_log),
                 chat_stats: MutableStateFlow::new(chat_stats),
                 community_discovery: MutableStateFlow::new(community_discovery),
+                channel_feed: MutableStateFlow::new(channel_feed),
                 stories: MutableStateFlow::new(stories),
                 group_moderation: MutableStateFlow::new(group_moderation),
                 member_actions: MutableStateFlow::new(member_actions),
@@ -483,6 +486,7 @@ impl TelegramRepository {
                 community_discovery: MutableStateFlow::new(Arc::new(
                     initial.community_discovery.clone(),
                 )),
+                channel_feed: MutableStateFlow::new(Arc::new(initial.channel_feed.clone())),
                 stories: MutableStateFlow::new(Arc::new(initial.stories.clone())),
                 group_moderation: MutableStateFlow::new(initial.group_moderation.clone()),
                 member_actions: MutableStateFlow::new(initial.member_actions.clone()),
@@ -808,6 +812,9 @@ impl TelegramRepository {
             self.inner
                 .community_discovery
                 .set(Arc::new(snap.community_discovery.clone()));
+            self.inner
+                .channel_feed
+                .set(Arc::new(snap.channel_feed.clone()));
         }
         if dirty.intersects(DirtySlices::ACCOUNT_LIFECYCLE) {
             self.inner
@@ -956,6 +963,10 @@ impl TelegramRepository {
         &self,
     ) -> StateFlow<Arc<crangram_client::CommunityDiscoveryState>> {
         self.inner.community_discovery.as_state_flow()
+    }
+
+    pub(crate) fn channel_feed(&self) -> StateFlow<Arc<crangram_client::ChannelFeedState>> {
+        self.inner.channel_feed.as_state_flow()
     }
 
     pub(crate) fn stories(&self) -> StateFlow<Arc<crangram_client::StoriesState>> {

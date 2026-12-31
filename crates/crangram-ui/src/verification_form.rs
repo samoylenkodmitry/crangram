@@ -52,9 +52,11 @@ pub(crate) fn CodeForm(state: AuthViewState, palette: CrangramPalette, vm: Handl
         return;
     };
     let online = state.connection == ConnectionStatus::Connected;
+    let provider_status = rememberMutableStateOf(|| None::<String>);
+    let provider_error = rememberMutableStateOf(|| None::<String>);
     Text(
         instructions(delivery, phone),
-        Modifier::empty(),
+        Modifier::empty().test_tag("verification-instructions"),
         text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
     );
     if let CodeDelivery::Fragment(url, _) = delivery
@@ -66,10 +68,36 @@ pub(crate) fn CodeForm(state: AuthViewState, palette: CrangramPalette, vm: Handl
             "Open Fragment".into(),
             palette.surface,
             palette.accent_text,
-            Modifier::empty().fill_max_width(),
-            move || {
-                let _ = uri.open_uri(&link);
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("verification-open-provider"),
+            move || match uri.open_uri(&link) {
+                Ok(()) => {
+                    provider_error.set(None);
+                    provider_status.set(Some(
+                        "Opened Fragment in your browser — enter the code below, switch method, or cancel."
+                            .into(),
+                    ));
+                }
+                Err(err) => {
+                    provider_status.set(None);
+                    provider_error.set(Some(format!("Could not open Fragment: {err}")));
+                }
             },
+        );
+    }
+    if let Some(status) = provider_status.get() {
+        Text(
+            status,
+            Modifier::empty().test_tag("verification-provider-status"),
+            text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+        );
+    }
+    if let Some(err) = provider_error.get() {
+        Text(
+            err,
+            Modifier::empty().test_tag("verification-provider-error"),
+            text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
         );
     }
     if !matches!(delivery, CodeDelivery::Firebase) {
@@ -97,12 +125,29 @@ pub(crate) fn CodeForm(state: AuthViewState, palette: CrangramPalette, vm: Handl
     if let Some(option) = resend {
         NextMethod(option, online, state.auth_busy, palette, vm);
     }
+    if matches!(
+        delivery,
+        CodeDelivery::Fragment(..) | CodeDelivery::Firebase
+    ) {
+        PillButtonEnabled(
+            "Sign in with QR".into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            !state.auth_busy,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("verification-qr-fallback"),
+            move || vm.get().on_start_qr(),
+        );
+    }
     PillButtonEnabled(
         "Back to phone".into(),
         palette.surface,
         palette.text_secondary,
         state.can_go_back(),
-        Modifier::empty().fill_max_width(),
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("verification-back"),
         move || vm.get().on_back(),
     );
 }

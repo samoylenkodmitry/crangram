@@ -106,7 +106,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Request a replacement code | Tested | The server deadline gates resend. | [UI](crates/crangram-ui/tests/verification.rs) |
 | Set or correct a login email | Tested | The email challenge supports changing the address. | [UI](crates/crangram-ui/tests/verification.rs) |
 | Use an existing login email | Tested | The code form uses the masked destination. | [UI](crates/crangram-ui/tests/verification.rs) |
-| Complete external verification challenges | Unverified | Check provider handoff, cancellation and fallback to another method. | — |
+| Complete external verification challenges | Tested | Fragment handoff reports open errors and active status, cancellation sends `auth.cancelCode`, and external challenges offer direct resend and QR fallback. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Register a new number | Tested | The client validates names and sends one verified challenge. | [Client](crates/crangram-client/tests/transfers/registration.rs) |
 | Review the terms before registration | Tested | Closing the terms leaves consent unset. Back returns to phone entry. | [UI](crates/crangram-ui/tests/sign_in.rs) |
 | Choose whether contacts receive a join notice | Tested | Registration accepts the opt-out even without a terms prompt. | [UI](crates/crangram-ui/tests/sign_in.rs) |
@@ -562,7 +562,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Add text, arrows or stickers to media | In v0.1.20 | Movable text labels, arrows and sticker badges reposition on the preview and rasterize into output. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Mark outgoing media as a spoiler | Tested | The editor sets the spoiler flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
 | Reveal a received media spoiler by tapping | In v0.1.20 | The first tap uncovers only the selected photo or video. The viewer stays closed until a second tap. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
-| Send a Live or Motion Photo | Unverified | Check still, loop and motion options on both receiving platforms. | — |
+| Send a Live or Motion Photo | Tested | Media editor uploads companion motion clips (`inputMediaUploadedPhoto.live_photo` + `.video`) and received Live Photo bubbles switch between Still, Motion and Loop modes. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Trim or recompress a video | Tested | Keyframe-aligned MP4 trim (preserving synchronized audio), pure-Rust H.264 bitstream & spatial recompression (`Original`/`High`/`Standard`/`Compact`), and interactive Video editor controls. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Mute a video to make a GIF | In v0.1.20 | Mute as GIF copies only the H.264 video samples into a new MP4. The upload omits the audio bytes. The editor rejects fragmented MP4 and unsupported codecs. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Pick a video cover frame | Tested | Choose a cover timestamp (`video_timestamp`), jump to probed keyframes, or pick a custom cover photo uploaded via `messages.uploadMedia` (`video_cover` + `thumb`). | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
@@ -833,7 +833,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | View channel and post statistics | Tested | The panel requests graphs and individual post statistics. | [UI](crates/crangram-ui/tests/chat_stats.rs) |
 | Inspect public forwards and group activity | Tested | The stats panel shows forwards and activity rankings. | [UI](crates/crangram-ui/tests/chat_stats.rs) |
 | Find similar channels | Tested | The related list supports joining and opening a result. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
-| Browse a personalized channel feed | Unverified | Check server availability and feed preferences. | — |
+| Browse a personalized channel feed | Tested | Channel Feed wires `feed.*` tabs, density, interest categories, post feedback, hidden channels and graceful local fallback when server feed endpoints are unavailable. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 
 </details>
 
@@ -881,8 +881,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Hear and see multiple participants | Partial | Room signaling has tests. Live multiparty media transport remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Share or record a group session | Partial | The controls issue requests. Verify screen frames and the completed recording. | [UI](crates/crangram-ui/tests/group_calls.rs) |
 | Join a live broadcast or replay | Partial | The room supports viewer state. Actual broadcast playback remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
-| Comment during a live stream | Unverified | Check message overlays, moderation and paid highlighting separately. | — |
-| Stream from an external broadcasting app | Unverified | Check stream configuration, start and end states without exposing the stream key. | — |
+| Comment during a live stream | Tested | Live stream comment overlay sends free comments (`phone.sendGroupCallMessage` without paid stars), supports admin deletion and renders remote paid highlights read-only. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
+| Stream from an external broadcasting app | Tested | RTMP broadcast setup (`phone.getGroupCallStreamRtmpUrl`) masks the stream key by default, copies without revealing, supports explicit reveal/hide and rotates revoked keys. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 
 </details>
 
@@ -934,9 +934,9 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Post a channel story | Tested | The composer shows boost quota and dispatches publication. | [UI](crates/crangram-ui/tests/channel_stories.rs) · [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Check a channel boost level | Partial | The channel flow reads boost status. Spending boosts is separate. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Capture live or dual-camera stories | Tested | `StoryComposerDialog` provides Live Camera and Dual Camera (front + back PiP with corner cycle and lens swap) modes backed by Cranpose's `camera` service, staging composited PNG photos or H.264 MP4 story videos before publishing. | [Client](crates/crangram-client/tests/camera_capture.rs) · [UI](crates/crangram-ui/tests/camera_capture.rs) |
-| Edit story overlays | Unverified | Check movable captions, links, music and reaction stickers. | — |
-| Repost an eligible story or channel message | Unverified | Verify attribution, audience restrictions and protected content. | — |
-| Broadcast a live story | Unverified | Check the audience, chat overlay and replay controls. | — |
+| Edit story overlays | Tested | Composer and editor support movable caption coordinates, URL links (`mediaAreaUrl`), music overlays and reaction stickers (`mediaAreaSuggestedReaction`) with viewer badges. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
+| Repost an eligible story or channel message | Tested | Reposts carry story (`fwd_from_id`/`fwd_from_story`) and channel post (`inputMediaAreaChannelPost`) attribution with audience rules while blocking protected (`noforwards`) sources. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
+| Broadcast a live story | Tested | Live story modal starts free broadcasts (`stories.startLive`), selects audience, shows live chat overlay messages and ends with Save Replay or Discard controls. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Use stealth viewing or extended viewer history | Eligibility | Check the account entitlement before offering these actions. | — |
 
 </details>

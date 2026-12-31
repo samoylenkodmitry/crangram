@@ -1656,7 +1656,9 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         MessageAttachment::Document { file_name, .. }
         | MessageAttachment::Video { file_name, .. } => Some(file_name.clone()),
         MessageAttachment::Audio { title, .. } => Some(format!("{title}.mp3")),
-        MessageAttachment::Photo { .. } => Some(format!("photo_{msg_id}.jpg")),
+        MessageAttachment::Photo { .. } | MessageAttachment::LivePhoto { .. } => {
+            Some(format!("photo_{msg_id}.jpg"))
+        }
         MessageAttachment::VoiceNote { .. } => Some(format!("voice_{msg_id}.ogg")),
         MessageAttachment::Sticker { .. }
         | MessageAttachment::WebPage { .. }

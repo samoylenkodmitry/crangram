@@ -763,6 +763,29 @@ pub enum MessageAttachment {
         /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
         spoiler: bool,
     },
+    /// Live or Motion Photo carrying a still image and companion video clip (`L565`).
+    LivePhoto {
+        /// Optional downloaded still image bytes.
+        bytes: Option<SharedBytes>,
+        /// Image width in pixels if known.
+        width: i32,
+        /// Image height in pixels if known.
+        height: i32,
+        /// Optional companion motion video bytes (`video/mp4`).
+        video_bytes: Option<SharedBytes>,
+        /// Companion motion clip MIME type (for example `video/mp4`).
+        video_mime_type: String,
+        /// Motion clip duration in seconds.
+        duration_secs: i32,
+        /// Playback presentation mode (`Still`, `Motion`, or `Loop`).
+        mode: crate::LivePhotoMode,
+        /// Optional caption.
+        caption: String,
+        /// Whether the still image or companion clip is currently downloading.
+        downloading: bool,
+        /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
+        spoiler: bool,
+    },
     /// Video clip, round video note, or looping GIF animation preview.
     Video {
         /// Original filename or synthesized label.
@@ -999,6 +1022,7 @@ impl MessageAttachment {
         matches!(
             self,
             Self::Photo { .. }
+                | Self::LivePhoto { .. }
                 | Self::Video {
                     is_round: false,
                     ..
@@ -2242,6 +2266,8 @@ pub struct AppSnapshot {
     pub chat_stats: crate::ChatStatsState,
     /// Similar channel recommendations, joined communities, and linked community modal state (`G11`).
     pub community_discovery: crate::CommunityDiscoveryState,
+    /// Personalized Telegram channel feed (`feed.*`, `L836`).
+    pub channel_feed: crate::ChannelFeedState,
     /// Telegram Stories tray, viewer, composer, archive, highlights, and viewers list (`B04`/`B05`).
     pub stories: crate::StoriesState,
     /// Open group/channel moderation & permissions dialog state.
@@ -2825,6 +2851,22 @@ pub enum ClientCommand {
     LoadGroupCallStreamChannels,
     /// Seeks broadcast replay timestamp in milliseconds (`None` returns to live edge, `C02`).
     SeekGroupCallReplay(Option<i64>),
+    /// Sends a free comment to the active live stream (`phone.sendGroupCallMessage`, `L884`).
+    SendGroupCallComment {
+        /// Plain text comment body.
+        text: String,
+    },
+    /// Deletes live stream comments as a room administrator (`phone.deleteGroupCallMessages`, `L884`).
+    DeleteGroupCallComments {
+        /// Comment IDs to delete.
+        message_ids: Vec<i32>,
+        /// Optional spam reporting flag.
+        moderation: crate::GroupCallCommentModeration,
+    },
+    /// Fetches or rotates external RTMP stream credentials (`phone.getGroupCallStreamRtmpUrl`, `L885`).
+    LoadGroupCallRtmpUrl(crate::RtmpUrlAction),
+    /// Toggles local masked vs revealed visibility of the RTMP stream key (`L885`).
+    SetGroupCallRtmpKeyVisibility(crate::RtmpKeyVisibility),
     /// Clears only completed cloud media unique to the selected chat.
     ClearChatCache(ChatId),
     /// Clears cached downloaded media blobs.
@@ -4042,6 +4084,32 @@ pub enum ClientCommand {
     CloseCommunityDetail,
     /// Closes the similar channels & communities discovery modal (`G11`).
     CloseCommunityDiscovery,
+    /// Opens the personalized channel feed on the requested tab (`feed.*`, `L836`).
+    OpenChannelFeed(crate::ChannelFeedTab),
+    /// Closes the personalized channel feed dialog (`L836`).
+    CloseChannelFeed,
+    /// Switches between My Channels and For You tabs (`feed.setSelectedTab`, `L836`).
+    SelectChannelFeedTab(crate::ChannelFeedTab),
+    /// Switches between Compact and Expanded post cards (`feed.setExpandedView`, `L836`).
+    SetChannelFeedDensity(crate::ChannelFeedDensity),
+    /// Records positive or negative feed post feedback (`feed.likePost` / `feed.dislikePost`, `L836`).
+    SetFeedPostFeedback {
+        /// Channel containing the post.
+        chat: ChatId,
+        /// Post message ID.
+        msg_id: i32,
+        /// Like or dislike preference.
+        feedback: crate::FeedPostFeedback,
+    },
+    /// Toggles one personalized interest category (`feed.setInterestCategories`, `L836`).
+    ToggleFeedInterestCategory(i32),
+    /// Hides or restores a channel in the personalized feed (`feed.setChannelHidden`, `L836`).
+    SetFeedChannelVisibility {
+        /// Target broadcast channel.
+        chat: ChatId,
+        /// Desired visibility.
+        visibility: crate::FeedChannelVisibility,
+    },
     /// Loads or refreshes the active Telegram Stories tray (`stories.getAllStories`, `B04`).
     LoadStoriesTray {
         /// Whether to fetch hidden/muted stories instead of active tray stories.
@@ -4106,17 +4174,44 @@ pub enum ClientCommand {
     },
     /// Closes the Publish Story composer modal (`B05`).
     CloseStoryComposer,
+    /// Opens the Story Composer pre-populated to repost an eligible story (`L938`).
+    OpenRepostStory {
+        /// Original story peer.
+        peer: ChatId,
+        /// Original story ID.
+        story_id: i32,
+    },
+    /// Opens the Story Composer pre-populated to repost an eligible channel post (`L938`).
+    OpenRepostChannelPost {
+        /// Source broadcast channel.
+        chat: ChatId,
+        /// Source channel post ID.
+        msg_id: i32,
+    },
+    /// Opens the Live Story broadcast setup/active modal (`L939`).
+    OpenLiveStory,
+    /// Closes the Live Story broadcast modal (`L939`).
+    CloseLiveStory,
+    /// Starts broadcasting a live story (`stories.startLive`, `L939`).
+    StartLiveStory(crate::StartLiveStoryRequest),
+    /// Posts a chat overlay comment during an active live story (`L939`).
+    SendLiveStoryComment {
+        /// Plain text chat overlay message.
+        text: String,
+    },
+    /// Ends an active live story broadcast with replay preservation or discard (`L939`).
+    EndLiveStory(crate::LiveStoryEndAction),
     /// Uploads story media and publishes a new story (`stories.sendStory`, `B05`).
-    PublishStory(crate::StoryDraft),
+    PublishStory(Box<crate::StoryDraft>),
     /// Uploads story media and publishes a story on behalf of a broadcast channel (`G13`).
     PublishChannelStory {
         /// Target broadcast channel.
         channel: ChatId,
         /// Story media and options.
-        draft: crate::StoryDraft,
+        draft: Box<crate::StoryDraft>,
     },
     /// Edits an existing story's caption and audience privacy rules (`stories.editStory`, `B05`).
-    EditStory(crate::StoryEditDraft),
+    EditStory(Box<crate::StoryEditDraft>),
     /// Deletes an outgoing story (`stories.deleteStories`, `B05`).
     DeleteStory {
         /// Story owner peer.

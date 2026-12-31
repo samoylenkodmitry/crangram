@@ -215,10 +215,21 @@ pub(crate) fn request_password_info(c: &mut TelegramClient) {
 pub(crate) fn request_qr_token(c: &mut TelegramClient) {
     if !matches!(
         c.auth_stage,
-        AuthStage::EnterPhone { .. } | AuthStage::QrLogin { .. }
+        AuthStage::EnterPhone { .. } | AuthStage::EnterCode { .. } | AuthStage::QrLogin { .. }
     ) || c.pending_rpcs.values().any(is_qr_request)
     {
         return;
+    }
+    if matches!(c.auth_stage, AuthStage::EnterCode { .. }) {
+        cancel_active_phone_challenge(c);
+        c.pending_rpcs.retain(|_, rpc| {
+            !matches!(
+                rpc,
+                PendingRpc::Verification(_)
+                    | PendingRpc::SendCode { .. }
+                    | PendingRpc::SignIn { .. }
+            )
+        });
     }
     c.pending_auth_retry = Some(PendingAuthRetry::ExportLoginToken);
     c.auth_error = None;
@@ -236,6 +247,20 @@ pub(crate) fn request_qr_token(c: &mut TelegramClient) {
     c.mark_dirty();
 }
 
+fn cancel_active_phone_challenge(c: &mut TelegramClient) {
+    let Some(challenge) = c.phone_challenge.take() else {
+        return;
+    };
+    if !c.link.is_ready() {
+        return;
+    }
+    let req = functions::auth::CancelCode {
+        phone_number: challenge.phone,
+        phone_code_hash: challenge.hash.to_string(),
+    };
+    send_auth_rpc(c, &req, PendingRpc::CancelAuthCode);
+}
+
 pub(crate) fn back_to_phone(c: &mut TelegramClient) {
     if matches!(c.auth_stage, AuthStage::Register { .. }) && c.auth_busy {
         return;
@@ -249,7 +274,7 @@ pub(crate) fn back_to_phone(c: &mut TelegramClient) {
     ) {
         return;
     }
-    c.phone_challenge = None;
+    cancel_active_phone_challenge(c);
     // Ignore results from the abandoned screen, including an in-flight refresh.
     c.pending_rpcs.retain(|_, rpc| {
         !is_qr_request(rpc)
@@ -364,6 +389,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     super::admin_log::clear_state(c);
     c.chat_stats.clear();
     c.community_discovery.clear();
+    c.channel_feed.clear();
     c.stories.clear();
     c.member_directory = None;
     c.calendar = None;

@@ -674,6 +674,7 @@ fn render_chat_messages(
 fn attachment_export_label(att: &MessageAttachment) -> String {
     match att {
         MessageAttachment::Photo { .. } => "Photo".into(),
+        MessageAttachment::LivePhoto { mode, .. } => format!("Live Photo ({})", mode.label()),
         MessageAttachment::Video {
             is_gif: true,
             file_name,

@@ -176,6 +176,100 @@ pub struct GroupCallParticipantView {
     pub active_date: Option<i32>,
 }
 
+/// Live stream comment message (`groupCallMessage`, `L884`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupCallCommentItem {
+    /// Telegram group call message ID.
+    pub id: i32,
+    /// Author peer identifier.
+    pub sender_peer: ChatId,
+    /// Resolved display name of the author.
+    pub sender_name: String,
+    /// Unix timestamp in seconds.
+    pub date: i32,
+    /// Comment text body.
+    pub text: String,
+    /// Whether the comment was sent by a room administrator.
+    pub from_admin: bool,
+    /// Optional Telegram Stars highlight amount shown read-only when sent by another viewer.
+    pub paid_stars: Option<i64>,
+}
+
+/// Moderation scope applied when deleting live stream comments (`phone.deleteGroupCallMessages`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupCallCommentModeration {
+    /// Remove the selected comments from the room overlay.
+    #[default]
+    DeleteOnly,
+    /// Remove the selected comments and report them as spam.
+    DeleteAndReportSpam,
+}
+
+impl GroupCallCommentModeration {
+    /// Returns whether `report_spam` should be set on `phone.deleteGroupCallMessages`.
+    #[must_use]
+    pub const fn report_spam(self) -> bool {
+        matches!(self, Self::DeleteAndReportSpam)
+    }
+}
+
+/// Action requested for `phone.getGroupCallStreamRtmpUrl` (`L885`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RtmpUrlAction {
+    /// Fetch the current RTMP ingest server URL and stream key.
+    #[default]
+    Fetch,
+    /// Revoke the active stream key and issue a fresh key.
+    Revoke,
+}
+
+impl RtmpUrlAction {
+    /// Returns whether `revoke` should be set on `phone.getGroupCallStreamRtmpUrl`.
+    #[must_use]
+    pub const fn revoke(self) -> bool {
+        matches!(self, Self::Revoke)
+    }
+}
+
+/// Visibility state of an RTMP stream key inside the external broadcast panel (`L885`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RtmpKeyVisibility {
+    /// Mask the stream key in UI text so screen shares and screenshots never expose it.
+    #[default]
+    Masked,
+    /// Explicitly show the plaintext stream key to the broadcaster.
+    Revealed,
+}
+
+/// External RTMP broadcast configuration returned by `phone.getGroupCallStreamRtmpUrl` (`L885`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupCallRtmpConfig {
+    /// RTMP server URL (for example `rtmps://dc4-1.rtmp.t.me/s/`).
+    pub url: String,
+    /// Secret stream key kept masked by default in the UI.
+    pub stream_key: String,
+    /// Current visibility setting (`Masked` by default).
+    pub visibility: RtmpKeyVisibility,
+    /// Whether `phone.getGroupCallStreamRtmpUrl` is currently in flight.
+    pub loading: bool,
+    /// Number of times the broadcaster revoked/rotated the stream key in this session.
+    pub revoked_count: u32,
+}
+
+impl GroupCallRtmpConfig {
+    /// Returns the masked placeholder or the raw stream key only when explicitly revealed.
+    #[must_use]
+    pub fn display_key(&self) -> &str {
+        if self.stream_key.is_empty() {
+            "Not loaded"
+        } else if self.visibility == RtmpKeyVisibility::Revealed {
+            &self.stream_key
+        } else {
+            "••••••••••••"
+        }
+    }
+}
+
 /// Live broadcast / replay stream channel metadata (`groupCallStreamChannel`, `C02`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupCallStreamChannelView {
@@ -242,6 +336,10 @@ pub struct ActiveGroupCall {
     pub stream_channels: Vec<GroupCallStreamChannelView>,
     /// Selected replay timestamp in milliseconds (`None` = live edge).
     pub replay_timestamp_ms: Option<i64>,
+    /// Live stream comments displayed in the room overlay (`L884`).
+    pub comments: Vec<GroupCallCommentItem>,
+    /// External RTMP broadcaster configuration (`L885`).
+    pub rtmp: Option<GroupCallRtmpConfig>,
     /// Latest participant list version reported by Telegram.
     pub version: i32,
 }

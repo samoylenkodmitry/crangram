@@ -101,19 +101,26 @@ pub use call_history::{
 };
 mod group_calls;
 pub use group_calls::{
-    ActiveGroupCall, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction, GroupCallRef,
-    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
-    GroupCallStreamChannelView, JoinMutedPolicy, RoomMessagesPolicy, ScheduledReminderAction,
+    ActiveGroupCall, GroupCallCommentItem, GroupCallCommentModeration, GroupCallInviteScope,
+    GroupCallJoinMode, GroupCallKind, GroupCallParticipantAction, GroupCallParticipantView,
+    GroupCallRecordAction, GroupCallRef, GroupCallRtmpConfig, GroupCallScreenShareAction,
+    GroupCallSettingsAction, GroupCallState, GroupCallStreamChannelView, JoinMutedPolicy,
+    RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction, ScheduledReminderAction,
     VideoOrientation,
 };
 mod cdn;
 mod channel_direct_messages;
+mod channel_feed;
 pub mod chat_settings;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
     ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
     SuggestedPostView,
+};
+pub use channel_feed::{
+    ChannelFeedAvailability, ChannelFeedDensity, ChannelFeedState, ChannelFeedTab,
+    FeedChannelVisibility, FeedInterestCategory, FeedPostEntry, FeedPostFeedback,
+    HiddenFeedChannel,
 };
 mod chat_stats;
 pub use chat_stats::{
@@ -231,7 +238,7 @@ mod media_editor_effects;
 mod video_editor;
 pub use media_editor::{
     CaptionPlacement, CropPreset, CropRect, DrawPoint, DrawStroke, DrawStrokeColor,
-    EditedMediaRequest, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
+    EditedMediaRequest, LivePhotoMode, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
     MIN_CROP_PERMILLE, MediaDeliveryFormat, MediaEditError, MediaEditSpec, MediaQuality,
     MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits, decode_png,
     encode_png, process_media_bytes,
@@ -322,12 +329,13 @@ pub use stickers_gifs::{
 pub mod storage;
 mod stories;
 pub use stories::{
-    ActiveStoryViewer, ChannelStoryQuota, DEFAULT_STORY_PERIOD_SECS, MAX_STORY_MEDIA_BYTES,
-    PeerStoriesTrayItem, STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS,
-    STORY_VIEWS_PAGE_LIMIT, StoriesState, StoryAudience, StoryCollectionKind, StoryDraft,
-    StoryEditDraft, StoryEntry, StoryMediaKind, StoryMuteAction, StoryPinAction,
-    StoryPublishUpload, StoryStepDirection, StoryViewerRow, StoryViewersPage, StoryViewersState,
-    validate_story_draft,
+    ActiveStoryViewer, ChannelStoryQuota, DEFAULT_STORY_PERIOD_SECS, LiveStoryEndAction,
+    LiveStorySession, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem, STORY_COLLECTION_PAGE_LIMIT,
+    STORY_EXPIRATION_PRESETS, STORY_VIEWS_PAGE_LIMIT, StartLiveStoryRequest, StoriesState,
+    StoryAudience, StoryCaptionPosition, StoryCollectionKind, StoryDraft, StoryEditDraft,
+    StoryEntry, StoryLinkOverlay, StoryMediaKind, StoryMusicOverlay, StoryMuteAction,
+    StoryOverlays, StoryPinAction, StoryPublishUpload, StoryReactionOverlay, StoryRepostSource,
+    StoryStepDirection, StoryViewerRow, StoryViewersPage, StoryViewersState, validate_story_draft,
 };
 mod stream_queue;
 mod topic_history;

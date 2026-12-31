@@ -3514,6 +3514,20 @@ pub(crate) fn MessageActionsDialog(
                                                 )));
                                             },
                                         );
+                                        if matches!(chat_id, ChatId::Channel(_)) {
+                                            GlassHairline(palette, 10.0, 10.0);
+                                            ActionChip(
+                                                IconKind::Share,
+                                                "Repost to Story",
+                                                palette.accent_text,
+                                                move || {
+                                                    vm.get().on_repost_channel_post_to_story(
+                                                        chat_id, id,
+                                                    );
+                                                    selected_msg.set(None);
+                                                },
+                                            );
+                                        }
                                     }
                                     if show_copy {
                                         if shown {

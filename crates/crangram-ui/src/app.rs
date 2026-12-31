@@ -814,6 +814,7 @@ fn AuthorizedShell(
             ChatInfoSlot(services, messages, media_vm, colors);
             crate::chat_stats_dialog::ChatStatsSlot(services, colors);
             crate::community_discovery_dialog::CommunityDiscoverySlot(services, colors);
+            crate::channel_feed_dialog::ChannelFeedSlot(services, colors);
             crate::stories_ui::StoriesSlot(services, colors);
             crate::bot_extensions_ui::BotExtensionsSlot(services, colors);
             crate::group_call_dialog::GroupCallSlot(services, colors);

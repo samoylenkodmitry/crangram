@@ -121,6 +121,8 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
                 last_timestamp_ms: 120_000,
             }],
             replay_timestamp_ms: None,
+            comments: Vec::new(),
+            rtmp: None,
             version: 3,
         }),
         ..GroupCallState::default()
@@ -263,6 +265,8 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
             participants_next_offset: String::new(),
             stream_channels: vec![],
             replay_timestamp_ms: None,
+            comments: Vec::new(),
+            rtmp: None,
             version: 1,
         }),
         ..GroupCallState::default()

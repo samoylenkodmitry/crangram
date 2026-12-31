@@ -442,6 +442,39 @@ impl MediaDeliveryFormat {
     }
 }
 
+/// Live / Motion Photo playback and upload mode (`L565`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LivePhotoMode {
+    /// Send or display as a standard still photo (`live_photo: false`).
+    #[default]
+    Still,
+    /// Send or display as a motion photo that plays its companion clip on demand (`live_photo: true`).
+    Motion,
+    /// Send or display as a continuously looping motion photo (`live_photo: true`).
+    Loop,
+}
+
+impl LivePhotoMode {
+    /// Ordered modes offered in the composer and receiver controls.
+    pub const ALL: [Self; 3] = [Self::Still, Self::Motion, Self::Loop];
+
+    /// Human-readable mode label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Still => "Still",
+            Self::Motion => "Motion",
+            Self::Loop => "Loop",
+        }
+    }
+
+    /// Returns `true` when Telegram's `live_photo` flag should be enabled.
+    #[must_use]
+    pub const fn is_live(self) -> bool {
+        !matches!(self, Self::Still)
+    }
+}
+
 /// Complete set of pre-send media edits chosen by the user.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MediaEditSpec {
@@ -467,6 +500,10 @@ pub struct MediaEditSpec {
     pub video_trim: crate::VideoTrimRange,
     /// Optional cover frame timestamp or custom cover image for outgoing videos (`README.md:562`).
     pub video_cover: crate::VideoCoverSelection,
+    /// Still vs Motion vs Loop mode for outgoing Live / Motion Photos (`L565`).
+    pub live_photo: LivePhotoMode,
+    /// Optional companion MP4 clip bytes attached to a Live / Motion Photo (`L565`).
+    pub live_video_bytes: Option<crate::SharedBytes>,
 }
 
 impl MediaEditSpec {

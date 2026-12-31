@@ -438,16 +438,19 @@ fn stories_publish_edit_pin_archive_highlights_viewers_pagination_and_delete() {
     });
 
     // 1. Publish a photo story through the real chunked upload queue.
-    app.client.dispatch(ClientCommand::PublishStory(StoryDraft {
-        media_bytes: vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4],
-        file_name: "launch.png".into(),
-        mime_type: "image/png".into(),
-        caption: "CranGram Launch".into(),
-        audience: StoryAudience::CloseFriends,
-        period_secs: DEFAULT_STORY_PERIOD_SECS,
-        pinned: true,
-        noforwards: true,
-    }));
+    app.client
+        .dispatch(ClientCommand::PublishStory(Box::new(StoryDraft {
+            media_bytes: vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4],
+            file_name: "launch.png".into(),
+            mime_type: "image/png".into(),
+            caption: "CranGram Launch".into(),
+            audience: StoryAudience::CloseFriends,
+            period_secs: DEFAULT_STORY_PERIOD_SECS,
+            pinned: true,
+            noforwards: true,
+            overlays: Default::default(),
+            repost_source: None,
+        })));
     app.client.tick();
     assert!(app.tick_until(|c| {
         published_count.load(Ordering::SeqCst) == 1
@@ -470,12 +473,13 @@ fn stories_publish_edit_pin_archive_highlights_viewers_pagination_and_delete() {
     app.client.tick();
 
     app.client
-        .dispatch(ClientCommand::EditStory(StoryEditDraft {
+        .dispatch(ClientCommand::EditStory(Box::new(StoryEditDraft {
             peer: self_peer,
             story_id: 77,
             caption: "Edited caption".into(),
             audience: StoryAudience::Contacts,
-        }));
+            overlays: Default::default(),
+        })));
     app.client.tick();
     assert!(app.tick_until(|c| {
         let s = &c.snapshot_ref().stories.peers[0].stories[0];

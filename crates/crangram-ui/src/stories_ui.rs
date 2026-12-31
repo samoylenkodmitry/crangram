@@ -89,6 +89,20 @@ pub(crate) fn StoryTrayBar(services: Handle<AppServices>, palette: CrangramPalet
                                     move || vm.get().on_open_composer(),
                                 );
                                 PillButton(
+                                    "Live".to_owned(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag("stories-live-btn"),
+                                    move || vm.get().on_open_live_story(),
+                                );
+                                PillButton(
+                                    "Feed".to_owned(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag("stories-feed-btn"),
+                                    move || vm.get().on_open_channel_feed(),
+                                );
+                                PillButton(
                                     "Archive".to_owned(),
                                     palette.surface,
                                     palette.text_primary,
@@ -211,7 +225,11 @@ pub(crate) fn StoriesSlot(services: Handle<AppServices>, palette: CrangramPalett
         .stories()
         .collectAsStateWithLifecycle()
         .get();
-    if state.viewer.is_none() && !state.composer_open && state.collection_open.is_none() {
+    if state.viewer.is_none()
+        && !state.composer_open
+        && state.collection_open.is_none()
+        && !state.live_story_open
+    {
         return;
     }
     ViewModelStoreOwner(move || {
@@ -221,6 +239,8 @@ pub(crate) fn StoriesSlot(services: Handle<AppServices>, palette: CrangramPalett
         let st = vm.get().state().collectAsStateWithLifecycle().get();
         if let Some(viewer) = st.viewer.clone() {
             StoryViewerDialog(Arc::clone(&st), viewer, vm, palette);
+        } else if st.live_story_open {
+            crate::story_extras_ui::LiveStoryDialog(Arc::clone(&st), vm, palette);
         } else if st.composer_open {
             StoryComposerDialog(Arc::clone(&st), vm, palette);
         } else if let Some(kind) = st.collection_open {
@@ -337,7 +357,7 @@ fn StoryViewerDialog(
                                 ColumnSpec::new()
                                     .vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                                 move || {
-                                    StoryMediaCard(&st_inner, palette);
+                                    StoryMediaCard(&st_inner, vm, palette);
 
                                     Row(
                                         Modifier::empty().fill_max_width(),
@@ -383,6 +403,7 @@ fn StoryViewerDialog(
                                                     story_id: st_inner.id,
                                                     busy: action_busy,
                                                 },
+                                                st_inner.overlays.clone(),
                                                 edit_caption_field,
                                                 edit_audience,
                                                 show_edit,
@@ -517,7 +538,8 @@ fn ViewerHeader(
 }
 
 #[composable]
-fn StoryMediaCard(story: &StoryEntry, palette: CrangramPalette) {
+fn StoryMediaCard(story: &StoryEntry, vm: Handle<StoriesViewModel>, palette: CrangramPalette) {
+    let story_copy = story.clone();
     let summary = story.media_summary.clone();
     let caption = story.caption.clone();
     let thumb = story.thumbnail.clone();
@@ -566,6 +588,7 @@ fn StoryMediaCard(story: &StoryEntry, palette: CrangramPalette) {
                     text_style(13.5, FontWeight::NORMAL, palette.text_primary),
                 );
             }
+            crate::story_extras_ui::StoryOverlayAndRepostBadges(&story_copy, vm, palette);
             let mut badges = Vec::new();
             if pinned {
                 badges.push("Pinned Highlight");
@@ -790,6 +813,7 @@ struct EditStoryTarget {
 #[composable]
 fn EditStoryPanel(
     target: EditStoryTarget,
+    initial_overlays: crangram_client::StoryOverlays,
     caption_field: TextFieldState,
     audience_state: cranpose::prelude::MutableState<StoryAudience>,
     show_edit: cranpose::prelude::MutableState<bool>,
@@ -801,6 +825,8 @@ fn EditStoryPanel(
         story_id,
         busy,
     } = target;
+    let overlay_editor = crate::story_extras_ui::remember_story_overlay_editor(initial_overlays);
+    let show_edit_overlays = rememberMutableStateOf(|| false);
     let caption = caption_field.text();
     let selected_audience = audience_state.get();
     Column(
@@ -821,24 +847,55 @@ fn EditStoryPanel(
                 palette,
             );
             AudienceSelectorRow(audience_state, "story-edit-audience", palette);
+            let overlays_open = show_edit_overlays.get();
             let cap = caption.clone();
             let aud = selected_audience.clone();
-            PillButtonEnabled(
-                "Save Story".to_owned(),
-                palette.accent,
-                palette.text_on_accent,
-                !busy,
-                Modifier::empty().test_tag("story-edit-save"),
+            let overlay_save = overlay_editor.clone();
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
-                    vm.get().on_edit(StoryEditDraft {
-                        peer,
-                        story_id,
-                        caption: cap.clone(),
-                        audience: aud.clone(),
-                    });
-                    show_edit.set(false);
+                    let cap = cap.clone();
+                    let aud = aud.clone();
+                    let overlay_save = overlay_save.clone();
+                    PillButtonEnabled(
+                        "Save Story".to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        !busy,
+                        Modifier::empty().test_tag("story-edit-save"),
+                        move || {
+                            vm.get().on_edit(StoryEditDraft {
+                                peer,
+                                story_id,
+                                caption: cap.clone(),
+                                audience: aud.clone(),
+                                overlays: overlay_save.build_overlays(),
+                            });
+                            show_edit.set(false);
+                        },
+                    );
+                    PillButton(
+                        if overlays_open {
+                            "Hide Overlays"
+                        } else {
+                            "Edit Overlays"
+                        }
+                        .to_owned(),
+                        palette.surface_elevated,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("story-edit-overlays-toggle"),
+                        move || show_edit_overlays.set(!overlays_open),
+                    );
                 },
             );
+            if overlays_open {
+                crate::story_extras_ui::StoryOverlayControls(
+                    overlay_editor.clone(),
+                    "story-edit",
+                    palette,
+                );
+            }
         },
     );
 }
@@ -952,14 +1009,21 @@ fn StoryComposerDialog(
         rememberMutableStateOf(|| crate::story_camera_capture::StoryCaptureMode::FileCard);
     let staged_media =
         rememberMutableStateOf(|| None::<crate::story_camera_capture::StagedStoryMedia>);
+    let overlay_editor = crate::story_extras_ui::remember_story_overlay_editor(
+        crangram_client::StoryOverlays::default(),
+    );
+    let show_overlays = rememberMutableStateOf(|| false);
+    let composer_scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let on_close = Callback::new(move || vm.get().on_close_composer());
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let state = Arc::clone(&state);
         let on_close = on_close.clone();
+        let overlay_editor = overlay_editor.clone();
         LiquidTheme(palette.liquid_theme(), move || {
             let state = Arc::clone(&state);
             let close_btn = on_close.clone();
+            let overlay_editor = overlay_editor.clone();
             let caption_now = caption_field.text();
             let aud_now = audience.get();
             let period_now = period_secs.get();
@@ -973,6 +1037,7 @@ fn StoryComposerDialog(
                     palette,
                 )
                 .clickable(|_: Point| {})
+                .vertical_scroll(composer_scroll, false)
                 .padding(16.0)
                 .test_tag("story-composer-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -1057,6 +1122,10 @@ fn StoryComposerDialog(
                         );
                     }
 
+                    if let Some(repost) = state.pending_repost.clone() {
+                        crate::story_extras_ui::PendingRepostBanner(repost, palette);
+                    }
+
                     if let Some(err) = state.publish_error.clone() {
                         Text(
                             err,
@@ -1120,9 +1189,12 @@ fn StoryComposerDialog(
                         },
                     );
 
-                    Row(
+                    let overlays_open = show_overlays.get();
+                    FlowRow(
                         Modifier::empty().fill_max_width(),
-                        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                        FlowSpec::new()
+                            .main_axis_spacing(8.0)
+                            .cross_axis_spacing(6.0),
                         move || {
                             PillButton(
                                 if pinned.get() {
@@ -1156,8 +1228,31 @@ fn StoryComposerDialog(
                                 Modifier::empty().test_tag("story-composer-noforwards"),
                                 move || noforwards.set(!noforwards.get()),
                             );
+                            PillButton(
+                                if overlays_open {
+                                    "Hide Overlays"
+                                } else {
+                                    "Overlays"
+                                }
+                                .to_owned(),
+                                if overlays_open {
+                                    palette.accent_soft
+                                } else {
+                                    palette.surface
+                                },
+                                palette.accent_text,
+                                Modifier::empty().test_tag("story-composer-overlays-toggle"),
+                                move || show_overlays.set(!overlays_open),
+                            );
                         },
                     );
+                    if overlays_open {
+                        crate::story_extras_ui::StoryOverlayControls(
+                            overlay_editor.clone(),
+                            "story-composer",
+                            palette,
+                        );
+                    }
 
                     let cap = caption_now.clone();
                     let aud = aud_now.clone();
@@ -1166,6 +1261,8 @@ fn StoryComposerDialog(
                         .channel_quota
                         .as_ref()
                         .is_none_or(|q| !q.loading && q.can_post);
+                    let overlays_publish = overlay_editor.clone();
+                    let repost_publish = state.pending_repost.clone();
                     PillButtonEnabled(
                         if state.publishing {
                             "Publishing…"
@@ -1202,6 +1299,8 @@ fn StoryComposerDialog(
                                 period_secs: period_now,
                                 pinned: pin_now,
                                 noforwards: nofwd_now,
+                                overlays: overlays_publish.build_overlays(),
+                                repost_source: repost_publish.clone(),
                             };
                             if let Some(channel) = target_channel {
                                 vm.get().on_publish_channel(channel, draft);

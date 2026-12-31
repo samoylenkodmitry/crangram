@@ -37,6 +37,7 @@ pub(crate) struct PendingStoryEdit {
     pub(crate) story_id: i32,
     pub(crate) caption: String,
     pub(crate) audience: StoryAudience,
+    pub(crate) overlays: crate::StoryOverlays,
     pub(crate) seq: u64,
 }
 
@@ -734,6 +735,7 @@ pub(crate) fn handle_close_composer(c: &mut TelegramClient) {
     c.stories.state.composer_open = false;
     c.stories.state.composer_target = None;
     c.stories.state.channel_quota = None;
+    c.stories.state.pending_repost = None;
     c.stories.state.publish_error = None;
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
@@ -816,8 +818,23 @@ fn publish_story_for(c: &mut TelegramClient, target_peer: Option<ChatId>, draft:
         period_secs: draft.period_secs,
         pinned: draft.pinned,
         noforwards: draft.noforwards,
+        overlays: draft.overlays,
+        repost_source: draft
+            .repost_source
+            .or_else(|| c.stories.state.pending_repost.clone()),
         random_id: random_i64(),
     };
+    if spec
+        .repost_source
+        .as_ref()
+        .is_some_and(crate::StoryRepostSource::is_protected)
+    {
+        c.stories.state.publishing = false;
+        c.stories.state.publish_error =
+            Some("Protected content cannot be reposted to stories.".to_owned());
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    }
     if let Err(err) = c.media.enqueue_upload(NewUpload {
         file_name: draft.file_name,
         bytes: draft.media_bytes,
@@ -886,22 +903,31 @@ pub(crate) fn send_uploaded_story(
         None => enums::InputPeer::Self_(types::InputPeerSelf),
     };
 
+    let media_areas = super::story_extras::encode_story_media_areas(
+        c,
+        &spec.overlays,
+        spec.repost_source.as_ref(),
+    );
+    let music = super::story_extras::encode_story_music(&spec.overlays);
+    let (fwd_from_id, fwd_from_story, fwd_modified) =
+        super::story_extras::encode_story_repost_fwd(c, spec.repost_source.as_ref());
+
     let req = functions::stories::SendStory {
         pinned: spec.pinned,
         noforwards: spec.noforwards,
-        fwd_modified: false,
+        fwd_modified,
         peer,
         media,
-        media_areas: None,
+        media_areas,
         caption: caption_opt,
         entities: entities_opt,
         privacy_rules,
         random_id: spec.random_id,
         period: Some(spec.period_secs),
-        fwd_from_id: None,
-        fwd_from_story: None,
+        fwd_from_id,
+        fwd_from_story,
         albums: None,
-        music: None,
+        music,
     };
     c.send_rpc_tracked(&req, PendingRpc::SendStory { seq: spec.seq });
     c.mark_dirty_slices(DirtySlices::STORIES);
@@ -922,6 +948,7 @@ pub(crate) fn on_story_published(c: &mut TelegramClient, seq: u64, body: &[u8], 
     }
     c.stories.state.publishing = false;
     c.stories.state.composer_open = false;
+    c.stories.state.pending_repost = None;
     c.stories.state.publish_error = None;
     c.stories.state.publish_completed_seq = c.stories.state.publish_completed_seq.wrapping_add(1);
     c.stories.state.status_message = Some("Story published".to_owned());
@@ -949,16 +976,18 @@ pub(crate) fn handle_edit_story(c: &mut TelegramClient, draft: StoryEditDraft) {
     let parsed = crate::parse_markdown(&draft.caption);
     let entities = crate::rich_text::encode_entities(&parsed.text, &parsed.entities);
     let privacy_rules = encode_story_audience(c, &draft.audience);
+    let media_areas = super::story_extras::encode_story_media_areas(c, &draft.overlays, None);
+    let music = super::story_extras::encode_story_music(&draft.overlays);
 
     let req = functions::stories::EditStory {
         peer: input_peer,
         id: draft.story_id,
         media: None,
-        media_areas: None,
+        media_areas,
         caption: Some(parsed.text.clone()),
         entities: Some(entities),
         privacy_rules: Some(privacy_rules),
-        music: None,
+        music,
     };
     c.send_rpc_tracked(
         &req,
@@ -967,6 +996,7 @@ pub(crate) fn handle_edit_story(c: &mut TelegramClient, draft: StoryEditDraft) {
             story_id: draft.story_id,
             caption: parsed.text,
             audience: draft.audience,
+            overlays: draft.overlays,
             seq,
         })),
     );
@@ -987,6 +1017,7 @@ pub(crate) fn on_story_edited(
     update_story_in_all_lists(c, pending.peer, pending.story_id, |story| {
         story.caption.clone_from(&pending.caption);
         story.audience.clone_from(&pending.audience);
+        story.overlays.clone_from(&pending.overlays);
         story.edited = true;
     });
     c.stories.state.status_message = Some("Story updated".to_owned());
@@ -1407,6 +1438,7 @@ fn decode_story_item(
         )
     });
     let outgoing = st.out || matches!(peer, ChatId::User(uid) if Some(uid) == self_uid);
+    let (overlays, repost_source) = super::story_extras::decode_story_overlays_and_repost(&st);
     Some(StoryEntry {
         id: st.id,
         peer,
@@ -1425,6 +1457,8 @@ fn decode_story_item(
         forwards_count,
         reactions_count,
         sent_reaction: st.sent_reaction.as_ref().and_then(reaction_to_emoji),
+        overlays,
+        repost_source,
     })
 }
 
@@ -1465,7 +1499,7 @@ fn reaction_to_emoji(reaction: &enums::Reaction) -> Option<String> {
     }
 }
 
-fn encode_story_audience(
+pub(super) fn encode_story_audience(
     c: &TelegramClient,
     audience: &StoryAudience,
 ) -> Vec<enums::InputPrivacyRule> {

@@ -690,6 +690,11 @@ fn load_secret_messages_at_key(
                     bytes: slot,
                     downloading,
                     ..
+                }
+                | MessageAttachment::LivePhoto {
+                    bytes: slot,
+                    downloading,
+                    ..
                 } => {
                     if let Ok(Some(cached)) = load_media(&media_key) {
                         *slot = Some(SharedBytes::from(cached));
@@ -2266,6 +2271,28 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             write_string(out, emoticon);
             out.extend_from_slice(&value.to_le_bytes());
         }
+        Some(MessageAttachment::LivePhoto {
+            width,
+            height,
+            duration_secs,
+            mode,
+            video_mime_type,
+            caption,
+            ..
+        }) => {
+            out.push(8);
+            out.extend_from_slice(&width.to_le_bytes());
+            out.extend_from_slice(&height.to_le_bytes());
+            out.extend_from_slice(&duration_secs.to_le_bytes());
+            let mode_tag = match mode {
+                crate::LivePhotoMode::Still => 0u8,
+                crate::LivePhotoMode::Motion => 1u8,
+                crate::LivePhotoMode::Loop => 2u8,
+            };
+            out.push(mode_tag);
+            write_string(out, video_mime_type);
+            write_string(out, caption);
+        }
         Some(
             MessageAttachment::Video { .. }
             | MessageAttachment::Audio { .. }
@@ -2367,6 +2394,30 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
             emoticon: r.string()?,
             value: r.i32()?,
         })),
+        8 => {
+            let width = r.i32()?;
+            let height = r.i32()?;
+            let duration_secs = r.i32()?;
+            let mode = match r.u8()? {
+                0 => crate::LivePhotoMode::Still,
+                2 => crate::LivePhotoMode::Loop,
+                _ => crate::LivePhotoMode::Motion,
+            };
+            let video_mime_type = r.string()?;
+            let caption = r.string()?;
+            Ok(Some(MessageAttachment::LivePhoto {
+                bytes: None,
+                width,
+                height,
+                video_bytes: None,
+                video_mime_type,
+                duration_secs,
+                mode,
+                caption,
+                downloading: false,
+                spoiler: false,
+            }))
+        }
         _ => Err(ClientError::InvalidState("invalid attachment tag")),
     }
 }

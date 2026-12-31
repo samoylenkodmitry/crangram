@@ -2090,7 +2090,8 @@ pub fn message_preview_thumb(msg: &ChatMessage) -> Option<SharedBytes> {
         return None;
     }
     match msg.attachment.as_ref()? {
-        MessageAttachment::Photo { bytes, spoiler, .. } => {
+        MessageAttachment::Photo { bytes, spoiler, .. }
+        | MessageAttachment::LivePhoto { bytes, spoiler, .. } => {
             (!*spoiler).then(|| bytes.clone()).flatten()
         }
         MessageAttachment::Sticker { bytes, .. } => bytes.clone(),
@@ -2130,6 +2131,13 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
         Some(MessageAttachment::Photo { caption, .. }) => {
             if caption.is_empty() {
                 "Photo".to_owned()
+            } else {
+                caption.clone()
+            }
+        }
+        Some(MessageAttachment::LivePhoto { caption, mode, .. }) => {
+            if caption.is_empty() {
+                format!("Live Photo ({})", mode.label())
             } else {
                 caption.clone()
             }
@@ -2642,6 +2650,37 @@ pub(crate) fn extract_media(
                 return (Some(card), None, None);
             };
             let (bytes, download, width, height) = photo_source(chat, message_id, photo);
+            if p.live_photo || p.video.is_some() {
+                let (video_mime_type, duration_secs) = match p.video.as_ref() {
+                    Some(enums::Document::Document(doc)) => {
+                        let dur = doc
+                            .attributes
+                            .iter()
+                            .find_map(|attr| match attr {
+                                enums::DocumentAttribute::Video(v) => {
+                                    Some(v.duration.ceil() as i32)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(2);
+                        (doc.mime_type.clone(), dur.max(1))
+                    }
+                    _ => ("video/mp4".to_owned(), 2),
+                };
+                let attachment = MessageAttachment::LivePhoto {
+                    bytes,
+                    width,
+                    height,
+                    video_bytes: None,
+                    video_mime_type,
+                    duration_secs,
+                    mode: crate::LivePhotoMode::Motion,
+                    caption: String::new(),
+                    downloading: download.is_some(),
+                    spoiler: p.spoiler,
+                };
+                return (Some(attachment), download, None);
+            }
             let attachment = MessageAttachment::Photo {
                 bytes,
                 width,

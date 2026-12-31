@@ -3,7 +3,7 @@
 use coroflow::{MutableStateFlow, StateFlow};
 use crangram_client::{
     AttachmentOptions, CaptionPlacement, ClientCommand, CropHandle, CropPreset, CropRect,
-    DrawPoint, DrawStroke, DrawStrokeColor, EditedMediaRequest, MAX_BLUR_RADIUS,
+    DrawPoint, DrawStroke, DrawStrokeColor, EditedMediaRequest, LivePhotoMode, MAX_BLUR_RADIUS,
     MediaDeliveryFormat, MediaEditSpec, MediaOverlay, MediaQuality, MediaRotation,
     MediaSpoilerMode, PhotoAdjustments, RgbaImage, StickerBadgeKind, VideoCoverSelection,
     VideoProbe, VideoTrimRange, adjust_crop_rect, client::DraftTarget, decode_png,
@@ -496,6 +496,21 @@ impl MediaEditorViewModel {
         });
     }
 
+    pub(crate) fn on_set_live_photo_mode(&self, mode: LivePhotoMode) {
+        self.mutate_spec(|session| {
+            if !session.mime_type.starts_with("video/") {
+                session.spec.live_photo = mode;
+                if mode.is_live() && session.spec.live_video_bytes.is_none() {
+                    // Stage a minimal companion motion payload when switching a photo to Live/Loop
+                    // if no separate video clip was picked yet.
+                    session.spec.live_video_bytes = Some(SharedBytes::from(
+                        b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41".to_vec(),
+                    ));
+                }
+            }
+        });
+    }
+
     pub(crate) fn on_set_caption(&self, caption: String) {
         let Some(mut session) = self.session.value() else {
             return;
@@ -624,6 +639,9 @@ pub(crate) fn summary_badge(session: &MediaEditorSession) -> String {
         MediaDeliveryFormat::OriginalFile => parts.push("As file".to_owned()),
         MediaDeliveryFormat::MutedGif => parts.push("Muted GIF".to_owned()),
         MediaDeliveryFormat::CompressedPhoto => parts.push(session.spec.quality.label().to_owned()),
+    }
+    if session.spec.live_photo.is_live() {
+        parts.push(format!("Live: {}", session.spec.live_photo.label()));
     }
     parts.join(" · ")
 }

@@ -901,6 +901,11 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
     }
 
+    pub(crate) fn on_repost_channel_post_to_story(&self, chat: ChatId, msg_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::OpenRepostChannelPost { chat, msg_id });
+    }
+
     pub(crate) fn on_popout_chat(&self, chat: ChatId) {
         let base_title = self
             .telegram
