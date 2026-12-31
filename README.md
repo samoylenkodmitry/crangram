@@ -801,7 +801,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Request another page of invites | Tested | The client checks exact cursors for second pages. | [Client](crates/crangram-client/tests/transfers/invite_links.rs) |
 | Scroll through large invite lists | Device | Check active, revoked and pending request pages on a phone. | [UI](crates/crangram-ui/tests/invite_links.rs) |
 | Filter recent administrator actions | Tested | The log supports filtering and pagination. | [UI](crates/crangram-ui/tests/admin_log.rs) |
-| Configure antispam and challenge mistakes | Partial | The UI dispatches controls and guards read-only users. Check server permissions. | [UI](crates/crangram-ui/tests/admin_log.rs) · [Client](crates/crangram-client/tests/transfers/admin_log.rs) |
+| Configure antispam and challenge mistakes | Partial | The open log applies changed permissions to anti-spam controls and false-positive reports. Live server enforcement still needs verification. | [UI](crates/crangram-ui/tests/admin_log.rs) · [Client](crates/crangram-client/tests/transfers/admin_log.rs) |
 
 </details>
 

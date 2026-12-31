@@ -101,22 +101,14 @@ pub(crate) fn GroupModerationDialog(
                     Row(
                         Modifier::empty().fill_max_width(),
                         RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            Row(
-                                Modifier::empty(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    VectorIcon(IconKind::Shield, palette.accent_text, 18.0);
-                                    Text(
-                                        "Moderation & Permissions",
-                                        Modifier::empty(),
-                                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
-                                    );
-                                },
+                            VectorIcon(IconKind::Shield, palette.accent_text, 18.0);
+                            Text(
+                                "Moderation & Permissions",
+                                Modifier::empty().weight(1.0),
+                                text_style(16.0, FontWeight::BOLD, palette.text_primary),
                             );
                             let close_btn = close_hdr.clone();
                             VectorIconButtonWithModifier(
@@ -561,11 +553,11 @@ fn AdminRow(
                 );
                 let rank_save = current_rank.clone();
                 let rights = entry.rights;
-                Row(
+                FlowRow(
                     Modifier::empty().fill_max_width(),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    FlowSpec::new()
+                        .main_axis_spacing(8.0)
+                        .cross_axis_spacing(8.0),
                     move || {
                         let r_val = rank_save.clone();
                         PillButtonEnabled(
@@ -723,11 +715,11 @@ fn RestrictedRow(
                 );
             }
             let tag_save = tag_now.clone();
-            Row(
+            FlowRow(
                 Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                FlowSpec::new()
+                    .main_axis_spacing(8.0)
+                    .cross_axis_spacing(8.0),
                 move || {
                     let t = tag_save.clone();
                     PillButtonEnabled(
@@ -879,13 +871,9 @@ fn TabChip(
     };
     let text = label.to_owned();
     Box(
-        crate::glass::pill(
-            Modifier::empty()
-                .test_tag(tag)
-                .clickable(move |_: Point| on_click.call())
-                .padding_symmetric(10.0, 5.0),
-            bg,
-        ),
+        crate::glass::pill(Modifier::empty().test_tag(tag), bg)
+            .clickable(move |_: Point| on_click.call())
+            .padding_symmetric(10.0, 5.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             Text(

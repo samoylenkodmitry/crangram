@@ -1750,6 +1750,11 @@ pub(crate) fn ingest_users_chats(
             }
             let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
             let new_protected = rec.protected;
+            if c.admin_log.chat == Some(cid) {
+                c.admin_log.is_broadcast = rec.is_broadcast;
+                c.admin_log.can_manage_antispam = rec.can_manage_antispam;
+                c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+            }
             c.chats.insert(rec.id, rec);
             super::group_moderation::refresh_rights(c, cid);
             if prev_protected != Some(new_protected) {

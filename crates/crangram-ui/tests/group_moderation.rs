@@ -357,3 +357,81 @@ fn moderation_rechecks_a_member_who_became_a_protected_administrator() {
         .find_by_tag("mod-member-tag-input-402")
         .assert_exists();
 }
+
+#[test]
+fn moderation_keeps_confirmation_labels_readable_on_a_narrow_phone() {
+    let group = ChatId::Channel(832);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(group));
+    snap.appearance_prefs.text_scale_percent = 130;
+    snap.group_moderation = GroupModerationState {
+        chat: Some(group),
+        loaded: true,
+        can_manage_ranks: true,
+        can_ban_users: true,
+        can_add_admins: true,
+        admins: vec![AdminMemberEntry {
+            user_id: 304,
+            name: "Moderator".into(),
+            username: None,
+            is_creator: false,
+            can_edit: true,
+            rank: "Moderator".into(),
+            rights: AdminPermissions::default(),
+        }],
+        restricted: vec![RestrictedMemberEntry {
+            user_id: 403,
+            name: "Member".into(),
+            username: None,
+            banned: false,
+            rank: String::new(),
+            restrictions: MemberRestrictions {
+                send_media: true,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let mut robot = render(snap, |_| {});
+    for (tab, select, confirmation) in [
+        (
+            "mod-tab-admins",
+            "mod-admin-demote-304",
+            "mod-admin-demote-confirm-304",
+        ),
+        (
+            "mod-tab-restricted",
+            "mod-member-ban-403",
+            "mod-member-ban-confirm-403",
+        ),
+    ] {
+        robot.set_viewport(640, 800);
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tab).click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(select).click());
+        robot.wait_for_motion();
+        let full = robot
+            .find_by_tag(confirmation)
+            .bounds()
+            .expect("wide confirmation");
+        robot.set_viewport(320, 720);
+        robot.wait_for_motion();
+        let small = robot
+            .find_by_tag(confirmation)
+            .bounds()
+            .expect("phone confirmation");
+        assert!(
+            small.width >= full.width && small.x >= 0.0 && small.x + small.width <= 320.0,
+            "{confirmation} changed from {full:?} to {small:?}"
+        );
+        let close = robot
+            .find_by_tag("group-moderation-close")
+            .bounds()
+            .expect("close");
+        assert!(
+            close.width >= 32.0 && close.x + close.width <= 320.0,
+            "{close:?}"
+        );
+    }
+}
