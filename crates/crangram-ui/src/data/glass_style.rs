@@ -44,18 +44,12 @@ fn clear(surface: GlassSurface, knob: GlassKnob) -> Option<f32> {
     use GlassSurface::{Accents, Bars, Bubbles, Cards, Pills};
     let value = match (knob, surface) {
         // The drop. A large pane is flat between its edges.
-        (Knob::LensWidth, Bars) => 22.0,
-        (Knob::LensWidth, Cards) => 18.0,
-        (Knob::LensWidth, Bubbles) => 17.0,
-        (Knob::LensWidth, _) => 20.0,
-        (Knob::LensDepth, Bars) => 34.0,
-        (Knob::LensDepth, Cards) => 30.0,
-        (Knob::LensDepth, _) => 32.0,
-        (Knob::LensBulge, Bars) => 1.1,
-        (Knob::LensBulge, Cards) => 0.6,
-        (Knob::LensBulge, _) => 1.0,
-        (Knob::LensLight, Accents) => 0.8,
-        (Knob::LensLight, _) => 1.5,
+        (Knob::LensWidth, Cards) => 10.0,
+        (Knob::LensWidth, _) => 9.0,
+        (Knob::LensDepth, _) => 15.0,
+        (Knob::LensBulge, Cards) => 0.3,
+        (Knob::LensBulge, _) => 0.5,
+        (Knob::LensLight, _) => 1.0,
         (Knob::LensCalm, _) => 0.55,
         // Water has no colour of its own.
         (Knob::TintDark | Knob::TintLight, Bars | Bubbles) => 0.0,
