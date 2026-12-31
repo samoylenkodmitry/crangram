@@ -107,6 +107,7 @@ fn replies(query: &functions::messages::GetReplies) -> Reply {
 struct Thread {
     searches: Mutex<Vec<(String, i32)>>,
     forwards: Mutex<Vec<Vec<i32>>>,
+    sent: Mutex<Vec<functions::messages::SendMessage>>,
     pages: Mutex<Vec<(i32, i32)>>,
     card: Mutex<Option<functions::messages::SendMedia>>,
     album: Mutex<Option<functions::messages::SendMultiMedia>>,
@@ -127,6 +128,10 @@ fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
                 }
                 .to_bytes(),
             );
+        }
+        if let Ok(request) = functions::messages::SendMessage::from_bytes(query) {
+            lock(&log.sent).push(request);
+            return Reply::Silence;
         }
         if let Ok(forward) = functions::messages::ForwardMessages::from_bytes(query) {
             lock(&log.forwards).push(forward.id);
@@ -366,6 +371,115 @@ fn a_comment_with_a_chosen_preview_still_replies_to_the_group_root() {
     assert!(
         matches!(rpc.media,enums::InputMedia::WebPage(page) if page.force_large_media && !page.force_small_media && page.url==url)
     );
+}
+
+const DESTINATION: ChatId = ChatId::Channel(super::forum::FORUM);
+
+fn draft_comment(thread: &Arc<Thread>) -> (SignedIn, crangram_client::SelectedQuote) {
+    use crangram_client::client::DispatchFeedback;
+    let mut app = open_channel(thread, true);
+    assert!(app.tick_until(|client| !view(client).messages.is_empty()));
+    let discussion = view(&app.client);
+    let row = &discussion.messages[0];
+    let selection = crangram_client::SelectedQuote {
+        source: ChatId::Channel(GROUP),
+        message_id: i32::try_from(row.id).expect("comment"),
+        excerpt: crangram_client::MessageQuote::selected(
+            &row.text,
+            &[],
+            "Text ".len(),
+            row.text.len(),
+        )
+        .expect("number in comment"),
+    };
+    let compose = |selection| ClientCommand::ComposeQuotedReply {
+        destination: DESTINATION,
+        selection,
+    };
+    let mut stale = selection.clone();
+    stale.message_id = ROOT - 1;
+    assert_eq!(
+        app.client.dispatch_with_feedback(compose(stale)),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(view(&app.client).target, THREAD);
+    assert_eq!(
+        app.client
+            .dispatch_with_feedback(compose(selection.clone())),
+        DispatchFeedback::Handled
+    );
+    app.client.tick();
+    let snapshot = app.client.snapshot_ref();
+    assert!(snapshot.discussion.is_none());
+    assert_eq!(snapshot.active_chat, Some(DESTINATION));
+    assert_eq!(snapshot.active_draft_external.as_ref(), Some(&selection));
+    assert!(
+        !snapshot
+            .dialogs
+            .iter()
+            .any(|chat| chat.id == selection.source)
+    );
+    assert!(lock(&thread.sent).is_empty());
+    (app, selection)
+}
+
+#[test]
+fn a_comment_quote_survives_closing_the_thread_until_submit() {
+    let thread = Arc::new(Thread::default());
+    let (mut app, selection) = draft_comment(&thread);
+    app.client.dispatch(ClientCommand::SendDraftQuote {
+        target: crangram_client::client::DraftTarget {
+            chat: DESTINATION,
+            topic_id: None,
+        },
+        selection: selection.clone(),
+        response: crangram_client::parse_markdown("Answer"),
+        preview: crangram_client::LinkPreview::Hidden,
+        delivery_mode: crangram_client::SendDeliveryMode::Normal,
+    });
+    assert!(app.tick_until(|_| !lock(&thread.sent).is_empty()));
+    let sent = lock(&thread.sent);
+    let [request] = sent.as_slice() else {
+        panic!("one response")
+    };
+    assert!(request.clear_draft);
+    assert_eq!(request.message, "Answer");
+    let Some(enums::InputReplyTo::Message(header)) = &request.reply_to else {
+        panic!("missing source")
+    };
+    assert!(
+        matches!(&header.reply_to_peer_id, Some(enums::InputPeer::Channel(peer)) if peer.channel_id == GROUP)
+    );
+    assert_eq!(header.reply_to_msg_id, selection.message_id);
+    assert_eq!(header.quote_offset, Some(5));
+    assert_eq!(header.quote_text.as_deref(), Some(selection.excerpt.text()));
+}
+
+#[test]
+fn only_deletion_in_the_original_group_forgets_the_comment_quote() {
+    let (mut app, selection) = draft_comment(&Arc::default());
+    for channel_id in [CHANNEL, GROUP] {
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::DeleteChannelMessages(
+                    types::UpdateDeleteChannelMessages {
+                        channel_id,
+                        messages: vec![selection.message_id],
+                        pts: 1,
+                        pts_count: 1,
+                    }
+                    .into(),
+                ),
+                date: 1,
+            }
+            .to_bytes(),
+        );
+        app.client.tick();
+        assert_eq!(
+            app.client.snapshot_ref().active_draft_external.as_ref(),
+            (channel_id != GROUP).then_some(&selection)
+        );
+    }
 }
 
 #[test]

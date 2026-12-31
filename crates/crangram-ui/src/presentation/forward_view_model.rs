@@ -150,8 +150,14 @@ impl ForwardViewModel {
     }
 
     pub(crate) fn can_compose_quote(&self) -> bool {
-        // A discussion-only message leaves the cache when its pane closes.
         self.telegram.active_chat().value() == Some(self.source)
+            || self.selection.as_ref().is_some_and(|selection| {
+                self.telegram
+                    .discussion()
+                    .value()
+                    .as_ref()
+                    .is_some_and(|discussion| discussion.contains_quote(selection))
+            })
     }
 
     pub(crate) fn on_quote(&self, destination: ChatId, text: Option<&str>) -> Result<(), String> {

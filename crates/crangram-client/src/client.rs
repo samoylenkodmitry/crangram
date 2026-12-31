@@ -2427,11 +2427,7 @@ impl TelegramClient {
                 selection,
                 destination,
             } => {
-                return DraftTarget {
-                    chat: destination,
-                    topic_id: None,
-                }
-                .compose_quote(self, selection);
+                return DraftTarget::active(self, destination).compose_quote(self, selection);
             }
             ClientCommand::OpenDraftQuote { target, selection } => {
                 draft_reply::open(self, target, &selection);
@@ -2463,9 +2459,8 @@ impl TelegramClient {
                 destination,
                 response,
             } => {
-                let id = i64::from(selection.message_id);
                 if self.active_chat != Some(selection.source)
-                    && discussion::find_message(self, selection.source, id).is_none()
+                    && !discussion::contains_quote(self, &selection)
                 {
                     return DispatchFeedback::rejected(
                         self,

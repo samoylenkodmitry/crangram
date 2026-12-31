@@ -794,19 +794,28 @@ pub(crate) fn find_message(
     chat: ChatId,
     message_id: i64,
 ) -> Option<&ChatMessage> {
-    let view = &c.discussion.as_ref()?.view;
-    if view.group_chat == Some(chat)
-        && let Some(msg) = view.messages.iter().find(|m| m.id == message_id)
-    {
-        return Some(msg);
+    c.discussion.as_ref()?.view.message(chat, message_id)
+}
+
+pub(super) fn contains_quote(c: &TelegramClient, selection: &crate::SelectedQuote) -> bool {
+    c.discussion
+        .as_ref()
+        .is_some_and(|session| session.view.contains_quote(selection))
+}
+
+// Keep just the validated row for submission and retry. A group outside the
+// dialog list must not gain a dialog, unread count or history cursor here.
+pub(super) fn retain_quote(c: &mut TelegramClient, selection: &crate::SelectedQuote) {
+    let Some(session) = &c.discussion else { return };
+    let id = i64::from(selection.message_id);
+    let Some(row) = session.view.message(selection.source, id) else {
+        return;
+    };
+    let rows = c.messages.entry(selection.source.stable_key()).or_default();
+    if !rows.iter().any(|existing| existing.id == id) {
+        let index = rows.partition_point(|existing| (existing.date, existing.id) < (row.date, id));
+        rows.insert(index, row.clone());
     }
-    let root_chat = view
-        .root_chat
-        .unwrap_or(ChatId::Channel(view.target.channel_id));
-    if root_chat == chat {
-        return view.root_messages.iter().find(|m| m.id == message_id);
-    }
-    None
 }
 
 pub(crate) fn for_message_mut(
