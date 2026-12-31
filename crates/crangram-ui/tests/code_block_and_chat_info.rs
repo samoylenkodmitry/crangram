@@ -153,8 +153,6 @@ fn selecting_inside_highlighted_code_block_quotes_with_utf16_emoji_offset() {
 #[test]
 fn narrow_channel_chat_info_keeps_action_labels_on_single_line() {
     use crangram_client::SharedMediaTab;
-    use crangram_ui::{CrangramPreview, PreviewCommands, PreviewOverlays};
-    use cranpose_coroflow::{ProvideViewModelStore, ViewModelStore};
 
     let channel = ChatId::Channel(505);
     let mut snap = conversation();
@@ -191,31 +189,41 @@ fn narrow_channel_chat_info_keeps_action_labels_on_single_line() {
         avatar_color: 2,
     });
 
-    let store = ViewModelStore::default();
-    store.put((), PreviewCommands::new(|_| {}));
-    // Narrow 320pt mobile viewport where 11 buttons in a single Row used to split labels mid-word.
-    let mut robot = create_headless_robot_test(320, 760, move || {
-        ProvideViewModelStore(store.clone(), || {
-            CrangramPreview(snap.clone(), PreviewOverlays::default());
-        });
-    });
-    robot.wait_for_motion();
-
-    for (label, tag) in [
-        ("Statistics", "chat-info-stats-btn"),
-        ("Welcome", "chat-info-welcome-ephemeral-btn"),
-        ("Members", "chat-info-members-manage"),
-        ("Admin Log", "chat-info-admin-log"),
-    ] {
-        robot.find_by_tag(tag).assert_exists();
-        let bounds = robot
-            .find_by_text(label)
-            .bounds()
-            .unwrap_or_else(|| panic!("expected visible action label '{label}'"));
-        assert!(
-            bounds.height < 22.0,
-            "action label '{label}' wrapped onto multiple lines on 320pt width (height = {})",
-            bounds.height
-        );
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |command| sink.borrow_mut().push(command));
+    robot.set_viewport(320, 760);
+    for scale in [1.0, 1.3] {
+        robot.shell_mut().set_font_scale(scale);
+        robot.wait_for_motion();
+        for (label, tag) in [
+            ("Statistics", "chat-info-stats-btn"),
+            ("Welcome", "chat-info-welcome-ephemeral-btn"),
+            ("Members", "chat-info-members-manage"),
+            ("Admin Log", "chat-info-admin-log"),
+        ] {
+            let button = robot.find_by_tag(tag).bounds().expect("profile action");
+            let bounds = robot
+                .find_by_text(label)
+                .bounds()
+                .unwrap_or_else(|| panic!("expected visible action label '{label}'"));
+            assert!(
+                bounds.height < 22.0 * scale,
+                "{label} wrapped at {scale}: {bounds:?}"
+            );
+            assert!(
+                button.x >= 0.0 && button.x + button.width <= 320.0,
+                "{label}: {button:?}"
+            );
+            assert!(
+                button.height >= 44.0 && button.width >= 44.0,
+                "{label}: {button:?}"
+            );
+        }
     }
+    assert!(robot.find_by_tag("chat-info-admin-log").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|command| matches!(
+        command, ClientCommand::OpenAdminLog {chat, ..} if *chat == channel
+    )));
 }

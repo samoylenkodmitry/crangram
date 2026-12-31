@@ -844,6 +844,7 @@ struct SpeechGuard;
 impl Drop for SpeechGuard {
     fn drop(&mut self) {
         clear_platform_speech();
+        cranpose_services::set_platform_microphone_access(None);
     }
 }
 
@@ -956,4 +957,274 @@ fn speech_dictation_populates_editable_search_query_and_cancels_on_close() {
         backend.cancels.load(Ordering::Acquire) >= 1,
         "closing search while dictating must cancel speech recognition"
     );
+}
+
+fn with_voice_search(
+    run: impl FnOnce(
+        &mut support::Robot,
+        &coroflow::TestScheduler,
+        &StubSpeechBackend,
+        &RefCell<Vec<String>>,
+    ),
+) {
+    let _serial = SPEECH_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let backend = Arc::new(StubSpeechBackend::default());
+    set_platform_speech(Some(Arc::clone(&backend) as _));
+    let _guard = SpeechGuard;
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requests);
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let mut robot = render_with_scheduler(
+        snap,
+        move |cmd| {
+            if let ClientCommand::Search(text) = cmd {
+                sink.borrow_mut().push(text);
+            }
+        },
+        Some(Rc::clone(&time)),
+    );
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.set_viewport(320, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    time.run_current();
+    robot.wait_for_motion();
+    use cranpose::prelude::{Key, KeyEvent, Modifiers};
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down_with_modifiers(
+                Key::K,
+                "",
+                Modifiers::COMMAND
+            ))
+    );
+    robot.shell_mut().on_key_event(&KeyEvent::key_up(Key::K));
+    // The app bus posts the request before the list collects the new search route.
+    time.run_current();
+    robot.wait_for_motion();
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("dialog-search-input").assert_exists();
+    run(&mut robot, &time, &backend, &requests);
+}
+
+fn activate_speech_action(robot: &mut support::Robot, expected: &str) {
+    let tree =
+        cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("search screen");
+    let nodes = tree.flatten();
+    let action = nodes
+        .iter()
+        .find(|node| node.test_tag.as_deref() == Some("search-dictation-btn"))
+        .expect("dictation control");
+    assert_eq!(action.label.as_deref(), Some(expected));
+    assert!(action.clickable && action.focusable && action.enabled && !action.hidden);
+    let id = action.node_id;
+    assert!(robot.shell_mut().accessibility_activate(id, None));
+}
+
+fn key(robot: &mut support::Robot, key: cranpose::prelude::Key) {
+    use cranpose::prelude::KeyEvent;
+    robot.shell_mut().on_key_event(&KeyEvent::key_down(key, ""));
+    robot.shell_mut().on_key_event(&KeyEvent::key_up(key));
+    robot.wait_for_motion();
+}
+
+#[test]
+fn speech_dictation_announces_each_action_and_cancels_a_pending_result() {
+    with_voice_search(|robot, time, backend, requests| {
+        activate_speech_action(robot, "Voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        publish_speech_event(SpeechEvent::PartialTranscript("river".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        activate_speech_action(robot, "Stop voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        activate_speech_action(robot, "Cancel voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+        publish_speech_event(SpeechEvent::FinalTranscript("late result".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.find_by_tag("search-dictation-btn").assert_exists();
+        assert!(requests.borrow().iter().all(String::is_empty));
+    });
+}
+
+#[test]
+fn speech_dictation_escape_cancels_before_a_late_transcript_can_restart_search() {
+    use cranpose::prelude::Key;
+    with_voice_search(|robot, time, backend, requests| {
+        assert!(robot.find_by_tag("search-dictation-btn").click());
+        time.run_current();
+        publish_speech_event(SpeechEvent::PartialTranscript("valley".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("valley").assert_exists();
+        assert!(robot.find_by_tag("dialog-search-input").click());
+        key(robot, Key::Escape);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+        publish_speech_event(SpeechEvent::FinalTranscript("late result".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.find_by_tag("dialog-search-input").assert_exists();
+        assert!(!robot.find_by_tag("clear-search").exists());
+        assert!(requests.borrow().iter().all(String::is_empty));
+    });
+}
+
+#[test]
+fn speech_dictation_works_from_the_keyboard_without_submitting_a_result() {
+    use cranpose::prelude::Key;
+    with_voice_search(|robot, time, backend, _| {
+        key(robot, Key::Tab);
+        key(robot, Key::Enter);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.starts.lock().expect("speech requests").len(), 1);
+        publish_speech_event(SpeechEvent::PartialTranscript("Chat".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        robot.find_by_tag("search-dictation-btn").assert_exists();
+        key(robot, Key::Enter);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.stops.load(Ordering::Acquire), 1);
+        key(robot, Key::Escape);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+        robot.find_by_tag("dialog-search-input").assert_exists();
+    });
+}
+
+#[test]
+fn speech_dictation_manual_edits_survive_late_recognition_results() {
+    with_voice_search(|robot, time, backend, requests| {
+        assert!(robot.find_by_tag("search-dictation-btn").click());
+        time.run_current();
+        publish_speech_event(SpeechEvent::PartialTranscript("city".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("city").assert_exists();
+        assert!(robot.find_by_tag("dialog-search-input").click());
+        assert!(robot.shell_mut().on_paste(" park"));
+        publish_speech_event(SpeechEvent::FinalTranscript("stale".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+        robot.find_by_tag("clear-search").assert_exists();
+        assert_eq!(&*requests.borrow(), &["city park"]);
+    });
+}
+
+#[derive(Default)]
+struct MicrophonePrompt {
+    permission: Mutex<Option<cranpose_services::MicrophonePermission>>,
+    requests: AtomicUsize,
+    settings: AtomicUsize,
+}
+
+impl MicrophonePrompt {
+    fn answer(&self, permission: cranpose_services::MicrophonePermission) {
+        *self.permission.lock().expect("permission") = Some(permission);
+        cranpose_services::publish_microphone_permission();
+    }
+}
+
+impl cranpose_services::MicrophoneAccess for MicrophonePrompt {
+    fn permission(&self) -> cranpose_services::MicrophonePermission {
+        self.permission
+            .lock()
+            .expect("permission")
+            .unwrap_or(cranpose_services::MicrophonePermission::NotAsked)
+    }
+
+    fn request(&self) {
+        self.requests.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn open_settings(&self) {
+        self.settings.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn microphone_prompt(robot: &mut support::Robot) -> Arc<MicrophonePrompt> {
+    let mic = Arc::new(MicrophonePrompt::default());
+    cranpose_services::set_platform_microphone_access(Some(Arc::clone(&mic) as _));
+    robot.wait_for_motion();
+    mic
+}
+
+#[test]
+fn speech_dictation_starts_once_on_permission_and_ignores_a_repeat_notification() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, _| {
+        let mic = microphone_prompt(robot);
+        assert_eq!(mic.requests.load(Ordering::Acquire), 0);
+        activate_speech_action(robot, "Voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(mic.requests.load(Ordering::Acquire), 1);
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.starts.lock().expect("starts").len(), 1);
+        activate_speech_action(robot, "Stop voice search");
+    });
+}
+
+#[test]
+fn speech_dictation_never_starts_after_cancelling_a_permission_request() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, _| {
+        let mic = microphone_prompt(robot);
+        activate_speech_action(robot, "Voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        activate_speech_action(robot, "Cancel voice search");
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 0);
+    });
+}
+
+#[test]
+fn speech_dictation_keeps_recording_off_after_settings_until_an_explicit_start() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, _| {
+        let mic = microphone_prompt(robot);
+        activate_speech_action(robot, "Voice search");
+        mic.answer(MicrophonePermission::Blocked);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(mic.settings.load(Ordering::Acquire), 0);
+        activate_speech_action(robot, "Open microphone settings");
+        assert_eq!(mic.settings.load(Ordering::Acquire), 1);
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        activate_speech_action(robot, "Voice search");
+        assert_eq!(backend.starts.lock().expect("starts").len(), 1);
+    });
 }

@@ -13,7 +13,7 @@ use crangram_client::{
     AppSnapshot, ChatId, ClientCommand, ForumPaging, ForumTopicSummary, TopicHistory,
 };
 use crangram_ui::PreviewCommands;
-use cranpose::prelude::EdgeInsets;
+use cranpose::{liquid::LiquidScrollEdge, prelude::EdgeInsets};
 use support::{Robot, SENT, conversation, render, render_with_insets};
 
 const FORUM: ChatId = ChatId::Channel(700);
@@ -425,7 +425,12 @@ fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() 
     for insets in header_blur::insets() {
         let mut view = open_with_insets(long_forum(), insets);
         scroll_topics(&mut view);
-        header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+        header_blur::check_header_through(
+            &mut view.robot,
+            "chat-header-info",
+            "forum-layout-vertical",
+            insets.top,
+        );
         let middle = view.robot.viewport_size().1 as f32 / 2.0;
         let row = (1..=40)
             .map(|id| format!("forum-topic-{id}"))
@@ -588,5 +593,127 @@ fn copying_a_topic_keeps_the_list_open_and_uses_the_root_instead_of_the_latest_p
             .app_context()
             .enter(cranpose::clipboard_session::clipboard_read_text);
         assert_eq!(copied.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn measured_forum_bars_leave_the_first_topic_visible_at_large_type() {
+    use crangram_client::ForumTopicLayout;
+    for layout in [
+        ForumTopicLayout::VerticalList,
+        ForumTopicLayout::TopTabs,
+        ForumTopicLayout::BottomStrip,
+    ] {
+        let mut snap = forum();
+        snap.forum_topic_layout = layout;
+        let mut view = open(snap);
+        view.robot.set_viewport(320, 568);
+        view.robot.shell_mut().set_font_scale(1.3);
+        view.robot.wait_for_motion();
+        let mut bounds = |tag: &str| view.robot.find_by_tag(tag).bounds().expect("forum control");
+        let layout_bar = bounds("forum-layout-bar");
+        let first = bounds("forum-topic-all");
+        let left = bounds("forum-layout-vertical");
+        let right = bounds("forum-layout-bottom-strip");
+        assert!(
+            left.height >= 44.0
+                && right.height >= 44.0
+                && (left.width - right.width).abs() <= 1.0
+                && right.x + right.width <= layout_bar.x + layout_bar.width,
+            "{right:?}"
+        );
+        assert!(
+            first.y >= layout_bar.y + layout_bar.height,
+            "{layout_bar:?}, {first:?}"
+        );
+        if layout == ForumTopicLayout::TopTabs {
+            let tab = bounds("forum-strip-all");
+            assert!(tab.y >= layout_bar.y + layout_bar.height);
+            assert!(first.y >= tab.y + tab.height);
+        }
+        if layout == ForumTopicLayout::BottomStrip {
+            let tab = bounds("forum-strip-all");
+            let create = bounds("forum-new-topic-btn");
+            assert!(create.y >= tab.y + tab.height);
+        }
+        let (edge, control) = if layout == ForumTopicLayout::BottomStrip {
+            (LiquidScrollEdge::Bottom, bounds("forum-strip-all"))
+        } else if layout == ForumTopicLayout::TopTabs {
+            (LiquidScrollEdge::Top, bounds("forum-strip-all"))
+        } else {
+            (LiquidScrollEdge::Top, left)
+        };
+        let (start, end) = view
+            .robot
+            .shell_mut()
+            .with_layout_tree(|tree| {
+                header_blur::edge_frost(
+                    tree.expect("a laid out forum").root(),
+                    control.x + control.width / 2.0,
+                    control.y + control.height / 2.0,
+                    edge,
+                )
+            })
+            .expect("the last floating control needs a gradient behind it");
+        match edge {
+            LiquidScrollEdge::Top => {
+                assert!(
+                    start >= control.y + control.height
+                        && end > start
+                        && end <= first.y + first.height / 2.0
+                );
+            }
+            LiquidScrollEdge::Bottom => {
+                assert!(start <= control.y && end < start && end > control.y - control.height);
+            }
+        }
+    }
+}
+
+#[test]
+fn both_forum_strips_open_the_last_loaded_topic_and_return_to_the_list() {
+    use crangram_client::ForumTopicLayout;
+    for layout in [ForumTopicLayout::TopTabs, ForumTopicLayout::BottomStrip] {
+        let mut snap = long_forum();
+        snap.forum_topics.truncate(12);
+        snap.forum_topic_layout = layout;
+        let mut view = open(snap);
+        view.robot.set_viewport(320, 568);
+        view.robot.shell_mut().set_font_scale(1.3);
+        view.robot.wait_for_motion();
+        let bar = view
+            .robot
+            .find_by_tag(if layout == ForumTopicLayout::TopTabs {
+                "forum-top-tabs-strip"
+            } else {
+                "forum-bottom-tabs-strip"
+            })
+            .bounds()
+            .expect("topic strip");
+        let y = bar.y + bar.height / 2.0;
+        for _ in 0..12 {
+            if view
+                .robot
+                .find_by_tag("forum-strip-topic-12")
+                .bounds()
+                .is_some_and(|b| b.x >= bar.x && b.x + b.width <= bar.x + bar.width)
+            {
+                break;
+            }
+            view.robot
+                .drag(bar.x + bar.width * 0.85, y, bar.x + bar.width * 0.15, y);
+            view.robot.wait_for_motion();
+        }
+        view.tap("forum-strip-topic-12");
+        assert!(!view.shows_topics());
+        assert!(view.sent.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::SelectForumTopic {
+                chat: FORUM,
+                topic_id: Some(12)
+            }
+        )));
+        view.tap("chat-back");
+        assert!(view.shows_topics());
     }
 }

@@ -13,8 +13,8 @@ use cranpose::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, GridCells, HorizontalAlignment,
         LaunchedEffect, LazyItems, LazyListScope, LazyVerticalGrid, LazyVerticalGridSpec,
         LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, ScrollState, Text,
-        TextFieldState, VerticalAlignment, composable, remember, rememberLazyGridState,
-        rememberLottieComposition, rememberMutableStateOf,
+        VerticalAlignment, composable, remember, rememberLazyGridState, rememberLottieComposition,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
@@ -26,7 +26,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{ChatViewModel, EffectPickerViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, GlassHairline, PillButton, glass_modal_modifier},
+    widgets::{Callback, GlassHairline, PillButton, SearchInput, glass_modal_modifier},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -140,8 +140,7 @@ pub(crate) fn EffectsDiceEmojiSheet(
         EffectPickerSource::Attachment => C08Tab::Dice,
         EffectPickerSource::Send => C08Tab::Effects,
     });
-    let search_field =
-        remember(|| TextFieldState::new(&state.emoji_pack_search_query)).with(|s| *s);
+    let search_field = remember(|| SearchInput::new(&state.emoji_pack_search_query)).with(|s| *s);
     let tab = active_tab.get();
     let state_modal = Arc::clone(&state);
 

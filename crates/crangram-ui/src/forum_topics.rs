@@ -8,13 +8,16 @@ use crangram_client::{
     model::{ChatId, ForumTopicSummary},
 };
 use cranpose::{
+    liquid::LiquidScrollEdge,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, CornerRadii, LazyColumn,
-        LazyColumnSpec, LazyItems, LazyListScope, LazyListState, LinearArrangement, Modifier,
-        PaddingValues, Point, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
+        LazyColumnSpec, LazyItems, LazyListScope, LazyListState, LazyRow, LazyRowSpec,
+        LinearArrangement, Modifier, Point, Row, RowSpec, SemanticsWidgetRole, Text,
+        TextWithOptions, VerticalAlignment, composable, rememberLazyListState,
         rememberMutableStateOf,
     },
     text::FontWeight,
+    widgets::Scaffold,
 };
 use cranpose_coroflow::Handle;
 
@@ -256,161 +259,185 @@ pub(crate) fn ForumTopicsPage(
             Callback::new(move || delete_confirm.set(None)),
         );
     }
-    let manage_bar = manage;
-    Box(
+    let top_topics = Arc::clone(&topics);
+    let bottom_topics = Arc::clone(&topics);
+    Scaffold(
         crate::glass::list_veil(Modifier::empty(), palette)
             .fill_max_size()
             .test_tag("forum-topics"),
-        BoxSpec::new(),
         move || {
-            let topics = Arc::clone(&topics);
-            let topics_strip = Arc::clone(&topics);
-            let top_strip_extra = if layout == ForumTopicLayout::TopTabs {
-                86.0
-            } else {
-                44.0
-            };
-            let bottom_strip_extra = if layout == ForumTopicLayout::BottomStrip {
-                114.0
-            } else {
-                64.0
-            };
-            LazyColumn(
-                Modifier::empty().fill_max_size(),
-                list,
-                LazyColumnSpec::new().content_padding(PaddingValues::new(
-                    0.0,
-                    covered.top + top_strip_extra,
-                    0.0,
-                    covered.bottom + bottom_strip_extra,
-                )),
-                move |scope| {
-                    let count = topics.len() + 1;
-                    let keys = Arc::clone(&topics);
-                    let rows = Arc::clone(&topics);
-                    scope.items(
-                        LazyItems::new(count).key(move |at| match at.checked_sub(1) {
-                            Some(topic) => u64::from(keys[topic].id.cast_unsigned()) + 1,
-                            None => 0,
-                        }),
-                        move |at| {
-                            let line = match at.checked_sub(1) {
-                                Some(topic) => TopicLine::of(&rows[topic], palette),
-                                None => TopicLine::all_messages(palette),
-                            };
-                            TopicRow(
-                                at,
-                                line,
-                                palette,
-                                move |id| menu.set(Some((chat_id, id))),
-                                move |topic_id| {
-                                    vm.get().on_select_forum_topic(chat_id, topic_id);
-                                },
-                            );
-                            if at + 1 < count {
-                                GlassHairline(palette, 68.0, 14.0);
-                            }
-                        },
-                    );
-                    if matches!(paging, ForumPaging::Retry | ForumPaging::Loading) {
-                        scope.item(move || ForumFooter(chat_id, paging, palette, vm));
+            let tabs = Arc::clone(&top_topics);
+            Column(
+                Modifier::empty()
+                    .fill_max_width()
+                    .padding_each(0.0, covered.top, 0.0, 4.0),
+                ColumnSpec::new(),
+                move || {
+                    ForumLayoutBar(layout, palette, vm);
+                    if layout == ForumTopicLayout::TopTabs {
+                        ForumTopicTabStrip(
+                            chat_id,
+                            Arc::clone(&tabs),
+                            "forum-top-tabs-strip",
+                            palette,
+                            vm,
+                        );
                     }
                 },
             );
-            ForumManageFloatingBar(
-                chat_id,
-                manage_bar.clone(),
-                covered.bottom,
-                palette,
-                vm,
-                Callback::new(move || editor.set(Some((chat_id, TopicEditorMode::Create)))),
+        },
+        move || {
+            let tabs = Arc::clone(&bottom_topics);
+            let actions = manage.clone();
+            Column(
+                Modifier::empty().fill_max_width(),
+                ColumnSpec::new(),
+                move || {
+                    if layout == ForumTopicLayout::BottomStrip {
+                        ForumTopicTabStrip(
+                            chat_id,
+                            Arc::clone(&tabs),
+                            "forum-bottom-tabs-strip",
+                            palette,
+                            vm,
+                        );
+                    }
+                    let bar = actions.clone();
+                    Box(
+                        Modifier::empty().fill_max_width(),
+                        BoxSpec::new(),
+                        move || {
+                            ForumManageFloatingBar(
+                                chat_id,
+                                bar.clone(),
+                                covered.bottom,
+                                palette,
+                                vm,
+                                Callback::new(move || {
+                                    editor.set(Some((chat_id, TopicEditorMode::Create)));
+                                }),
+                            );
+                        },
+                    );
+                },
             );
-            CrangramVerticalScrollbar(
-                list,
-                palette,
-                Modifier::empty().align(Alignment::CENTER_END).padding_each(
-                    0.0,
-                    covered.top,
-                    0.0,
-                    covered.bottom,
-                ),
+        },
+        move |padding| {
+            let topics = Arc::clone(&topics);
+            Box(
+                Modifier::empty().fill_max_size(),
+                BoxSpec::new(),
+                move || {
+                    let topics = Arc::clone(&topics);
+                    LazyColumn(
+                        Modifier::empty().fill_max_size(),
+                        list,
+                        LazyColumnSpec::new().content_padding(padding),
+                        move |scope| {
+                            let count = topics.len() + 1;
+                            let keys = Arc::clone(&topics);
+                            let rows = Arc::clone(&topics);
+                            scope.items(
+                                LazyItems::new(count).key(move |at| match at.checked_sub(1) {
+                                    Some(topic) => u64::from(keys[topic].id.cast_unsigned()) + 1,
+                                    None => 0,
+                                }),
+                                move |at| {
+                                    let line = match at.checked_sub(1) {
+                                        Some(topic) => TopicLine::of(&rows[topic], palette),
+                                        None => TopicLine::all_messages(palette),
+                                    };
+                                    TopicRow(
+                                        at,
+                                        line,
+                                        palette,
+                                        move |id| menu.set(Some((chat_id, id))),
+                                        move |topic_id| {
+                                            vm.get().on_select_forum_topic(chat_id, topic_id);
+                                        },
+                                    );
+                                    if at + 1 < count {
+                                        GlassHairline(palette, 68.0, 14.0);
+                                    }
+                                },
+                            );
+                            if matches!(paging, ForumPaging::Retry | ForumPaging::Loading) {
+                                scope.item(move || ForumFooter(chat_id, paging, palette, vm));
+                            }
+                        },
+                    );
+                    crate::header_blur::HeaderBlur(padding.top, palette);
+                    crate::header_blur::BarBlur(LiquidScrollEdge::Bottom, padding.bottom, palette);
+                    CrangramVerticalScrollbar(
+                        list,
+                        palette,
+                        Modifier::empty().align(Alignment::CENTER_END).padding_each(
+                            0.0,
+                            padding.top,
+                            0.0,
+                            padding.bottom,
+                        ),
+                    );
+                },
             );
-            ForumLayoutBar(
-                layout,
-                Modifier::empty().align(Alignment::TOP_CENTER).padding_each(
-                    10.0,
-                    covered.top + 4.0,
-                    10.0,
-                    0.0,
-                ),
-                palette,
-                vm,
-            );
-            if layout == ForumTopicLayout::TopTabs {
-                ForumTopicTabStrip(
-                    chat_id,
-                    Arc::clone(&topics_strip),
-                    Modifier::empty()
-                        .align(Alignment::TOP_CENTER)
-                        .padding_each(10.0, covered.top + 44.0, 10.0, 0.0)
-                        .test_tag("forum-top-tabs-strip"),
-                    palette,
-                    vm,
-                );
-            } else if layout == ForumTopicLayout::BottomStrip {
-                ForumTopicTabStrip(
-                    chat_id,
-                    Arc::clone(&topics_strip),
-                    Modifier::empty()
-                        .align(Alignment::BOTTOM_CENTER)
-                        .padding_each(10.0, 0.0, 10.0, covered.bottom + 56.0)
-                        .test_tag("forum-bottom-tabs-strip"),
-                    palette,
-                    vm,
-                );
-            }
         },
     );
 }
 
 #[composable]
-fn ForumLayoutBar(
-    active: ForumTopicLayout,
-    modifier: Modifier,
-    palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
-) {
+fn ForumLayoutBar(active: ForumTopicLayout, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
     Row(
-        modifier
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding_symmetric(8.0, 4.0)
-            .test_tag("forum-layout-bar"),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+        crate::glass::floating_bar(Modifier::empty(), palette)
+            .test_tag("forum-layout-bar")
+            .padding(4.0),
+        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            for (layout, tag) in [
-                (ForumTopicLayout::VerticalList, "forum-layout-vertical"),
-                (ForumTopicLayout::TopTabs, "forum-layout-top-tabs"),
-                (ForumTopicLayout::BottomStrip, "forum-layout-bottom-strip"),
+            for (layout, label, tag) in [
+                (
+                    ForumTopicLayout::VerticalList,
+                    "List",
+                    "forum-layout-vertical",
+                ),
+                (ForumTopicLayout::TopTabs, "Top", "forum-layout-top-tabs"),
+                (
+                    ForumTopicLayout::BottomStrip,
+                    "Bottom",
+                    "forum-layout-bottom-strip",
+                ),
             ] {
                 let selected = active == layout;
-                PillButton(
-                    layout.label().to_owned(),
-                    if selected {
-                        palette.accent
-                    } else {
-                        palette.surface_elevated
+                let room = Modifier::empty().weight(1.0);
+                let surface = if selected {
+                    crate::glass::accent_capsule(room, palette)
+                } else {
+                    room
+                };
+                Box(
+                    surface
+                        .test_tag(tag)
+                        .content_description(layout.label())
+                        .selectable(
+                            selected,
+                            Some(SemanticsWidgetRole::RadioButton),
+                            move || vm.get().on_set_forum_topic_layout(layout),
+                        )
+                        .minimum_interactive_component_size(),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        Text(
+                            label,
+                            Modifier::empty(),
+                            text_style(
+                                13.5,
+                                FontWeight::SEMI_BOLD,
+                                if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_primary
+                                },
+                            ),
+                        );
                     },
-                    if selected {
-                        palette.text_on_accent
-                    } else {
-                        palette.text_primary
-                    },
-                    Modifier::empty().test_tag(tag),
-                    move || vm.get().on_set_forum_topic_layout(layout),
                 );
             }
         },
@@ -421,38 +448,44 @@ fn ForumLayoutBar(
 fn ForumTopicTabStrip(
     chat_id: ChatId,
     topics: Arc<[ForumTopicSummary]>,
-    modifier: Modifier,
+    tag: &'static str,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    Row(
-        modifier
-            .fill_max_width()
-            .background(palette.surface_elevated)
-            .rounded_corners(12.0)
-            .padding_symmetric(8.0, 4.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            PillButton(
-                "All".to_owned(),
-                palette.surface,
-                palette.accent_text,
-                Modifier::empty().test_tag("forum-strip-all"),
-                move || vm.get().on_select_forum_topic(chat_id, None),
-            );
-            for topic in topics.iter().take(6).cloned() {
-                let tid = topic.id;
-                let title = topic.title;
+    let scroll = rememberLazyListState();
+    LazyRow(
+        crate::glass::floating_bar(Modifier::empty(), palette)
+            .test_tag(tag)
+            .padding(4.0)
+            .clip_to_bounds(),
+        scroll,
+        LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move |scope| {
+            scope.item(move || {
                 PillButton(
-                    title,
+                    "All".to_owned(),
                     palette.surface,
-                    palette.text_primary,
-                    Modifier::empty().test_tag(format!("forum-strip-topic-{tid}")),
-                    move || vm.get().on_select_forum_topic(chat_id, Some(tid)),
+                    palette.accent_text,
+                    Modifier::empty().test_tag("forum-strip-all"),
+                    move || vm.get().on_select_forum_topic(chat_id, None),
                 );
-            }
+            });
+            let keys = Arc::clone(&topics);
+            let items = Arc::clone(&topics);
+            scope.items(
+                LazyItems::new(items.len()).key(move |at| u64::from(keys[at].id.cast_unsigned())),
+                move |at| {
+                    let item = &items[at];
+                    let id = item.id;
+                    PillButton(
+                        item.title.clone(),
+                        palette.surface,
+                        palette.text_primary,
+                        Modifier::empty().test_tag(format!("forum-strip-topic-{id}")),
+                        move || vm.get().on_select_forum_topic(chat_id, Some(id)),
+                    );
+                },
+            );
         },
     );
 }

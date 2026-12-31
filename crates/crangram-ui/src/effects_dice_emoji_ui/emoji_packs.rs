@@ -6,8 +6,8 @@ use cranpose::{
     liquid::{LiquidSegmentedControl, ProvideLiquidSegmentedStyle, liquid_segmented_style},
     prelude::{
         Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState, TextWithOptions,
-        VerticalAlignment, composable, key, rememberLazyListState, rememberMutableStateOf,
+        LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment,
+        composable, key, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -17,7 +17,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, StyledSearchField, single_line_options},
+    widgets::{Callback, PillButton, SearchInput, StyledSearchField, single_line_options},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,7 +40,7 @@ impl Catalog {
 #[composable]
 pub(super) fn EmojiPacksTab(
     state: Arc<EffectsDiceEmojiState>,
-    field: TextFieldState,
+    input: SearchInput,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
@@ -56,7 +56,7 @@ pub(super) fn EmojiPacksTab(
             }
         })
     };
-    let submit = move || vm.get().on_search_custom_emoji_packs(field.text());
+    let submit = move || vm.get().on_search_custom_emoji_packs(input.field.text());
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()
@@ -64,7 +64,7 @@ pub(super) fn EmojiPacksTab(
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             StyledSearchField(
-                field,
+                input,
                 "Search packs".into(),
                 None,
                 Modifier::empty()
@@ -72,7 +72,7 @@ pub(super) fn EmojiPacksTab(
                     .test_tag("c08-emoji-pack-search"),
                 palette,
                 Some(Callback::new(move || {
-                    field.set_text("");
+                    input.field.set_text("");
                     vm.get().on_search_custom_emoji_packs(String::new());
                 })),
                 Some(Callback::new(submit)),

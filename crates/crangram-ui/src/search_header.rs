@@ -7,8 +7,8 @@ use cranpose::{
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Color,
         Constraints, GraphicsLayer, Key, KeyEventType, LaunchedEffect, LayoutModifierMeasureResult,
-        Modifier, Row, RowSpec, Size, Spacer, TextFieldBuffer, TextFieldState, TextWithOptions,
-        VerticalAlignment, composable, derivedStateOf, local_focus_manager, mutableStateOf,
+        Modifier, Row, RowSpec, Size, Spacer, TextFieldBuffer, TextWithOptions, VerticalAlignment,
+        composable, derivedStateOf, local_focus_manager, mutableStateOf,
     },
     text::FontWeight,
 };
@@ -19,7 +19,9 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
     presentation::{DialogListViewModel, SearchStep},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, ConnectionDot, FocusRef, StyledSearchField, single_line_options},
+    widgets::{
+        Callback, ConnectionDot, FocusRef, SearchInput, StyledSearchField, single_line_options,
+    },
 };
 
 /// The height of the header without the inset of the screen.
@@ -38,7 +40,7 @@ const ROOM_FOR_LOCK: f32 = 330.0;
 /// The search of the chat list: its text, its focus and whether its field is open.
 #[derive(Clone)]
 pub(crate) struct SearchField {
-    pub(crate) text: TextFieldState,
+    pub(crate) input: SearchInput,
     pub(crate) focus: FocusRef,
     pub(crate) open: MutableState<bool>,
     /// The field takes the focus as soon as it is on screen.
@@ -55,7 +57,7 @@ impl SearchField {
     /// A field that holds `query`. It is open when there is one.
     pub(crate) fn new(query: &str) -> Self {
         Self {
-            text: TextFieldState::new(query),
+            input: SearchInput::new(query),
             focus: FocusRef::new(),
             open: mutableStateOf(!query.is_empty()),
             wants_focus: mutableStateOf(false),
@@ -69,13 +71,13 @@ impl SearchField {
     }
 
     pub(crate) fn clear(&self, vm: Handle<DialogListViewModel>) {
-        self.text.edit(TextFieldBuffer::clear);
+        self.input.field.edit(TextFieldBuffer::clear);
         vm.get().on_query_changed(String::new());
     }
 
     /// Clears the search and folds the field into its button.
     pub(crate) fn close(&self, vm: Handle<DialogListViewModel>) {
-        cranpose_services::cancel_speech_recognition();
+        self.input.cancel();
         self.clear(vm);
         vm.get()
             .on_filters(crangram_client::GlobalFilters::default());
@@ -242,7 +244,7 @@ fn OpenSearch(
         move || {
             let on_clear = on_clear.clone();
             StyledSearchField(
-                search.text,
+                search.input,
                 "Search chats".to_string(),
                 Some(search.focus.clone()),
                 Modifier::empty()
@@ -264,7 +266,8 @@ fn OpenSearch(
                             _ => return false,
                         };
                         search
-                            .text
+                            .input
+                            .field
                             .with_text(|text| vm.get().on_move_search(text, step))
                     }),
                 palette,
@@ -272,7 +275,8 @@ fn OpenSearch(
                 can_submit.then(|| {
                     Callback::new(move || {
                         search
-                            .text
+                            .input
+                            .field
                             .with_text(|text| vm.get().on_submit_search(text));
                     })
                 }),

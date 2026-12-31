@@ -2,19 +2,20 @@
 
 mod center_active_tab;
 mod check_pill;
+mod search_input;
 use std::{rc::Rc, time::Duration};
 
 pub(crate) use center_active_tab::CenterActiveTab;
 pub(crate) use check_pill::{CheckMark, CheckPill};
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
-    AsyncImage, DisposableEffect, MutableState,
+    AsyncImage, MutableState,
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Axis, BasicSecureTextField, BasicTextFieldDecorated,
-        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
-        ColumnSpec, ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key,
-        KeyEventType, KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
+        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
+        ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key, KeyEventType,
+        KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
         RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter, ScrollbarColors,
         ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text, TextFieldLineLimits,
         TextFieldState, TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions,
@@ -24,13 +25,10 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_animation::animateColorAsState;
-use cranpose_services::{
-    SpeechEvent, SpeechRequest, cancel_speech_recognition, rememberSpeechEvents, speech_supported,
-    start_speech_recognition, stop_speech_recognition,
-};
+pub(crate) use search_input::SearchInput;
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     motion::{colour_shift, rememberBeat, rememberPresence},
     theme::{CrangramPalette, avatar_color, text_style},
 };
@@ -903,7 +901,7 @@ pub(crate) fn StyledTextField(
 
 #[composable]
 pub(crate) fn StyledSearchField(
-    state: TextFieldState,
+    input: SearchInput,
     placeholder: String,
     focus: Option<FocusRef>,
     modifier: Modifier,
@@ -911,10 +909,10 @@ pub(crate) fn StyledSearchField(
     on_clear: Option<Callback>,
     on_submit: Option<Callback>,
 ) {
+    let state = input.field;
+    search_input::SearchSpeech(input);
     let options = BasicTextFieldOptions {
-        on_keyboard_action: on_submit
-            .clone()
-            .map(|cb| KeyboardActionHandler::new(move |_| cb.call())),
+        on_keyboard_action: on_submit.map(|cb| KeyboardActionHandler::new(move |_| cb.call())),
         text_style: text_style(14.0, FontWeight::NORMAL, palette.text_primary),
         cursor_color: palette.accent,
         line_limits: TextFieldLineLimits::SingleLine,
@@ -941,19 +939,24 @@ pub(crate) fn StyledSearchField(
     };
     let clear_key = on_clear.clone();
     let glow = rememberFieldGlow();
-    let field_mod = wire_key_handlers(
-        glow.lit(
+    // Single-line text fields route Enter to their IME action. A preview handler
+    // here would submit a result when Enter targets the trailing button.
+    let mut field_mod = glow
+        .lit(
             crate::glass::field(
                 modifier
                     .content_description(placeholder.clone())
                     .on_preview_key_event(move |event| {
-                        if event.type_() == KeyEventType::KeyDown
-                            && event.key() == Key::Escape
-                            && !state.with_text(str::is_empty)
-                            && let Some(clear) = &clear_key
-                        {
-                            clear.call();
-                            return true;
+                        if event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape {
+                            if input.dismiss(clear_key.as_ref()) {
+                                return true;
+                            }
+                            if !state.with_text(str::is_empty)
+                                && let Some(clear) = &clear_key
+                            {
+                                clear.call();
+                                return true;
+                            }
                         }
                         false
                     })
@@ -963,48 +966,9 @@ pub(crate) fn StyledSearchField(
             22.0,
             palette,
         )
-        .padding_each(12.0, 0.0, 8.0, 0.0),
-        state,
-        on_submit,
-        None,
-        focus.as_ref(),
-    );
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum DictationState {
-        Idle,
-        Listening,
-        Finalizing,
-    }
-
-    let dictation = rememberMutableStateOf(|| DictationState::Idle);
-    if speech_supported() {
-        let speech_events = rememberSpeechEvents();
-        CollectEvents(speech_events, (), move |event| {
-            if dictation.get_non_reactive() == DictationState::Idle {
-                return;
-            }
-            match event {
-                SpeechEvent::Started => {}
-                SpeechEvent::PartialTranscript(text) => {
-                    state.set_text(text);
-                }
-                SpeechEvent::FinalTranscript(text) => {
-                    state.set_text(text);
-                    dictation.set(DictationState::Idle);
-                }
-                SpeechEvent::Ended | SpeechEvent::Error(_) => {
-                    dictation.set(DictationState::Idle);
-                }
-            }
-        });
-        DisposableEffect((), move |scope| {
-            scope.on_dispose(move || {
-                if dictation.get_non_reactive() != DictationState::Idle {
-                    dictation.set(DictationState::Idle);
-                    cancel_speech_recognition();
-                }
-            })
-        });
+        .padding_each(12.0, 0.0, 8.0, 0.0);
+    if let Some(requester) = focus {
+        field_mod = field_mod.focus_requester(requester.as_requester());
     }
     BasicTextFieldDecorated(state, field_mod, options, move |scope| {
         let placeholder_inner = placeholder.clone();
@@ -1034,67 +998,12 @@ pub(crate) fn StyledSearchField(
                         sc.inner_text_field();
                     },
                 );
-                match dictation.get() {
-                    DictationState::Listening | DictationState::Finalizing => {
-                        VectorIconButtonWithModifier(
-                            IconKind::Mic,
-                            IconButtonSpec::round(palette.danger_soft, palette.danger_red, 26.0),
-                            Modifier::empty()
-                                .content_description("Stop voice search")
-                                .test_tag("search-dictation-btn"),
-                            move || match dictation.get_non_reactive() {
-                                DictationState::Listening => {
-                                    dictation.set(DictationState::Finalizing);
-                                    if stop_speech_recognition().is_err() {
-                                        dictation.set(DictationState::Idle);
-                                    }
-                                }
-                                DictationState::Finalizing => {
-                                    dictation.set(DictationState::Idle);
-                                    cancel_speech_recognition();
-                                }
-                                DictationState::Idle => {}
-                            },
-                        );
-                    }
-                    DictationState::Idle => {
-                        if let Some(clear) = clear_cb.clone()
-                            && !state.with_text(str::is_empty)
-                        {
-                            VectorIconButtonWithModifier(
-                                IconKind::ClearSearch,
-                                IconButtonSpec::round(
-                                    Color::from_rgba_u8(0, 0, 0, 0),
-                                    palette.text_secondary,
-                                    26.0,
-                                ),
-                                Modifier::empty().test_tag("clear-search"),
-                                move || clear.call(),
-                            );
-                        } else if speech_supported() {
-                            let prompt_label = placeholder_inner.clone();
-                            VectorIconButtonWithModifier(
-                                IconKind::Mic,
-                                IconButtonSpec::round(
-                                    Color::from_rgba_u8(0, 0, 0, 0),
-                                    palette.text_secondary,
-                                    26.0,
-                                ),
-                                Modifier::empty()
-                                    .content_description("Voice search")
-                                    .test_tag("search-dictation-btn"),
-                                move || {
-                                    let request =
-                                        SpeechRequest::new().with_prompt(prompt_label.clone());
-                                    dictation.set(DictationState::Listening);
-                                    if start_speech_recognition(&request).is_err() {
-                                        dictation.set(DictationState::Idle);
-                                    }
-                                },
-                            );
-                        }
-                    }
-                }
+                search_input::SearchAction(
+                    input,
+                    palette,
+                    placeholder_inner.clone(),
+                    clear_cb.clone(),
+                );
             },
         );
     });
