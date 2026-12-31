@@ -844,6 +844,7 @@ struct SpeechGuard;
 impl Drop for SpeechGuard {
     fn drop(&mut self) {
         clear_platform_speech();
+        cranpose_services::set_platform_microphone_access(None);
     }
 }
 
@@ -1127,5 +1128,103 @@ fn speech_dictation_manual_edits_survive_late_recognition_results() {
         assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
         robot.find_by_tag("clear-search").assert_exists();
         assert_eq!(&*requests.borrow(), &["city park"]);
+    });
+}
+
+#[derive(Default)]
+struct MicrophonePrompt {
+    permission: Mutex<Option<cranpose_services::MicrophonePermission>>,
+    requests: AtomicUsize,
+    settings: AtomicUsize,
+}
+
+impl MicrophonePrompt {
+    fn answer(&self, permission: cranpose_services::MicrophonePermission) {
+        *self.permission.lock().expect("permission") = Some(permission);
+        cranpose_services::publish_microphone_permission();
+    }
+}
+
+impl cranpose_services::MicrophoneAccess for MicrophonePrompt {
+    fn permission(&self) -> cranpose_services::MicrophonePermission {
+        self.permission
+            .lock()
+            .expect("permission")
+            .unwrap_or(cranpose_services::MicrophonePermission::NotAsked)
+    }
+
+    fn request(&self) {
+        self.requests.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn open_settings(&self) {
+        self.settings.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn microphone_prompt(robot: &mut support::Robot) -> Arc<MicrophonePrompt> {
+    let mic = Arc::new(MicrophonePrompt::default());
+    cranpose_services::set_platform_microphone_access(Some(Arc::clone(&mic) as _));
+    robot.wait_for_motion();
+    mic
+}
+
+#[test]
+fn speech_dictation_starts_once_on_permission_and_ignores_a_repeat_notification() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, _| {
+        let mic = microphone_prompt(robot);
+        assert_eq!(mic.requests.load(Ordering::Acquire), 0);
+        activate_speech_action(robot, "Voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(mic.requests.load(Ordering::Acquire), 1);
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.starts.lock().expect("starts").len(), 1);
+        activate_speech_action(robot, "Stop voice search");
+    });
+}
+
+#[test]
+fn speech_dictation_never_starts_after_cancelling_a_permission_request() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, _| {
+        let mic = microphone_prompt(robot);
+        activate_speech_action(robot, "Voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        activate_speech_action(robot, "Cancel voice search");
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 0);
+    });
+}
+
+#[test]
+fn speech_dictation_keeps_recording_off_after_settings_until_an_explicit_start() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, _| {
+        let mic = microphone_prompt(robot);
+        activate_speech_action(robot, "Voice search");
+        mic.answer(MicrophonePermission::Blocked);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(mic.settings.load(Ordering::Acquire), 0);
+        activate_speech_action(robot, "Open microphone settings");
+        assert_eq!(mic.settings.load(Ordering::Acquire), 1);
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        activate_speech_action(robot, "Voice search");
+        assert_eq!(backend.starts.lock().expect("starts").len(), 1);
     });
 }

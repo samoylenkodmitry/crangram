@@ -192,12 +192,14 @@ jobs:
         run: |
           test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
           ./gradlew --no-daemon :app:assembleRelease
-      - name: Verify APK signatures
+      - name: Verify APK signatures and voice search declarations
         shell: bash
         run: |
           set -euo pipefail
           for apk in platform/android/app/build/outputs/apk/release/app-*-release.apk; do
             "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk" | tee -a certs.txt
+            "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" |
+              python3 scripts/release/check_android_speech.py
           done
           grep -q "CN=CranGram" certs.txt || { echo "APK is not signed with the CranGram release key" >&2; exit 1; }
       - name: Stage Android APKs
