@@ -534,7 +534,10 @@ fn a_late_directory_result_cannot_replace_the_current_channel_search() {
         Reply::Silence
     });
     app.client.dispatch(ClientCommand::Search("earlier".into()));
-    assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.phase == SearchPhase::Ready));
+    assert!(app.tick_until(|c| {
+        let search = &c.snapshot_ref().dialog_search;
+        search.query == "earlier" && search.phase == SearchPhase::Ready
+    }));
     assert_eq!(
         app.client.snapshot_ref().dialog_search.directory,
         Some(SearchPhase::Loading)
@@ -554,6 +557,7 @@ fn a_late_directory_result_cannot_replace_the_current_channel_search() {
     assert_eq!(s.search_results[0].id, ChatId::Channel(222));
     app.client
         .dispatch(ClientCommand::OpenSearchChat(ChatId::Channel(111)));
+    app.client.tick();
     assert_ne!(
         app.client.snapshot_ref().active_chat,
         Some(ChatId::Channel(111))
@@ -599,6 +603,7 @@ fn a_saved_contact_without_a_chat_stays_available_when_directory_lookup_fails() 
             .any(|row| row.user_id == 333)
     }));
     app.client.dispatch(ClientCommand::Search("@KAY".into()));
+    app.client.tick();
     assert_eq!(app.client.snapshot_ref().search_results.len(), 1);
     assert!(app.tick_until(|c| {
         let search = &c.snapshot_ref().dialog_search;
@@ -610,8 +615,5 @@ fn a_saved_contact_without_a_chat_stays_available_when_directory_lookup_fails() 
     assert!(s.recent_searches.is_empty());
     app.client
         .dispatch(ClientCommand::OpenSearchChat(ChatId::User(333)));
-    assert_eq!(
-        app.client.snapshot_ref().active_chat,
-        Some(ChatId::User(333))
-    );
+    assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(ChatId::User(333))));
 }

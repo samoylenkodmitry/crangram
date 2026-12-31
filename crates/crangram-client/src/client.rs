@@ -6782,8 +6782,12 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
-            PendingRpc::SponsoredList(_) => {}
-            PendingRpc::SponsoredReport(ref key) => sponsored::failure(self, key, &error.message),
+            // Optional placements cannot turn a healthy chat into a failed channel.
+            PendingRpc::SponsoredList(_) => return,
+            PendingRpc::SponsoredReport(ref key) => {
+                sponsored::failure(self, key, &error.message);
+                return;
+            }
             PendingRpc::QuickReplies(seq, _) => quick_replies::failed(self, seq, &error.message),
             PendingRpc::BusinessLinks(seq, _) => {
                 business_links::failed(self, seq, &error.message);

@@ -283,6 +283,7 @@ fn expired_and_hidden_offers_leave_no_report_controls() {
             Reply::Silence
         });
         let key = open(&mut a, BOT);
+        a.client.dispatch(Command::DismissBanner);
         a.client.dispatch(Command::Sponsored(key, Action::Report));
         assert!(a.tick_until(|c| c.snapshot_ref().sponsored.is_none()
             && c.snapshot_ref().report_flow.as_ref().is_some_and(|r| {
@@ -292,5 +293,31 @@ fn expired_and_hidden_offers_leave_no_report_controls() {
                     r.error.as_deref().is_some_and(|s| s.contains("expired"))
                 }
             })));
+        assert_eq!(
+            a.client.snapshot_ref().status_banner,
+            None,
+            "An expired offer belongs in its own report dialog"
+        );
     }
+}
+
+#[test]
+fn an_unavailable_placement_never_puts_a_channel_error_over_the_next_chat() {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&errors);
+    let mut a = app(move |wire| {
+        if let Ok(request) = messages::GetSponsoredMessages::from_bytes(wire) {
+            if let enums::InputPeer::Channel(channel) = request.peer {
+                lock(&seen).push(channel.channel_id);
+                return Reply::Error(400, "CHANNEL_INVALID".into());
+            }
+            return batch(false);
+        }
+        Reply::Silence
+    });
+    a.client.dispatch(Command::DismissBanner);
+    a.client.dispatch(Command::OpenChat(Some(CHANNEL)));
+    open(&mut a, BOT);
+    assert_eq!(lock(&errors).as_slice(), [51]);
+    assert_eq!(a.client.snapshot_ref().status_banner, None);
 }
