@@ -1,4 +1,5 @@
 //! Account shortcuts with a review step before any delivery to a private chat.
+mod document;
 mod owner;
 
 use crangram_client::{
@@ -16,10 +17,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 use crate::{
     presentation::{ChatViewModel, QuickRepliesViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{
-        Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-        glass_modal_modifier,
-    },
+    widgets::{Callback, InputFieldSpec, PillButton, StyledTextField, glass_modal_modifier},
 };
 
 #[composable]
@@ -95,6 +93,7 @@ pub(crate) fn QuickRepliesPanel(vm: Handle<QuickRepliesViewModel>, palette: Cran
                 Status::Ready => "Choose a shortcut to review its messages.",
                 Status::Compose(_) => "Saving adds one message to this shortcut.",
                 Status::Review(_) => "Review each message below.",
+                Status::Uploading => "Uploading shortcut file…",
                 Status::Saving => "Saving shortcut…",
                 Status::Saved => "Shortcut saved.",
                 Status::Sending => "Sending quick reply…",
@@ -179,28 +178,19 @@ pub(crate) fn QuickRepliesPanel(vm: Handle<QuickRepliesViewModel>, palette: Cran
                             .test_tag("quick-reply-text"),
                         palette,
                     );
-                    let checked = checked.clone();
-                    PillButtonEnabled(
-                        "Save message".into(),
-                        palette.accent,
-                        palette.text_on_accent,
-                        !body.text().trim().is_empty(),
-                        Modifier::empty()
-                            .fill_max_width()
-                            .test_tag("quick-reply-save"),
-                        move || {
-                            vm.get().on_action(Action::Save {
-                                name: checked.clone(),
-                                body: body.text(),
-                            });
-                        },
-                    );
+                    key(checked.clone(), || {
+                        document::SaveMessage(vm, body, checked, palette);
+                    });
                 }
                 _ => {}
             }
             if !matches!(
                 state.status,
-                Status::Loading | Status::Saving | Status::Sending | Status::Unloaded
+                Status::Loading
+                    | Status::Uploading
+                    | Status::Saving
+                    | Status::Sending
+                    | Status::Unloaded
             ) {
                 let label = if matches!(
                     state.status,
@@ -248,6 +238,9 @@ fn Review(vm: Handle<QuickRepliesViewModel>, review: &ReplyReview, palette: Cran
                     .padding(10.0),
                 text_style(15.0, FontWeight::NORMAL, palette.text_primary),
             );
+            if vm.get().destination().is_none() && review.parts.len() > 1 {
+                owner::RemovePart(vm, review, part.id, palette);
+            }
         });
     }
     if let Some(chat) = vm.get().destination() {

@@ -176,6 +176,7 @@ mod topic_tabs;
 mod transcribe_translate_ui;
 mod underline_tabs;
 mod unread_alerts_overlay;
+mod upload_content;
 mod verification_form;
 mod voice_trim_controls;
 mod wallpaper;

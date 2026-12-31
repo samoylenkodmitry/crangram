@@ -693,9 +693,14 @@ fn quick_replies_check_a_shortcut_before_showing_the_message_editor() {
     );
 }
 
-#[test]
-fn quick_reply_editor_saves_formatted_text_without_sending_to_a_chat() {
-    use crangram_client::{QuickReplyAction as Action, QuickReplyStatus as Status};
+#[path = "profile_media/quick_file.rs"]
+mod quick_file;
+
+fn quick_editor() -> (
+    support::Robot,
+    Rc<RefCell<Vec<crangram_client::QuickReplyAction>>>,
+) {
+    use crangram_client::QuickReplyStatus as Status;
     let mut snap = settings_snapshot(ProfileMediaState::default());
     snap.self_extended_profile.quick_replies.status = Status::Compose("hours".into());
     let commands = Rc::new(RefCell::new(Vec::new()));
@@ -710,6 +715,13 @@ fn quick_reply_editor_saves_formatted_text_without_sending_to_a_chat() {
     assert!(robot.find_by_tag("settings-quick-replies").click());
     robot.wait_for_motion();
     robot.find_by_text("/hours").assert_exists();
+    (robot, commands)
+}
+
+#[test]
+fn quick_reply_editor_saves_formatted_text_without_sending_to_a_chat() {
+    use crangram_client::QuickReplyAction as Action;
+    let (mut robot, commands) = quick_editor();
     assert!(robot.find_by_tag("quick-reply-text").click());
     assert!(robot.shell_mut().on_paste("**Open** today"));
     robot.wait_for_motion();

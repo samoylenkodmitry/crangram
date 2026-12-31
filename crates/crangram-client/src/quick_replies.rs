@@ -73,6 +73,8 @@ pub enum QuickReplyStatus {
     Compose(String),
     /// Review all messages before sending.
     Review(ReplyReview),
+    /// An attachment is being uploaded before the shortcut can be saved.
+    Uploading,
     /// Waiting for Telegram to store a new message.
     Saving,
     /// The list was refreshed after a successful save.
@@ -118,6 +120,26 @@ pub enum QuickReplyAction {
     Load,
     /// Check whether the account can add text under this name.
     Prepare(String),
+    /// Store a file in the reviewed shortcut, with an optional caption.
+    SaveFile {
+        /// Exact name confirmed by the capacity check.
+        name: String,
+        /// File name shown in the editor.
+        file_name: String,
+        /// MIME type from the picker.
+        mime_type: String,
+        /// Original contents from the chosen file.
+        bytes: Vec<u8>,
+        /// Optional formatted text.
+        caption: String,
+    },
+    /// Delete one part of an existing multi-message shortcut.
+    RemovePart {
+        /// All messages shown before confirmation.
+        review: ReplyReview,
+        /// Message ID in the shortcut's namespace.
+        id: i32,
+    },
     /// Add a formatted message to the checked shortcut.
     Save {
         /// The exact name confirmed by the capacity check.

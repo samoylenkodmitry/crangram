@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **680 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **682 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 519 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 521 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 415 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 416 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1196,7 +1196,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Business and automation
 
 <details>
-<summary>31 checks · E05 E08</summary>
+<summary>33 checks · E05 E08</summary>
 
 [Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
 
@@ -1211,11 +1211,13 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Remove opening hours | Tested | Removal needs a separate confirmation. The client rejects a stale edit or an active away rule that uses opening hours. | [Confirmation](crates/crangram-ui/tests/profile_media.rs) · [Removal](crates/crangram-client/tests/transfers/extended_profile/business_hours.rs) |
 | Show business hours and address | Eligibility | Check publication from a second account, daylight saving transitions and the system map app. | — |
 | Create a quick reply or append text | Tested | Settings checks the [shortcut name and limits](https://core.telegram.org/method/messages.checkQuickReplyShortcut) before editing. The owner can add formatted text to a new or existing shortcut. Saving preserves the current draft. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Attach a file to a quick reply | Tested | The editor shows the file name before reading its contents. Save adds an original document with an optional formatted caption to the account’s [shortcut](https://core.telegram.org/api/business#quick-reply-shortcuts). It preserves the open chat draft. | [Picker](crates/crangram-ui/tests/profile_media/quick_file.rs) · [Upload](crates/crangram-client/tests/transfers/quick_replies/files.rs) |
+| Remove one message from a shortcut | Tested | A separate confirmation removes one reviewed text or attachment from a multi-message shortcut. A single-message shortcut keeps the existing Delete shortcut action. | [Confirmation](crates/crangram-ui/tests/profile_media/quick_file.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies/files.rs) |
 | Review and send a quick reply | Tested | The attachment menu in a private chat lists [shortcuts](https://core.telegram.org/api/business#quick-reply-shortcuts). Review shows the text and media labels. Send uses the reviewed IDs. A remote change invalidates the selection. | [Picker](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Rename a quick reply | Tested | The [name editor](https://core.telegram.org/method/messages.editQuickReplyShortcut) starts with the current command. The owner cannot reuse another shortcut name. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Reorder quick replies | Tested | Move up and Move down submit the [full shortcut order](https://core.telegram.org/method/messages.reorderQuickReplies). The order of messages inside a shortcut stays intact. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Delete a quick reply | Tested | The owner reviews the messages before [deleting a shortcut](https://core.telegram.org/method/messages.deleteQuickReplyShortcut). A second tap confirms the action. A stale review blocks deletion. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
-| Verify shortcut delivery and management | Eligibility | Check multi-message delivery and the order across accounts and devices. The editor still needs attachment creation and removal. | — |
+| Verify shortcut delivery and management | Eligibility | Check multi-message delivery and the order across accounts and devices. Verify real document delivery and cancellation from the system picker. | — |
 | Configure or disable [greetings](https://core.telegram.org/constructor/inputBusinessGreetingMessage) | Tested | Settings offers a saved quick reply and the four inactivity intervals. Disabling a greeting requires confirmation. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies/automatic.rs) |
 | Select [automatic reply recipients](https://core.telegram.org/constructor/inputBusinessRecipients) | Tested | Choose categories or private chats. All except inverts the selection. The client refuses to drop unresolved recipients. | [Client](crates/crangram-client/tests/transfers/quick_replies/automatic.rs) |
 | Schedule an [away reply](https://core.telegram.org/constructor/inputBusinessAwayMessage) | Tested | Choose Always, outside published hours or a custom period. The client validates the end time and sends the offline setting. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies/automatic.rs) |

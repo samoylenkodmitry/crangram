@@ -397,33 +397,19 @@ pub(crate) fn OverlaysTool(
     );
 }
 
-async fn motion_bytes(
-    handle: cranpose_services::ContentHandle,
-) -> Result<Option<Vec<u8>>, &'static str> {
-    let limit = crangram_client::media::MAX_FILE_BYTES;
-    let too_large = "The motion clip exceeds the upload limit.";
-    let failed = "Could not read the motion clip.";
-    if handle.metadata().len.is_some_and(|len| len > limit as u64) {
-        return Err(too_large);
-    }
-    let reader = handle.open().await.map_err(|_| failed)?;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reader.read_chunk().await.map_err(|_| failed)? {
-        if chunk.len() > limit - bytes.len() {
-            return Err(too_large);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(Some(bytes))
-}
-
 #[composable]
 pub(crate) fn motion_clip_picker(editor_vm: Handle<MediaEditorViewModel>) -> Callback {
     let scope = rememberCoroutineScope();
     let picker = rememberOpenFileLauncher("crangram.motion-clip", move |picked| match picked {
         Ok(Some(handle)) => {
             scope.get().launch(async move {
-                let result = motion_bytes(handle).await;
+                let result = crate::upload_content::read(
+                    handle,
+                    "The motion clip exceeds the upload limit.",
+                    "Could not read the motion clip.",
+                )
+                .await
+                .map(Some);
                 editor_vm.get().on_motion_result(result);
             });
         }
