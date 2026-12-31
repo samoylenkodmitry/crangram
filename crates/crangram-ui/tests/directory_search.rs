@@ -165,7 +165,7 @@ fn premium_gift_stays_out_of_search_and_waits_for_explicit_review() {
     check_link_action(
         "https://t.me/giftcode/SyntheticOne",
         "Check Premium gift",
-        "Preview only",
+        "Review before redeeming",
     );
 }
 

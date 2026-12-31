@@ -3614,6 +3614,13 @@ pub enum ClientCommand {
         /// Destination chat chosen by the user.
         chat: ChatId,
     },
+    /// Advances the selected Premium gift sheet by one step.
+    DecideGift {
+        /// Identifies the displayed step and account.
+        offer: crate::deep_link_preview::GiftOffer,
+        /// User intent for this step.
+        decision: crate::deep_link_preview::GiftDecision,
+    },
     /// Closes the active deep-link preview modal (`D09`).
     CloseDeepLinkPreview,
     /// Loads the first or next page of groups in common for the open user profile (`messages.getCommonChats`, `D07`).

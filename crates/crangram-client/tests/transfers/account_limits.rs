@@ -7,7 +7,7 @@ use crangram_tl::{
 
 use super::support::{Reply, SignedIn};
 
-fn config(values: &[(&str, f64)]) -> Reply {
+pub(super) fn config(values: &[(&str, f64)]) -> Reply {
     let fields = values
         .iter()
         .map(|&(name, value)| types::JsonObjectValue {

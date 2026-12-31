@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     BotStartScope, ChatId, ClientCommand, ConnectionStatus, DeepLinkPreview, StickerPackKind,
+    deep_link_preview::{GiftDecision, GiftOffer, GiftStage},
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -868,16 +869,23 @@ fn gift_preview_is_read_only_and_marks_the_intended_account_and_prior_use() {
         assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.preview.is_some()));
         let state = &app.client.snapshot_ref().deep_link_preview;
         assert!(state.raw_link.is_none());
-        assert_eq!(
-            state.preview,
-            Some(DeepLinkPreview::GiftCode {
-                days: 90,
-                sender: Some("Reader Club".into()),
-                recipient,
-                used,
-                giveaway: !used
-            })
-        );
+        let Some(DeepLinkPreview::GiftCode {
+            days,
+            sender,
+            recipient: actual,
+            account_name: _,
+            stage,
+            giveaway,
+        }) = &state.preview
+        else {
+            panic!("expected a checked gift");
+        };
+        assert_eq!(*days, 90);
+        assert_eq!(sender.as_deref(), Some("Reader Club"));
+        assert_eq!(actual, &recipient);
+        assert_eq!(*giveaway, !used);
+        assert_eq!(matches!(stage, GiftStage::Used), used);
+        assert_eq!(matches!(stage, GiftStage::Ready(_)), !used);
         app.client.dispatch(ClientCommand::CloseDeepLinkPreview);
         app.client.tick();
         assert!(!app.client.snapshot_ref().deep_link_preview.is_open());
@@ -942,4 +950,253 @@ fn a_late_gift_response_cannot_replace_a_newer_share_preview() {
         Some(DeepLinkPreview::ShareIntent { .. })
     ));
     assert!(state.error.is_none());
+}
+
+fn gift_update() -> Vec<u8> {
+    let mut user = sample_user(super::support::ACCOUNT, 56, "Reader", None, false);
+    if let enums::User::User(details) = &mut user {
+        details.self_ = true;
+        details.premium = true;
+    }
+    enums::Updates::Updates(Box::new(types::Updates {
+        updates: vec![],
+        users: vec![user],
+        chats: vec![],
+        date: 1_700_000_042,
+        seq: 4,
+    }))
+    .to_bytes()
+}
+
+fn open_gift(app: &mut SignedIn) -> GiftOffer {
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "tg://giftcode?slug=SyntheticGift".into(),
+    ));
+    assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.preview.is_some()));
+    let GiftStage::Ready(offer) = current_gift(app) else {
+        panic!("expected an available gift")
+    };
+    offer
+}
+
+fn current_gift(app: &SignedIn) -> GiftStage {
+    let state = &app.client.snapshot_ref().deep_link_preview;
+    assert!(state.raw_link.is_none() && !format!("{state:?}").contains("SyntheticGift"));
+    let Some(DeepLinkPreview::GiftCode { stage, .. }) = state.preview else {
+        panic!("missing gift")
+    };
+    stage
+}
+
+fn decide(app: &mut SignedIn, offer: GiftOffer, decision: GiftDecision) {
+    app.client
+        .dispatch(ClientCommand::DecideGift { offer, decision });
+    app.client.tick();
+}
+
+fn review_gift(app: &mut SignedIn, offer: GiftOffer) -> GiftOffer {
+    decide(app, offer, GiftDecision::Review);
+    let GiftStage::Confirm(confirm) = current_gift(app) else {
+        panic!("expected confirmation")
+    };
+    confirm
+}
+
+#[test]
+fn only_the_latest_confirmed_gift_can_apply_once_and_refresh_the_account() {
+    use crangram_tl::api::functions::payments::{ApplyGiftCode, CheckGiftCode};
+    let calls = Arc::new(Mutex::new(0));
+    let seen = Arc::clone(&calls);
+    let mut app = SignedIn::new(move |query| {
+        if CheckGiftCode::from_bytes(query).is_ok() {
+            return Reply::Result(checked_gift(false));
+        }
+        if crangram_tl::api::functions::help::GetAppConfig::from_bytes(query).is_ok() {
+            return super::account_limits::config(&[
+                ("dialogs_pinned_limit_default", 9.0),
+                ("dialogs_pinned_limit_premium", 19.0),
+            ]);
+        }
+        if let Ok(request) = ApplyGiftCode::from_bytes(query) {
+            assert_eq!(request.slug, "SyntheticGift");
+            *lock(&seen) += 1;
+            return Reply::Result(gift_update());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadAccountLimits);
+    assert!(app.tick_until(|c| matches!(
+        c.snapshot_ref().self_extended_profile.account_limits,
+        crangram_client::AccountLimits::Available { premium: None, .. }
+    )));
+    let ready = open_gift(&mut app);
+    decide(&mut app, ready, GiftDecision::Redeem);
+    assert_eq!(current_gift(&app), GiftStage::Ready(ready));
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .premium_effects_available
+    );
+    let first = review_gift(&mut app, ready);
+    decide(&mut app, first, GiftDecision::Cancel);
+    let GiftStage::Ready(next) = current_gift(&app) else {
+        panic!("expected cancellation")
+    };
+    let second = review_gift(&mut app, next);
+    decide(&mut app, first, GiftDecision::Redeem);
+    decide(
+        &mut app,
+        GiftOffer {
+            account: 83,
+            ..second
+        },
+        GiftDecision::Redeem,
+    );
+    assert_eq!(current_gift(&app), GiftStage::Confirm(second));
+    app.client.dispatch(ClientCommand::CloseDeepLinkPreview);
+    app.client.tick();
+    let ready = open_gift(&mut app);
+    let last = review_gift(&mut app, ready);
+    decide(&mut app, second, GiftDecision::Redeem);
+    assert_eq!(current_gift(&app), GiftStage::Confirm(last));
+    assert_eq!(*lock(&calls), 0);
+    for _ in 0..2 {
+        app.client.dispatch(ClientCommand::DecideGift {
+            offer: last,
+            decision: GiftDecision::Redeem,
+        });
+    }
+    assert!(app.tick_until(|c| matches!(
+        c.snapshot_ref().deep_link_preview.preview,
+        Some(DeepLinkPreview::GiftCode {
+            stage: GiftStage::Redeemed,
+            ..
+        })
+    )));
+    assert_eq!(*lock(&calls), 1);
+    assert!(!app.client.snapshot_ref().deep_link_preview.busy);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .premium_effects_available
+    );
+    assert!(matches!(
+        app.client
+            .snapshot_ref()
+            .self_extended_profile
+            .account_limits,
+        crangram_client::AccountLimits::Available {
+            premium: Some(true),
+            ..
+        }
+    ));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.premium)
+    );
+}
+
+#[test]
+fn gift_failures_hide_codes_and_require_a_fresh_check() {
+    use crangram_tl::api::functions::payments::{ApplyGiftCode, CheckGiftCode};
+    for (answer, expected) in [
+        (Reply::Error(400, "GIFT_SLUG_EXPIRED".into()), "expired"),
+        (Reply::Error(400, "GIFT_SLUG_INVALID".into()), "invalid"),
+        (
+            Reply::Error(420, "PREMIUM_SUB_ACTIVE_UNTIL_1900000000".into()),
+            "subscription ends",
+        ),
+        (Reply::Error(400, "SyntheticGift".into()), "Reopen"),
+        (Reply::Result(Vec::new()), "Reopen"),
+        (Reply::Disconnect, "Reopen"),
+    ] {
+        let mut response = Some(answer);
+        let mut app = SignedIn::new(move |query| {
+            if CheckGiftCode::from_bytes(query).is_ok() {
+                return Reply::Result(checked_gift(false));
+            }
+            if ApplyGiftCode::from_bytes(query).is_ok() {
+                return response.take().expect("no automatic retry");
+            }
+            Reply::Silence
+        });
+        let ready = open_gift(&mut app);
+        let offer = review_gift(&mut app, ready);
+        decide(&mut app, offer, GiftDecision::Redeem);
+        assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.error.is_some()));
+        decide(&mut app, offer, GiftDecision::Redeem);
+        let snapshot = app.client.snapshot_ref();
+        let state = &snapshot.deep_link_preview;
+        assert!(
+            state
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains(expected)),
+            "{state:?}"
+        );
+        assert!(!state.busy && state.preview.is_none());
+        assert!(!format!("{state:?}").contains("SyntheticGift"));
+        assert!(
+            !snapshot
+                .status_banner
+                .as_deref()
+                .is_some_and(|message| message.contains("SyntheticGift"))
+        );
+    }
+}
+
+#[test]
+fn late_gift_success_syncs_the_account_without_replacing_a_new_sheet() {
+    use crangram_tl::api::functions::{
+        messages::SetTyping,
+        payments::{ApplyGiftCode, CheckGiftCode},
+    };
+    let held = Arc::new(Mutex::new(false));
+    let received = Arc::clone(&held);
+    let mut app = SignedIn::new(move |query| {
+        if CheckGiftCode::from_bytes(query).is_ok() {
+            let mut gift = types::payments::CheckedGiftCode::from_bytes(&checked_gift(false))
+                .expect("checked gift");
+            gift.to_id = Some(83);
+            return Reply::Result(gift.to_bytes());
+        }
+        if ApplyGiftCode::from_bytes(query).is_ok() {
+            assert!(!*lock(&received));
+            *lock(&received) = true;
+            return Reply::Hold;
+        }
+        if SetTyping::from_bytes(query).is_ok() {
+            return Reply::FlushOldestHeldResult(gift_update());
+        }
+        Reply::Silence
+    });
+    let ready = open_gift(&mut app);
+    let offer = review_gift(&mut app, ready);
+    decide(&mut app, offer, GiftDecision::Redeem);
+    assert!(app.tick_until(|_| *lock(&held)));
+    assert_eq!(current_gift(&app), GiftStage::Redeeming);
+    assert!(app.client.snapshot_ref().deep_link_preview.busy);
+    decide(&mut app, offer, GiftDecision::Redeem);
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/share/url?url=https%3A%2F%2Fexample.org".into(),
+    ));
+    app.client
+        .dispatch(ClientCommand::SendTyping(super::support::CHAT));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.premium)
+    }));
+    let state = &app.client.snapshot_ref().deep_link_preview;
+    assert!(matches!(
+        state.preview,
+        Some(DeepLinkPreview::ShareIntent { .. })
+    ));
+    assert!(!state.busy && state.error.is_none());
 }

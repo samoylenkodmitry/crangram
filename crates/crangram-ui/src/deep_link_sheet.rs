@@ -1,7 +1,9 @@
 //! Liquid Glass preview & confirmation modal for private invitations and extended Telegram links (`D09`).
 
 use crangram_client::{
-    BotStartScope, ChatId, DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer, StickerPackKind,
+    BotStartScope, ChatId, DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer,
+    StickerPackKind,
+    deep_link_preview::{GiftDecision, GiftStage},
 };
 use cranpose::{
     prelude::{
@@ -180,6 +182,68 @@ fn HeaderRow(title: &'static str, palette: CrangramPalette, vm: Handle<DeepLinkV
 }
 
 #[composable]
+fn GiftActions(
+    stage: GiftStage,
+    passed_on: bool,
+    palette: CrangramPalette,
+    vm: Handle<DeepLinkViewModel>,
+) {
+    let status = match stage {
+        GiftStage::Used => "Already redeemed",
+        GiftStage::Redeemed => "Premium activated on this account",
+        GiftStage::Redeeming => "Redeeming gift…",
+        GiftStage::Ready(offer) => {
+            PillButton(
+                "Review gift".to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-review-gift"),
+                move || vm.get().on_gift_decision(offer, GiftDecision::Review),
+            );
+            return;
+        }
+        GiftStage::Confirm(offer) => {
+            let prompt = if passed_on {
+                "The original recipient can no longer use this gift if you redeem it. Apply Premium to your signed-in account?"
+            } else {
+                "Apply Premium to your signed-in account? You can only use this gift once."
+            };
+            Text(
+                prompt,
+                Modifier::empty(),
+                text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+            );
+            PillButton(
+                "Cancel".to_owned(),
+                palette.surface_elevated,
+                palette.text_primary,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-cancel-gift"),
+                move || vm.get().on_gift_decision(offer, GiftDecision::Cancel),
+            );
+            PillButton(
+                "Redeem".to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-redeem-gift"),
+                move || vm.get().on_gift_decision(offer, GiftDecision::Redeem),
+            );
+            return;
+        }
+    };
+    Text(
+        status,
+        Modifier::empty(),
+        text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
+    );
+}
+
+#[composable]
 fn PreviewContent(
     preview: DeepLinkPreview,
     busy: bool,
@@ -345,15 +409,17 @@ fn PreviewContent(
             days,
             sender,
             recipient,
-            used,
+            account_name,
+            stage,
             giveaway,
         } => {
             use crangram_client::deep_link_preview::GiftRecipient;
+            let passed_on = matches!(&recipient, GiftRecipient::Other(_));
             let recipient = match recipient {
                 GiftRecipient::CurrentAccount => "For your account".to_owned(),
                 GiftRecipient::Unspecified => "No recipient specified".to_owned(),
-                GiftRecipient::Other(Some(name)) => format!("For {name}"),
-                GiftRecipient::Other(None) => "For another account".to_owned(),
+                GiftRecipient::Other(Some(name)) => format!("Originally for {name}"),
+                GiftRecipient::Other(None) => "Originally for another account".to_owned(),
             };
             Column(
                 Modifier::empty()
@@ -390,15 +456,16 @@ fn PreviewContent(
                             text_style(14.0, FontWeight::MEDIUM, palette.accent_text),
                         );
                     }
-                    Text(
-                        if used {
-                            "Already redeemed"
-                        } else {
-                            "Unused · Preview only"
-                        },
-                        Modifier::empty(),
-                        text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
-                    );
+                    if matches!(stage, GiftStage::Confirm(_))
+                        && let Some(name) = account_name.as_deref()
+                    {
+                        Text(
+                            format!("Signed in as {name}"),
+                            Modifier::empty().test_tag("deep-link-gift-account"),
+                            text_style(14.0, FontWeight::BOLD, palette.text_primary),
+                        );
+                    }
+                    GiftActions(stage, passed_on, palette, vm);
                 },
             );
         }

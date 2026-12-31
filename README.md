@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **630 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **632 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 469 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 471 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 391 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 392 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1088,7 +1088,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>45 checks · E01–E03</summary>
+<summary>47 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1098,8 +1098,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | See Telegram’s file size limit | Tested | The comparison converts the server’s part counts to a maximum file size using Telegram’s [largest upload part](https://core.telegram.org/api/files#uploading-files). Actual transfers also depend on the device and sender. | [Client](crates/crangram-client/tests/transfers/account_limits.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
 | Verify Premium limits with eligible accounts | Eligibility | Check enforcement for file uploads, accounts, folders and pinned chats. | — |
 | Manage a subscription | Eligibility | Check renewal, cancellation and the storefront for the selected platform. | — |
-| Preview a Premium gift code | Tested | Both [link formats](https://core.telegram.org/api/links#premium-giftcode-links) request a [read-only check](https://core.telegram.org/method/payments.checkGiftCode). The sheet shows the duration, intended recipient and redemption status. The preview omits the gift code. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) |
-| Redeem or send a gift subscription | Eligibility | Check recipient identity and gift code validity. | — |
+| Preview a Premium gift code | Tested | Both [link formats](https://core.telegram.org/api/links#premium-giftcode-links) request a [read-only check](https://core.telegram.org/method/payments.checkGiftCode). The sheet shows the duration, original recipient and redemption status. The preview omits the gift code. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) |
+| Review a gift before redemption | Tested | [Gifts can change hands](https://core.telegram.org/api/giveaways). The sheet warns about a different original recipient. Cancel returns to the preview. Changing the account or preview invalidates a pending confirmation. | [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) · [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) |
+| Apply a Premium gift to the current account | Tested | A final tap sends one [redemption request](https://core.telegram.org/method/payments.applyGiftCode). An account update refreshes the profile, limits and effect picker even after the sheet closes. A disconnect requires another check. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) |
+| Redeem or send a gift subscription | Eligibility | Verify redemption and subscription dates on an eligible account. Gift purchases and delivery still need implementation. | — |
 | Set an animated emoji status | Eligibility | Check expiration and account rights. | — |
 | Preview an invoice | Partial | [Invoice cards](https://core.telegram.org/constructor/messageMediaInvoice) show the total in currency units or Stars. They identify test invoices and shipping address requests. Unpaid cards open an order review. Invoice attachments and payment submission remain incomplete. | [Prices](crates/crangram-client/tests/media_playback.rs) · [Checkout guard](crates/crangram-ui/tests/bot_interactions.rs) |
 | Review an unpaid invoice | Tested | Review order requests the [payment form](https://core.telegram.org/method/payments.getPaymentForm) for the selected message. The dialog identifies test orders and recurring payments. | [Client](crates/crangram-client/tests/transfers/checkout.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |

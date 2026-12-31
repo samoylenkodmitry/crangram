@@ -15,6 +15,16 @@ fn publish(c: &mut TelegramClient, limits: AccountLimits) {
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
+// Account updates can arrive after the gift sheet closes. Reuse the loaded
+// quotas and refresh the selected plan from the authoritative user record.
+pub(super) fn plan_changed(c: &mut TelegramClient, user: &crate::updates::UserRecord) {
+    c.mark_dirty_slices(DirtySlices::PROFILE.union(DirtySlices::EFFECTS_DICE_EMOJI));
+    if let AccountLimits::Available { premium, .. } = &mut c.self_extended_profile.account_limits {
+        *premium = Some(user.premium);
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+    }
+}
+
 pub(super) fn load(c: &mut TelegramClient) {
     if !matches!(c.auth_stage, AuthStage::Authorized)
         || c.self_extended_profile.account_limits == AccountLimits::Loading

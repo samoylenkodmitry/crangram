@@ -9,6 +9,7 @@ mod support;
 use crangram_client::{
     BotStartScope, ChatId, ClientCommand, DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer,
     StickerPackKind,
+    deep_link_preview::{GiftDecision, GiftOffer, GiftRecipient, GiftStage},
 };
 use support::{CHAT, conversation, render};
 
@@ -213,40 +214,56 @@ fn extended_link_previews_handle_bot_sticker_folder_share_and_redacted_proxy() {
         .assert_exists();
 }
 
+const OFFER: GiftOffer = GiftOffer {
+    account: 8,
+    sequence: 11,
+};
+
+fn gift_sheet(recipient: GiftRecipient, stage: GiftStage) -> DeepLinkPreviewState {
+    DeepLinkPreviewState {
+        preview: Some(DeepLinkPreview::GiftCode {
+            days: 90,
+            sender: Some("Reader Club".into()),
+            recipient,
+            account_name: Some("Alex".to_owned()),
+            stage,
+            giveaway: true,
+        }),
+        busy: stage == GiftStage::Redeeming,
+        ..Default::default()
+    }
+}
+
 #[test]
-fn gift_sheet_shows_recipient_and_redeemed_state_without_an_apply_action() {
-    use crangram_client::deep_link_preview::GiftRecipient;
-    for (recipient, used, recipient_text, status) in [
+fn gift_sheet_shows_the_original_recipient_and_only_offers_review_for_unused_gifts() {
+    for (recipient, stage, recipient_text, status) in [
         (
             GiftRecipient::CurrentAccount,
-            false,
+            GiftStage::Ready(OFFER),
             "For your account",
-            "Unused · Preview only",
+            "Review gift",
         ),
         (
             GiftRecipient::Other(None),
-            true,
-            "For another account",
+            GiftStage::Used,
+            "Originally for another account",
             "Already redeemed",
         ),
         (
             GiftRecipient::Unspecified,
-            false,
+            GiftStage::Redeeming,
             "No recipient specified",
-            "Unused · Preview only",
+            "Redeeming gift…",
+        ),
+        (
+            GiftRecipient::Other(Some("Sam".into())),
+            GiftStage::Redeemed,
+            "Originally for Sam",
+            "Premium activated on this account",
         ),
     ] {
         let mut snap = conversation();
-        snap.deep_link_preview = DeepLinkPreviewState {
-            preview: Some(DeepLinkPreview::GiftCode {
-                days: 90,
-                sender: Some("Reader Club".into()),
-                recipient,
-                used,
-                giveaway: true,
-            }),
-            ..Default::default()
-        };
+        snap.deep_link_preview = gift_sheet(recipient, stage);
         let mut robot = render(snap, |_| {});
         robot.find_by_tag("deep-link-gift-code").assert_exists();
         for expected in [
@@ -258,6 +275,37 @@ fn gift_sheet_shows_recipient_and_redeemed_state_without_an_apply_action() {
         ] {
             robot.find_by_text(expected).assert_exists();
         }
-        assert!(!robot.find_by_text("Redeem").exists());
+        assert!(!robot.find_by_tag("deep-link-redeem-gift").exists());
+        assert_eq!(
+            robot.find_by_tag("deep-link-review-gift").exists(),
+            matches!(stage, GiftStage::Ready(_))
+        );
+    }
+}
+
+#[test]
+fn gift_review_cancel_and_redeem_dispatch_only_the_displayed_decision() {
+    for (stage, button, decision) in [
+        (GiftStage::Ready(OFFER), "Review gift", GiftDecision::Review),
+        (GiftStage::Confirm(OFFER), "Cancel", GiftDecision::Cancel),
+        (GiftStage::Confirm(OFFER), "Redeem", GiftDecision::Redeem),
+    ] {
+        let mut snap = conversation();
+        snap.deep_link_preview = gift_sheet(GiftRecipient::Other(None), stage);
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::DecideGift { offer, decision } = cmd {
+                sink.borrow_mut().push((offer, decision));
+            }
+        });
+        if matches!(stage, GiftStage::Confirm(_)) {
+            robot.find_by_text("Signed in as Alex").assert_exists();
+            robot.find_by_text("The original recipient can no longer use this gift if you redeem it. Apply Premium to your signed-in account?").assert_exists();
+        }
+        assert!(commands.borrow().is_empty());
+        assert!(robot.find_by_text(button).click());
+        robot.wait_for_motion();
+        assert_eq!(*commands.borrow(), [(OFFER, decision)]);
     }
 }

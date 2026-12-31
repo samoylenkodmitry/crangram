@@ -31,21 +31,14 @@ pub(crate) enum DeepLinkResolveTarget {
 }
 
 pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: TelegramDeepLink) {
-    c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
+    clear_state(c);
     let seq = c.deep_link_seq;
     let safe_raw = match &link {
         TelegramDeepLink::Proxy { server, port, .. } => Some(format!("proxy://{server}:{port}")),
         TelegramDeepLink::GiftCode(_) => None,
         _ => Some(raw),
     };
-    c.deep_link_preview = DeepLinkPreviewState {
-        loading: false,
-        busy: false,
-        raw_link: safe_raw,
-        preview: None,
-        status_message: None,
-        error: None,
-    };
+    c.deep_link_preview.raw_link = safe_raw;
 
     match link {
         TelegramDeepLink::Invite { hash } => {
@@ -140,9 +133,10 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
             )
             .is_err()
             {
-                gift_unavailable(c, seq);
+                super::gift::unavailable(c, seq);
                 return;
             }
+            c.checked_gift = Some(crate::GiftCode(request.slug));
         }
         TelegramDeepLink::FolderInvite { slug } => {
             c.deep_link_preview.loading = true;
@@ -512,59 +506,6 @@ pub(crate) fn on_check_folder_invite_result(
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 
-pub(super) fn gift_unavailable(c: &mut TelegramClient, seq: u64) {
-    fail_load(c, seq, "Telegram could not verify this gift code.".into());
-}
-
-pub(super) fn gift_checked(c: &mut TelegramClient, seq: u64, body: &[u8]) {
-    use crate::deep_link_preview::GiftRecipient;
-    if c.deep_link_seq != seq {
-        return;
-    }
-    let Some(gift) = types::payments::CheckedGiftCode::from_bytes(body)
-        .ok()
-        .filter(|g| g.days > 0)
-    else {
-        gift_unavailable(c, seq);
-        return;
-    };
-    let name = |id| {
-        gift.users
-            .iter()
-            .filter_map(|user| extract_user_record(user, gift.date))
-            .find(|user| user.id == id)
-            .map(|user| user.display_name())
-    };
-    let sender = gift
-        .from_id
-        .as_ref()
-        .map(peer_to_chat_id)
-        .and_then(|peer| match peer {
-            ChatId::User(id) => name(id),
-            ChatId::Group(id) | ChatId::Channel(id) => gift
-                .chats
-                .iter()
-                .filter_map(extract_chat_record)
-                .find(|room| room.id == id && room.is_channel == matches!(peer, ChatId::Channel(_)))
-                .map(|room| room.title),
-            ChatId::Secret(_) => None,
-        });
-    let recipient = match gift.to_id {
-        None => GiftRecipient::Unspecified,
-        Some(id) if Some(id) == c.session.user_id => GiftRecipient::CurrentAccount,
-        Some(id) => GiftRecipient::Other(name(id)),
-    };
-    c.deep_link_preview.loading = false;
-    c.deep_link_preview.preview = Some(DeepLinkPreview::GiftCode {
-        days: gift.days,
-        sender,
-        recipient,
-        used: gift.used_date.is_some(),
-        giveaway: gift.via_giveaway,
-    });
-    c.mark_dirty_slices(DirtySlices::DEEP_LINK);
-}
-
 pub(crate) fn on_check_story_result(
     c: &mut TelegramClient,
     seq: u64,
@@ -847,8 +788,7 @@ pub(crate) fn handle_apply_share_intent(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn handle_close(c: &mut TelegramClient) {
-    c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
-    c.deep_link_preview = DeepLinkPreviewState::default();
+    clear_state(c);
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 
@@ -866,6 +806,17 @@ pub(crate) fn on_action_error(c: &mut TelegramClient, seq: u64, err: &RpcErrorIn
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    if c.checked_gift.is_some()
+        || matches!(
+            c.deep_link_preview.preview,
+            Some(DeepLinkPreview::GiftCode {
+                stage: crate::deep_link_preview::GiftStage::Redeeming,
+                ..
+            })
+        )
+    {
+        super::gift::uncertain(c, c.deep_link_seq);
+    }
     c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
     if c.deep_link_preview.loading || c.deep_link_preview.busy {
         c.deep_link_preview.loading = false;
@@ -876,6 +827,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.checked_gift = None;
     c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
     c.deep_link_preview = DeepLinkPreviewState::default();
 }
