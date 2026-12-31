@@ -39,6 +39,8 @@ pub(crate) struct DialogListUiState {
     pub(crate) active_folder_id: i32,
     /// The chats of the active folder or the results of the search.
     pub(crate) visible_dialogs: Arc<[DialogSummary]>,
+    /// Visible labels for every chat, in folder order.
+    pub(crate) folder_tags: crate::data::FolderTags,
     /// The chats of the other folders.
     pub(crate) folder_pages: Arc<[FolderPage]>,
     pub(crate) dialog_batch: Option<crangram_client::DialogBatchSummary>,
@@ -152,6 +154,7 @@ fn build_dialog_list_state(
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
         recent_searches: Arc::clone(&dialogs.recent_searches),
+        folder_tags: dialogs.folder_tags.clone(),
         folder_pages: Arc::clone(&dialogs.folder_pages),
         dialog_batch: dialogs.dialog_batch.clone(),
         query: Arc::from(query),

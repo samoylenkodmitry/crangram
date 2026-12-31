@@ -1,4 +1,30 @@
-use crangram_tl::api::{enums, types};
+use crangram_tl::{
+    TlSerialize,
+    api::{enums, types},
+};
+
+use super::{ACCOUNT, Reply};
+
+pub(crate) fn account(premium: bool) -> Reply {
+    Reply::Result(
+        types::messages::Dialogs {
+            dialogs: vec![],
+            messages: vec![],
+            chats: vec![],
+            topics: None,
+            users: vec![user_peer(
+                ACCOUNT,
+                111,
+                if premium {
+                    UserRole::PremiumAccount
+                } else {
+                    UserRole::FreeAccount
+                },
+            )],
+        }
+        .to_bytes(),
+    )
+}
 
 pub(crate) enum UserRole {
     Contact,

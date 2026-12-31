@@ -228,7 +228,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Preview a shared folder | Tested | The preview lets a user join selected chats. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
 | Manage folder invitation links | Tested | The shared folder panel handles sharing and revocation. | [UI](crates/crangram-ui/tests/shared_folders.rs) · [Client](crates/crangram-client/tests/transfers/shared_folders.rs) |
 | Review additions to a shared list | Tested | The banner offers updates and selective leave. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
-| Assign a folder icon and color | Partial | The editor adds, replaces or clears an emoji. Regular and shared folders retain tag colors and custom emoji when the title changes. The [account rules for tag colors](https://core.telegram.org/api/folders) still need a color picker. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
+| Assign a folder icon and color | Tested | The editor adds, replaces or clears an emoji. Eligible accounts can enable [folder tags](https://core.telegram.org/api/folders#folder-tags) and choose a color or hide a label. The chat list shows confirmed folder memberships below the message preview. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
 | Choose the default folder at launch | Tested | Persists the chosen launch folder per account in Settings -> Chat folders, restores it automatically on startup once folders load, and falls back to All Chats if deleted. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>

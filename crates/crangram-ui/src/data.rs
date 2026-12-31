@@ -1,6 +1,7 @@
 // Application services and reactive repositories isolated from Cranpose UI types.
 
 mod appearance;
+mod folder_tags;
 mod glass_tuning;
 mod saved_text;
 mod telegram_repository;
@@ -13,6 +14,7 @@ pub(crate) use appearance::{
 };
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
+pub(crate) use folder_tags::{FolderLabel, FolderTags};
 pub(crate) use glass_tuning::{
     GlassKnob, GlassLook, GlassSurface, GlassTarget, GlassTuning, KnobGroup,
 };

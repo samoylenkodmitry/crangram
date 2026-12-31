@@ -327,7 +327,17 @@ fn saving_regular_and_shared_folders_keeps_their_server_appearance() {
         Reply::Silence
     });
     assert!(app.tick_until(|c| c.snapshot_ref().folder_rules.len() == 2));
-    for (index, mut rule) in app.client.snapshot().folder_rules.into_iter().enumerate() {
+    let initial = app.client.snapshot();
+    assert!(initial.folder_editor.tags_enabled);
+    assert_eq!(
+        initial.folder_rules[0].appearance.tag(),
+        Some(crangram_client::FolderTagColor::Red)
+    );
+    assert_eq!(
+        initial.folder_rules[1].appearance.tag(),
+        Some(crangram_client::FolderTagColor::Hidden)
+    );
+    for (index, mut rule) in initial.folder_rules.into_iter().enumerate() {
         if rule.is_chatlist {
             rule.title.push('s');
         } else {
@@ -344,4 +354,111 @@ fn saving_regular_and_shared_folders_keeps_their_server_appearance() {
     let tabs = &app.client.snapshot_ref().folders;
     assert!(tabs.iter().any(|t| t.title == "☕ ⭐ Work"));
     assert!(tabs.iter().any(|t| t.title == "🚀 ⭐ Works"));
+}
+
+#[test]
+fn folder_tag_edits_require_premium_and_server_confirmation() {
+    use crangram_client::FolderTagColor;
+    use functions::messages::{
+        GetDialogFilters, GetDialogs, ToggleDialogFilterTags, UpdateDialogFilter,
+    };
+    for premium in [false, true] {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&sent);
+        let mut reject = true;
+        let mut reject_hide = true;
+        let mut app = SignedIn::new(move |query| {
+            if GetDialogs::from_bytes(query).is_ok() {
+                return super::support::user::account(premium);
+            }
+            if GetDialogFilters::from_bytes(query).is_ok() {
+                return Reply::Result(
+                    types::messages::DialogFilters {
+                        tags_enabled: false,
+                        filters: vec![dialog_filter_tl(2, "Work", true, vec![])],
+                    }
+                    .to_bytes(),
+                );
+            }
+            if let Ok(toggle) = ToggleDialogFilterTags::from_bytes(query) {
+                assert!(premium);
+                if std::mem::take(&mut reject) {
+                    return Reply::Error(403, "PREMIUM_ACCOUNT_REQUIRED".into());
+                }
+                let accepted = toggle.enabled || !std::mem::take(&mut reject_hide);
+                return Reply::Result(accepted.to_bytes());
+            }
+            if let Ok(change) = UpdateDialogFilter::from_bytes(query) {
+                assert!(premium);
+                let Some(enums::DialogFilter::DialogFilter(rule)) = change.filter else {
+                    panic!("regular")
+                };
+                log.lock().expect("tag log").push(rule.color);
+                return Reply::Result(true.to_bytes());
+            }
+            Reply::Silence
+        });
+        assert!(app.tick_until(|client| {
+            client.snapshot_ref().folder_rules.len() == 1
+                && client
+                    .snapshot_ref()
+                    .profile
+                    .as_ref()
+                    .is_some_and(|p| p.premium == premium)
+        }));
+        let mut edit = app.client.snapshot().folder_rules.remove(0);
+        edit.appearance.select_tag(FolderTagColor::Red);
+        app.client.dispatch(ClientCommand::SaveFolder(edit));
+        app.client.tick();
+        assert!(app.client.snapshot_ref().folder_editor.error.is_some());
+        assert!(sent.lock().expect("tag log").is_empty());
+        app.client.dispatch(ClientCommand::SetFolderTags(
+            crangram_client::FolderTagVisibility::Show,
+        ));
+        app.client.tick();
+        assert!(app.tick_until(|client| {
+            let state = &client.snapshot_ref().folder_editor;
+            !state.busy && state.error.is_some() && !state.tags_enabled
+        }));
+        if !premium {
+            continue;
+        }
+        app.client.dispatch(ClientCommand::SetFolderTags(
+            crangram_client::FolderTagVisibility::Show,
+        ));
+        assert!(app.tick_until(|c| c.snapshot_ref().folder_editor.tags_enabled));
+        for color in [
+            FolderTagColor::Red,
+            FolderTagColor::Pink,
+            FolderTagColor::Hidden,
+        ] {
+            let mut edit = app.client.snapshot().folder_rules.remove(0);
+            edit.appearance.select_tag(color);
+            app.client.dispatch(ClientCommand::SaveFolder(edit));
+            assert!(app.tick_until(|client| {
+                let s = client.snapshot_ref();
+                s.folder_editor.tags_enabled
+                    && !s.folder_editor.busy
+                    && s.folder_rules[0].appearance.tag() == Some(color)
+            }));
+        }
+        assert_eq!(*sent.lock().expect("tag log"), [Some(0), Some(6), Some(-1)]);
+        app.client.dispatch(ClientCommand::SetFolderTags(
+            crangram_client::FolderTagVisibility::Hide,
+        ));
+        app.client.tick();
+        assert!(app.tick_until(|c| !c.snapshot_ref().folder_editor.busy
+            && c.snapshot_ref().folder_editor.error.is_some()));
+        assert!(
+            app.client.snapshot_ref().folder_editor.tags_enabled,
+            "a BoolFalse response must keep the last confirmed value"
+        );
+        app.client.dispatch(ClientCommand::SetFolderTags(
+            crangram_client::FolderTagVisibility::Hide,
+        ));
+        assert!(app.tick_until(|c| {
+            let state = &c.snapshot_ref().folder_editor;
+            !state.tags_enabled && !state.busy && state.error.is_none()
+        }));
+    }
 }

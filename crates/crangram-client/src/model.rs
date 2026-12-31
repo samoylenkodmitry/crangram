@@ -2511,6 +2511,8 @@ pub enum ClientCommand {
     SelectFolder(i32),
     /// Creates or updates a Telegram chat folder (`messages.updateDialogFilter`).
     SaveFolder(crate::FolderRule),
+    /// Shows or hides chat folder labels for this account.
+    SetFolderTags(crate::FolderTagVisibility),
     /// Deletes a custom Telegram chat folder by ID (`messages.updateDialogFilter`).
     DeleteFolder(i32),
     /// Persists a new display order for custom chat folders (`messages.updateDialogFiltersOrder`).
