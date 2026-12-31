@@ -37,6 +37,11 @@ pub(super) fn BusinessBotsPage(vm: Handle<SettingsViewModel>, palette: CrangramP
                 move || {
                     let status = match page.status {
                         Status::Unloaded | Status::Loading => "Loading connected bots…",
+                        Status::Finding => "Checking business bot…",
+                        Status::Unavailable => {
+                            "Enter the username of a bot that supports business connections."
+                        }
+                        Status::Connecting => "Connecting business bot…",
                         Status::Disconnecting => "Disconnecting bot…",
                         Status::RefreshRequired => {
                             "Access could not be verified. Refresh the list before making changes."
@@ -59,6 +64,11 @@ pub(super) fn BusinessBotsPage(vm: Handle<SettingsViewModel>, palette: CrangramP
                             Modifier::empty().test_tag("business-bots-refresh"),
                             move || vm.get().on_open_business_bots(),
                         );
+                    }
+                    if matches!(page.status, Status::Ready | Status::Unavailable)
+                        && page.entries.is_empty()
+                    {
+                        super::business_grant::Grant(vm, &page, palette);
                     }
                     if page.status == Status::Ready {
                         for bot in page.entries.iter() {

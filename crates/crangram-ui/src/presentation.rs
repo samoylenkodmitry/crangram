@@ -16,6 +16,8 @@ mod business_hours_editor;
 pub(crate) use business_hours_editor::{BusinessHoursEditor, HoursReview};
 mod business_address_editor;
 pub(crate) use business_address_editor::{AddressReview, BusinessAddressEditor};
+mod business_grant_editor;
+pub(crate) use business_grant_editor::BusinessGrantEditor;
 mod business_reply_editor;
 mod calendar_view_model;
 mod call_view_model;

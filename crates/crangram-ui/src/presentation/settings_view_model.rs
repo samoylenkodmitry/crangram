@@ -483,6 +483,20 @@ impl SettingsViewModel {
         super::QuickRepliesViewModel::new(scope, self.telegram.clone(), None)
     }
 
+    pub(crate) fn on_find_business_bot(&self, username: String, revision: u64) {
+        self.telegram
+            .dispatch(ClientCommand::FindBusinessBot { username, revision });
+    }
+
+    pub(crate) fn business_grant_editor(
+        &self,
+        scope: MainScope,
+        bot: i64,
+        revision: u64,
+    ) -> super::BusinessGrantEditor {
+        super::BusinessGrantEditor::new(scope, self.telegram.clone(), bot, revision)
+    }
+
     pub(crate) fn on_open_business_bots(&self) {
         self.page.set(super::SettingsPage::BusinessBots);
         self.telegram.dispatch(ClientCommand::LoadBusinessBots);

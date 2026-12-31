@@ -122,7 +122,10 @@ pub use quick_replies::{
 mod bot_chat;
 pub use bot_chat::{BotChatAccess, BotChatAction, BotChatStatus};
 mod business_bots;
-pub use business_bots::{BusinessBot, BusinessBots, BusinessBotsStatus};
+pub use business_bots::{
+    BusinessBot, BusinessBotCandidate, BusinessBotGrant, BusinessBotPermission, BusinessBots,
+    BusinessBotsStatus,
+};
 mod business_links;
 pub use business_links::{BusinessLink, BusinessLinkChange, BusinessLinkStatus, BusinessLinks};
 mod business_schedule;
