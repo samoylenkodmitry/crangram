@@ -400,6 +400,7 @@ fn PermissionsAndSlowModeSection(
             },
         );
     }
+    crate::group_moderation_extras::AutomatedModeratorCard(chat, state, vm, palette);
 }
 
 #[composable]

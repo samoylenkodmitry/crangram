@@ -89,6 +89,9 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
         has_more_restricted: false,
         banned: Vec::new(),
         has_more_banned: false,
+        guard_policy: crate::GuardJoinPolicy::Disabled,
+        guard_bot_id: None,
+        guard_bot_name: None,
     };
 
     if !c.link.is_ready() {
@@ -257,6 +260,15 @@ pub(crate) fn on_moderation_full_result(c: &mut TelegramClient, chat: ChatId, bo
     match resp.full_chat {
         enums::ChatFull::ChannelFull(full) => {
             c.group_moderation.slow_mode_seconds = full.slowmode_seconds.unwrap_or(0).max(0);
+            c.group_moderation.guard_bot_id = full.guard_bot_id;
+            c.group_moderation.guard_bot_name = full
+                .guard_bot_id
+                .map(|id| super::bot_management::resolve_bot_label(c, id));
+            c.group_moderation.guard_policy = if full.guard_bot_id.is_some() {
+                crate::GuardJoinPolicy::RequireApproval
+            } else {
+                crate::GuardJoinPolicy::Disabled
+            };
         }
         enums::ChatFull::ChatFull(full) => {
             c.group_moderation.slow_mode_seconds = 0;

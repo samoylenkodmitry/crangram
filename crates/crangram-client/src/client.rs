@@ -38,7 +38,9 @@ pub use discussion_peer::DiscussionPeer;
 mod draft_reply;
 mod draft_target;
 pub use draft_target::{DraftPreviewPreference, DraftTarget};
+mod ai_assist;
 mod album_composer;
+mod bot_management;
 mod calendar;
 mod call_history;
 mod channel_direct_messages;
@@ -1031,6 +1033,33 @@ pub(crate) enum PendingRpc {
     GetModerationFull {
         chat: ChatId,
     },
+    GetAdminedBots,
+    CreateDelegatedBot,
+    SetBotInfo {
+        bot_id: i64,
+        name: String,
+        about: String,
+        description: String,
+    },
+    SetBotSettings {
+        bot_id: i64,
+        bot_to_bot: Option<crate::BotSettingToggle>,
+    },
+    ExportBotToken {
+        bot_id: i64,
+        action: crate::BotTokenAction,
+    },
+    AssignGuardBot {
+        chat: ChatId,
+        policy: crate::GuardJoinPolicy,
+        guard_bot_id: Option<i64>,
+    },
+    ComposeMessageWithAi {
+        seq: u64,
+    },
+    SummarizeText {
+        seq: u64,
+    },
     GetModerationParticipants {
         chat: ChatId,
         kind: crate::ModerationParticipantKind,
@@ -1489,6 +1518,8 @@ pub struct TelegramClient {
     pub(crate) chat_stats: chat_stats::ChatStatsStore,
     pub(crate) community_discovery: community_discovery::CommunityDiscoveryStore,
     pub(crate) channel_feed: channel_feed::ChannelFeedStore,
+    pub(crate) bot_management: crate::BotManagementState,
+    pub(crate) ai_assist: crate::AiAssistState,
     pub(crate) stories: stories::StoriesStore,
     pub(crate) group_moderation: crate::GroupModerationState,
     pub(crate) moderation_user_cache: HashMap<i64, i64>,
@@ -1935,6 +1966,8 @@ impl TelegramClient {
             chat_stats: chat_stats::ChatStatsStore::default(),
             community_discovery: community_discovery::CommunityDiscoveryStore::default(),
             channel_feed: channel_feed::ChannelFeedStore::default(),
+            bot_management: crate::BotManagementState::default(),
+            ai_assist: crate::AiAssistState::default(),
             stories: stories::StoriesStore::default(),
             group_moderation: crate::GroupModerationState::default(),
             moderation_user_cache: HashMap::new(),
@@ -4336,6 +4369,67 @@ impl TelegramClient {
             ClientCommand::InvokeEphemeralCallback { chat, msg_id, data } => {
                 group_ephemeral::invoke_callback(self, chat, msg_id, data);
             }
+            ClientCommand::SetMiniAppDevicePermission {
+                bot_id,
+                feature,
+                decision,
+            } => {
+                mini_apps::set_device_permission(self, bot_id, feature, decision);
+            }
+            ClientCommand::OpenBotManagement => {
+                bot_management::handle_open_bot_management(self);
+            }
+            ClientCommand::CloseBotManagement => {
+                bot_management::handle_close_bot_management(self);
+            }
+            ClientCommand::LoadManagedBots => {
+                bot_management::handle_load_managed_bots(self);
+            }
+            ClientCommand::CreateDelegatedBot(req) => {
+                bot_management::handle_create_delegated_bot(self, req);
+            }
+            ClientCommand::UpdateBotProfile(req) => {
+                bot_management::handle_update_bot_profile(self, req);
+            }
+            ClientCommand::UpdateBotPermissions(req) => {
+                bot_management::handle_update_bot_permissions(self, req);
+            }
+            ClientCommand::ManageBotToken { bot_id, action } => {
+                bot_management::handle_manage_bot_token(self, bot_id, action);
+            }
+            ClientCommand::HideBotToken { bot_id } => {
+                bot_management::handle_hide_bot_token(self, bot_id);
+            }
+            ClientCommand::AssignGuardBot(req) => {
+                bot_management::handle_assign_guard_bot(self, req);
+            }
+            ClientCommand::OpenAiTextEditor { text } => {
+                ai_assist::handle_open_ai_editor(self, text);
+            }
+            ClientCommand::CloseAiTextEditor => {
+                ai_assist::handle_close_ai_editor(self);
+            }
+            ClientCommand::RunAiTextEdit(req) => {
+                ai_assist::handle_run_ai_edit(self, req);
+            }
+            ClientCommand::CancelAiTextEdit => {
+                ai_assist::handle_cancel_ai_edit(self);
+            }
+            ClientCommand::OpenTextSummary {
+                target,
+                original_text,
+            } => {
+                ai_assist::handle_open_summary(self, target, original_text);
+            }
+            ClientCommand::CloseTextSummary => {
+                ai_assist::handle_close_summary(self);
+            }
+            ClientCommand::RunTextSummary { to_lang, tone } => {
+                ai_assist::handle_run_summary(self, to_lang, tone);
+            }
+            ClientCommand::SetSummaryViewMode(mode) => {
+                ai_assist::handle_set_summary_view(self, mode);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -4540,6 +4634,8 @@ impl TelegramClient {
                 appearance_prefs::clear_on_disconnect(self);
                 localization::clear_on_disconnect(self);
                 mini_apps::clear_on_disconnect(self);
+                bot_management::clear_on_disconnect(self);
+                ai_assist::clear_on_disconnect(self);
                 downloads::restore::disconnected(self);
                 passkeys::on_disconnect(self);
                 rich_documents::on_disconnect(self);
@@ -5337,6 +5433,46 @@ impl TelegramClient {
                 channel_feed::on_hidden_channels_result(self, seq, body);
             }
             PendingRpc::FeedPostFeedback { .. } => {}
+            PendingRpc::GetAdminedBots => {
+                bot_management::on_admined_bots_result(self, body);
+            }
+            PendingRpc::CreateDelegatedBot => {
+                bot_management::on_create_bot_result(self, body);
+            }
+            PendingRpc::SetBotInfo {
+                bot_id,
+                name,
+                about,
+                description,
+            } => {
+                bot_management::on_set_bot_info_result(self, bot_id, name, about, description);
+            }
+            PendingRpc::SetBotSettings { bot_id, bot_to_bot } => {
+                bot_management::on_set_bot_settings_result(self, bot_id, bot_to_bot, body);
+            }
+            PendingRpc::ExportBotToken { bot_id, action } => {
+                bot_management::on_export_bot_token_result(self, bot_id, action, body);
+            }
+            PendingRpc::AssignGuardBot {
+                chat,
+                policy,
+                guard_bot_id,
+            } => {
+                bot_management::on_assign_guard_bot_result(
+                    self,
+                    chat,
+                    policy,
+                    guard_bot_id,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::ComposeMessageWithAi { seq } => {
+                ai_assist::on_compose_ai_result(self, seq, body);
+            }
+            PendingRpc::SummarizeText { seq } => {
+                ai_assist::on_summarize_result(self, seq, body);
+            }
             PendingRpc::GetJoinedCommunities { seq } => {
                 community_discovery::on_joined_communities(self, seq, body);
             }
@@ -6558,6 +6694,26 @@ impl TelegramClient {
                 channel_feed::on_feed_error(self, seq, &error);
                 return;
             }
+            PendingRpc::GetAdminedBots
+            | PendingRpc::CreateDelegatedBot
+            | PendingRpc::SetBotInfo { .. }
+            | PendingRpc::SetBotSettings { .. }
+            | PendingRpc::ExportBotToken { .. } => {
+                bot_management::on_rpc_error(self, &format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::AssignGuardBot { chat, .. } => {
+                bot_management::on_guard_bot_error(self, chat, &format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::ComposeMessageWithAi { seq } => {
+                ai_assist::on_compose_ai_error(self, seq, &format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::SummarizeText { seq } => {
+                ai_assist::on_summarize_error(self, seq, &format_rpc_error(&error));
+                return;
+            }
             PendingRpc::GetJoinedCommunities { seq } => {
                 community_discovery::on_communities_error(self, seq, &error);
                 return;
@@ -7751,6 +7907,9 @@ impl TelegramClient {
                 .localization
                 .clone_from(&self.localization);
             self.cached_snapshot.mini_apps.clone_from(&self.mini_apps);
+            self.cached_snapshot
+                .bot_management
+                .clone_from(&self.bot_management);
             self.cached_snapshot.passkeys.clone_from(&self.passkeys);
             self.cached_snapshot.passport.clone_from(&self.passport);
             self.cached_snapshot.accounts.clone_from(&self.accounts);
@@ -7790,6 +7949,7 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::TRANSCRIBE_TRANSLATE.union(DirtySlices::ACTIVE_CHAT)) {
             self.cached_snapshot.transcribe_translate =
                 self.transcribe_translate.snapshot(self.active_chat);
+            self.cached_snapshot.ai_assist.clone_from(&self.ai_assist);
         }
 
         if mask.intersects(
@@ -7924,6 +8084,8 @@ fn empty_snapshot() -> AppSnapshot {
         chat_stats: crate::ChatStatsState::default(),
         community_discovery: crate::CommunityDiscoveryState::default(),
         channel_feed: crate::ChannelFeedState::default(),
+        bot_management: crate::BotManagementState::default(),
+        ai_assist: crate::AiAssistState::default(),
         stories: crate::StoriesState::default(),
         group_moderation: crate::GroupModerationState::default(),
         member_actions: crate::MemberActionsState::default(),

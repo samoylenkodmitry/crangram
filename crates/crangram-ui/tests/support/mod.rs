@@ -141,6 +141,8 @@ pub(crate) fn conversation() -> AppSnapshot {
         chat_stats: Default::default(),
         community_discovery: Default::default(),
         channel_feed: Default::default(),
+        bot_management: Default::default(),
+        ai_assist: Default::default(),
         stories: Default::default(),
         group_moderation: crangram_client::GroupModerationState::default(),
         member_actions: Default::default(),

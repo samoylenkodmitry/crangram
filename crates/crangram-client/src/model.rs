@@ -2268,6 +2268,10 @@ pub struct AppSnapshot {
     pub community_discovery: crate::CommunityDiscoveryState,
     /// Personalized Telegram channel feed (`feed.*`, `L836`).
     pub channel_feed: crate::ChannelFeedState,
+    /// Delegated bot management, guest bot replies, and bot-to-bot settings (`L1128`-`L1131`).
+    pub bot_management: crate::BotManagementState,
+    /// AI text editing and post/article summarization state (`L1132`-`L1133`).
+    pub ai_assist: crate::AiAssistState,
     /// Telegram Stories tray, viewer, composer, archive, highlights, and viewers list (`B04`/`B05`).
     pub stories: crate::StoriesState,
     /// Open group/channel moderation & permissions dialog state.
@@ -5124,4 +5128,68 @@ pub enum ClientCommand {
         /// Emoji string being tapped.
         emoticon: String,
     },
+    /// Grants or revokes an independent Mini App file, location, or motion permission (`L912`).
+    SetMiniAppDevicePermission {
+        /// Target Mini App bot user ID.
+        bot_id: i64,
+        /// Device or attachment capability being updated.
+        feature: crate::MiniAppDeviceFeature,
+        /// Independent grant/revoke decision.
+        decision: crate::MiniAppPermissionDecision,
+    },
+    /// Opens the delegated bot management dialog and loads `bots.getAdminedBots` (`L1130`).
+    OpenBotManagement,
+    /// Closes the delegated bot management dialog and re-masks revealed tokens (`L1130`).
+    CloseBotManagement,
+    /// Refreshes the list of owned and delegated bots (`bots.getAdminedBots`, `L1130`).
+    LoadManagedBots,
+    /// Creates a new delegated bot (`bots.createBot`, `L1130`).
+    CreateDelegatedBot(crate::CreateDelegatedBotRequest),
+    /// Edits a managed bot's display name, about bio, and description (`bots.setBotInfo`, `L1130`).
+    UpdateBotProfile(crate::UpdateBotProfileRequest),
+    /// Updates granular bot permissions including guest chat and bot-to-bot mode (`bots.setBotSettings`, `L1128`-`L1131`).
+    UpdateBotPermissions(crate::UpdateBotPermissionsRequest),
+    /// Reveals or revokes/rotates a managed bot API token (`bots.exportBotToken`, `L1130`).
+    ManageBotToken {
+        /// Target managed bot user ID.
+        bot_id: i64,
+        /// Whether to reveal or revoke and rotate the token.
+        action: crate::BotTokenAction,
+    },
+    /// Re-masks a revealed bot token in memory (`L1130`).
+    HideBotToken {
+        /// Target managed bot user ID.
+        bot_id: i64,
+    },
+    /// Assigns or clears an automated group moderator guard bot (`channels.toggleJoinRequest`, `L1131`).
+    AssignGuardBot(crate::AssignGuardBotRequest),
+    /// Opens the AI text editing dialog preloaded with selected/draft text (`L1132`).
+    OpenAiTextEditor {
+        /// Selected or full composer text to edit.
+        text: String,
+    },
+    /// Closes the AI text editing dialog without modifying the composer draft (`L1132`).
+    CloseAiTextEditor,
+    /// Runs `messages.composeMessageWithAI` on the selected text (`L1132`).
+    RunAiTextEdit(crate::AiEditRequest),
+    /// Cancels an in-flight AI text edit request and preserves original text (`L1132`).
+    CancelAiTextEdit,
+    /// Opens the post or article summarization sheet with full original text retained (`L1133`).
+    OpenTextSummary {
+        /// Target channel post or article.
+        target: crate::SummaryTarget,
+        /// Original text retained locally for immediate fallback/toggle access.
+        original_text: String,
+    },
+    /// Closes the post or article summarization sheet (`L1133`).
+    CloseTextSummary,
+    /// Dispatches `messages.summarizeText` after explicit user confirmation (`L1133`).
+    RunTextSummary {
+        /// Optional target ISO language code.
+        to_lang: Option<String>,
+        /// Optional tone hint.
+        tone: Option<String>,
+    },
+    /// Switches the summary sheet between Summary and Original view (`L1133`).
+    SetSummaryViewMode(crate::SummaryViewMode),
 }

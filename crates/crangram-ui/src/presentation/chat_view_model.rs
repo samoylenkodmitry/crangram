@@ -906,6 +906,40 @@ impl ChatViewModel {
             .dispatch(ClientCommand::OpenRepostChannelPost { chat, msg_id });
     }
 
+    pub(crate) fn bot_management(&self) -> StateFlow<Arc<crangram_client::BotManagementState>> {
+        self.telegram.bot_management()
+    }
+
+    pub(crate) fn on_open_ai_editor(&self, text: String) {
+        self.telegram
+            .dispatch(ClientCommand::OpenAiTextEditor { text });
+    }
+
+    pub(crate) fn on_open_post_summary(
+        &self,
+        chat: ChatId,
+        message_id: i32,
+        title: String,
+        original_text: String,
+    ) {
+        self.telegram.dispatch(ClientCommand::OpenTextSummary {
+            target: crangram_client::SummaryTarget::Message {
+                chat,
+                message_id,
+                title,
+            },
+            original_text,
+        });
+    }
+
+    pub(crate) fn on_open_external_link(&self, url: String, chat: ChatId, chat_title: String) {
+        self.messages.send(AppEvent::OpenExternalLink {
+            url,
+            title: None,
+            source: crangram_client::BrowserTabSource::Chat { chat, chat_title },
+        });
+    }
+
     pub(crate) fn on_popout_chat(&self, chat: ChatId) {
         let base_title = self
             .telegram

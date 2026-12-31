@@ -547,10 +547,14 @@ pub(crate) fn MessagePane(
     let show_emojis = rememberMutableStateOf(|| false);
     let show_attach = rememberMutableStateOf(|| false);
     let search_open = vm.get().search_open().collectAsStateWithLifecycle().get();
-    CollectFlow(chat_id, messages.get().events(), move |event| {
-        if event == crate::presentation::AppEvent::SearchInChat(chat_id) {
+    CollectFlow(chat_id, messages.get().events(), move |event| match event {
+        crate::presentation::AppEvent::SearchInChat(target_chat) if target_chat == chat_id => {
             vm.get().on_open_search(chat_id);
         }
+        crate::presentation::AppEvent::ApplyAiComposedText(edited) => {
+            composer_state.set_text(&edited);
+        }
+        _ => {}
     });
     let unseen_below = rememberMutableStateOf(|| 0_u32);
     let last_marked = rememberMutableStateOf(|| None::<(DraftTarget, i64)>);
@@ -3067,6 +3071,22 @@ fn MessageItemRowContent(
                                     },
                                 );
                             }
+                            if let Some(guest_attr) = vm
+                                .get()
+                                .bot_management()
+                                .collectAsStateWithLifecycle()
+                                .get()
+                                .guest_reply_for(chat_id, msg_id)
+                                .cloned()
+                            {
+                                Text(
+                                    format!("Guest bot reply · {}", guest_attr.label),
+                                    Modifier::empty()
+                                        .padding_each(0.0, 2.0, 0.0, 2.0)
+                                        .test_tag(format!("guest-bot-reply-badge-{msg_id}")),
+                                    text_style(11.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                                );
+                            }
                             if let Some(fc) = msg_body.fact_check.clone() {
                                 crate::fact_check_card::FactCheckCard(
                                     chat_id, msg_id, fc, palette, vm,
@@ -3527,7 +3547,63 @@ pub(crate) fn MessageActionsDialog(
                                                     selected_msg.set(None);
                                                 },
                                             );
+                                            if !source.text.trim().is_empty() {
+                                                let sum_title = source.sender_name.clone();
+                                                let sum_text = source.text.clone();
+                                                GlassHairline(palette, 10.0, 10.0);
+                                                Box(
+                                                    Modifier::empty()
+                                                        .test_tag("msg-action-summarize"),
+                                                    BoxSpec::new(),
+                                                    move || {
+                                                        let st = sum_title.clone();
+                                                        let sx = sum_text.clone();
+                                                        ActionChip(
+                                                            IconKind::Document,
+                                                            "Summarize",
+                                                            palette.accent_text,
+                                                            move || {
+                                                                vm.get().on_open_post_summary(
+                                                                    chat_id,
+                                                                    id,
+                                                                    st.clone(),
+                                                                    sx.clone(),
+                                                                );
+                                                                selected_msg.set(None);
+                                                            },
+                                                        );
+                                                    },
+                                                );
+                                            }
                                         }
+                                    }
+                                    if let Some(link_url) = extract_first_http_url(&source) {
+                                        if shown {
+                                            GlassHairline(palette, 10.0, 10.0);
+                                        }
+                                        shown = true;
+                                        let chat_lbl = source.sender_name.clone();
+                                        Box(
+                                            Modifier::empty().test_tag("msg-action-choose-browser"),
+                                            BoxSpec::new(),
+                                            move || {
+                                                let u = link_url.clone();
+                                                let cl = chat_lbl.clone();
+                                                ActionChip(
+                                                    IconKind::Share,
+                                                    "Choose Browser",
+                                                    palette.accent_text,
+                                                    move || {
+                                                        vm.get().on_open_external_link(
+                                                            u.clone(),
+                                                            chat_id,
+                                                            cl.clone(),
+                                                        );
+                                                        selected_msg.set(None);
+                                                    },
+                                                );
+                                            },
+                                        );
                                     }
                                     if show_copy {
                                         if shown {
@@ -4360,6 +4436,33 @@ pub(crate) fn ComposerArea(
                 palette,
                 vm,
             );
+            if let Some((_, scope_notice)) = vm
+                .get()
+                .bot_management()
+                .collectAsStateWithLifecycle()
+                .get()
+                .active_guest_mention(&composer_state.text())
+            {
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .background(palette.surface_elevated)
+                        .rounded_corners(10.0)
+                        .padding_symmetric(10.0, 6.0)
+                        .test_tag("guest-bot-scope-banner"),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        VectorIcon(IconKind::Shield, palette.accent_text, 14.0);
+                        Text(
+                            scope_notice.clone(),
+                            Modifier::empty().weight(1.0),
+                            text_style(11.5, FontWeight::MEDIUM, palette.accent_text),
+                        );
+                    },
+                );
+            }
             ComposerAutocompleteBar(composer_state, vm, palette);
             if !chat_id.is_secret() {
                 crate::composer_preview::PreviewBar(
@@ -4515,6 +4618,18 @@ pub(crate) fn ComposerArea(
                                 .main_axis_spacing(8.0)
                                 .cross_axis_spacing(8.0),
                             move || {
+                                if !disappearing {
+                                    PillButton(
+                                        "AI Edit".into(),
+                                        palette.surface_elevated,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("composer-ai-edit-btn"),
+                                        move || {
+                                            vm.get().on_open_ai_editor(composer_state.text());
+                                            show_attach.set(false);
+                                        },
+                                    );
+                                }
                                 if !disappearing && can_schedule {
                                     PillButton(
                                         if reminders {
@@ -5439,4 +5554,18 @@ fn RecordingBar(
             );
         },
     );
+}
+
+fn extract_first_http_url(msg: &ChatMessage) -> Option<String> {
+    for span in &msg.entities {
+        if let crangram_client::model::TextStyleKind::Link(ref url) = span.kind
+            && let Some(clean) = crangram_client::validate_browser_url(url)
+        {
+            return Some(clean);
+        }
+    }
+    msg.text.split_whitespace().find_map(|token| {
+        let trimmed = token.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '"'));
+        crangram_client::validate_browser_url(trimmed)
+    })
 }

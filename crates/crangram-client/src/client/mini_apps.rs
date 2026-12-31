@@ -309,6 +309,34 @@ pub(super) fn dismiss_minimized(c: &mut TelegramClient, index: usize) {
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
+pub(super) fn set_device_permission(
+    c: &mut TelegramClient,
+    bot_id: i64,
+    feature: crate::MiniAppDeviceFeature,
+    decision: crate::MiniAppPermissionDecision,
+) {
+    if let Some((_, perms)) = c
+        .mini_apps
+        .device_permissions
+        .iter_mut()
+        .find(|(id, _)| *id == bot_id)
+    {
+        perms.set(feature, decision);
+    } else {
+        let mut perms = crate::MiniAppDevicePermissions::default();
+        perms.set(feature, decision);
+        c.mini_apps.device_permissions.push((bot_id, perms));
+    }
+    let verb = match decision {
+        crate::MiniAppPermissionDecision::Granted => "granted",
+        crate::MiniAppPermissionDecision::Revoked => "revoked",
+        crate::MiniAppPermissionDecision::NotRequested => "reset",
+    };
+    c.mini_apps.status_message = Some(format!("{} permission {verb}", feature.label()));
+    c.mini_apps.error = None;
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
 pub(super) fn prolong_session(c: &mut TelegramClient) {
     let Some(session) = c.mini_apps.active_session.as_ref() else {
         return;

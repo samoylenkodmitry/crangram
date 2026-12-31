@@ -390,6 +390,12 @@ pub struct GroupModerationState {
     pub banned: Vec<RestrictedMemberEntry>,
     /// Whether more banned members exist on Telegram.
     pub has_more_banned: bool,
+    /// Active automated group moderator policy (`L1131`).
+    pub guard_policy: crate::GuardJoinPolicy,
+    /// Assigned automated group moderator bot ID (`channelFull.guard_bot_id`, `L1131`).
+    pub guard_bot_id: Option<i64>,
+    /// Display name/username of the assigned automated group moderator bot, if any.
+    pub guard_bot_name: Option<String>,
 }
 
 impl GroupModerationState {

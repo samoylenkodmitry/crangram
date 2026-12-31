@@ -1,7 +1,9 @@
 //! Self-assigned member custom tag editor (`L797`) and explicit group ownership transfer
 //! confirmation flow with optional 2FA password and leave-group option (`L798`).
 
-use crangram_client::{AdminMemberEntry, ChatId, GroupModerationState, OwnershipTransferDeparture};
+use crangram_client::{
+    AdminMemberEntry, ChatId, GroupModerationState, GuardJoinPolicy, OwnershipTransferDeparture,
+};
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LinearArrangement, Modifier, MutableState, Row, RowSpec, Text,
@@ -9,6 +11,7 @@ use cranpose::{
         rememberMutableStateOf,
     },
     text::FontWeight,
+    widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::Handle;
 
@@ -215,6 +218,142 @@ pub(crate) fn OwnershipTransferControl(
                             .weight(1.0)
                             .test_tag(format!("mod-transfer-cancel-btn-{uid}")),
                         move || confirm_transfer.set(None),
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn AutomatedModeratorCard(
+    chat: ChatId,
+    state: &GroupModerationState,
+    vm: Handle<GroupModerationViewModel>,
+    palette: CrangramPalette,
+) {
+    if !matches!(chat, ChatId::Channel(_)) {
+        return;
+    }
+    let init_bot_id = state
+        .guard_bot_id
+        .map_or_else(String::new, |id| id.to_string());
+    let bot_id_field = remember(move || TextFieldState::new(init_bot_id)).with(|s| *s);
+    let selected_policy = rememberMutableStateOf(move || state.guard_policy);
+    let can_edit = state.can_add_admins && !state.busy;
+    let assigned_label = state
+        .guard_bot_name
+        .clone()
+        .unwrap_or_else(|| "None assigned".to_owned());
+
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.surface_elevated)
+            .rounded_corners(12.0)
+            .padding(10.0)
+            .test_tag("mod-guard-bot-card"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                format!("Automated Group Moderator · {assigned_label}"),
+                Modifier::empty().test_tag("mod-guard-bot-status"),
+                text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+            Text(
+                "Assign a guard bot to screen join requests and verify its actions in the Admin Action Log.",
+                Modifier::empty(),
+                text_style(11.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+
+            let policy_now = selected_policy.get();
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(6.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    for (policy, label, tag) in [
+                        (
+                            GuardJoinPolicy::RequireApproval,
+                            "Require Approval",
+                            "mod-guard-policy-approval",
+                        ),
+                        (
+                            GuardJoinPolicy::RequireApprovalOnInvites,
+                            "Approve + Invites",
+                            "mod-guard-policy-invites",
+                        ),
+                        (
+                            GuardJoinPolicy::Disabled,
+                            "Disabled",
+                            "mod-guard-policy-disabled",
+                        ),
+                    ] {
+                        let active = policy_now == policy;
+                        PillButton(
+                            label.to_owned(),
+                            if active {
+                                palette.accent
+                            } else {
+                                palette.surface
+                            },
+                            if active {
+                                palette.text_on_accent
+                            } else {
+                                palette.text_primary
+                            },
+                            Modifier::empty().test_tag(tag),
+                            move || selected_policy.set(policy),
+                        );
+                    }
+                },
+            );
+
+            StyledTextField(
+                bot_id_field,
+                InputFieldSpec::single_line("Guard bot user ID"),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("mod-guard-bot-id-input"),
+                palette,
+            );
+
+            let raw_id = bot_id_field.text();
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    let parsed = raw_id.trim().parse::<i64>().ok();
+                    PillButtonEnabled(
+                        "Save Policy".to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        can_edit,
+                        Modifier::empty().test_tag("mod-guard-save"),
+                        move || vm.get().on_assign_guard_bot(chat, policy_now, parsed),
+                    );
+                    PillButtonEnabled(
+                        "Remove Guard".to_owned(),
+                        palette.surface,
+                        palette.danger_red,
+                        can_edit,
+                        Modifier::empty().test_tag("mod-guard-clear"),
+                        move || {
+                            bot_id_field.set_text("");
+                            selected_policy.set(GuardJoinPolicy::Disabled);
+                            vm.get()
+                                .on_assign_guard_bot(chat, GuardJoinPolicy::Disabled, None);
+                        },
+                    );
+                    PillButton(
+                        "Action Log".to_owned(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("mod-guard-action-log"),
+                        move || vm.get().on_open_admin_log(chat),
                     );
                 },
             );

@@ -4,9 +4,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use crangram_client::{
-    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuToggleAction, ChatId, MiniAppCloseGuard,
-    MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt, WriteAccessConsent,
-    mini_app_display_host,
+    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuToggleAction, BrowserTabSource, ChatId,
+    MiniAppCloseGuard, MiniAppDevicePermissions, MiniAppLaunchRequest, MiniAppLaunchSource,
+    MiniAppPermissionPrompt, WriteAccessConsent, mini_app_display_host,
 };
 use cranpose::{
     WebViewEvent, WebViewWithController,
@@ -26,15 +26,16 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
     mini_app_bridge::{
-        MiniAppBridgeEvent, MiniAppMainButton, MiniAppViewport, TELEGRAM_WEBVIEW_INIT_SCRIPT,
-        home_screen_checked_js, parse_bridge_message, simple_event_js, theme_changed_js,
-        viewport_changed_js,
+        BridgeAccess, BridgeAvailability, MiniAppBridgeEvent, MiniAppMainButton, MiniAppViewport,
+        TELEGRAM_WEBVIEW_INIT_SCRIPT, device_motion_status_js, file_picker_result_js,
+        home_screen_checked_js, location_data_js, parse_bridge_message, simple_event_js,
+        theme_changed_js, viewport_changed_js,
     },
     mini_apps_dock::{
         MiniAppShortcutSection, MiniAppSwitcherStrip, MinimizedMiniAppsTray, ShortcutFeedback,
         pin_mini_app_shortcut,
     },
-    presentation::MiniAppsViewModel,
+    presentation::{AppEvent, AppMessages, MiniAppsViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, PillButton, PillButtonEnabled, glass_modal_modifier,
@@ -54,7 +55,11 @@ enum ToggleActivity {
 }
 
 #[composable]
-pub(crate) fn MiniAppsSlot(services: Handle<AppServices>, palette: CrangramPalette) {
+pub(crate) fn MiniAppsSlot(
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    palette: CrangramPalette,
+) {
     ViewModelStoreOwner(move || {
         let vm = viewModel("mini-apps-slot", move |scope| {
             MiniAppsViewModel::new(scope, services.get().telegram.clone())
@@ -68,13 +73,16 @@ pub(crate) fn MiniAppsSlot(services: Handle<AppServices>, palette: CrangramPalet
                 LaunchActivity::Idle
             };
             MiniAppPermissionDialog(prompt, activity, vm, palette);
-        } else if let Some(session) = state.active_session {
+        } else if let Some(session) = state.active_session.clone() {
+            let device_perms = state.device_permissions_for(session.bot_id);
             ActiveMiniAppDialog(
                 session,
+                device_perms,
                 state.minimized_sessions,
                 state.status_message,
                 state.error,
                 vm,
+                messages,
                 palette,
             );
         } else if !state.minimized_sessions.is_empty() {
@@ -259,12 +267,18 @@ fn mini_app_viewport(height: f32, is_expanded: bool) -> MiniAppViewport {
 }
 
 #[composable]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "session, permissions, minimized tray, banners, vm, messages, and palette are distinct UI inputs"
+)]
 fn ActiveMiniAppDialog(
     session: ActiveMiniAppSession,
+    device_perms: MiniAppDevicePermissions,
     minimized_sessions: Vec<ActiveMiniAppSession>,
     status_message: Option<String>,
     error: Option<String>,
     vm: Handle<MiniAppsViewModel>,
+    messages: Handle<AppMessages>,
     palette: CrangramPalette,
 ) {
     let host = mini_app_display_host(&session.url);
@@ -617,16 +631,17 @@ fn ActiveMiniAppDialog(
                                                                             MiniAppBridgeEvent::OpenLink {
                                                                                 url,
                                                                             } => {
-                                                                                if let Err(err) =
-                                                                                    uri_bridge
-                                                                                        .open_uri(
-                                                                                            &url,
-                                                                                        )
-                                                                                {
-                                                                                    log::warn!(
-                                                                                        "Mini App open_link failed: {err}"
-                                                                                    );
-                                                                                }
+                                                                                let _ = &uri_bridge;
+                                                                                messages.get().send(
+                                                                                    AppEvent::OpenInAppBrowserTab {
+                                                                                        url,
+                                                                                        title: None,
+                                                                                        source: BrowserTabSource::MiniApp {
+                                                                                            bot_id: event_session.bot_id,
+                                                                                            bot_name: event_session.bot_name.clone(),
+                                                                                        },
+                                                                                    },
+                                                                                );
                                                                             }
                                                                             MiniAppBridgeEvent::OpenTgLink {
                                                                                 path_full,
@@ -680,6 +695,57 @@ fn ActiveMiniAppDialog(
                                                                                         status,
                                                                                     ),
                                                                                 );
+                                                                            }
+                                                                            MiniAppBridgeEvent::CheckLocation
+                                                                            | MiniAppBridgeEvent::RequestLocation => {
+                                                                                let avail = if cranpose_services::location::location_available() {
+                                                                                    BridgeAvailability::Available
+                                                                                } else {
+                                                                                    BridgeAvailability::Unavailable
+                                                                                };
+                                                                                let granted = device_perms.location.is_granted();
+                                                                                let fix = if granted {
+                                                                                    cranpose_services::location::location()
+                                                                                        .live_fix()
+                                                                                        .map(|f| (f.latitude, f.longitude))
+                                                                                } else {
+                                                                                    None
+                                                                                };
+                                                                                event_ctrl.eval_js(location_data_js(
+                                                                                    avail,
+                                                                                    if granted {
+                                                                                        BridgeAccess::Granted
+                                                                                    } else {
+                                                                                        BridgeAccess::Denied
+                                                                                    },
+                                                                                    fix,
+                                                                                ));
+                                                                            }
+                                                                            MiniAppBridgeEvent::StartDeviceMotion => {
+                                                                                let avail = if cranpose_services::device_motion::device_motion_available() {
+                                                                                    BridgeAvailability::Available
+                                                                                } else {
+                                                                                    BridgeAvailability::Unavailable
+                                                                                };
+                                                                                event_ctrl.eval_js(device_motion_status_js(
+                                                                                    avail,
+                                                                                    if device_perms.device_motion.is_granted() {
+                                                                                        BridgeAccess::Granted
+                                                                                    } else {
+                                                                                        BridgeAccess::Denied
+                                                                                    },
+                                                                                ));
+                                                                            }
+                                                                            MiniAppBridgeEvent::StopDeviceMotion => {
+                                                                                event_ctrl.eval_js(device_motion_status_js(
+                                                                                    BridgeAvailability::Available,
+                                                                                    BridgeAccess::Denied,
+                                                                                ));
+                                                                            }
+                                                                            MiniAppBridgeEvent::OpenFilePicker => {
+                                                                                if !device_perms.file_attachment.is_granted() {
+                                                                                    event_ctrl.eval_js(file_picker_result_js(None));
+                                                                                }
                                                                             }
                                                                             MiniAppBridgeEvent::Unknown => {}
                                                                         }
@@ -776,9 +842,39 @@ fn ActiveMiniAppDialog(
                                         );
                                     },
                                 );
+                                let tab_open_url = session_for_actions.url.clone();
+                                let tab_open_title = session_for_actions.title.clone();
+                                let tab_open_bot_id = session_for_actions.bot_id;
+                                let tab_open_bot_name = session_for_actions.bot_name.clone();
+                                PillButton(
+                                    "Open Link in In-App Tab".to_owned(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("mini-app-open-in-app-tab"),
+                                    move || {
+                                        vm.get().on_minimize();
+                                        messages.get().send(AppEvent::OpenInAppBrowserTab {
+                                            url: tab_open_url.clone(),
+                                            title: Some(tab_open_title.clone()),
+                                            source: BrowserTabSource::MiniApp {
+                                                bot_id: tab_open_bot_id,
+                                                bot_name: tab_open_bot_name.clone(),
+                                            },
+                                        });
+                                    },
+                                );
                                 MiniAppShortcutSection(
                                     session_for_actions.clone(),
                                     shortcut_feedback,
+                                    palette,
+                                );
+                                crate::mini_app_device_ui::MiniAppDevicePermissionsSection(
+                                    session_for_actions.bot_id,
+                                    device_perms,
+                                    controller.clone(),
+                                    vm,
                                     palette,
                                 );
                                 MiniAppSwitcherStrip(minimized_for_strip.clone(), vm, palette);

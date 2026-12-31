@@ -468,6 +468,8 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     super::stickers_gifs::clear_state(c);
     super::appearance_prefs::clear_on_auth_reset(c);
     super::mini_apps::clear_on_auth_reset(c);
+    super::bot_management::clear_on_auth_reset(c);
+    super::ai_assist::clear_on_auth_reset(c);
     super::passkeys::clear_state(c);
     super::passport::clear_state(c);
     super::rich_documents::clear_state(c);
@@ -559,6 +561,8 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::appearance_prefs::clear_on_disconnect(c);
     super::localization::clear_on_disconnect(c);
     super::mini_apps::clear_on_disconnect(c);
+    super::bot_management::clear_on_disconnect(c);
+    super::ai_assist::clear_on_disconnect(c);
     super::passkeys::on_disconnect(c);
     super::rich_documents::on_disconnect(c);
     super::album_composer::on_disconnect(c);

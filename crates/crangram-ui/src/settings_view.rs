@@ -631,6 +631,36 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-watch-companion"),
                                 move || show_watch_companion.set(true),
                             );
+                            let dismiss_bots = close.clone();
+                            PillButton(
+                                "Delegated Bots & Permissions".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-bot-management"),
+                                move || {
+                                    dismiss_bots.call();
+                                    services.get().telegram.dispatch(
+                                        crangram_client::ClientCommand::OpenBotManagement,
+                                    );
+                                },
+                            );
+                            let dismiss_keys = close.clone();
+                            PillButton(
+                                "Keyboard Shortcuts".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-keyboard-shortcuts"),
+                                move || {
+                                    dismiss_keys.call();
+                                    messages
+                                        .get()
+                                        .send(crate::presentation::AppEvent::ToggleShortcutHints);
+                                },
+                            );
                             notifications::NotificationDefaultsSection(services, messages, palette);
                             archive::ArchiveBehaviorSection(services, palette);
                             crate::reaction_picker::DefaultQuickReactionCard(vm, palette);

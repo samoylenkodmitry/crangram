@@ -13,6 +13,11 @@ pub use accounts::{
     AccountKey, AccountSummary, AccountsRegistry, AccountsState, MAX_FREE_ACCOUNTS,
     load_accounts_registry, save_accounts_registry,
 };
+mod ai_assist;
+pub use ai_assist::{
+    AI_DATA_DISCLOSURE_NOTICE, AiAssistState, AiComposeMode, AiComposeTone, AiEditRequest,
+    AiEditState, AiFeatureAvailability, SummaryState, SummaryTarget, SummaryViewMode,
+};
 mod album_composer;
 pub use album_composer::{
     AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,
@@ -36,8 +41,9 @@ pub use localization::{
 mod mini_apps;
 pub use mini_apps::{
     ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
-    MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
-    MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
+    MiniAppCloseGuard, MiniAppDeviceFeature, MiniAppDevicePermissions, MiniAppLaunchRequest,
+    MiniAppLaunchSource, MiniAppPermissionDecision, MiniAppPermissionPrompt, MiniAppsState,
+    WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
 };
 mod passkeys;
 pub use passkeys::{
@@ -90,6 +96,19 @@ pub use bot_interactions::{
     InlineButtonAction, InlineKeyboardButton, InlineQueryState, InlineSwitchPmPrompt,
     MAX_BOT_START_PARAM_BYTES, MessageInlineKeyboard, ReplyKeyboardButton, ReplyKeyboardButtonKind,
     ReplyKeyboardState, parse_inline_bot_trigger, validate_start_param,
+};
+mod bot_management;
+pub use bot_management::{
+    AssignGuardBotRequest, BotManagementState, BotSettingToggle, BotTokenAction,
+    CreateDelegatedBotRequest, GuardJoinPolicy, GuestBotCandidate, GuestBotReplyAttribution,
+    MASKED_BOT_TOKEN, ManagedBotItem, UpdateBotPermissionsRequest, UpdateBotProfileRequest,
+    validate_bot_username,
+};
+mod in_app_browser;
+pub use in_app_browser::{
+    BrowserDownloadEntry, BrowserDownloadStatus, BrowserLinkPrompt, BrowserTabSource,
+    InAppBrowserState, InAppBrowserTab, browser_display_host, suggested_download_name,
+    validate_browser_url,
 };
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};

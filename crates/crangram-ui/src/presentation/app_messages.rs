@@ -189,6 +189,19 @@ pub(crate) enum AppEvent {
         topic_id: Option<i32>,
         title: String,
     },
+    OpenExternalLink {
+        url: String,
+        title: Option<String>,
+        source: crangram_client::BrowserTabSource,
+    },
+    OpenInAppBrowserTab {
+        url: String,
+        title: Option<String>,
+        source: crangram_client::BrowserTabSource,
+    },
+    DismissBrowserOverlay,
+    ApplyAiComposedText(String),
+    ToggleShortcutHints,
 }
 
 pub(crate) struct AppMessages {

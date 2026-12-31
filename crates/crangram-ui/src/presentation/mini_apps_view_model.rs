@@ -3,8 +3,8 @@
 
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
-    AttachMenuToggleAction, ClientCommand, MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppsState,
-    WriteAccessConsent,
+    AttachMenuToggleAction, ClientCommand, MiniAppCloseGuard, MiniAppDeviceFeature,
+    MiniAppLaunchRequest, MiniAppPermissionDecision, MiniAppsState, WriteAccessConsent,
 };
 
 use crate::data::TelegramRepository;
@@ -92,5 +92,19 @@ impl MiniAppsViewModel {
             .dispatch(ClientCommand::OpenTelegramLink(format!(
                 "https://t.me{path_full}"
             )));
+    }
+
+    pub(crate) fn on_set_device_permission(
+        &self,
+        bot_id: i64,
+        feature: MiniAppDeviceFeature,
+        decision: MiniAppPermissionDecision,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetMiniAppDevicePermission {
+                bot_id,
+                feature,
+                decision,
+            });
     }
 }

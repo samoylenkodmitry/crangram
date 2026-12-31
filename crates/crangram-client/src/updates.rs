@@ -94,6 +94,12 @@ pub struct UserRecord {
     pub premium: bool,
     /// Whether the user is a bot.
     pub is_bot: bool,
+    /// Whether this bot supports guest-chat mentions (`user.bot_guestchat`, `L1128`).
+    pub bot_guestchat: bool,
+    /// Whether this bot supports automated group moderation (`user.bot_guard`, `L1131`).
+    pub bot_guard: bool,
+    /// Whether this bot can create/manage delegated bots (`user.bot_can_manage_bots`, `L1130`).
+    pub bot_can_manage_bots: bool,
     /// Whether the user is in the logged-in user's contacts list.
     pub is_contact: bool,
     /// Whether messages can be pinned in a direct chat with this user.
@@ -645,6 +651,9 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         is_self: u.self_,
         premium: u.premium,
         is_bot: u.bot,
+        bot_guestchat: u.bot_guestchat,
+        bot_guard: u.bot_guard,
+        bot_can_manage_bots: u.bot_can_manage_bots,
         is_contact: u.contact || u.mutual_contact,
         can_pin: true,
         photo_id,

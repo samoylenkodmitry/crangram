@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 mod admin_log_dialog;
+mod ai_assist_dialog;
 mod album_composer_dialog;
 mod app;
 mod arrivals;
@@ -12,6 +13,7 @@ mod audio_queue_sheet;
 mod auth_view;
 mod bot_extensions_ui;
 mod bot_interactions_ui;
+mod bot_management_dialog;
 mod calendar_days;
 mod call_history_dialog;
 mod call_view;
@@ -71,10 +73,12 @@ mod group_moderation_extras;
 mod header_blur;
 mod history_cleanup_dialog;
 mod icons;
+mod in_app_browser_ui;
 mod incoming_share_sheet;
 mod inline_button_confirm;
 mod instant_view_sheet;
 mod invite_links_dialog;
+mod keyboard_nav;
 mod list_actions;
 mod live_glass;
 mod live_location_effects;
@@ -96,6 +100,7 @@ mod message_effect;
 mod message_selection;
 mod message_view;
 mod mini_app_bridge;
+mod mini_app_device_ui;
 mod mini_apps_dock;
 mod mini_apps_ui;
 mod motion;

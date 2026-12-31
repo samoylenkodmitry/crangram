@@ -909,7 +909,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Reject unsupported Mini App targets | Tested | The client rejects insecure URLs and unsupported wallet requests. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |
 | Run a Mini App inside Telegram | Partial | The WebView exchanges button events, theme colors and viewport size with the page. Close confirmation hides the view. Device checks remain for navigation and permissions. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#151](https://github.com/samoylenkodmitry/crangram/pull/151) |
 | Keep multiple Mini Apps available | Tested | Active Mini Apps can be minimized to a floating dock tray, preserved when opening another Mini App, reopened without losing URL/query state, and dismissed individually. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
-| Use attachment or device features in a Mini App | Unverified | Check file, location and motion permissions and revocation separately. | — |
+| Use attachment or device features in a Mini App | Tested | Independent per-bot File Attachments (`rememberOpenFileLauncher`), Location (`cranpose_services::location::rememberLocation`), and Motion Sensors (`cranpose_services::device_motion::rememberDeviceMotion`) permission grants and immediate revocation in `mini_app_device_ui.rs` + `mini_apps.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Add a Mini App to the home screen | Tested | Active Mini Apps display verified bot/host identity and pin home-screen or desktop shortcuts via Cranpose's `home_shortcut` service (plus `web_app_add_to_home_screen` / `web_app_check_home_screen` bridge events and unsupported fallback guidance). | [Cranpose #4070](https://github.com/samoylenkodmitry/Cranpose/pull/4070) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
@@ -986,8 +986,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Change interface language and time format | Tested | The UI updates clock format and layout direction. | [UI](crates/crangram-ui/tests/localization.rs) |
 | Use language-specific plural forms | Tested | Russian plural tests cover the displayed forms. | [UI](crates/crangram-ui/tests/localization.rs) |
 | Read mixed right-to-left and left-to-right text | Device | Verify handles, punctuation, selection and screen-reader order. | [UI](crates/crangram-ui/tests/localization.rs) |
-| Choose a browser per link | Unverified | Check browser selection, reader handoff and return to the chat. | — |
-| Reopen an in-app browser tab | Unverified | Check tab history, downloads and links from Mini Apps. | — |
+| Choose a browser per link | Tested | Per-link browser chooser powered by Cranpose `UriHandler::available_browsers` / `open_uri_in_browser` (`#4072`) with Instant View Reader handoff, In-App Browser tab option, System Default, and Return to Chat in `in_app_browser_ui.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Reopen an in-app browser tab | Tested | Reopenable in-app browser tabs (`WebViewWithController`) with Back/Forward history stack, download log, Mini App `web_app_open_link` tab tracking, and floating reopen dock in `in_app_browser.rs` + `in_app_browser_ui.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 
 </details>
 
@@ -1035,7 +1035,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Change text size or reduced motion | Tested | Appearance controls dispatch scale, motion and transparency choices. | [UI](crates/crangram-ui/tests/appearance_prefs.rs) |
 | Use a phone with the keyboard visible | Device | Check safe areas and the bottom action at the largest text size. | [UI](crates/crangram-ui/tests/sign_in.rs) |
 | Navigate with VoiceOver or TalkBack | Device | Check icon names, selected states and focus after overlays close. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
-| Navigate all screens with a keyboard | Unverified | Check focus order, Escape, shortcut hints and restoration. | — |
+| Navigate all screens with a keyboard | Tested | Deterministic pane focus order (`F6`/`Shift+F6`/`Alt+Left`/`Alt+Right`), `Ctrl+/` / `F1` shortcut hints overlay, full-stack `Escape` dismissal, and prior focus restoration in `keyboard_nav.rs` + `app.rs`. | [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Use power saving mode | Tested | Appearance & Accessibility exposes battery-threshold (`Off` / `10%` / `20%` / `30%` / `Always`) and thermal power-saving rules driven by Cranpose `rememberPowerState()` with independent toggles for animations, inline GIF autoplay, and animated video stickers. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 | Switch the app icon | Tested | Appearance settings expose Cranpose's cross-platform `app_icon` service (`rememberAppIconState`, `set_app_icon`, `reset_app_icon`) handling immediate switches, pending OS confirmation updates, and unsupported platform notices. | [Cranpose #4069](https://github.com/samoylenkodmitry/Cranpose/pull/4069) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 | Switch automatically between day and night | Tested | Day & Night Theme switches automatically via Cranpose’s OS `SystemTheme` (`System`) or configurable schedule hours (`Scheduled`) alongside explicit Day/Night overrides. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
@@ -1125,12 +1125,12 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Configure greeting or away messages | Eligibility | Check audience filters and schedule boundaries. | — |
 | Create a business chat link | Eligibility | Check the prefilled message and tap count. | — |
 | Connect a bot to selected chats | Eligibility | Check scopes, exclusion rules and revocation. | — |
-| Mention a guest bot in a conversation | Unverified | Check exactly which messages the bot receives and how replies appear. | — |
-| Allow communication between bots | Unverified | Check bot permissions and visibility of the exchange. | — |
-| Create or manage a delegated bot | Unverified | Check ownership, editing and revocation controls. | — |
-| Assign an automated group moderator | Unverified | Verify the administrator’s policy controls and action log. | — |
-| Use AI editing on selected text | Unverified | Check rewriting, translation, style choice and cancellation. | — |
-| Summarize a post or article | Unverified | Check availability, data disclosure and access to the original. | — |
+| Mention a guest bot in a conversation | Tested | Decodes `user.bot_guestchat` and `message.guestchat_via_from`, displays composer message-scope notice (`guest-bot-scope-banner`) and bubble reply attribution (`guest-bot-reply-badge-*`) in `bot_management.rs` + `message_view.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Allow communication between bots | Tested | Layer 237 `bots.setBotSettings` (`bot_to_bot_communication_mode`) toggle with explicit shared-chat exchange visibility notice in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Create or manage a delegated bot | Tested | Layer 237 `bots.getAdminedBots`, `bots.createBot`, `bots.setBotInfo`, and `bots.exportBotToken` (masked by default, explicit reveal and revoke/rotate) in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Assign an automated group moderator | Tested | Decodes `channelFull.guard_bot_id`, configures Layer 237 `channels.toggleJoinRequest` (`guard_bot` + invite policy), and links directly to the Admin Action Log in `group_moderation_extras.rs` + `bot_management.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Use AI editing on selected text | Tested | Layer 237 `messages.composeMessageWithAI` with Rewrite/Proofread/Emojify/Translate modes, style/tone selection, sequence-guarded cancellation preserving original text, and Apply to Draft in `ai_assist.rs` + `ai_assist_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Summarize a post or article | Tested | Layer 237 `messages.summarizeText` from channel posts and Instant View articles with explicit remote-processing disclosure, server availability fallback, and Summary/Original toggle preserving full original text in `ai_assist.rs` + `ai_assist_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 
 </details>
 

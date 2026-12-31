@@ -1717,6 +1717,7 @@ pub(crate) fn ingest_users_chats(
             if let Some(prev) = c.users.get(&uid) {
                 rec.can_pin = prev.can_pin;
             }
+            super::bot_management::record_special_bot_user(c, &rec);
             c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
             if is_self || c.dialogs.contains_key(&chat.stable_key()) || c.active_chat == Some(chat)
@@ -1977,6 +1978,14 @@ pub(crate) fn ingest_message(
             extracted.message.id,
             m.rich_message.as_ref(),
         );
+        if m.guestchat_via_from.is_some() {
+            super::bot_management::record_guest_bot_message(
+                c,
+                extracted.chat,
+                extracted.message.id,
+                m.guestchat_via_from.as_ref(),
+            );
+        }
         if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
             c.pending_webpages
                 .entry(wp_id)

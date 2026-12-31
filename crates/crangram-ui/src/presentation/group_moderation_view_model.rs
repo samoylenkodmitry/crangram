@@ -3,8 +3,8 @@
 
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
-    AdminPermissions, ChatId, ClientCommand, GroupModerationState, MemberRestrictions,
-    ModerationParticipantKind, OwnershipTransferDeparture,
+    AdminPermissions, AssignGuardBotRequest, ChatId, ClientCommand, GroupModerationState,
+    GuardJoinPolicy, MemberRestrictions, ModerationParticipantKind, OwnershipTransferDeparture,
 };
 
 use crate::data::TelegramRepository;
@@ -101,5 +101,28 @@ impl GroupModerationViewModel {
                 password,
                 departure,
             });
+    }
+
+    pub(crate) fn on_assign_guard_bot(
+        &self,
+        chat: ChatId,
+        policy: GuardJoinPolicy,
+        guard_bot_id: Option<i64>,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::AssignGuardBot(AssignGuardBotRequest {
+                chat,
+                policy,
+                guard_bot_id,
+            }));
+    }
+
+    pub(crate) fn on_open_admin_log(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenAdminLog {
+            chat,
+            filter: crangram_client::AdminLogFilter::default(),
+            query: String::new(),
+            admin_ids: Vec::new(),
+        });
     }
 }
