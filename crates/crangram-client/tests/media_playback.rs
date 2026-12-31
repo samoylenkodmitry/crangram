@@ -108,12 +108,8 @@ fn bare_channel_message(id: i32) -> types::Message {
     }
 }
 
-#[test]
-fn photo_cached_size_populates_inline_photo_and_sticker_previews() {
-    let cached_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33];
-
-    let mut photo_msg = bare_channel_message(10);
-    photo_msg.media = Some(enums::MessageMedia::Photo(types::MessageMediaPhoto {
+fn photo_with_cached_size(cached_bytes: &[u8]) -> enums::MessageMedia {
+    enums::MessageMedia::Photo(types::MessageMediaPhoto {
         spoiler: false,
         live_photo: false,
         photo: Some(enums::Photo::Photo(Box::new(types::Photo {
@@ -127,7 +123,7 @@ fn photo_cached_size_populates_inline_photo_and_sticker_previews() {
                     r#type: "s".to_owned(),
                     w: 90,
                     h: 90,
-                    bytes: cached_bytes.clone(),
+                    bytes: cached_bytes.to_vec(),
                 })),
                 enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
                     r#type: "y".to_owned(),
@@ -141,7 +137,86 @@ fn photo_cached_size_populates_inline_photo_and_sticker_previews() {
         }))),
         ttl_seconds: None,
         video: None,
-    }));
+    })
+}
+
+fn paid_post(
+    media: Vec<enums::MessageExtendedMedia>,
+) -> crangram_client::updates::ExtractedMessage {
+    let mut post = bare_channel_message(71);
+    post.message = "Caption".into();
+    post.media = Some(enums::MessageMedia::PaidMedia(
+        types::MessageMediaPaidMedia {
+            stars_amount: 1,
+            extended_media: media,
+        },
+    ));
+    extract_chat_message(
+        &enums::Message::Message(Box::new(post)),
+        &HashMap::new(),
+        &HashMap::new(),
+        1_750_000_100,
+    )
+    .expect("paid post")
+}
+
+fn paid_photo() -> enums::MessageExtendedMedia {
+    enums::MessageExtendedMedia::MessageExtendedMedia(Box::new(types::MessageExtendedMedia {
+        media: Box::new(photo_with_cached_size(&[1, 2, 3])),
+    }))
+}
+
+#[test]
+fn a_locked_video_reveals_only_the_price_and_preview_metadata() {
+    let preview =
+        enums::MessageExtendedMedia::Preview(Box::new(types::MessageExtendedMediaPreview {
+            w: Some(1280),
+            h: Some(720),
+            video_duration: Some(65),
+            thumb: None,
+        }));
+    let post = paid_post(vec![preview.clone()]);
+    assert!(post.auto_download.is_none() && post.deferred_download.is_none());
+    let Some(MessageAttachment::InfoCard {
+        badge,
+        title,
+        subtitle,
+    }) = post.message.attachment
+    else {
+        panic!("paid preview")
+    };
+    assert_eq!(badge, "LOCKED");
+    assert_eq!(title, "1 Star");
+    assert_eq!(subtitle, "Video · 1:05 · 1280 × 720");
+    let mixed = paid_post(vec![paid_photo(), preview]);
+    assert!(mixed.auto_download.is_none() && mixed.deferred_download.is_none());
+    assert!(
+        matches!(mixed.message.attachment, Some(MessageAttachment::InfoCard{badge,..}) if badge=="LOCKED")
+    );
+}
+
+#[test]
+fn telegram_supplied_full_paid_photo_uses_the_viewer_and_retains_content_protection() {
+    let post = paid_post(vec![paid_photo()]);
+    assert!(post.message.protected && post.own_protected);
+    assert!(matches!(
+        post.message.attachment,
+        Some(MessageAttachment::Photo {
+            width: 1280,
+            height: 960,
+            ..
+        })
+    ));
+    assert_eq!(post.message.text, "Caption");
+    assert!(post.auto_download.is_some());
+}
+
+#[test]
+fn photo_cached_size_populates_inline_photo_and_sticker_previews() {
+    let cached_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33];
+
+    let mut photo_msg = bare_channel_message(10);
+    photo_msg.media = Some(photo_with_cached_size(&cached_bytes));
     let extracted_photo = extract_chat_message(
         &enums::Message::Message(Box::new(photo_msg)),
         &HashMap::new(),
@@ -286,6 +361,20 @@ fn video_cover_populates_video_thumbnail_and_download() {
             ttl_seconds: None,
         },
     )));
+    let paid = paid_post(vec![enums::MessageExtendedMedia::MessageExtendedMedia(
+        Box::new(types::MessageExtendedMedia {
+            media: Box::new(video_msg.media.clone().expect("full video")),
+        }),
+    )]);
+    assert!(paid.message.protected);
+    assert!(matches!(
+        paid.message.attachment,
+        Some(MessageAttachment::Video { .. })
+    ));
+    assert!(matches!(
+        paid.deferred_download,
+        Some(DownloadTarget::CloudDocument { .. })
+    ));
     let extracted = extract_chat_message(
         &enums::Message::Message(Box::new(video_msg)),
         &HashMap::new(),

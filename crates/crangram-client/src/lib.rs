@@ -132,6 +132,7 @@ mod channel_direct_messages;
 mod channel_feed;
 pub mod chat_settings;
 mod invoice;
+mod paid_media;
 mod payment_receipt;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,

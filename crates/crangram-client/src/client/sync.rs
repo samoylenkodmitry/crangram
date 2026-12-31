@@ -1594,6 +1594,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::discussion::on_remote_reactions(c, chat, i64::from(u.msg_id), &reactions);
             super::reactions::request_missing_custom_emojis(c, custom_ids);
         }
+        enums::Update::MessageExtendedMedia(update) => apply_paid_media(c, update),
         enums::Update::WebPage(u) => {
             c.sync.apply_pts(u.pts);
             apply_webpage_update(c, &u.webpage);
@@ -1636,6 +1637,50 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         _ => {}
     }
+}
+
+fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtendedMedia) {
+    let chat = peer_to_chat_id(&update.peer);
+    let id = i64::from(update.msg_id);
+    let key = (chat.stable_key(), id);
+    if c.message_media_ids.get(&key) != Some(&super::MediaObjectId::PaidPreview) {
+        return;
+    }
+    let Some(media) = crate::paid_media::single(&update.extended_media) else {
+        return;
+    };
+    let Some(object) = media_object_id(Some(media)) else {
+        return;
+    };
+    let (attachment, auto_download, deferred_download) =
+        crate::updates::extract_media(chat, id, media, &c.users, &c.chats);
+    let Some(list) = c.messages.get_mut(&key.0) else {
+        return;
+    };
+    let Some(index) = list.iter().position(|m| m.id == id && m.protected) else {
+        return;
+    };
+    // Register the new targets with the same cache and transfer rules as history.
+    let mut extracted = crate::updates::ExtractedMessage {
+        chat,
+        message: list.swap_remove(index),
+        own_protected: true,
+        auto_download,
+        deferred_download,
+        ephemeral_download: None,
+    };
+    extracted.message.attachment = attachment;
+    register_extracted_media(c, &mut extracted);
+    super::discussion::for_message_mut(c, chat, id, |msg| {
+        msg.attachment.clone_from(&extracted.message.attachment);
+        msg.protected = true;
+    });
+    let list = c.messages.entry(key.0).or_default();
+    let last = list.len();
+    list.push(extracted.message);
+    list.swap(index, last);
+    c.message_media_ids.insert(key, object);
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
 fn apply_webpage_update(c: &mut TelegramClient, update: &enums::WebPage) {
@@ -1867,6 +1912,20 @@ pub(crate) fn register_extracted_media(
 }
 
 pub(crate) fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<super::MediaObjectId> {
+    let media = match media {
+        Some(enums::MessageMedia::PaidMedia(post))
+            if matches!(
+                post.extended_media.as_slice(),
+                [enums::MessageExtendedMedia::Preview(_)]
+            ) =>
+        {
+            return Some(super::MediaObjectId::PaidPreview);
+        }
+        Some(enums::MessageMedia::PaidMedia(post)) => {
+            crate::paid_media::single(&post.extended_media)
+        }
+        other => other,
+    };
     match media {
         Some(enums::MessageMedia::Photo(p)) => match p.photo.as_ref() {
             Some(enums::Photo::Photo(photo)) => Some(super::MediaObjectId::Photo(photo.id)),
