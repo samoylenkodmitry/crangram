@@ -144,6 +144,7 @@ fn search_suggestions_share_one_list_and_leave_room_for_results() {
     snap.dialogs[0].title = "Home chat".into();
     let mut recent = crangram_client::RecentPeer::from(&snap.dialogs[0]);
     recent.title = "Recent chat".into();
+    recent.detail = Some("@recent".into());
     snap.recent_searches = [recent].into();
     snap.top_peers = sample_top_peers();
     let mut robot = render(snap, |_| {});
@@ -162,6 +163,7 @@ fn search_suggestions_share_one_list_and_leave_room_for_results() {
         "{frequent:?} {recent:?}"
     );
     robot.find_by_text("Recent chat").assert_exists();
+    robot.find_by_text("@recent").assert_exists();
     assert!(robot.shell_mut().on_paste("Home"));
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("top-peers-strip").exists());

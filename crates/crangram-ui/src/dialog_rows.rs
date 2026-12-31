@@ -26,6 +26,7 @@ use cranpose::{
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
+    bubble_avatar::SavedAvatar,
     chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
     data::{ChatSwipeAction, FolderLabel, FolderTags},
     drop_handler::{dropped_text_payload, send_dropped_items},
@@ -997,6 +998,10 @@ fn DialogRowContent(
             };
             let avatar_dlg = dlg.clone();
             Box(avatar_mod, BoxSpec::new(), move || {
+                if avatar_dlg.is_saved_messages() {
+                    SavedAvatar(46.0);
+                    return;
+                }
                 Avatar(
                     avatar_dlg.title.clone(),
                     AvatarSpec {

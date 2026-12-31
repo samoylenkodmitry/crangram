@@ -4,9 +4,9 @@ use std::sync::Arc;
 use crangram_client::{RecentPeer, TopPeersState};
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec, State, Text,
-        TextWithOptions, VerticalAlignment, composable, rememberLazyListState,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
+        LazyListScope, LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec, State,
+        Text, TextWithOptions, VerticalAlignment, composable, rememberLazyListState,
         rememberMutableStateOf,
     },
     text::FontWeight,
@@ -14,6 +14,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    bubble_avatar::SavedAvatar,
     dialog_rows::DialogRowsContext,
     frequent_row::FrequentRow,
     header_blur::{HeaderWords, ListGrows, ListVeil},
@@ -158,6 +159,7 @@ fn RecentRow(peer: RecentPeer, palette: CrangramPalette, vm: Handle<DialogListVi
     Row(Modifier::empty().fill_max_width(), row, move || {
         let name = peer.title.clone();
         let image = peer.avatar_bytes.clone();
+        let detail = peer.detail.clone();
         Row(
             Modifier::empty()
                 .weight(1.0)
@@ -169,24 +171,44 @@ fn RecentRow(peer: RecentPeer, palette: CrangramPalette, vm: Handle<DialogListVi
                 .horizontal_arrangement(LinearArrangement::SpacedBy(NAMES_AT - EDGE - PHOTO))
                 .vertical_alignment(VerticalAlignment::CenterVertically),
             move || {
-                Avatar(
-                    name.clone(),
-                    AvatarSpec {
-                        color_index: peer.avatar_color,
-                        size: PHOTO,
-                        online: false,
-                        is_secret: false,
-                        ring_color: palette.sidebar_bg,
-                        cache_key: Some(format!("avatar-chat-{id}")),
-                        image_bytes: image.clone(),
-                    },
-                    palette,
-                );
-                TextWithOptions(
-                    name.clone(),
+                if peer.is_saved {
+                    SavedAvatar(PHOTO);
+                } else {
+                    Avatar(
+                        name.clone(),
+                        AvatarSpec {
+                            color_index: peer.avatar_color,
+                            size: PHOTO,
+                            online: false,
+                            is_secret: false,
+                            ring_color: palette.sidebar_bg,
+                            cache_key: Some(format!("avatar-chat-{id}")),
+                            image_bytes: image.clone(),
+                        },
+                        palette,
+                    );
+                }
+                let name = name.clone();
+                let detail = detail.clone();
+                Column(
                     Modifier::empty().weight(1.0),
-                    text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                    single_line_options(),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                    move || {
+                        TextWithOptions(
+                            name.clone(),
+                            Modifier::empty().fill_max_width(),
+                            text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                            single_line_options(),
+                        );
+                        if let Some(detail) = detail.clone() {
+                            TextWithOptions(
+                                detail,
+                                Modifier::empty().fill_max_width(),
+                                text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
+                                single_line_options(),
+                            );
+                        }
+                    },
                 );
             },
         );
