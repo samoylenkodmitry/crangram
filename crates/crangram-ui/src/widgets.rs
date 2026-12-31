@@ -269,7 +269,7 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
     let bg = avatar_color(spec.color_index);
     let label = initials(&title);
     let font_size = (spec.size * 0.38).max(11.0);
-    let dot_size = (spec.size * 0.28).clamp(9.0, 14.0);
+    let dot_size = dot_size(spec.size);
     let ring = spec.ring_color;
     let size = spec.size;
     let is_secret = spec.is_secret;
@@ -337,8 +337,14 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
     );
 }
 
+/// The size of the dot on a picture of `size`.
+pub(crate) fn dot_size(size: f32) -> f32 {
+    (size * 0.28).clamp(9.0, 14.0)
+}
+
+/// The sign of a person who is online.
 #[composable]
-fn OnlineDot(online: bool, size: f32, ring: Color, fill: Color) {
+pub(crate) fn OnlineDot(online: bool, size: f32, ring: Color, fill: Color) {
     AnimatedVisibility(
         online,
         (fade_in() + scale_in(0.0)).with_animation(LiquidMotion::bouncy()),

@@ -7,7 +7,7 @@ use crate::{
     line_icons::LineIcon,
     live_glass::is_clear,
     theme::CrangramPalette,
-    widgets::{Avatar, AvatarSpec},
+    widgets::{Avatar, AvatarSpec, OnlineDot, dot_size},
 };
 
 /// The picture of `spec`. Under clear glass a drop of the same size lies over it.
@@ -20,10 +20,20 @@ pub(crate) fn BubbleAvatar(title: String, spec: AvatarSpec, palette: CrangramPal
         move || {
             let inside = AvatarSpec {
                 size: size - 2.0 * rim(size),
+                online: false,
                 ..spec.clone()
             };
+            let AvatarSpec {
+                online, ring_color, ..
+            } = spec;
             Avatar(title.clone(), inside, palette);
             crate::glass::Bubble(size, palette);
+            // The dot lies on the glass, which would bend it.
+            Box(
+                Modifier::empty().align(Alignment::BOTTOM_END),
+                BoxSpec::new(),
+                move || OnlineDot(online, dot_size(size), ring_color, palette.secret_green),
+            );
         },
     );
 }
@@ -36,9 +46,12 @@ pub(crate) fn SavedAvatar(size: f32) {
     Box(
         Modifier::empty()
             .size_points(size, size)
-            .rounded_corners(size * 0.5)
+            .test_tag("saved-avatar")
             .draw_behind(move |scope| {
-                scope.draw_rect(Brush::vertical_gradient(vec![TOP, BOTTOM], 0.0, size));
+                scope.draw_round_rect(
+                    Brush::vertical_gradient(vec![TOP, BOTTOM], 0.0, size),
+                    CornerRadii::uniform(size * 0.5),
+                );
             }),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || VectorIcon(IconKind::Line(LineIcon::Bookmark), Color::WHITE, size * 0.5),

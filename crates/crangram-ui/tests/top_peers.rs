@@ -222,3 +222,22 @@ fn settings_frequent_peers_controls_toggle_and_confirm_clear_all() {
         commands.borrow()
     );
 }
+
+#[test]
+fn the_saved_chat_has_its_own_sign_in_the_list_and_in_recent_searches() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let mut robot = render(snap.clone(), |_| {});
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("saved-avatar").exists());
+    drop(robot);
+
+    snap.dialogs[0].title = "Saved Messages".into();
+    snap.dialogs[0].status_subtitle = "Saved Messages".into();
+    snap.recent_searches = [crangram_client::RecentPeer::from(&snap.dialogs[0])].into();
+    let mut robot = render(snap, |_| {});
+    robot.wait_for_motion();
+    robot.find_by_tag("saved-avatar").assert_exists();
+    search::open_search(&mut robot);
+    robot.find_by_tag("saved-avatar").assert_exists();
+}

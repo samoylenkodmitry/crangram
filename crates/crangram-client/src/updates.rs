@@ -138,6 +138,15 @@ impl UserRecord {
         self.visible_offline && !self.is_self && !self.is_bot
     }
 
+    /// The line under the title of the private chat with this user.
+    pub(crate) fn chat_subtitle(&self) -> String {
+        if self.is_self {
+            DialogSummary::SAVED.to_owned()
+        } else {
+            self.status_label.clone()
+        }
+    }
+
     /// Full display name falling back to username or `"Telegram User"`.
     #[must_use]
     pub fn display_name(&self) -> String {
@@ -1537,11 +1546,7 @@ pub fn extract_dialog_summary(
             },
             |r| {
                 let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
-                let subtitle = if r.is_self {
-                    DialogSummary::SAVED.to_owned()
-                } else {
-                    r.status_label.clone()
-                };
+                let subtitle = r.chat_subtitle();
                 (
                     r.username.clone(),
                     r.online,

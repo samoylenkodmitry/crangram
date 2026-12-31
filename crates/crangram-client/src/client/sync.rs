@@ -1509,7 +1509,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             }
             if let Some(dialog) = c.dialogs.get_mut(&ChatId::User(u.user_id).stable_key()) {
                 dialog.online = online;
-                dialog.status_subtitle = status_label;
+                dialog.status_subtitle = c
+                    .users
+                    .get(&u.user_id)
+                    .map_or(status_label, crate::updates::UserRecord::chat_subtitle);
             }
             if let Some(contact) = c.contacts.iter_mut().find(|ct| ct.user_id == u.user_id) {
                 contact.online = online;
