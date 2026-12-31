@@ -10,7 +10,7 @@ use crangram_tl::{
     api::{enums, functions::messages, types},
 };
 
-use super::{PendingRpc, TelegramClient, reporting, tracked_rpc};
+use super::{PendingRpc, TelegramClient, global_search::promotions, reporting, tracked_rpc};
 use crate::{
     AuthStage, ChatId, DirtySlices, ReportFlow, ReportOption, ReportStep, ReportTarget,
     SponsoredAction as Action, SponsoredCard as Card, SponsoredKey as Key, updates,
@@ -159,30 +159,44 @@ pub(super) fn receive(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
 }
 
 pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
-    let Some(offer) = active(c).filter(|s| s.key == key) else {
-        return;
-    };
-    if !c.app_lock.admits_content() || !matches!(c.auth_stage, AuthStage::Authorized) {
+    let peer = promotions::current(c, &key);
+    let offer = active(c).filter(|s| s.key == key);
+    if (!peer && offer.is_none())
+        || !c.app_lock.admits_content()
+        || !matches!(c.auth_stage, AuthStage::Authorized)
+    {
         return;
     }
     match action {
         Action::Viewed => {
-            if let Some(batch) = c.sponsored.0.get_mut(&key.chat)
-                && !batch.viewed
-                && super::request_id(
+            let seen = if peer {
+                c.placements.viewed.contains(&key)
+            } else {
+                c.sponsored
+                    .0
+                    .get(&key.chat)
+                    .is_some_and(|batch| batch.viewed)
+            };
+            if seen
+                || super::request_id(
                     &mut c.link,
                     &messages::ViewSponsoredMessage {
                         random_id: key.random_id.to_vec(),
                     },
                 )
-                .is_ok()
+                .is_err()
             {
+                return;
+            }
+            if peer {
+                c.placements.viewed.insert(key);
+            } else if let Some(batch) = c.sponsored.0.get_mut(&key.chat) {
                 batch.viewed = true;
             }
         }
         Action::Open(target) => {
             let media = target == crate::SponsoredTarget::Media;
-            if media && offer.preview.is_none() {
+            if media && offer.is_none_or(|card| card.preview.is_none()) {
                 return;
             }
             let _ = super::request_id(
@@ -195,10 +209,16 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
             );
         }
         Action::Report => {
-            if !offer.can_report || c.report_flow.is_some() {
+            if c.report_flow.is_some() {
                 return;
             }
-            let title = offer.title.clone();
+            let title = if peer {
+                super::messaging::chat_title_for(c, key.chat)
+            } else if let Some(card) = offer.filter(|card| card.can_report) {
+                card.title.clone()
+            } else {
+                return;
+            };
             c.report_history.clear();
             c.report_flow = Some(ReportFlow {
                 target: ReportTarget::Sponsored(key.clone()),
@@ -214,7 +234,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
 }
 
 pub(super) fn choose(c: &mut TelegramClient, key: Key, option: Vec<u8>) {
-    if !active(c).is_some_and(|s| s.key == key && s.can_report) || !c.app_lock.admits_content() {
+    if !(promotions::current(c, &key) || active(c).is_some_and(|s| s.key == key && s.can_report))
+        || !c.app_lock.admits_content()
+    {
         return;
     }
     let Some(flow) = c.report_flow.as_mut() else {
@@ -250,12 +272,16 @@ fn send(c: &mut TelegramClient, key: Key, option: Vec<u8>) {
 }
 
 fn reporting_current(c: &TelegramClient, key: &Key) -> bool {
-    c.active_chat == Some(key.chat)
+    (c.active_chat == Some(key.chat) || promotions::current(c, key))
         && c.report_flow.as_ref().is_some_and(|r| {
             r.submitting && matches!(&r.target,ReportTarget::Sponsored(k) if k==key)
         })
 }
 fn retire(c: &mut TelegramClient, key: &Key) {
+    if promotions::current(c, key) {
+        promotions::remove(c, Some(key));
+        return;
+    }
     if let Some(batch) = c.sponsored.0.get_mut(&key.chat) {
         batch.cards.retain(|card| card.key != *key);
         batch.viewed = false;
@@ -296,8 +322,14 @@ pub(super) fn report_result(c: &mut TelegramClient, key: &Key, body: &[u8]) {
         }
         Result::AdsHidden(_) => {
             c.sponsored.0.clear();
-            c.pending_rpcs
-                .retain(|_, p| !matches!(p, PendingRpc::SponsoredList(_)));
+            promotions::remove(c, None);
+            c.placements = promotions::Placements::default();
+            c.pending_rpcs.retain(|_, p| {
+                !matches!(
+                    p,
+                    PendingRpc::SponsoredList(_) | PendingRpc::SearchPlacements
+                )
+            });
             ReportStep::Submitted {
                 summary: "Sponsored messages hidden in all chats".into(),
             }

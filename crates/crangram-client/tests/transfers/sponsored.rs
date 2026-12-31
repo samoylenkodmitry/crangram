@@ -92,7 +92,7 @@ fn open(app: &mut SignedIn, chat: ChatId) -> SponsoredKey {
     assert_eq!(&card.text[span.start..span.end], "Daily");
     card.key.clone()
 }
-fn options(label: &str, token: u8) -> Reply {
+pub(super) fn options(label: &str, token: u8) -> Reply {
     Reply::Result(
         types::channels::SponsoredMessageReportResultChooseOption {
             title: label.into(),
@@ -104,7 +104,7 @@ fn options(label: &str, token: u8) -> Reply {
         .to_bytes(),
     )
 }
-fn at(app: &mut SignedIn, title: &str) {
+pub(super) fn at(app: &mut SignedIn, title: &str) {
     assert!(
         app.tick_until(|c| c
             .snapshot_ref()
@@ -114,7 +114,7 @@ fn at(app: &mut SignedIn, title: &str) {
                 && matches!(&r.step,ReportStep::ChooseOption{title:t,..} if t==title)))
     );
 }
-fn choose(token: u8) -> Command {
+pub(super) fn choose(token: u8) -> Command {
     Command::ChooseReportOption {
         option: vec![0, token],
     }

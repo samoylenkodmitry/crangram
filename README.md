@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **686 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **687 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 525 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 526 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 420 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 421 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1168,7 +1168,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>20 checks · E04 E06</summary>
+<summary>21 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1177,21 +1177,22 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Read a Premium or Stars gift in chat | Tested | The receipt shows the duration or Stars count. It keeps redemption codes and payment references private. Gift notes with spoilers stay hidden. | [Client](crates/crangram-client/tests/media_playback.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Read giveaway results and prizes | Tested | The service message distinguishes winners and unclaimed prizes. A Stars prize shows the amount. | [Client](crates/crangram-client/tests/media_playback.rs) |
 | Read collectible transfers and refunds | Tested | The receipt shows the collectible name and number. A refund takes priority over a transfer. An expired offer has a separate label. | [Client](crates/crangram-client/tests/media_playback.rs) |
-| Send a gift with a message | Eligibility | Check visibility, signature and recipient restrictions. | — |
+| Send a gift with a message | Eligibility | CranGram can show received gifts. It still needs a gift catalog for sending, a message editor and a price confirmation. Check sender visibility and recipient restrictions. | — |
 | Open [public gifts](https://core.telegram.org/method/payments.getSavedStarGifts) on a user or channel profile | Tested | The list loads on request. The client omits hidden or refunded entries and private notes. A hidden sender stays anonymous. | [User](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [Channel](crates/crangram-client/tests/transfers/chat_settings/linked_profile.rs) |
 | Inspect a collectible | Tested | The list shows the name and number with public design details. It marks pinned and hosted gifts. The preview uses the embedded thumbnail when available. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Switch [gift collections](https://core.telegram.org/api/gifts#gift-collections) | Tested | Each selection starts at the top. More gifts uses that collection’s cursor. A retry keeps the selection. A late page cannot replace a different collection. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Verify a collectible profile from another account | Eligibility | Check visibility and theme selection. Collection management and full animation remain open. | — |
 | Upgrade or craft a collectible | Eligibility | Check costs and irreversible changes before confirmation. | — |
-| Browse the gift marketplace | Eligibility | Check offers, resale and withdrawal restrictions. | — |
-| Bid in a gift auction | Eligibility | Check bid confirmation and refunds. | — |
-| Transfer a collectible | Eligibility | Verify the destination and transfer fees. | — |
+| Browse the gift marketplace | Eligibility | CranGram still needs the resale catalog. Verify offers and withdrawal restrictions. | — |
+| Bid in a gift auction | Eligibility | CranGram still needs an auction screen and bid confirmation. Verify refunds with an eligible account. | — |
+| Transfer a collectible | Eligibility | CranGram still needs a transfer flow. Show the recipient and fee before confirmation. | — |
 | Apply a boost to a channel | Eligibility | Distinguish read-only status from an actual allocation. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Start a giveaway | Eligibility | Check admin rights, eligibility rules and results. | — |
 | Identify a sponsored channel post or bot banner | Tested | A swipe past the last channel post reveals the card. A bot banner sits above history. The card distinguishes recommendations and shows the sponsor and additional terms on request. | [Cards](crates/crangram-ui/tests/reporting/sponsored.rs) |
 | Open a sponsored destination | Tested | Telegram links use the app router. External links open the browser chooser. The client caches each conversation’s offers for five minutes and ignores duplicate views. | [Chooser](crates/crangram-ui/tests/reporting/sponsored.rs) · [Client](crates/crangram-client/tests/transfers/sponsored.rs) |
 | Report an eligible sponsored message | Tested | Telegram supplies the [report choices](https://core.telegram.org/api/sponsored-messages). The client rejects stale options and distinguishes a submitted report from hiding ads. An expired offer disappears. A Premium requirement leaves the card available. | [Report flow](crates/crangram-client/tests/transfers/sponsored.rs) · [Report controls](crates/crangram-ui/tests/reporting/sponsored.rs) |
-| Verify sponsored delivery and placement | Eligibility | Check real impression accounting and placement with eligible accounts. Search placements, full video playback and additional placements within long histories still need work. | — |
+| Recognize a promoted search result | Tested | [Sponsored peers](https://core.telegram.org/api/sponsored-messages) follow personal matches. The row shows a label and any disclosure supplied by the sponsor. A report removes the result. Regular matches keep their order. | [Search UI](crates/crangram-ui/tests/directory_search.rs) · [Client](crates/crangram-client/tests/transfers/global_search.rs) |
+| Verify sponsored delivery and placement | Eligibility | Check real impression accounting and placement with eligible accounts. Full video playback and additional placements within long histories still need work. | — |
 | View channel [Star and TON revenue](https://core.telegram.org/method/payments.getStarsRevenueStats) | Tested | The owner can switch currencies in Statistics. The view shows lifetime earnings and current and available balances. Ownership changes hide the amounts. | [UI](crates/crangram-ui/tests/chat_stats.rs) · [Client](crates/crangram-client/tests/transfers/chat_stats.rs) |
 | Verify creator revenue with Telegram | Eligibility | Check actual channel rights and payout status. The viewer cannot withdraw funds. | — |
 
@@ -1232,7 +1233,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Edit a business chat link | Tested | The form starts with the existing label and suggested message. The client checks the [updated address](https://core.telegram.org/method/account.editBusinessChatLink) before replacing the row. | [Editor](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
 | Delete a business chat link | Tested | The owner can cancel or confirm. A stale selection cannot revoke a changed link. The row stays until [Telegram confirms](https://core.telegram.org/method/account.deleteBusinessChatLink) deletion. | [Confirmation](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
 | Verify business chat links on Telegram | Eligibility | Check account access, the live view counter and the suggested message on a recipient account. Check the old URL after revocation. | — |
-| Connect a bot to selected chats | Eligibility | Check scopes, exclusion rules and revocation. | — |
+| Connect a bot to selected chats | Eligibility | CranGram still needs the connected bot list and controls to grant or revoke access. Check excluded chats and per-chat pauses. | — |
 | Mention a guest bot in a conversation | Tested | Decodes `user.bot_guestchat` and `message.guestchat_via_from`, displays composer message-scope notice (`guest-bot-scope-banner`) and bubble reply attribution (`guest-bot-reply-badge-*`) in `bot_management.rs` + `message_view.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Allow communication between bots | Tested | Layer 237 `bots.setBotSettings` (`bot_to_bot_communication_mode`) toggle with explicit shared-chat exchange visibility notice in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Create or manage a delegated bot | Tested | Layer 237 `bots.getAdminedBots`, `bots.createBot`, `bots.setBotInfo`, and `bots.exportBotToken` (masked by default, explicit reveal and revoke/rotate) in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
@@ -1252,7 +1253,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
 | Share identity documents through Passport | Tested | Implements pure-Rust Telegram Passport crypto (`PBKDF2-HMAC-SHA512`, `AES-256-CBC`, `SHA-256`/`SHA-512`, PEM `RSA-OAEP-SHA1`), encrypted document vault (`account.getAllSecureValues`, `saveSecureValue`, `deleteSecureValue`), `tg://passport` link routing, and third-party bot request review (`account.getAuthorizationForm`, `acceptAuthorization`). | [Crypto](crates/crangram-crypto/tests/passport.rs) · [Client](crates/crangram-client/tests/transfers/passport.rs) · [UI](crates/crangram-ui/tests/passport.rs) |
-| Complete an age check | Eligibility | Check regional requirements, consent and cancellation separately from sign-up terms. | — |
+| Complete an age check | Eligibility | CranGram still needs regional age verification. Check consent and cancellation separately from sign-up terms. | — |
 | Review a third-party verification badge | Eligibility | Check the issuer and the explanation before trusting a badge. | — |
 | Use a collectible public address | Eligibility | Check entitlement before changing an assigned handle. | — |
 | Open a regional wallet integration | Eligibility | Availability depends on the provider and region. The Mini App guard rejects unsupported wallet targets. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |

@@ -133,6 +133,8 @@ pub struct GlobalSearch {
     pub public_prompt: Option<PublicPostPrompt>,
     /// Status of peer lookup, absent when the query only searches messages.
     pub directory: Option<SearchPhase>,
+    /// Disclosures for promoted results in this query only.
+    pub placements: Arc<Vec<crate::SponsoredPeer>>,
     /// Status of the last page request.
     pub phase: SearchPhase,
     /// Unique matches in server order.

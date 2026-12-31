@@ -3,13 +3,24 @@ use std::sync::Arc;
 
 use crate::{ChatId, SharedBytes, TextSpan};
 
-/// Identity of one offer in its original conversation.
+/// Identity of one sponsored result or conversation offer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SponsoredKey {
-    /// Channel or bot where Telegram supplied this offer.
+    /// Promoted search result or conversation where the offer appears.
     pub chat: ChatId,
     /// Opaque identifier for views, clicks and reports.
     pub random_id: Arc<[u8]>,
+}
+
+/// Disclosure for a promoted peer in global search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SponsoredPeer {
+    /// The displayed result and its opaque placement ID.
+    pub key: SponsoredKey,
+    /// Sponsor disclosure.
+    pub sponsor: Option<String>,
+    /// Further terms supplied by Telegram.
+    pub additional: Option<String>,
 }
 
 /// A sponsored channel post or bot banner.

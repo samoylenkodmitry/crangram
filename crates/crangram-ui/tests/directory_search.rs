@@ -813,7 +813,18 @@ fn a_keyboard_result_stays_visible_after_rotation_with_large_text() {
 
 #[test]
 fn a_new_channel_in_remote_search_opens_from_the_matching_query() {
-    use crangram_client::ChatId;
+    open_directory_result(false);
+}
+
+#[test]
+fn promoted_search_results_disclose_the_sponsor_before_a_click_or_report() {
+    open_directory_result(true);
+}
+
+fn open_directory_result(promoted: bool) {
+    use crangram_client::{
+        ChatId, SponsoredAction as Action, SponsoredKey, SponsoredPeer, SponsoredTarget,
+    };
     let mut snapshot = conversation();
     snapshot.active_chat = None;
     let current = MutableStateFlow::new(snapshot.clone());
@@ -842,14 +853,60 @@ fn a_new_channel_in_remote_search_opens_from_the_matching_query() {
     robot.wait_for_motion();
     robot.find_by_text("Searching…").assert_exists();
     assert!(!robot.find_by_text("No matching chats found").exists());
+    let key = SponsoredKey {
+        chat: channel.id,
+        random_id: std::sync::Arc::from([5, 12]),
+    };
+    if promoted {
+        snapshot.dialog_search.placements = std::sync::Arc::new(vec![SponsoredPeer {
+            key: key.clone(),
+            sponsor: Some("Exhibitors".into()),
+            additional: Some("Weekend".into()),
+        }]);
+    }
     snapshot.search_results = vec![channel];
     snapshot.dialog_search.directory = Some(SearchPhase::Ready);
     current.set(snapshot);
     clock.advance_until_idle();
     robot.wait_for_motion();
+    let actions = || {
+        events
+            .borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::Sponsored(id, action) if *id == key => Some(*action),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(robot.find_by_text("Sponsored").exists(), promoted);
+    if promoted {
+        assert_eq!(actions(), [Action::Viewed]);
+        assert!(robot.find_by_tag("sponsored-info").click());
+        robot.wait_for_motion();
+        robot.find_by_text("Exhibitors").assert_exists();
+        robot.find_by_text("Weekend").assert_exists();
+        assert!(robot.find_by_tag("sponsored-info-close").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("sponsored-report").click());
+        robot.wait_for_motion();
+        assert_eq!(actions(), [Action::Viewed, Action::Report]);
+    }
     assert!(robot.find_by_text("Studio news").click());
     clock.run_current();
     robot.wait_for_motion();
+    if promoted {
+        assert_eq!(
+            actions(),
+            [
+                Action::Viewed,
+                Action::Report,
+                Action::Open(SponsoredTarget::Link)
+            ]
+        );
+    } else {
+        assert!(actions().is_empty());
+    }
     assert!(
         events
             .borrow()
