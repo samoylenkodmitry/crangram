@@ -4618,18 +4618,6 @@ pub(crate) fn ComposerArea(
                                 .main_axis_spacing(8.0)
                                 .cross_axis_spacing(8.0),
                             move || {
-                                if !disappearing {
-                                    PillButton(
-                                        "AI Edit".into(),
-                                        palette.surface_elevated,
-                                        palette.accent_text,
-                                        Modifier::empty().test_tag("composer-ai-edit-btn"),
-                                        move || {
-                                            vm.get().on_open_ai_editor(composer_state.text());
-                                            show_attach.set(false);
-                                        },
-                                    );
-                                }
                                 if !disappearing && can_schedule {
                                     PillButton(
                                         if reminders {
@@ -4872,6 +4860,18 @@ pub(crate) fn ComposerArea(
                                                     show_checklist_composer.set(true);
                                                 },
                                             );
+                                        },
+                                    );
+                                }
+                                if !disappearing {
+                                    PillButton(
+                                        "AI Edit".into(),
+                                        palette.surface_elevated,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("composer-ai-edit-btn"),
+                                        move || {
+                                            vm.get().on_open_ai_editor(composer_state.text());
+                                            show_attach.set(false);
                                         },
                                     );
                                 }

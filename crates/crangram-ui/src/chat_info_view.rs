@@ -1079,7 +1079,12 @@ fn ChatInfoContents(
                                     palette,
                                 );
 
-                                if is_user && !is_self_profile {
+                                let show_private_no_forwards = is_user
+                                    && !is_self_profile
+                                    && (expanded
+                                        || private_no_forwards.is_protected()
+                                        || private_no_forwards.pending_request_msg_id.is_some());
+                                if show_private_no_forwards {
                                     let next_enabled = !private_no_forwards.my_enabled;
                                     crate::private_no_forwards_ui::PrivateNoForwardsProfileCard(
                                         private_no_forwards,
