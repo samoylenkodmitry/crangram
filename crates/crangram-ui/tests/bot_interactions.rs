@@ -636,3 +636,50 @@ fn private_contact_restrictions_retry_and_restore_the_same_draft() {
     robot.find_by_tag("composer").assert_exists();
     robot.find_by_text("preserve this text").assert_exists();
 }
+
+#[test]
+fn a_star_gift_renders_as_a_receipt_instead_of_a_payment_prompt() {
+    use std::collections::HashMap;
+
+    use crangram_client::updates::{extract_chat_message, message_preview};
+    use crangram_tl::api::{enums, types};
+    let mut snapshot = conversation();
+    let date = snapshot.active_messages.last().expect("conversation").date;
+    let wire = enums::Message::Service(Box::new(types::MessageService {
+        out: false,
+        mentioned: false,
+        media_unread: false,
+        reactions_are_possible: false,
+        silent: false,
+        post: false,
+        legacy: false,
+        id: 801,
+        from_id: None,
+        peer_id: enums::Peer::User(types::PeerUser { user_id: 1 }),
+        saved_peer_id: None,
+        reply_to: None,
+        date,
+        action: enums::MessageAction::GiftStars(Box::new(types::MessageActionGiftStars {
+            currency: "USD".into(),
+            amount: 199,
+            stars: 25,
+            crypto_currency: None,
+            crypto_amount: None,
+            transaction_id: Some("private-reference".into()),
+        })),
+        reactions: None,
+        ttl_period: None,
+    }));
+    let received =
+        extract_chat_message(&wire, &HashMap::new(), &HashMap::new(), date).expect("gift");
+    assert_eq!(received.chat, CHAT);
+    assert!(received.message.is_service && received.message.protected);
+    assert_eq!(message_preview(&received.message), "Gift · 25 Stars");
+    snapshot.active_messages = vec![received.message];
+    let mut robot = render(snapshot, |_| {});
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("Gift · 25 Stars").assert_exists();
+    assert!(!robot.find_by_text("Service message").exists());
+    assert!(!robot.find_by_text("private-reference").exists());
+}

@@ -1,5 +1,8 @@
 //! Layer 237 TL update conversion, UTF-16 entity mapping, sync state, and base64url encoding.
 
+mod gift_receipt;
+mod service_event;
+
 use core::net::{IpAddr, SocketAddr};
 use std::collections::HashMap;
 
@@ -2335,8 +2338,12 @@ fn format_message_action(
     users: &HashMap<i64, UserRecord>,
     _chats: &HashMap<i64, ChatRecord>,
 ) -> String {
+    use crangram_tl::api::enums::MessageAction as Action;
+    use gift_receipt::{giveaway, named, premium, with_note};
+
+    use crate::invoice::payment;
     match action {
-        enums::MessageAction::PaymentSent(payment) => {
+        Action::PaymentSent(payment) => {
             let label = if payment.recurring_used {
                 "Subscription renewed"
             } else if payment.recurring_init {
@@ -2346,13 +2353,13 @@ fn format_message_action(
             };
             crate::invoice::payment(label, &payment.currency, payment.total_amount)
         }
-        enums::MessageAction::PaymentSentMe(payment) => {
+        Action::PaymentSentMe(payment) => {
             crate::invoice::payment("Payment received", &payment.currency, payment.total_amount)
         }
-        enums::MessageAction::PaymentRefunded(payment) => {
+        Action::PaymentRefunded(payment) => {
             crate::invoice::payment("Payment refunded", &payment.currency, payment.total_amount)
         }
-        enums::MessageAction::PhoneCall(call) => {
+        Action::PhoneCall(call) => {
             let kind = if call.video {
                 "Video call"
             } else {
@@ -2381,13 +2388,13 @@ fn format_message_action(
                 }
             }
         }
-        enums::MessageAction::PinMessage(_) => "Pinned a message".to_owned(),
-        enums::MessageAction::ChatCreate(c) => format!("Created group \"{}\"", c.title),
-        enums::MessageAction::ChannelCreate(c) => format!("Created channel \"{}\"", c.title),
-        enums::MessageAction::ChatEditTitle(c) => format!("Changed title to \"{}\"", c.title),
-        enums::MessageAction::ChatEditPhoto(_) => "Changed group photo".to_owned(),
-        enums::MessageAction::ChatDeletePhoto(_) => "Removed group photo".to_owned(),
-        enums::MessageAction::ChatAddUser(c) => {
+        Action::PinMessage(_) => "Pinned a message".to_owned(),
+        Action::ChatCreate(c) => format!("Created group \"{}\"", c.title),
+        Action::ChannelCreate(c) => format!("Created channel \"{}\"", c.title),
+        Action::ChatEditTitle(c) => format!("Changed title to \"{}\"", c.title),
+        Action::ChatEditPhoto(_) => "Changed group photo".to_owned(),
+        Action::ChatDeletePhoto(_) => "Removed group photo".to_owned(),
+        Action::ChatAddUser(c) => {
             let names: Vec<String> = c
                 .users
                 .iter()
@@ -2403,51 +2410,51 @@ fn format_message_action(
                 format!("Added {}", names.join(", "))
             }
         }
-        enums::MessageAction::ChatDeleteUser(c) => {
+        Action::ChatDeleteUser(c) => {
             let name = users
                 .get(&c.user_id)
                 .map_or_else(|| format!("User {}", c.user_id), UserRecord::display_name);
             format!("{name} left the group")
         }
-        enums::MessageAction::ChatJoinedByLink(_) => "Joined via invite link".to_owned(),
-        enums::MessageAction::ChatJoinedByRequest(_) => "Joined the group".to_owned(),
-        enums::MessageAction::ChatMigrateTo(_) => "Upgraded to supergroup".to_owned(),
-        enums::MessageAction::ChannelMigrateFrom(c) => format!("Upgraded from \"{}\"", c.title),
-        enums::MessageAction::HistoryClear(_) => "History cleared".to_owned(),
-        enums::MessageAction::ScreenshotTaken(_) => "Took a screenshot".to_owned(),
-        enums::MessageAction::SetMessagesTtl(t) => {
+        Action::ChatJoinedByLink(_) => "Joined via invite link".to_owned(),
+        Action::ChatJoinedByRequest(_) => "Joined the group".to_owned(),
+        Action::ChatMigrateTo(_) => "Upgraded to supergroup".to_owned(),
+        Action::ChannelMigrateFrom(c) => format!("Upgraded from \"{}\"", c.title),
+        Action::HistoryClear(_) => "History cleared".to_owned(),
+        Action::ScreenshotTaken(_) => "Took a screenshot".to_owned(),
+        Action::SetMessagesTtl(t) => {
             if t.period > 0 {
                 format!("Auto-delete set to {}s", t.period)
             } else {
                 "Auto-delete disabled".to_owned()
             }
         }
-        enums::MessageAction::GroupCall(g) => {
+        Action::GroupCall(g) => {
             if let Some(secs) = g.duration.filter(|&d| d > 0) {
                 format!("Voice chat ended ({}:{:02})", secs / 60, secs % 60)
             } else {
                 "Started a voice chat".to_owned()
             }
         }
-        enums::MessageAction::CustomAction(a) => a.message.clone(),
-        enums::MessageAction::ContactSignUp(_) => "Joined Telegram".to_owned(),
-        enums::MessageAction::PaidMessagesPrice(p) => {
+        Action::CustomAction(a) => a.message.clone(),
+        Action::ContactSignUp(_) => "Joined Telegram".to_owned(),
+        Action::PaidMessagesPrice(p) => {
             if p.broadcast_messages_allowed {
                 "Enabled channel direct messages".to_owned()
             } else {
                 "Disabled channel direct messages".to_owned()
             }
         }
-        enums::MessageAction::SuggestedPostApproval(a) => {
+        Action::SuggestedPostApproval(a) => {
             if a.rejected {
                 "Rejected a suggested post".to_owned()
             } else {
                 "Approved a suggested post".to_owned()
             }
         }
-        enums::MessageAction::SuggestedPostSuccess(_) => "Published a suggested post".to_owned(),
-        enums::MessageAction::SuggestedPostRefund(_) => "Suggested post refunded".to_owned(),
-        enums::MessageAction::TodoCompletions(c) => {
+        Action::SuggestedPostSuccess(_) => "Published a suggested post".to_owned(),
+        Action::SuggestedPostRefund(_) => "Suggested post refunded".to_owned(),
+        Action::TodoCompletions(c) => {
             let done = c.completed.len();
             let undone = c.incompleted.len();
             match (done, undone) {
@@ -2462,22 +2469,22 @@ fn format_message_action(
                 _ => "Updated checklist tasks".to_owned(),
             }
         }
-        enums::MessageAction::TodoAppendTasks(a) => {
+        Action::TodoAppendTasks(a) => {
             let added = a.list.len();
             format!(
                 "Added {added} checklist {}",
                 if added == 1 { "task" } else { "tasks" }
             )
         }
-        enums::MessageAction::SuggestProfilePhoto(_) => "Suggested a profile photo".to_owned(),
-        enums::MessageAction::NoForwardsToggle(t) => {
+        Action::SuggestProfilePhoto(_) => "Suggested a profile photo".to_owned(),
+        Action::NoForwardsToggle(t) => {
             if t.new_value {
                 "Restricted sharing and forwarding in this chat".to_owned()
             } else {
                 "Re-enabled sharing and forwarding in this chat".to_owned()
             }
         }
-        enums::MessageAction::NoForwardsRequest(req) => {
+        Action::NoForwardsRequest(req) => {
             if req.expired {
                 "Sharing restriction request expired".to_owned()
             } else if req.new_value {
@@ -2486,7 +2493,151 @@ fn format_message_action(
                 "Requested to allow sharing and forwarding in this chat".to_owned()
             }
         }
-        _ => "Service message".to_owned(),
+        Action::GiftPremium(gift) => {
+            with_note(premium("Premium gift", gift.days), gift.message.as_ref())
+        }
+        Action::GiftCode(gift) => {
+            let label = if gift.unclaimed {
+                "Unclaimed Premium gift"
+            } else if gift.via_giveaway {
+                "Premium giveaway"
+            } else {
+                "Premium gift"
+            };
+            with_note(premium(label, gift.days), gift.message.as_ref())
+        }
+        Action::GiftStars(gift) => payment("Gift", "XTR", gift.stars),
+        Action::PrizeStars(gift) => {
+            let label = if gift.unclaimed {
+                "Unclaimed prize"
+            } else {
+                "Giveaway prize"
+            };
+            payment(label, "XTR", gift.stars)
+        }
+        Action::GiveawayLaunch(start) => match start.stars {
+            Some(stars) => payment("Giveaway started", "XTR", stars),
+            None => "Premium giveaway started".into(),
+        },
+        Action::GiveawayResults(result) => giveaway(result),
+        Action::StarGift(event) => {
+            let label = if event.refunded {
+                "Gift refunded"
+            } else if event.converted {
+                "Gift converted to Stars"
+            } else if event.upgraded {
+                "Gift upgraded"
+            } else if event.auction_acquired {
+                "Auction gift"
+            } else {
+                "Star gift"
+            };
+            with_note(named(label, &event.gift), event.message.as_ref())
+        }
+        Action::StarGiftUnique(event) => {
+            let label = if event.refunded {
+                "Collectible refunded"
+            } else if event.transferred {
+                "Collectible transferred"
+            } else if event.craft {
+                "Collectible crafted"
+            } else if event.upgrade {
+                "Gift upgraded"
+            } else {
+                "Collectible gift"
+            };
+            with_note(named(label, &event.gift), event.message.as_ref())
+        }
+        Action::StarGiftPurchaseOffer(offer) => {
+            let label = if offer.accepted {
+                "Gift offer accepted"
+            } else if offer.declined {
+                "Gift offer declined"
+            } else {
+                "Gift purchase offer"
+            };
+            named(label, &offer.gift)
+        }
+        Action::StarGiftPurchaseOfferDeclined(offer) => {
+            let label = if offer.expired {
+                "Gift offer expired"
+            } else {
+                "Gift offer declined"
+            };
+            named(label, &offer.gift)
+        }
+
+        Action::GiftTon(_) => "TON gift".into(),
+        Action::StarGiftOnchainOffer(offer) => named(service_event::offer(offer), &offer.gift),
+        Action::TopicCreate(topic) if !topic.title_missing && !topic.title.trim().is_empty() => {
+            format!("Topic created · {}", topic.title.trim())
+        }
+        Action::TopicCreate(_) => "Topic created".into(),
+        Action::TopicEdit(edit) => service_event::topic(edit),
+        Action::PaidMessagesRefunded(refund) => {
+            let label = match refund.count {
+                1 => "Paid message refunded".into(),
+                n if n > 1 => format!("{n} paid messages refunded"),
+                _ => "Paid messages refunded".into(),
+            };
+            payment(&label, "XTR", refund.stars)
+        }
+        Action::NoPaidMessagesTokenUsed(_) => "Free messaging pass used".into(),
+        Action::BoostApply(event) => {
+            if event.boosts > 1 {
+                format!("Applied {} boosts", event.boosts)
+            } else {
+                "Applied a boost".into()
+            }
+        }
+        Action::SetChatTheme(_) => "Chat theme changed".into(),
+        Action::SetChatWallPaper(event) => {
+            if event.for_both {
+                "Chat wallpaper changed for both participants".into()
+            } else {
+                "Chat wallpaper changed".into()
+            }
+        }
+        Action::GameScore(event) => format!("Game score · {}", event.score),
+        Action::GeoProximityReached(event) => {
+            format!("Proximity alert · {} m", event.distance.max(0))
+        }
+        Action::InviteToGroupCall(_) => "Group call invitation".into(),
+        Action::GroupCallScheduled(event) => service_event::scheduled_call(event.schedule_date),
+        Action::ConferenceCall(event) => service_event::conference(event),
+        Action::NewCreatorPending(_) => "Ownership transfer pending".into(),
+        Action::ChangeCreator(_) => "Ownership transferred".into(),
+        Action::ChangeCommunity(event) => {
+            if event.community_id.is_some() {
+                "Community updated".into()
+            } else {
+                "Community removed".into()
+            }
+        }
+        Action::ChatJoinedViaCommunity(_) => "Joined through a community".into(),
+        Action::SuggestBirthday(_) => "Birthday suggestion".into(),
+        Action::PollAppendAnswer(_) => "Poll option added".into(),
+        Action::PollDeleteAnswer(_) => "Poll option removed".into(),
+        Action::BotAllowed(_) => "Bot access allowed".into(),
+        Action::BotInvite(_) => "Bot invitation".into(),
+        Action::ManagedBotCreated(_) => "Managed bot created".into(),
+        Action::WebViewDataSentMe(_) => "Received Mini App data".into(),
+        Action::WebViewDataSent(_) => "Sent Mini App data".into(),
+        Action::RequestedPeer(_) => "Shared a chat with a bot".into(),
+        Action::RequestedPeerSentMe(_) => "Received shared chat details".into(),
+        Action::SecureValuesSent(_) => "Shared Telegram Passport details".into(),
+        Action::SecureValuesSentMe(_) => "Received Telegram Passport details".into(),
+        Action::GramTransfer(_) => "Gram transfer".into(),
+        Action::WalletTonConnectRequest(request) => {
+            if request.declined {
+                "Wallet connection declined".into()
+            } else if request.accepted {
+                "Wallet connection accepted".into()
+            } else {
+                "Wallet connection request".into()
+            }
+        }
+        Action::Empty(_) => "Service message".into(),
     }
 }
 
