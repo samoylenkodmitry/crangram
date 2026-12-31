@@ -1,6 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod account_lifecycle;
+mod account_limits;
 mod accounts;
 mod app_icon_prefs;
 pub(crate) mod appearance_prefs;
@@ -366,6 +367,7 @@ pub(crate) fn SettingsDialog(
                                     show_profile_editor.set(!show_profile_editor.get());
                                 });
                                 stars_balance::StarsBalanceRow(saved_uid, vm, palette);
+                                account_limits::LimitsRow(saved_uid, profile.premium, vm, palette);
                                 PillButton(
                                     "Accounts".to_string(),
                                     palette.surface,

@@ -106,6 +106,7 @@ mod voice_recorder;
 mod voip_screen_share;
 mod watch_companion;
 
+mod account_limits;
 mod devices;
 mod stars_balance;
 mod stars_history;

@@ -450,3 +450,106 @@ fn subscriptions_keep_the_billing_period_and_retry_only_the_failed_page() {
         [StarsPage::Latest, StarsPage::Older, StarsPage::Older]
     );
 }
+
+#[test]
+fn account_limits_follow_the_active_plan_and_only_load_on_request() {
+    use crangram_client::{AccountLimits, LimitPair};
+    for premium in [false, true] {
+        let mut snapshot = settings_snapshot(ProfileMediaState::default());
+        snapshot.profile.as_mut().expect("profile").premium = premium;
+        snapshot.self_extended_profile.account_limits = AccountLimits::Available {
+            premium: Some(premium),
+            rows: vec![
+                LimitPair::Count {
+                    name: "Chat folders",
+                    standard: 12,
+                    premium: 28,
+                },
+                LimitPair::Upload {
+                    standard: 1 << 30,
+                    premium: 2 << 30,
+                },
+            ],
+        };
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snapshot, move |cmd| sink.borrow_mut().push(cmd));
+        let requested = || {
+            commands
+                .borrow()
+                .iter()
+                .filter(|cmd| matches!(cmd, ClientCommand::LoadAccountLimits))
+                .count()
+        };
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        robot
+            .find_by_text(if premium {
+                "Premium account · View limits"
+            } else {
+                "Compare account limits"
+            })
+            .assert_exists();
+        assert_eq!(requested(), 0);
+        assert!(robot.find_by_tag("settings-account-limits").click());
+        robot.wait_for_motion();
+        assert_eq!(requested(), 1);
+        robot
+            .find_by_text(if premium {
+                "Your plan is Premium"
+            } else {
+                "Your plan is Standard"
+            })
+            .assert_exists();
+        robot
+            .find_by_text("Standard 12 · Premium 28")
+            .assert_exists();
+        robot
+            .find_by_text("Standard 1.00 GB · Premium 2.00 GB")
+            .assert_exists();
+        assert!(robot.find_by_tag("settings-hide-limits").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_text("Standard 12 · Premium 28").exists());
+        assert_eq!(requested(), 1);
+    }
+}
+
+#[test]
+fn limits_do_not_guess_the_plan_or_duplicate_pending_requests() {
+    use crangram_client::{AccountLimits, LimitPair};
+    for (state, label, expected) in [
+        (AccountLimits::Loading, "Loading limits…", 0),
+        (AccountLimits::Unavailable, "Limits unavailable · Retry", 2),
+        (
+            AccountLimits::Available {
+                premium: None,
+                rows: vec![LimitPair::Count {
+                    name: "Pinned chats",
+                    standard: 6,
+                    premium: 13,
+                }],
+            },
+            "Standard and Premium limits",
+            2,
+        ),
+    ] {
+        let mut snapshot = settings_snapshot(ProfileMediaState::default());
+        snapshot.self_extended_profile.account_limits = state;
+        let sent = Rc::new(std::cell::Cell::new(0));
+        let sink = Rc::clone(&sent);
+        let mut robot = render(snapshot, move |cmd| {
+            if matches!(cmd, ClientCommand::LoadAccountLimits) {
+                sink.set(sink.get() + 1);
+            }
+        });
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("settings-account-limits").click());
+        robot.wait_for_motion();
+        robot.find_by_text(label).assert_exists();
+        assert!(!robot.find_by_text("Your plan is Standard").exists());
+        let _ = robot.find_by_tag("settings-account-limits").click();
+        robot.wait_for_motion();
+        assert_eq!(sent.get(), expected);
+    }
+}

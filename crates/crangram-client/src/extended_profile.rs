@@ -244,6 +244,8 @@ pub struct ExtendedProfileView {
 pub struct SelfExtendedProfileState {
     /// Read-only Stars balance requested for this signed-in account.
     pub stars_balance: crate::StarsBalance,
+    /// Limits supplied by the current account's Telegram configuration.
+    pub account_limits: crate::AccountLimits,
     /// Activity loaded by the current account's transaction history page.
     pub stars_history: crate::StarsHistory,
     /// Recurring Stars payments for this account.
