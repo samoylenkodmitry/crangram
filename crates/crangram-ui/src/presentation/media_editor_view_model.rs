@@ -2,20 +2,20 @@
 
 use coroflow::{MutableStateFlow, StateFlow};
 use crangram_client::{
-    AttachmentOptions, CaptionPlacement, ClientCommand, CropHandle, CropPreset, CropRect,
-    DrawPoint, DrawStroke, DrawStrokeColor, EditedMediaRequest, LivePhotoMode, MAX_BLUR_RADIUS,
-    MediaDeliveryFormat, MediaEditSpec, MediaOverlay, MediaQuality, MediaRotation,
-    MediaSpoilerMode, PhotoAdjustments, RgbaImage, StickerBadgeKind, VideoCoverSelection,
-    VideoProbe, VideoTrimRange, adjust_crop_rect, client::DraftTarget, decode_png,
-    model::SharedBytes, probe_video_mp4, process_media_bytes,
+    CaptionPlacement, ClientCommand, CropHandle, CropPreset, CropRect, DrawPoint, DrawStroke,
+    DrawStrokeColor, EditedMediaRequest, LivePhotoMode, MAX_BLUR_RADIUS, MediaDeliveryFormat,
+    MediaEditSpec, MediaOverlay, MediaQuality, MediaRotation, MediaSpoilerMode, PhotoAdjustments,
+    RgbaImage, StickerBadgeKind, VideoCoverSelection, VideoProbe, VideoTrimRange, adjust_crop_rect,
+    client::DraftTarget, decode_png, model::SharedBytes, probe_video_mp4, process_media_bytes,
 };
 
+use super::app_messages::EditorTarget;
 use crate::data::TelegramRepository;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MediaEditorSession {
-    pub(crate) target: DraftTarget,
-    pub(crate) options: AttachmentOptions,
+    pub(crate) target: EditorTarget,
+    pub(crate) send_error: Option<String>,
     pub(crate) file_name: String,
     pub(crate) mime_type: String,
     pub(crate) original_bytes: SharedBytes,
@@ -40,7 +40,7 @@ pub(crate) enum MotionChoice {
 
 impl MediaEditorSession {
     pub(crate) fn supports_motion(&self) -> bool {
-        !self.target.chat.is_secret()
+        !self.target.draft.chat.is_secret()
             && matches!(
                 self.mime_type.as_str(),
                 "image/jpeg" | "image/png" | "image/webp"
@@ -107,8 +107,11 @@ impl MediaEditorViewModel {
             crangram_client::encode_png(&fallback, 6).unwrap_or_default()
         });
         self.on_open(
-            target,
-            AttachmentOptions::default(),
+            EditorTarget {
+                draft: target,
+                reply: None,
+                delivery: crangram_client::SendDeliveryMode::Normal,
+            },
             file_name,
             "image/png".to_owned(),
             bytes,
@@ -117,8 +120,7 @@ impl MediaEditorViewModel {
 
     pub(crate) fn on_open(
         &self,
-        target: DraftTarget,
-        options: AttachmentOptions,
+        target: EditorTarget,
         file_name: String,
         mime_type: String,
         bytes: Vec<u8>,
@@ -136,7 +138,7 @@ impl MediaEditorViewModel {
         let shared = SharedBytes::from(bytes);
         let session = MediaEditorSession {
             target,
-            options,
+            send_error: None,
             file_name,
             mime_type,
             original_bytes: shared.clone(),
@@ -602,6 +604,14 @@ impl MediaEditorViewModel {
         self.session.set(None);
     }
 
+    pub(crate) fn on_clear_reply(&self) {
+        if let Some(mut current) = self.session.value() {
+            current.target.reply = None;
+            current.send_error = None;
+            self.session.set(Some(current));
+        }
+    }
+
     pub(crate) fn on_send(&self) {
         let Some(session) = self.session.value() else {
             return;
@@ -617,14 +627,27 @@ impl MediaEditorViewModel {
             decoded_rgba: session.decoded_rgba,
             caption: session.caption,
             spec: session.spec,
-            reply: session.options.reply,
-            delivery: session.options.delivery,
+            reply: session.target.reply,
+            delivery: session.target.delivery,
         };
-        self.telegram.dispatch(ClientCommand::SendEditedMedia {
-            target: session.target,
-            request: Box::new(request),
-        });
-        self.on_close();
+        let feedback = self
+            .telegram
+            .dispatch_with_feedback(ClientCommand::SendEditedMedia {
+                target: session.target.draft,
+                request: Box::new(request),
+            });
+        match feedback {
+            crangram_client::client::DispatchFeedback::Handled => self.on_close(),
+            crangram_client::client::DispatchFeedback::KeepDraft => {
+                if let Some(mut current) = self.session.value() {
+                    current.send_error =
+                        Some(self.telegram.banner().value().unwrap_or_else(|| {
+                            "Check this attachment before sending again.".to_owned()
+                        }));
+                    self.session.set(Some(current));
+                }
+            }
+        }
     }
 
     fn mutate_spec(&self, update: impl FnOnce(&mut MediaEditorSession)) {

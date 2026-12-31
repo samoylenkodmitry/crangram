@@ -9,8 +9,10 @@ use crangram_tl::{
 };
 
 use super::{
-    DraftTarget, PendingRpc, TelegramClient, discussion_peer::DiscussionPeer, random_i64, sync,
-    transfers::UploadReplyOptions,
+    DraftTarget, PendingRpc, TelegramClient,
+    discussion_peer::DiscussionPeer,
+    random_i64, sync,
+    transfers::{UploadChoice, UploadReplyOptions},
 };
 use crate::{
     ScheduleReceipt,
@@ -79,7 +81,7 @@ pub(crate) struct AlbumComposerStore {
 pub(super) fn open_composer(
     c: &mut TelegramClient,
     target: DraftTarget,
-    reply: Option<crate::AttachmentReply>,
+    reply: Option<crate::DraftReply>,
 ) {
     if target != DraftTarget::active(c, target.chat) {
         c.status_banner = Some("The selected topic changed. Open the album again.".into());
@@ -94,10 +96,14 @@ pub(super) fn open_discussion(
     thread: DiscussionPeer,
     reply: Option<crate::AttachmentReply>,
 ) {
-    open(c, AlbumRoute::Discussion(thread), reply);
+    open(
+        c,
+        AlbumRoute::Discussion(thread),
+        reply.map(crate::DraftReply::Local),
+    );
 }
 
-fn open(c: &mut TelegramClient, route: AlbumRoute, reply: Option<crate::AttachmentReply>) {
+fn open(c: &mut TelegramClient, route: AlbumRoute, reply: Option<crate::DraftReply>) {
     if c.album_store.state.sending {
         return;
     }
@@ -119,6 +125,15 @@ fn open(c: &mut TelegramClient, route: AlbumRoute, reply: Option<crate::Attachme
         ..AlbumComposerState::default()
     };
     c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(super) fn clear_reply(c: &mut TelegramClient, chat: ChatId, reply: &crate::DraftReply) {
+    let state = &mut c.album_store.state;
+    if !state.sending && state.chat == Some(chat) && state.reply.as_ref() == Some(reply) {
+        state.reply = None;
+        state.error = None;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
 }
 
 pub(super) fn close_composer(c: &mut TelegramClient) {
@@ -354,6 +369,28 @@ pub(super) fn send_album(c: &mut TelegramClient) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
+    let choice = UploadChoice::from_draft(
+        c.album_store.state.reply.clone(),
+        crate::AttachmentKind::Media,
+        crate::SendDeliveryMode::Normal,
+    );
+    let reply = match route {
+        AlbumRoute::Chat(target) => choice.prepare(c, target),
+        AlbumRoute::Discussion(_) => match choice {
+            UploadChoice::Local(options) => Ok(UploadReplyOptions::new(c, options, |id| {
+                route.reply_ids(id)
+            })),
+            UploadChoice::Quoted { .. } => Err("Open the discussion group to quote another chat."),
+        },
+    };
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(reason) => {
+            c.album_store.state.error = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+            return;
+        }
+    };
     c.album_store.next_batch_id = c.album_store.next_batch_id.wrapping_add(1).max(1);
     let batch_id = c.album_store.next_batch_id;
     let items: Vec<AlbumComposerItem> = c.album_store.state.items.clone();
@@ -374,12 +411,6 @@ pub(super) fn send_album(c: &mut TelegramClient) {
         queued.push((item.clone(), bytes));
     }
 
-    let options = crate::AttachmentOptions {
-        delivery: crate::SendDeliveryMode::Normal,
-        kind: crate::AttachmentKind::Media,
-        reply: c.album_store.state.reply.clone(),
-    };
-    let reply = UploadReplyOptions::new(c, options, |id| route.reply_ids(id));
     c.album_store.in_flight = Some(InFlightAlbum {
         batch_id,
         route,
@@ -619,6 +650,11 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         super::effects_dice_emoji::validate_media_effect(c, chat, in_flight.effect_id)
     {
         fail_batch(c, batch_id, reason.to_owned());
+        return;
+    }
+    if let Err(reason) = super::quoted_reply::validate_header(c, chat, in_flight.reply_to.as_ref())
+    {
+        fail_batch(c, batch_id, reason.into());
         return;
     }
     let mut multi_media = Vec::with_capacity(in_flight.ordered_item_ids.len());

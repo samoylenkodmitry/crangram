@@ -106,18 +106,15 @@ pub(crate) fn AlbumComposerSlot(
                                     );
 
                                     if let Some(reply) = &st.reply {
-                                        let label = reply.quote.as_ref().map_or_else(
-                                            || "Replying to a message".to_owned(),
-                                            |quote| format!("Replying to “{}”", quote.text()),
-                                        );
-                                        Text(
-                                            label,
-                                            Modifier::empty().test_tag("album-reply"),
-                                            text_style(
-                                                13.0,
-                                                FontWeight::MEDIUM,
-                                                palette.accent_text,
-                                            ),
+                                        let selected = reply.clone();
+                                        crate::widgets::MediaReplyBanner(
+                                            reply,
+                                            "album-reply",
+                                            !st.sending,
+                                            palette,
+                                            crate::widgets::Callback::new(move || {
+                                                vm.get().on_clear_reply(chat, selected.clone());
+                                            }),
                                         );
                                     }
                                     if let Some(err) = &st.error {

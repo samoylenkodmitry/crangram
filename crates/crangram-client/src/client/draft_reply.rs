@@ -4,7 +4,7 @@ use crangram_tl::api::{enums, types};
 
 use super::{DraftTarget, TelegramClient, downloads};
 use crate::{
-    AttachmentReply, ChatId, DirtySlices, MessageQuote, SelectedQuote, storage::DraftReply, updates,
+    AttachmentReply, ChatId, DirtySlices, DraftReply, MessageQuote, SelectedQuote, updates,
 };
 
 pub(super) fn accepts(target: DraftTarget, c: &TelegramClient, reply: &DraftReply) -> bool {

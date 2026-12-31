@@ -4,13 +4,47 @@ use std::ops::Range;
 
 use crangram_tl::api::enums;
 
-use crate::{TextSpan, TextStyleKind};
+use crate::{AttachmentReply, ChatId, TextSpan, TextStyleKind};
+
+/// The message addressed by a draft, edited attachment or album.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftReply {
+    /// A message within the destination conversation.
+    Local(AttachmentReply),
+    /// A selected passage from a different conversation.
+    External(SelectedQuote),
+}
+
+impl DraftReply {
+    pub(crate) fn source(&self) -> Option<ChatId> {
+        match self {
+            Self::Local(_) => None,
+            Self::External(selection) => Some(selection.source),
+        }
+    }
+
+    pub(crate) fn id(&self) -> i64 {
+        match self {
+            Self::Local(reply) => reply.message_id,
+            Self::External(selection) => selection.message_id.into(),
+        }
+    }
+
+    /// Returns the selected passage when this reply quotes text.
+    #[must_use]
+    pub fn quote(&self) -> Option<&MessageQuote> {
+        match self {
+            Self::Local(reply) => reply.quote.as_ref(),
+            Self::External(selection) => Some(&selection.excerpt),
+        }
+    }
+}
 
 /// A selection tied to its original cloud message, independent of the destination.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectedQuote {
     /// Original conversation.
-    pub source: crate::ChatId,
+    pub source: ChatId,
     /// Server ID in the original conversation.
     pub message_id: i32,
     /// Selected text with its relative formatting.

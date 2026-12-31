@@ -147,6 +147,26 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                                 ColumnSpec::new()
                                     .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                                 move || {
+                                    if let Some(reply) = &session_col.target.reply {
+                                        crate::widgets::MediaReplyBanner(
+                                            reply,
+                                            "media-editor-reply",
+                                            true,
+                                            palette,
+                                            Callback::new(move || editor_vm.get().on_clear_reply()),
+                                        );
+                                    }
+                                    if let Some(reason) = &session_col.send_error {
+                                        Text(
+                                            reason.clone(),
+                                            Modifier::empty().test_tag("media-editor-send-error"),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::MEDIUM,
+                                                palette.danger_red,
+                                            ),
+                                        );
+                                    }
                                     MediaEditorPreview(
                                         editor_vm,
                                         session_col.clone(),
@@ -886,7 +906,7 @@ fn MediaEditorFooter(
     palette: CrangramPalette,
 ) {
     let can_send = session.can_send();
-    let action = match session.options.delivery {
+    let action = match session.target.delivery {
         crangram_client::SendDeliveryMode::Silent => "Send silently",
         crangram_client::SendDeliveryMode::Normal => "Send Media",
         crangram_client::SendDeliveryMode::WhenOnline => "When online",
@@ -897,7 +917,7 @@ fn MediaEditorFooter(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            let chat = session.target.chat;
+            let chat = session.target.draft.chat;
             let owner = editor_vm
                 .get()
                 .profile()

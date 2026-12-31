@@ -3,7 +3,7 @@
 pub(crate) mod downloads;
 mod draft_cache;
 pub(crate) mod outbox;
-pub(crate) use draft_cache::{DraftCache, DraftReply, DraftState, DraftSync};
+pub(crate) use draft_cache::{DraftCache, DraftState, DraftSync};
 pub(crate) mod recent_searches;
 
 use core::fmt;

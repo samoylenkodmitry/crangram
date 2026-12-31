@@ -111,3 +111,41 @@ pub(super) fn prepare(
         excerpt: preview,
     })
 }
+
+// The original may change while a picker, upload or part repair is in flight.
+// Rebuild the selection from current history. Compare the encoded header so a
+// formatting change at the same offset cannot silently change the quotation.
+pub(super) fn validate_header(
+    c: &TelegramClient,
+    chat: ChatId,
+    reply: Option<&enums::InputReplyTo>,
+) -> Result<(), &'static str> {
+    use crangram_tl::{TlSerialize, api::enums::InputReplyTo};
+    let Some(original @ InputReplyTo::Message(header)) = reply else {
+        return Ok(());
+    };
+    let Some(peer) = &header.reply_to_peer_id else {
+        return Ok(());
+    };
+    let changed = "The original quote changed or is unavailable. Select the text again.";
+    let source = crate::updates::input_peer_to_chat_id(peer, c.session.user_id).ok_or(changed)?;
+    let message_id = header.reply_to_msg_id;
+    let message = downloads::cloud_message(c, source, i64::from(message_id)).ok_or(changed)?;
+    let text = header.quote_text.as_deref().ok_or(changed)?;
+    let excerpt = crate::MessageQuote::at(message, header.quote_offset.ok_or(changed)?, text.len())
+        .ok_or(changed)?;
+    let selection = SelectedQuote {
+        source,
+        message_id,
+        excerpt,
+    };
+    let target = super::DraftTarget {
+        chat,
+        topic_id: header.top_msg_id,
+    };
+    let (latest, _) = prepare(c, target, selection)?.into_parts(c);
+    if latest.ok_or(changed)?.to_bytes() != original.to_bytes() {
+        return Err(changed);
+    }
+    Ok(())
+}

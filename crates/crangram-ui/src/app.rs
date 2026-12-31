@@ -455,14 +455,10 @@ fn AuthorizedShell(
             let mime_type = meta.mime_type.unwrap_or_else(|| mime.into());
             match handle.read_all().await {
                 Ok(bytes) => {
-                    if let AttachmentTarget::MediaEditor(draft_target) = dest {
-                        media_editor_vm.get().on_open(
-                            draft_target,
-                            options,
-                            file_name,
-                            mime_type,
-                            bytes,
-                        );
+                    if let AttachmentTarget::MediaEditor(target) = dest {
+                        media_editor_vm
+                            .get()
+                            .on_open(target, file_name, mime_type, bytes);
                     } else {
                         let valid_target = !matches!(
                             &dest,
@@ -485,11 +481,18 @@ fn AuthorizedShell(
                 return;
             }
             let kind = options.kind;
+            let editing = matches!(destination, AttachmentTarget::MediaEditor(_));
             let private_photo = matches!(destination, AttachmentTarget::Disappearing(..));
             let replacing = matches!(destination, AttachmentTarget::ReplaceMessageMedia { .. });
             pick_target.set(Some((destination, options)));
             let picker = FilePickerOptions::default();
             attachment.launch(match kind {
+                AttachmentKind::Media if editing => picker
+                    .with_title("Edit photo before sending")
+                    .with_filter(FileFilter::new(
+                        "Images",
+                        &["jpg", "jpeg", "png", "webp", "bmp"],
+                    )),
                 AttachmentKind::Media if private_photo => picker
                     .with_title("Choose disappearing photo")
                     .with_filter(FileFilter::new("Photos", &["jpg", "jpeg", "png", "webp"])),
@@ -515,20 +518,6 @@ fn AuthorizedShell(
                     "Choose file"
                 }),
             });
-        }
-        AppEvent::PickEditedMedia(draft_target, options) => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((AttachmentTarget::MediaEditor(draft_target), options)));
-            attachment.launch(
-                FilePickerOptions::default()
-                    .with_title("Edit photo before sending")
-                    .with_filter(FileFilter::new(
-                        "Images",
-                        &["jpg", "jpeg", "png", "webp", "bmp"],
-                    )),
-            );
         }
         AppEvent::EditGif {
             target,
