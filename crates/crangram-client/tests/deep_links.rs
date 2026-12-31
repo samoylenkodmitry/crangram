@@ -9,6 +9,7 @@ fn parses_usernames_channel_posts_and_invites() {
     assert_eq!(
         parse_telegram_link("@notmyname2"),
         Some(TelegramDeepLink::Username {
+            media_time: None,
             username: "notmyname2".into(),
             message_id: None,
         })
@@ -16,6 +17,7 @@ fn parses_usernames_channel_posts_and_invites() {
     assert_eq!(
         parse_telegram_link("https://t.me/leetcode_daily"),
         Some(TelegramDeepLink::Username {
+            media_time: None,
             username: "leetcode_daily".into(),
             message_id: None,
         })
@@ -23,6 +25,7 @@ fn parses_usernames_channel_posts_and_invites() {
     assert_eq!(
         parse_telegram_link("https://t.me/leetcode_daily/42"),
         Some(TelegramDeepLink::Username {
+            media_time: None,
             username: "leetcode_daily".into(),
             message_id: Some(42),
         })
@@ -30,6 +33,7 @@ fn parses_usernames_channel_posts_and_invites() {
     assert_eq!(
         parse_telegram_link("t.me/s/durov/100"),
         Some(TelegramDeepLink::Username {
+            media_time: None,
             username: "durov".into(),
             message_id: Some(100),
         })
@@ -49,6 +53,7 @@ fn parses_usernames_channel_posts_and_invites() {
     assert_eq!(
         parse_telegram_link("tg://resolve?domain=durov&post=7"),
         Some(TelegramDeepLink::Username {
+            media_time: None,
             username: "durov".into(),
             message_id: Some(7),
         })
@@ -99,6 +104,7 @@ fn equivalent_topic_urls_keep_the_thread_and_post_separate() {
         assert_eq!(
             parse_telegram_link(raw),
             Some(TelegramDeepLink::Topic {
+                media_time: None,
                 username: "public_test".into(),
                 topic_id: 17,
                 message_id: 82,
@@ -114,6 +120,7 @@ fn equivalent_topic_urls_keep_the_thread_and_post_separate() {
         assert_eq!(
             parse_telegram_link(raw),
             Some(TelegramDeepLink::ChannelPost {
+                media_time: None,
                 channel_id: 77,
                 topic_id: Some(17),
                 message_id: 82,
@@ -124,6 +131,7 @@ fn equivalent_topic_urls_keep_the_thread_and_post_separate() {
     assert_eq!(
         parse_telegram_link("t.me/c/77/82"),
         Some(TelegramDeepLink::ChannelPost {
+            media_time: None,
             channel_id: 77,
             topic_id: None,
             message_id: 82,
@@ -272,4 +280,60 @@ fn proxy_links_redact_secrets_and_passwords_in_debug() {
     assert!(mtproto_dbg.contains("<redacted>"), "{mtproto_dbg}");
     assert!(!socks_dbg.contains("TopSecretPass123"), "{socks_dbg}");
     assert!(socks_dbg.contains("<redacted>"), "{socks_dbg}");
+}
+
+#[test]
+fn message_times_follow_telegram_links_and_preserve_the_exact_post() {
+    use std::time::Duration;
+
+    use crangram_client::ChatId;
+    let at = Duration::from_millis(4_990_895);
+    for time in ["4990", "83:10", "83%3A10", "1h23m10s"] {
+        let target = parse_telegram_link(&format!("https://t.me/public_test/17/82?t={time}"));
+        assert_eq!(
+            target,
+            Some(TelegramDeepLink::Topic {
+                username: "public_test".into(),
+                topic_id: 17,
+                message_id: 82,
+                media_time: Some(Duration::from_secs(at.as_secs())),
+            })
+        );
+        assert_eq!(
+            target,
+            parse_telegram_link(&format!(
+                "tg://resolve?domain=public_test&thread=17&post=82&t={time}"
+            ))
+        );
+    }
+    let chat = ChatId::Channel(77);
+    let private = TelegramDeepLink::video_url(chat, None, Some(17), 82, at).expect("private post");
+    assert_eq!(private, "https://t.me/c/77/17/82?t=4990");
+    assert_eq!(
+        parse_telegram_link(&private),
+        parse_telegram_link("tg://privatepost?channel=77&post=82&thread=17&t=1h23m10s")
+    );
+    let public =
+        TelegramDeepLink::video_url(chat, Some("public_test"), None, 82, at).expect("public post");
+    assert_eq!(public, "https://t.me/public_test/82?t=4990");
+    assert!(TelegramDeepLink::video_url(ChatId::User(77), None, None, 82, at).is_none());
+    assert!(TelegramDeepLink::video_url(chat, None, None, -1, at).is_none());
+    assert!(TelegramDeepLink::video_url(chat, None, Some(0), 82, at).is_none());
+    for invalid in [
+        "",
+        "-1",
+        "0:60",
+        "18446744073709551615h3s",
+        "3&t=4",
+        "15&comment=2",
+        "+5",
+        "1m",
+        "1h:4",
+    ] {
+        assert_eq!(
+            parse_telegram_link(&format!("t.me/public_test/82?t={invalid}")),
+            parse_telegram_link("t.me/public_test/82"),
+            "{invalid}"
+        );
+    }
 }

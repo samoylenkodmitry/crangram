@@ -719,6 +719,107 @@ mod players {
     }
 
     #[test]
+    fn video_time_link_opens_once_at_the_requested_second_and_copies_the_current_position() {
+        use crangram_client::ChatId;
+        install_players();
+        let size = FILM_BYTES + 742;
+        let mut clip = film(false);
+        if let MessageAttachment::Video { size_bytes, .. } = &mut clip {
+            *size_bytes = size;
+        }
+        let mut snap = snapshot_with_message(message_with_attachment(FILM, clip), 1.0);
+        let chat = ChatId::Channel(700);
+        snap.active_chat = Some(chat);
+        snap.dialogs[0].id = chat;
+        snap.dialogs[0].username = Some("public_test".into());
+        let server = coroflow::MutableStateFlow::new(snap.clone());
+        let acknowledged = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&acknowledged);
+        let commands = PreviewCommands::new(move |command| {
+            if let ClientCommand::AcknowledgeJump {
+                chat: peer,
+                message_id: FILM,
+            } = command
+            {
+                seen.set(chat == peer);
+            }
+        })
+        .with_snapshots(server.as_state_flow());
+        let mut robot = support::render_commands(snap.clone(), commands, None);
+        assert!(take_stream(size).is_none());
+        snap.jump_target_message_id = Some(FILM);
+        snap.jump_media_time = Some(Duration::from_secs(83));
+        server.set(snap);
+        robot.wait_for_idle();
+        let opened = take_stream(size).expect("video link must start playback");
+        assert_eq!(opened.start, Duration::from_secs(83));
+        assert!(acknowledged.get());
+        opened.screen.sink.set_playback_state(PlayerState::Ready);
+        opened.screen.sink.notify_rendered_first_frame();
+        opened
+            .screen
+            .sink
+            .set_progress(Duration::from_millis(124_500), Duration::from_secs(5400));
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("video-copy-time").click());
+        let copy = robot
+            .shell_mut()
+            .app_context()
+            .enter(cranpose::clipboard_session::clipboard_read_text);
+        assert_eq!(copy.as_deref(), Some("https://t.me/public_test/45?t=124"));
+        robot.wait_for_idle();
+        robot.find_by_text("Copied at 02:04").assert_exists();
+        assert!(take_stream(size).is_none());
+    }
+
+    #[test]
+    fn video_time_link_is_hidden_in_personal_chats_and_protected_channels() {
+        use crangram_client::ChatId;
+        install_players();
+        for (chat, protected, off) in [
+            (ChatId::User(1), false, 756),
+            (ChatId::Channel(700), true, 757),
+        ] {
+            let size = FILM_BYTES + off;
+            let mut clip = film(false);
+            if let MessageAttachment::Video { size_bytes, .. } = &mut clip {
+                *size_bytes = size;
+            }
+            let mut row = message_with_attachment(FILM, clip);
+            row.protected = protected;
+            let mut snap = snapshot_with_message(row, 1.0);
+            snap.active_chat = Some(chat);
+            snap.dialogs[0].id = chat;
+            let mut robot = render(snap, |_| {});
+            assert!(robot.find_by_tag("video-card-45").click());
+            robot.wait_for_idle();
+            assert!(take_stream(size).is_some());
+            robot.find_by_tag("video-controls-bar").assert_exists();
+            assert!(!robot.find_by_tag("video-copy-time").exists());
+        }
+    }
+
+    #[test]
+    fn video_time_link_skips_expiring_messages_and_invalid_positions() {
+        install_players();
+        for (off, ttl, at) in [(751, 5, 83), (752, 0, 5400)] {
+            let size = FILM_BYTES + off;
+            let mut clip = film(false);
+            if let MessageAttachment::Video { size_bytes, .. } = &mut clip {
+                *size_bytes = size;
+            }
+            let mut row = message_with_attachment(FILM, clip);
+            row.ttl_seconds = ttl;
+            let mut snap = snapshot_with_message(row, 1.0);
+            snap.jump_target_message_id = Some(FILM);
+            snap.jump_media_time = Some(Duration::from_secs(at));
+            let mut robot = render(snap, |_| {});
+            robot.wait_for_idle();
+            assert!(take_stream(size).is_none());
+        }
+    }
+
+    #[test]
     fn video_quality_switches_to_an_offered_file_at_the_current_position() {
         use crangram_client::VideoQuality;
         install_players();

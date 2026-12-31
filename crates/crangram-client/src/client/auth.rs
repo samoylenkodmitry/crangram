@@ -394,6 +394,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.member_directory = None;
     c.calendar = None;
     c.jump_target_message_id = None;
+    c.linked_playback = None;
     c.chat_info = None;
     c.report_flow = None;
     c.report_history.clear();

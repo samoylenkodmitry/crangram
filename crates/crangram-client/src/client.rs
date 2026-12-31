@@ -507,7 +507,7 @@ pub(crate) enum PendingRpc {
     },
     CreateChat,
     ResolveUsername {
-        destination: social::Destination,
+        destination: social::LinkDestination,
     },
     ImportChatInvite {
         seq: u64,
@@ -1511,6 +1511,7 @@ pub struct TelegramClient {
     pub(crate) chat_participants: HashMap<i64, Vec<i64>>,
     pub(crate) mention_queries_loaded: HashSet<(i64, String)>,
     pub(crate) jump_target_message_id: Option<i64>,
+    pub(crate) linked_playback: Option<social::LinkedPlayback>,
     calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) report_flow: Option<crate::ReportFlow>,
@@ -1962,6 +1963,7 @@ impl TelegramClient {
             chat_participants: HashMap::new(),
             mention_queries_loaded: HashSet::new(),
             jump_target_message_id: None,
+            linked_playback: None,
             calendar: None,
             chat_info: None,
             report_flow: None,
@@ -2608,6 +2610,7 @@ impl TelegramClient {
                 if self.active_chat == Some(chat) && self.jump_target_message_id == Some(message_id)
                 {
                     self.jump_target_message_id = None;
+                    self.linked_playback = None;
                     self.mark_dirty_slices(DirtySlices::MESSAGES);
                 }
             }
@@ -7788,6 +7791,15 @@ impl TelegramClient {
                 .clone_from(&self.member_directory);
             self.cached_snapshot.active_chat_participants = mentions::active_chat_candidates(self);
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
+            // Expose the seek only after the matching history page has arrived.
+            self.cached_snapshot.jump_media_time = self
+                .linked_playback
+                .as_ref()
+                .filter(|seek| {
+                    Some(seek.chat) == self.active_chat
+                        && Some(seek.message) == self.jump_target_message_id
+                })
+                .map(|seek| seek.position);
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
             self.cached_snapshot.unread_alerts =
@@ -8196,6 +8208,7 @@ fn empty_snapshot() -> AppSnapshot {
         member_directory: None,
         active_chat_participants: Vec::new(),
         jump_target_message_id: None,
+        jump_media_time: None,
         chat_info: None,
         report_flow: None,
         inactivity: Default::default(),

@@ -517,6 +517,7 @@ fn VideoPlayerModalBody(
                 VideoControlsBar(
                     move || {
                         VideoQualityMenu(stream.clone(), quality_player.clone(), media_vm, palette);
+                        VideoTimeLink(chat, message_id, quality_player.clone(), media_vm);
                     },
                     rotation,
                     captions_enabled,
@@ -526,6 +527,42 @@ fn VideoPlayerModalBody(
             },
         );
     });
+}
+
+#[cfg(feature = "video")]
+#[composable]
+fn VideoTimeLink(
+    chat: ChatId,
+    message_id: i64,
+    player: cranpose_services::Player,
+    media_vm: Handle<MediaPlayerViewModel>,
+) {
+    let actions = media_vm
+        .get()
+        .save_actions()
+        .collectAsStateWithLifecycle()
+        .get();
+    if actions.time_link != Some((chat, message_id)) {
+        return;
+    }
+    let copied = rememberKeyed((chat, message_id), |_| mutableStateOf(None::<u32>));
+    let label = copied.get().map_or_else(
+        || "Copy link at current time".to_owned(),
+        |seconds| format!("Copied at {}", crate::widgets::format_duration(seconds)),
+    );
+    PillButton(
+        label,
+        Color::from_rgba_u8(255, 255, 255, 28),
+        Color::from_rgb_u8(245, 248, 252),
+        Modifier::empty().test_tag("video-copy-time"),
+        move || {
+            let at = player.current_position();
+            if let Some(link) = media_vm.get().video_link(chat, message_id, at) {
+                cranpose::clipboard_session::clipboard_write_text(&link);
+                copied.set(u32::try_from(at.as_secs()).ok());
+            }
+        },
+    );
 }
 
 #[cfg(feature = "video")]

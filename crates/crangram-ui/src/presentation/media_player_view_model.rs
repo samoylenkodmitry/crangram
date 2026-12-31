@@ -190,6 +190,8 @@ type VideoKey = (ChatId, i64, u64, i32);
 pub(crate) struct SaveActions {
     pub(crate) audio: Option<(ChatId, i64)>,
     pub(crate) video: Option<(ChatId, i64)>,
+    #[cfg(feature = "video")]
+    pub(crate) time_link: Option<(ChatId, i64)>,
 }
 
 pub(crate) struct MediaPlayerViewModel {
@@ -217,15 +219,26 @@ impl MediaPlayerViewModel {
                         .filter(|message| message.can_save_attachment())
                         .map(|_| key)
                 };
+                let video = player
+                    .active_video
+                    .as_ref()
+                    .and_then(|item| source(&item.stream));
                 SaveActions {
                     audio: player
                         .active_audio
                         .as_ref()
                         .and_then(|item| source(&item.stream)),
-                    video: player
-                        .active_video
-                        .as_ref()
-                        .and_then(|item| source(&item.stream)),
+                    video,
+                    #[cfg(feature = "video")]
+                    time_link: video.filter(|(chat, id)| {
+                        matches!(chat, ChatId::Channel(_))
+                            && *id > 0
+                            && messages.source == Some(*chat)
+                            && player
+                                .active_video
+                                .as_ref()
+                                .is_some_and(|item| !item.is_gif)
+                    }),
                 }
             },
         )
@@ -347,6 +360,45 @@ impl MediaPlayerViewModel {
         self.message(chat, message.reply_to_id?, |msg| {
             MediaTarget::from_message(chat, msg)
         })
+    }
+
+    pub(crate) fn on_linked_playback(&self, chat: ChatId, message: i64, at: Duration) {
+        let page = self.telegram.messages().value();
+        if page.source != Some(chat)
+            || page.jump_target_message_id != Some(message)
+            || page.jump_media_time != Some(at)
+        {
+            return;
+        }
+        if let Some(target) = page
+            .active_messages
+            .iter()
+            .find(|row| row.id == message)
+            .filter(|row| row.ttl_seconds == 0 && row.ttl_remaining_secs.is_none())
+            .and_then(|row| MediaTarget::from_message(chat, row))
+        {
+            self.on_timestamp(target, at);
+        }
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn video_link(&self, chat: ChatId, id: i64, at: Duration) -> Option<String> {
+        let page = self.telegram.messages().value();
+        if page.source != Some(chat) {
+            return None;
+        }
+        let row = page.active_messages.iter().find(|row| row.id == id)?;
+        if !row.can_save_attachment()
+            || !matches!(
+                row.attachment,
+                Some(MessageAttachment::Video { is_gif: false, .. })
+            )
+        {
+            return None;
+        }
+        let dialogs = self.telegram.dialogs().value();
+        let name = dialogs.find_dialog(chat)?.username.as_deref();
+        crangram_client::TelegramDeepLink::video_url(chat, name, page.active_forum_topic_id, id, at)
     }
 
     pub(crate) fn on_timestamp(&self, target: MediaTarget, position: Duration) {
