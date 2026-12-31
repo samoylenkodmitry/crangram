@@ -26,7 +26,7 @@ fn retry(app: &mut SignedIn, random_id: i64) -> AfterReconnect {
     clock
 }
 
-fn finished(app: &mut SignedIn) -> DeliveryState {
+pub(super) fn finished(app: &mut SignedIn) -> DeliveryState {
     assert!(app.tick_until(|c| {
         c.snapshot_ref()
             .active_messages

@@ -50,6 +50,7 @@ impl From<SharedMediaTab> for SearchKind {
             SharedMediaTab::Files => Self::Files,
             SharedMediaTab::Links => Self::Links,
             SharedMediaTab::Audio => Self::Music,
+            SharedMediaTab::Polls => Self::Polls,
         }
     }
 }

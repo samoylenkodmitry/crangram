@@ -266,11 +266,37 @@ fn ChatInfoContents(
     let gallery_username = info.username.clone();
 
     let more = rememberMutableStateOf(|| false);
+    let gallery_columns =
+        rememberMutableStateOf(|| crate::shared_media_gallery::DEFAULT_GALLERY_COLUMNS);
     let list = rememberLazyListState();
     let controls = rememberMutableStateOf(|| Size::ZERO);
     let insets = window_insets().safe_area;
     let info = Arc::new(info);
     let _ = is_open;
+    let gallery_active = active_mode == InfoTabMode::Shared
+        && !shared_items.is_empty()
+        && crate::shared_media_gallery::is_gallery_tab(active_tab);
+    let shared_header_offset =
+        1usize + usize::from(active_mode == InfoTabMode::Shared && !local_preview);
+    let gallery_header_offset = shared_header_offset + usize::from(gallery_active);
+    let gallery_layout = gallery_active.then(|| {
+        crate::shared_media_gallery::build_gallery_layout(
+            &shared_items,
+            gallery_columns.get(),
+            gallery_header_offset,
+        )
+    });
+    let month_anchors = if active_mode == InfoTabMode::Shared {
+        match &gallery_layout {
+            Some(layout) => Arc::clone(&layout.months),
+            None => crate::shared_media_gallery::build_list_month_anchors(
+                &shared_items,
+                shared_header_offset,
+            ),
+        }
+    } else {
+        Arc::from([])
+    };
     Box(
         Modifier::empty()
             .fill_max_size()
@@ -281,12 +307,26 @@ fn ChatInfoContents(
             let info = Arc::clone(&info);
             let members = Arc::clone(&members);
             let shared_items = Arc::clone(&shared_items);
+            let gallery_layout = gallery_layout.clone();
+            let month_anchors = Arc::clone(&month_anchors);
             let subtitle = subtitle.clone();
+            let list_mod = Modifier::empty()
+                .width_in(0.0, 600.0)
+                .fill_max_size()
+                .clip_to_bounds();
+            let list_mod = if gallery_active {
+                crate::shared_media_gallery::gallery_pinch_modifier(
+                    list_mod,
+                    gallery_columns,
+                    Arc::clone(&shared_items),
+                    gallery_header_offset,
+                    list,
+                )
+            } else {
+                list_mod
+            };
             LazyColumn(
-                Modifier::empty()
-                    .width_in(0.0, 600.0)
-                    .fill_max_size()
-                    .clip_to_bounds(),
+                list_mod,
                 list,
                 LazyColumnSpec::new().content_padding(PaddingValues::new(
                     insets.left + 14.0,
@@ -1103,6 +1143,100 @@ fn ChatInfoContents(
                                 },
                             );
                         });
+                    } else if let Some(layout) = gallery_layout.clone() {
+                        let density_items = Arc::clone(&shared_items);
+                        let density_months = Arc::clone(&layout.months);
+                        scope.items(LazyItems::new(1).content_type(|_| 6), move |_| {
+                            let active_idx = crate::shared_media_gallery::active_month_index(
+                                &density_months,
+                                list.first_visible_item_index(),
+                            );
+                            let active_month =
+                                density_months.get(active_idx).map(|m| m.label.clone());
+                            crate::shared_media_gallery::GalleryDensityBar(
+                                gallery_columns,
+                                active_month,
+                                Arc::clone(&density_items),
+                                gallery_header_offset,
+                                list,
+                                palette,
+                            );
+                        });
+                        let entries = Arc::clone(&layout.entries);
+                        let keys = Arc::clone(&layout.entries);
+                        scope.items(
+                            LazyItems::new(entries.len())
+                                .key(move |i| match &keys[i] {
+                                    crate::shared_media_gallery::GalleryEntry::MonthHeader {
+                                        key: (year, month),
+                                        ..
+                                    } => {
+                                        0x8000_0000_0000_0000u64
+                                            | ((*year as u32 as u64) << 8)
+                                            | u64::from(*month)
+                                    }
+                                    crate::shared_media_gallery::GalleryEntry::TileRow {
+                                        key,
+                                        ..
+                                    } => *key,
+                                })
+                                .content_type(move |i| match &entries[i] {
+                                    crate::shared_media_gallery::GalleryEntry::MonthHeader {
+                                        ..
+                                    } => 7,
+                                    crate::shared_media_gallery::GalleryEntry::TileRow {
+                                        ..
+                                    } => 8,
+                                }),
+                            move |i| match &layout.entries[i] {
+                                crate::shared_media_gallery::GalleryEntry::MonthHeader {
+                                    label,
+                                    count,
+                                    month_idx,
+                                    ..
+                                } => {
+                                    crate::shared_media_gallery::GalleryMonthHeader(
+                                        label.clone(),
+                                        *count,
+                                        *month_idx,
+                                        palette,
+                                    );
+                                }
+                                crate::shared_media_gallery::GalleryEntry::TileRow {
+                                    items,
+                                    columns,
+                                    ..
+                                } => {
+                                    crate::shared_media_gallery::SharedMediaTileRow(
+                                        chat,
+                                        Arc::clone(items),
+                                        *columns,
+                                        profile,
+                                        services,
+                                        palette,
+                                    );
+                                }
+                            },
+                        );
+                        if info.shared_older.is_some() {
+                            let loading = info.shared_loading;
+                            let tab = info.active_tab;
+                            scope.items(LazyItems::new(1).content_type(|_| 4), move |_| {
+                                crate::widgets::PillButtonEnabled(
+                                    if loading {
+                                        "Loading…"
+                                    } else {
+                                        "Show older items"
+                                    }
+                                    .into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    !loading,
+                                    Modifier::empty().fill_max_width().test_tag("shared-more"),
+                                    move || profile.get().on_more(tab),
+                                );
+                            });
+                        }
                     } else {
                         let rows = Arc::clone(&shared_items);
                         let keys = Arc::clone(&shared_items);
@@ -1203,16 +1337,30 @@ fn ChatInfoContents(
                     );
                 },
             );
-            CrangramVerticalScrollbar(
-                list,
-                palette,
-                Modifier::empty().align(Alignment::CENTER_END).padding_each(
-                    0.0,
-                    insets.top + 54.0,
-                    0.0,
-                    insets.bottom,
-                ),
-            );
+            if month_anchors.len() >= 2 {
+                crate::shared_media_gallery::SharedMediaMonthScrubber(
+                    Arc::clone(&month_anchors),
+                    list,
+                    palette,
+                    Modifier::empty().align(Alignment::BOTTOM_END).padding_each(
+                        0.0,
+                        0.0,
+                        10.0,
+                        insets.bottom + 24.0,
+                    ),
+                );
+            } else {
+                CrangramVerticalScrollbar(
+                    list,
+                    palette,
+                    Modifier::empty().align(Alignment::CENTER_END).padding_each(
+                        0.0,
+                        insets.top + 54.0,
+                        0.0,
+                        insets.bottom,
+                    ),
+                );
+            }
         },
     );
     if show_avatar_gallery.get()
@@ -1538,6 +1686,7 @@ fn SharedTabs(
             "shared-tab-round",
         ),
         (SharedMediaTab::Gifs, "GIFs", "shared-tab-gifs"),
+        (SharedMediaTab::Polls, "Polls", "shared-tab-polls"),
     ];
     let tabs = rememberLazyListState();
     let extra = usize::from(has_members);

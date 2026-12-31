@@ -11,6 +11,7 @@ mod file_crypto;
 mod fingerprint;
 mod ige;
 mod kdf;
+mod passport;
 mod pq;
 mod rsa;
 mod srp;
@@ -34,6 +35,13 @@ pub use kdf::{
     Direction, auth_key_sha1, constant_time_eq, md5, mtproto2_decrypt, mtproto2_derive_aes,
     mtproto2_encrypt, mtproto2_msg_key, pbkdf2_hmac_sha256, secret_kdf_v1, secret_kdf_v2,
     secret_msg_key_v1, secret_msg_key_v2, sha1, sha256, voip_derive_aes, voip_msg_key,
+};
+pub use passport::{
+    EncryptedPassportData, PASSPORT_PBKDF2_ITERS, PASSPORT_SECRET_MOD, PASSPORT_SECRET_REM,
+    aes256_cbc_decrypt, aes256_cbc_encrypt, decrypt_passport_master_secret, decrypt_passport_value,
+    encrypt_passport_credentials, encrypt_passport_master_secret, encrypt_passport_value,
+    is_valid_passport_secret, normalize_passport_secret, passport_secret_id, pbkdf2_hmac_sha512,
+    rsa_oaep_sha1_encrypt, rsa_oaep_sha1_encrypt_pem, sha512,
 };
 pub use pq::factorize_pq;
 pub use rsa::{

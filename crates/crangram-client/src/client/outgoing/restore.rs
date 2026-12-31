@@ -11,7 +11,7 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
     let entries = match outbox::load(&c.session) {
         Ok(entries) => entries,
         Err(err) => {
-            log::warn!("failed to restore pending texts: {err}");
+            log::warn!("failed to restore pending messages: {err}");
             return;
         }
     };
@@ -21,7 +21,7 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
         date,
         parent,
         body,
-        options,
+        content,
     } in entries
     {
         if c.pending_random_ids.contains_key(&random_id) {
@@ -30,16 +30,30 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
         let chat = target.chat;
         let mut row = messaging::local_text(c, chat, random_id, date, body, parent, None);
         row.delivery = DeliveryState::Unconfirmed;
-        if let Some(effect) = options.effect {
-            effects_dice_emoji::record_message_effect(c, chat, random_id, effect);
-        }
+        let submission = match content {
+            outbox::Content::Text(options) => {
+                if let Some(effect) = options.effect {
+                    effects_dice_emoji::record_message_effect(c, chat, random_id, effect);
+                }
+                Submission::Restored(options)
+            }
+            outbox::Content::Document(file, mut attachment) => {
+                if let crate::MessageAttachment::Document { downloaded, .. } = &mut attachment {
+                    *downloaded = c.cached_media_keys.contains(&storage::media_blob_key(
+                        &storage::message_media_cache_key(chat, random_id),
+                    ));
+                }
+                row.attachment = Some(attachment);
+                Submission::RestoredDocument(file)
+            }
+        };
         c.messages.entry(chat.stable_key()).or_default().push(row);
         c.pending_random_ids.insert(
             random_id,
             PendingOutgoing {
                 chat,
                 topic_id: target.topic_id,
-                state: OutgoingState::Submitted(Box::new(Submission::Restored(options))),
+                state: OutgoingState::Submitted(Box::new(submission)),
             },
         );
     }
@@ -86,12 +100,18 @@ pub(super) fn restored_request(
 }
 
 fn forget_saved(session: &storage::SessionRecord, id: i64, pending: &PendingOutgoing) {
-    if matches!(
-        pending.retry(),
-        Some(Submission::Text(..) | Submission::Restored(_))
-    ) && let Err(err) = outbox::remove(session, id)
-    {
-        log::warn!("failed to clear pending text: {err}");
+    let result = match pending.retry() {
+        Some(Submission::Text(..) | Submission::Restored(_)) => outbox::remove(session, id),
+        Some(Submission::RestoredDocument(_)) => {
+            outbox::document::remove(session, pending.chat, id)
+        }
+        Some(Submission::Upload(_, Some(source))) if source.persisted => {
+            outbox::document::remove(session, pending.chat, id)
+        }
+        _ => return,
+    };
+    if let Err(err) = result {
+        log::warn!("failed to clear pending message: {err}");
     }
 }
 

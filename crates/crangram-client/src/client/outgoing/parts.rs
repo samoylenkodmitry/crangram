@@ -17,8 +17,14 @@ use crate::{
 };
 
 // Keep only a digest during normal use. Read the cache once per repair attempt.
+pub(super) enum Retention {
+    Session,
+    Persistent,
+}
+
 pub(super) struct Source {
-    digest: [u8; 32],
+    pub(super) digest: [u8; 32],
+    pub(super) persisted: bool,
     attempt: Option<Attempt>,
 }
 
@@ -28,8 +34,9 @@ struct Attempt {
 }
 
 impl Source {
-    pub(super) fn new(digest: [u8; 32]) -> Self {
+    pub(super) fn new(digest: [u8; 32], retention: Retention) -> Self {
         Self {
+            persisted: matches!(retention, Retention::Persistent),
             digest,
             attempt: None,
         }

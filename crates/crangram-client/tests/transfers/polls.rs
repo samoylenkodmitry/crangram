@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     ChatId, ClientCommand, DiscussionAction, DiscussionTarget, MessageAttachment, PollDraft,
-    TextStyleKind,
+    PollMediaDraft, SharedBytes, TextStyleKind,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize, TlWriter,
@@ -338,73 +338,79 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
     assert!(app.tick_until(|c| !c.snapshot().history_loading));
 
     // Guard: secret chat, invalid quiz without correct option, and out-of-range close timer send zero RPCs.
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Secret?".into(),
-        options: vec!["A".into(), "B".into()],
-        ..PollDraft::new(ChatId::Secret(9), None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Secret?".into(),
+            options: vec!["A".into(), "B".into()],
+            ..PollDraft::new(ChatId::Secret(9), None)
+        })));
     app.client.tick();
     assert!(app.client.snapshot().status_banner.is_some());
     assert!(sent_polls.lock().expect("lock").is_empty());
 
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Quiz missing answer".into(),
-        options: vec!["A".into(), "B".into()],
-        multiple_choice: true,
-        quiz: true,
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Quiz missing answer".into(),
+            options: vec!["A".into(), "B".into()],
+            multiple_choice: true,
+            quiz: true,
+            ..PollDraft::new(CHAT, None)
+        })));
     app.client.tick();
     assert!(sent_polls.lock().expect("lock").is_empty());
 
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Bad timer".into(),
-        options: vec!["A".into(), "B".into()],
-        close_period_secs: Some(1),
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Bad timer".into(),
+            options: vec!["A".into(), "B".into()],
+            close_period_secs: Some(1),
+            ..PollDraft::new(CHAT, None)
+        })));
     app.client.tick();
     assert!(sent_polls.lock().expect("lock").is_empty());
 
     // Valid public multi-choice poll with rich Markdown, description, timer, shuffle, lock, open suggestions, and hidden results.
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "**Best** language?".into(),
-        description: "Pick with **care**".into(),
-        options: vec!["`Rust`".into(), "__WGSL__".into()],
-        anonymous: false,
-        multiple_choice: true,
-        close_period_secs: Some(300),
-        shuffle_answers: true,
-        revoting_disabled: true,
-        open_answers: true,
-        hide_results_until_close: true,
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "**Best** language?".into(),
+            description: "Pick with **care**".into(),
+            options: vec!["`Rust`".into(), "__WGSL__".into()],
+            anonymous: false,
+            multiple_choice: true,
+            close_period_secs: Some(300),
+            shuffle_answers: true,
+            revoting_disabled: true,
+            open_answers: true,
+            hide_results_until_close: true,
+            ..PollDraft::new(CHAT, None)
+        })));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 101)));
 
     // Valid single-answer quiz with correct option & rich explanation (multiple_choice & open_answers forced off).
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "2 + 2?".into(),
-        options: vec!["3".into(), "**4**".into()],
-        multiple_choice: true,
-        quiz: true,
-        correct_options: vec![1],
-        solution: "See `math`".into(),
-        open_answers: true,
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "2 + 2?".into(),
+            options: vec!["3".into(), "**4**".into()],
+            multiple_choice: true,
+            quiz: true,
+            correct_options: vec![1],
+            solution: "See `math`".into(),
+            open_answers: true,
+            ..PollDraft::new(CHAT, None)
+        })));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 102)));
 
     // Valid multi-correct quiz encodes all selected correct indices, sets multiple_choice = true,
     // and passes server-governed close periods above 30 days without hardcoding a client upper cap.
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Prime numbers?".into(),
-        options: vec!["2".into(), "4".into(), "5".into()],
-        quiz: true,
-        correct_options: vec![0, 2],
-        close_period_secs: Some(45 * 86_400),
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Prime numbers?".into(),
+            options: vec!["2".into(), "4".into(), "5".into()],
+            quiz: true,
+            correct_options: vec![0, 2],
+            close_period_secs: Some(45 * 86_400),
+            ..PollDraft::new(CHAT, None)
+        })));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 103)));
 
     let recorded = sent_polls.lock().expect("lock");
@@ -1087,4 +1093,383 @@ fn poll_actions_reject_other_chat_discussion_ids_and_non_poll_targets() {
     }));
     assert_eq!(*refreshes_sent.lock().expect("lock"), vec![99]);
     assert_eq!(*votes_sent.lock().expect("lock"), vec![99]);
+}
+
+#[test]
+fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incoming() {
+    let uploaded_media_count = Arc::new(Mutex::new(0usize));
+    let sent_poll = Arc::new(Mutex::new(None::<types::InputMediaPoll>));
+
+    let uploaded_log = Arc::clone(&uploaded_media_count);
+    let sent_log = Arc::clone(&sent_poll);
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(history(&[]));
+        }
+        if functions::upload::SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = functions::messages::UploadMedia::from_bytes(body) {
+            let idx = {
+                let mut count = uploaded_log.lock().expect("lock");
+                *count += 1;
+                *count as i64
+            };
+            let reply_media = match req.media {
+                enums::InputMedia::UploadedPhoto(_) => {
+                    enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                        spoiler: false,
+                        live_photo: false,
+                        photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+                            has_stickers: false,
+                            id: 9_000 + idx,
+                            access_hash: 777 + idx,
+                            file_reference: vec![1, 2, 3],
+                            date: 1_770_000_000,
+                            sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                                r#type: "m".into(),
+                                w: 320,
+                                h: 240,
+                                size: 4_096,
+                            }))],
+                            video_sizes: None,
+                            dc_id: 2,
+                        }))),
+                        ttl_seconds: None,
+                        video: None,
+                    })
+                }
+                enums::InputMedia::UploadedDocument(doc) => {
+                    enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+                        nopremium: false,
+                        spoiler: false,
+                        video: doc.mime_type.starts_with("video/"),
+                        round: false,
+                        voice: false,
+                        document: Some(enums::Document::Document(Box::new(types::Document {
+                            id: 8_000 + idx,
+                            access_hash: 555 + idx,
+                            file_reference: vec![4, 5, 6],
+                            date: 1_770_000_000,
+                            mime_type: doc.mime_type,
+                            size: 128,
+                            thumbs: None,
+                            video_thumbs: None,
+                            dc_id: 2,
+                            attributes: doc.attributes,
+                        }))),
+                        alt_documents: None,
+                        video_cover: None,
+                        video_timestamp: None,
+                        ttl_seconds: None,
+                    }))
+                }
+                other => panic!("unexpected uploadMedia payload: {other:?}"),
+            };
+            return Reply::Result(reply_media.to_bytes());
+        }
+        if let Ok(req) = functions::messages::SendMedia::from_bytes(body)
+            && let enums::InputMedia::Poll(poll_media) = req.media
+        {
+            *sent_log.lock().expect("lock") = Some((*poll_media).clone());
+
+            let answer_photo = enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                spoiler: false,
+                live_photo: false,
+                photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+                    has_stickers: false,
+                    id: 9_001,
+                    access_hash: 778,
+                    file_reference: vec![1, 2, 3],
+                    date: 1_770_000_000,
+                    sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                        r#type: "m".into(),
+                        w: 640,
+                        h: 480,
+                        size: 4_096,
+                    }))],
+                    video_sizes: None,
+                    dc_id: 2,
+                }))),
+                ttl_seconds: None,
+                video: None,
+            });
+            let answer_doc = enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: true,
+                round: false,
+                voice: false,
+                document: Some(enums::Document::Document(Box::new(types::Document {
+                    id: 8_002,
+                    access_hash: 557,
+                    file_reference: vec![4, 5, 6],
+                    date: 1_770_000_000,
+                    mime_type: "video/mp4".into(),
+                    size: 128,
+                    thumbs: None,
+                    video_thumbs: None,
+                    dc_id: 2,
+                    attributes: vec![
+                        enums::DocumentAttribute::Filename(types::DocumentAttributeFilename {
+                            file_name: "option-clip.mp4".into(),
+                        }),
+                        enums::DocumentAttribute::Video(Box::new(types::DocumentAttributeVideo {
+                            round_message: false,
+                            supports_streaming: true,
+                            nosound: false,
+                            duration: 3.0,
+                            w: 320,
+                            h: 240,
+                            preload_prefix_size: None,
+                            video_start_ts: None,
+                            video_codec: None,
+                        })),
+                    ],
+                }))),
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }));
+
+            let echoed_answers = poll_media
+                .poll
+                .answers
+                .iter()
+                .enumerate()
+                .map(|(i, ans)| {
+                    let text = match ans {
+                        enums::PollAnswer::InputPollAnswer(a) => a.text.clone(),
+                        enums::PollAnswer::PollAnswer(a) => a.text.clone(),
+                    };
+                    enums::PollAnswer::PollAnswer(Box::new(types::PollAnswer {
+                        text,
+                        option: vec![b'0' + i as u8],
+                        media: (i == 0).then(|| answer_doc.clone()),
+                        added_by: None,
+                        date: None,
+                    }))
+                })
+                .collect();
+            let echoed_poll = types::Poll {
+                id: 88_888,
+                answers: echoed_answers,
+                ..poll_media.poll
+            };
+            let results = types::PollResults {
+                min: false,
+                has_unread_votes: false,
+                can_view_stats: false,
+                results: None,
+                total_voters: Some(0),
+                recent_voters: None,
+                solution: poll_media.solution,
+                solution_entities: poll_media.solution_entities,
+                solution_media: Some(Box::new(answer_photo.clone())),
+            };
+            let mut msg = poll_message(250, true, echoed_poll, results);
+            if let enums::Message::Message(ref mut m) = msg
+                && let Some(enums::MessageMedia::Poll(ref mut p)) = m.media
+            {
+                p.attached_media = Some(Box::new(answer_photo));
+            }
+            let updates = enums::Updates::Updates(Box::new(types::Updates {
+                updates: vec![enums::Update::NewMessage(types::UpdateNewMessage {
+                    message: msg,
+                    pts: 10,
+                    pts_count: 1,
+                })],
+                users: vec![],
+                chats: vec![],
+                date: 1_770_000_050,
+                seq: 1,
+            }));
+            return Reply::Result(updates.to_bytes());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot().history_loading));
+
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Identify this diagram".into(),
+            options: vec!["Clip A".into(), "Option B".into()],
+            quiz: true,
+            correct_options: vec![0],
+            solution: "Clip A matches the chart.".into(),
+            question_media: Some(PollMediaDraft {
+                file_name: "diagram.png".into(),
+                mime_type: "image/png".into(),
+                bytes: SharedBytes::from(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4]),
+            }),
+            option_media: vec![
+                Some(PollMediaDraft {
+                    file_name: "option-clip.mp4".into(),
+                    mime_type: "video/mp4".into(),
+                    bytes: SharedBytes::from(vec![0, 0, 0, 1, 0x67, 0x42]),
+                }),
+                None,
+            ],
+            solution_media: Some(PollMediaDraft {
+                file_name: "answer.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                bytes: SharedBytes::from(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            }),
+            ..PollDraft::new(CHAT, None)
+        })));
+
+    assert!(
+        app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 250)),
+        "expected poll with media to upload and send"
+    );
+
+    assert_eq!(*uploaded_media_count.lock().expect("lock"), 3);
+    let sent = sent_poll
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("recorded InputMediaPoll");
+    assert!(matches!(
+        sent.attached_media.as_deref(),
+        Some(enums::InputMedia::Photo(_))
+    ));
+    assert!(matches!(
+        sent.solution_media.as_deref(),
+        Some(enums::InputMedia::Photo(_))
+    ));
+    assert_eq!(sent.poll.answers.len(), 2);
+    match &sent.poll.answers[0] {
+        enums::PollAnswer::InputPollAnswer(a) => {
+            assert!(matches!(a.media, Some(enums::InputMedia::Document(_))));
+        }
+        _ => panic!("expected InputPollAnswer"),
+    }
+    match &sent.poll.answers[1] {
+        enums::PollAnswer::InputPollAnswer(a) => assert!(a.media.is_none()),
+        _ => panic!("expected InputPollAnswer"),
+    }
+
+    let snap = app.client.snapshot();
+    let msg = snap
+        .active_messages
+        .iter()
+        .find(|m| m.id == 250)
+        .expect("echoed poll message");
+    let Some(MessageAttachment::Poll {
+        attached_media,
+        options,
+        solution_media,
+        ..
+    }) = &msg.attachment
+    else {
+        panic!("expected MessageAttachment::Poll");
+    };
+    assert_eq!(
+        attached_media.as_ref().map(|m| m.kind_label.as_str()),
+        Some("Photo")
+    );
+    assert_eq!(
+        options[0]
+            .media
+            .as_ref()
+            .and_then(|m| m.file_name.as_deref()),
+        Some("option-clip.mp4")
+    );
+    assert!(options[1].media.is_none());
+    assert_eq!(
+        solution_media.as_ref().map(|m| m.kind_label.as_str()),
+        Some("Photo")
+    );
+}
+
+#[test]
+fn add_poll_answer_sends_input_poll_answer_and_guards_locked_polls() {
+    let seen_added = Arc::new(Mutex::new(Vec::<(i32, String)>::new()));
+    let added_slot = Arc::clone(&seen_added);
+
+    let mut open_poll = sample_poll(9901, false, false, false, true, 77);
+    open_poll.open_answers = true;
+    let locked_poll = sample_poll(9902, false, false, false, true, 88);
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            let open_media = enums::MessageMedia::Poll(Box::new(types::MessageMediaPoll {
+                poll: open_poll.clone(),
+                results: Box::new(sample_results(0, 0, 0, None)),
+                attached_media: None,
+            }));
+            let locked_media = enums::MessageMedia::Poll(Box::new(types::MessageMediaPoll {
+                poll: locked_poll.clone(),
+                results: Box::new(sample_results(0, 0, 0, None)),
+                attached_media: None,
+            }));
+            return Reply::Result(history(&[(301, open_media), (302, locked_media)]));
+        }
+        if let Ok(req) = functions::messages::AddPollAnswer::from_bytes(body) {
+            let added_text = match req.answer {
+                enums::PollAnswer::InputPollAnswer(ans) => ans.text.text,
+                enums::PollAnswer::PollAnswer(ans) => ans.text.text,
+            };
+            added_slot
+                .lock()
+                .expect("lock")
+                .push((req.msg_id, added_text.clone()));
+            let mut updated = open_poll.clone();
+            updated
+                .answers
+                .push(enums::PollAnswer::PollAnswer(Box::new(types::PollAnswer {
+                    text: types::TextWithEntities {
+                        text: added_text,
+                        entities: vec![],
+                    },
+                    option: b"2".to_vec(),
+                    media: None,
+                    added_by: None,
+                    date: None,
+                })));
+            return Reply::Result(poll_update_bytes(
+                updated.id,
+                Some(updated),
+                sample_results(0, 0, 0, None),
+            ));
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot().history_loading));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| c.snapshot().active_messages.len() == 2));
+
+    // Locked poll (open_answers = false) rejects new choices locally with zero RPCs.
+    app.client.dispatch(ClientCommand::AddPollAnswer {
+        chat: CHAT,
+        message_id: 302,
+        text: "Rejected choice".into(),
+    });
+    app.client.tick();
+    assert!(seen_added.lock().expect("lock").is_empty());
+
+    // Open-answers poll sends messages.addPollAnswer and appends the returned option.
+    app.client.dispatch(ClientCommand::AddPollAnswer {
+        chat: CHAT,
+        message_id: 301,
+        text: "Go **Rust**".into(),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .active_messages
+            .iter()
+            .find(|m| m.id == 301)
+            .is_some_and(|m| {
+                matches!(
+                    &m.attachment,
+                    Some(MessageAttachment::Poll { options, .. }) if options.len() == 3
+                )
+            })
+    }));
+    let calls = seen_added.lock().expect("lock");
+    assert_eq!(calls.as_slice(), &[(301, "Go Rust".to_owned())]);
 }

@@ -583,14 +583,23 @@ pub fn clear_account_blobs(
         store.remove(STORE_NAMESPACE, &scoped)?;
         removed = true;
     }
-    let text_prefix = outbox::prefix(key);
+    let outbox_prefix = outbox::prefix(key);
+    let keys = store.list_keys(STORE_NAMESPACE)?;
+    let own_files = outbox::document::pinned(keys.iter().filter(|k| k.starts_with(&outbox_prefix)));
+    let other_files =
+        outbox::document::pinned(keys.iter().filter(|k| !k.starts_with(&outbox_prefix)));
     let secret_msg_prefix = format!("{SECRET_MSGS_KEY_PREFIX}{}_", key.storage_suffix());
-    for blob_key in store.list_keys(STORE_NAMESPACE)? {
+    for blob_key in keys {
         let matches_secret_msgs = blob_key.starts_with(&secret_msg_prefix);
         let matches_secret_media = secret_ids
             .iter()
             .any(|chat_id| blob_key.starts_with(&format!("{MEDIA_KEY_PREFIX}sec_{chat_id}_")));
-        if matches_secret_msgs || matches_secret_media || blob_key.starts_with(&text_prefix) {
+        let private_upload = own_files.contains(&blob_key) && !other_files.contains(&blob_key);
+        if matches_secret_msgs
+            || matches_secret_media
+            || private_upload
+            || blob_key.starts_with(&outbox_prefix)
+        {
             store.remove(STORE_NAMESPACE, &blob_key)?;
             removed = true;
         }
@@ -1421,8 +1430,9 @@ pub(crate) fn prune_media_cache_for_session(
     keep: &HashSet<String>,
 ) -> Result<usize, ClientError> {
     let store = blob_store();
-    let existing_keys: HashSet<String> = store
-        .list_keys(STORE_NAMESPACE)?
+    let keys = store.list_keys(STORE_NAMESPACE)?;
+    let pinned = outbox::document::pinned(&keys);
+    let existing_keys: HashSet<String> = keys
         .into_iter()
         .filter(|key| key.starts_with(MEDIA_KEY_PREFIX))
         .collect();
@@ -1484,7 +1494,7 @@ pub(crate) fn prune_media_cache_for_session(
             index_changed = true;
             continue;
         }
-        if keep.contains(&key) {
+        if keep.contains(&key) || pinned.contains(&key) {
             continue;
         }
         let Some(&last_used) = times.get(&key) else {
@@ -1597,18 +1607,28 @@ pub fn remove_media(key: &str) {
 }
 
 // A sent file must stay available through the server ID used by playback and export.
-pub(crate) fn confirm_upload(keys: &mut HashSet<String>, chat: ChatId, local: i64, server: i64) {
+pub(crate) fn confirm_upload(
+    keys: &mut HashSet<String>,
+    chat: ChatId,
+    local: i64,
+    server: i64,
+    digest: Option<&[u8; 32]>,
+) {
     if local == server {
         return;
     }
     let original = media_blob_key(&message_media_cache_key(chat, local));
-    if !keys.contains(&original) {
+    if digest.is_none() && !keys.contains(&original) {
         return;
     }
     let confirmed = media_blob_key(&message_media_cache_key(chat, server));
     let store = blob_store();
     match store.read(STORE_NAMESPACE, &original) {
         Ok(Some(bytes)) => {
+            if digest.is_some_and(|expected| crangram_crypto::sha256(&bytes) != *expected) {
+                discard_upload(keys, chat, local);
+                return;
+            }
             if let Err(error) = store.write_cached(STORE_NAMESPACE, &confirmed, &bytes) {
                 log::warn!("failed to cache the confirmed upload: {error}");
                 return;
@@ -1665,9 +1685,10 @@ pub fn clear_media_cache() -> Result<(), ClientError> {
 pub(crate) fn clear_media_cache_except(keep: &HashSet<String>) -> Result<(), ClientError> {
     let store = blob_store();
     let keys = store.list_keys(STORE_NAMESPACE)?;
+    let pinned = outbox::document::pinned(&keys);
     let mut removed = false;
     for key in keys {
-        if key.starts_with(MEDIA_KEY_PREFIX) && !keep.contains(&key) {
+        if key.starts_with(MEDIA_KEY_PREFIX) && !keep.contains(&key) && !pinned.contains(&key) {
             store.remove(STORE_NAMESPACE, &key)?;
             removed = true;
         }
@@ -1685,7 +1706,7 @@ pub(crate) fn clear_media_cache_except(keep: &HashSet<String>) -> Result<(), Cli
         for times_key in times_keys {
             let mut times = load_media_times_at_key(&times_key);
             let before = times.len();
-            times.retain(|key, _| keep.contains(key));
+            times.retain(|key, _| keep.contains(key) || pinned.contains(key));
             if times.len() != before {
                 save_media_times_at_key(&times_key, &times);
             }

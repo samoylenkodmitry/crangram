@@ -948,6 +948,10 @@ fn StoryComposerDialog(
     let period_secs = rememberMutableStateOf(|| DEFAULT_STORY_PERIOD_SECS);
     let pinned = rememberMutableStateOf(|| false);
     let noforwards = rememberMutableStateOf(|| false);
+    let capture_mode =
+        rememberMutableStateOf(|| crate::story_camera_capture::StoryCaptureMode::FileCard);
+    let staged_media =
+        rememberMutableStateOf(|| None::<crate::story_camera_capture::StagedStoryMedia>);
     let on_close = Callback::new(move || vm.get().on_close_composer());
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
@@ -1070,6 +1074,12 @@ fn StoryComposerDialog(
                         palette,
                     );
 
+                    crate::story_camera_capture::StoryCaptureModeStrip(
+                        capture_mode,
+                        staged_media,
+                        palette,
+                    );
+
                     Text(
                         "Audience",
                         Modifier::empty(),
@@ -1172,11 +1182,21 @@ fn StoryComposerDialog(
                             .fill_max_width()
                             .test_tag("story-composer-publish"),
                         move || {
-                            // Publish a 1x1 PNG story card when no external file bytes are staged yet.
+                            let (media_bytes, file_name, mime_type) =
+                                match staged_media.get_non_reactive() {
+                                    Some(media) => {
+                                        (media.bytes.to_vec(), media.file_name, media.mime_type)
+                                    }
+                                    None => (
+                                        FALLBACK_STORY_CARD_PNG.to_vec(),
+                                        "story.png".to_owned(),
+                                        "image/png".to_owned(),
+                                    ),
+                                };
                             let draft = StoryDraft {
-                                media_bytes: FALLBACK_STORY_CARD_PNG.to_vec(),
-                                file_name: "story.png".to_owned(),
-                                mime_type: "image/png".to_owned(),
+                                media_bytes,
+                                file_name,
+                                mime_type,
                                 caption: cap.clone(),
                                 audience: aud.clone(),
                                 period_secs: period_now,

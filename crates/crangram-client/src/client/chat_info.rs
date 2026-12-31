@@ -846,6 +846,21 @@ fn shared_item_from_message(
             url.clone(),
             photo_bytes.clone(),
         ),
+        Some(MessageAttachment::Poll {
+            question,
+            total_voters,
+            quiz,
+            closed,
+            ..
+        }) => {
+            let kind = if *quiz { "Quiz" } else { "Poll" };
+            let status = if *closed { " · Closed" } else { "" };
+            (
+                question.clone(),
+                format!("{kind} · {total_voters} votes{status}"),
+                None,
+            )
+        }
         _ => {
             let link = if tab == SharedMediaTab::Links {
                 msg.entities.iter().find_map(|e| match &e.kind {
@@ -865,6 +880,7 @@ fn shared_item_from_message(
     SharedMediaItem {
         forward_id: msg.forward_id(chat),
         message_id: msg.id,
+        date: msg.date,
         sender_name: msg.sender_name.clone(),
         title,
         subtitle,

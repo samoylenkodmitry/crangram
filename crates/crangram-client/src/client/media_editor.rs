@@ -1,19 +1,65 @@
-//! Client dispatch for pre-send edited media uploads (`M02`).
+//! Client dispatch for pre-send edited media uploads (`M02`, `README.md:560`, `README.md:562`).
 
-use crangram_tl::api::{enums, types};
+use std::collections::HashMap;
+
+use crangram_mtproto::RpcErrorInfo;
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
 
 use super::{
-    TelegramClient, random_i64,
+    PendingRpc, TelegramClient, random_i64,
     transfers::{UploadReplyOptions, UploadVisibility, mark_upload_failed, push_optimistic_media},
 };
 use crate::{
-    AttachmentKind, AttachmentOptions,
+    AttachmentKind, AttachmentOptions, CaptionPlacement,
     media::{NewUpload, UploadPayload},
     media_editor::{
         EditedMediaRequest, MediaDeliveryFormat, MediaSpoilerMode, process_media_bytes,
     },
     model::{ChatId, DirtySlices, MessageAttachment, SharedBytes},
+    updates::format_rpc_error,
 };
+
+#[derive(Default)]
+pub(crate) struct EditedVideoCoverStore {
+    next_id: u64,
+    pending: HashMap<u64, PendingVideoWithCover>,
+}
+
+struct PendingVideoWithCover {
+    chat: ChatId,
+    file_name: String,
+    mime_type: String,
+    video_bytes: Vec<u8>,
+    caption: String,
+    reply_to: Option<enums::InputReplyTo>,
+    random_id: i64,
+    effect_id: Option<i64>,
+    video_attr: Option<types::DocumentAttributeVideo>,
+    muted_gif: bool,
+    video_timestamp: Option<i32>,
+    delivery: MediaDeliveryFormat,
+    spoiler: MediaSpoilerMode,
+    caption_placement: CaptionPlacement,
+}
+
+pub(crate) struct EditedCloudMediaSpec {
+    pub(crate) file_name: String,
+    pub(crate) mime_type: String,
+    pub(crate) delivery: MediaDeliveryFormat,
+    pub(crate) spoiler: MediaSpoilerMode,
+    pub(crate) video_attr: Option<types::DocumentAttributeVideo>,
+    pub(crate) muted_gif: bool,
+    pub(crate) video_thumb: Option<enums::InputFile>,
+    pub(crate) video_cover: Option<enums::InputPhoto>,
+    pub(crate) video_timestamp: Option<i32>,
+}
+
+pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.edited_video_covers.pending.clear();
+}
 
 pub(crate) fn handle_send_edited_media(
     c: &mut TelegramClient,
@@ -48,19 +94,25 @@ pub(crate) fn handle_send_edited_media(
         }
     };
     let as_file = request.spec.delivery == MediaDeliveryFormat::OriginalFile;
-    let animation = processed
-        .animation_duration
-        .map(|duration| types::DocumentAttributeVideo {
-            round_message: false,
-            supports_streaming: false,
-            nosound: true,
-            duration: duration.as_secs_f64(),
-            w: processed.width as i32,
-            h: processed.height as i32,
-            preload_prefix_size: None,
-            video_start_ts: None,
-            video_codec: None,
-        });
+    let (video_attr, muted_gif, cover_timestamp_secs, cover_image_bytes) = match processed.video {
+        Some(v) => (
+            Some(types::DocumentAttributeVideo {
+                round_message: false,
+                supports_streaming: !v.muted_gif,
+                nosound: v.muted_gif,
+                duration: v.duration.as_secs_f64(),
+                w: processed.width as i32,
+                h: processed.height as i32,
+                preload_prefix_size: None,
+                video_start_ts: None,
+                video_codec: None,
+            }),
+            v.muted_gif,
+            v.cover_timestamp_secs,
+            v.cover_image_bytes,
+        ),
+        None => (None, false, None, None),
+    };
     let kind = if as_file {
         AttachmentKind::File
     } else {
@@ -93,17 +145,17 @@ pub(crate) fn handle_send_edited_media(
             spoiler: request.spec.spoiler.is_spoiler(),
         }
         .into()
-    } else if let Some(video) = &animation {
+    } else if let Some(video) = &video_attr {
         MessageAttachment::Video {
             file_name: processed.file_name.clone(),
             mime_type: processed.mime_type.clone(),
             duration_secs: video.duration.ceil() as i32,
             width: processed.width as i32,
             height: processed.height as i32,
-            is_gif: true,
+            is_gif: muted_gif,
             is_round: false,
             size_bytes: processed.bytes.len() as i64,
-            thumb_bytes: None,
+            thumb_bytes: cover_image_bytes.clone().map(SharedBytes::from),
             downloaded: true,
             downloading: false,
             spoiler: request.spec.spoiler.is_spoiler(),
@@ -130,6 +182,46 @@ pub(crate) fn handle_send_edited_media(
             &reply,
         );
     }
+
+    if let (Some(cover_bytes), false) = (cover_image_bytes, matches!(chat, ChatId::Secret(_))) {
+        c.edited_video_covers.next_id = c.edited_video_covers.next_id.wrapping_add(1).max(1);
+        let upload_id = c.edited_video_covers.next_id;
+        c.edited_video_covers.pending.insert(
+            upload_id,
+            PendingVideoWithCover {
+                chat,
+                file_name: processed.file_name,
+                mime_type: processed.mime_type,
+                video_bytes: processed.bytes,
+                caption: request.caption,
+                reply_to: reply.header,
+                random_id,
+                effect_id: request.effect_id,
+                video_attr,
+                muted_gif,
+                video_timestamp: cover_timestamp_secs,
+                delivery: request.spec.delivery,
+                spoiler: request.spec.spoiler,
+                caption_placement: request.spec.caption_placement,
+            },
+        );
+        if let Err(err) = c.media.enqueue_upload(NewUpload {
+            file_name: "video_cover.png".to_owned(),
+            bytes: cover_bytes,
+            payload: UploadPayload::EditedVideoCover {
+                upload_id,
+                chat,
+                random_id,
+            },
+        }) {
+            c.edited_video_covers.pending.remove(&upload_id);
+            mark_upload_failed(c, chat, random_id);
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty();
+        }
+        return;
+    }
+
     let payload = match chat {
         ChatId::Secret(chat_id) => {
             if request.spec.spoiler.is_spoiler() || request.spec.caption_placement.is_inverted() {
@@ -175,8 +267,12 @@ pub(crate) fn handle_send_edited_media(
             caption: request.caption,
             reply_to: reply.header,
             random_id,
-            animation,
             effect_id: request.effect_id,
+            video_attr,
+            muted_gif,
+            video_thumb: None,
+            video_cover: None,
+            video_timestamp: cover_timestamp_secs,
             delivery: request.spec.delivery,
             spoiler: request.spec.spoiler,
             caption_placement: request.spec.caption_placement,
@@ -193,57 +289,167 @@ pub(crate) fn handle_send_edited_media(
     }
 }
 
+pub(crate) fn on_cover_file_uploaded(
+    c: &mut TelegramClient,
+    input_file: enums::InputFile,
+    upload_id: u64,
+) {
+    let Some(chat) = c
+        .edited_video_covers
+        .pending
+        .get(&upload_id)
+        .map(|p| p.chat)
+    else {
+        return;
+    };
+    let Some(peer) = c.input_peer_for(chat) else {
+        if let Some(p) = c.edited_video_covers.pending.remove(&upload_id) {
+            mark_upload_failed(c, p.chat, p.random_id);
+        }
+        return;
+    };
+    let req = functions::messages::UploadMedia {
+        business_connection_id: None,
+        peer,
+        media: enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
+            spoiler: false,
+            live_photo: false,
+            file: input_file.clone(),
+            stickers: None,
+            ttl_seconds: None,
+            video: None,
+        })),
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::UploadEditedVideoCover {
+            upload_id,
+            thumb_file: Box::new(input_file),
+        },
+    );
+}
+
+pub(crate) fn on_cover_media_uploaded(
+    c: &mut TelegramClient,
+    upload_id: u64,
+    thumb_file: enums::InputFile,
+    body: &[u8],
+) {
+    let Some(pending) = c.edited_video_covers.pending.remove(&upload_id) else {
+        return;
+    };
+    let video_cover = match enums::MessageMedia::from_bytes(body) {
+        Ok(enums::MessageMedia::Photo(photo_media)) => match photo_media.photo {
+            Some(enums::Photo::Photo(photo)) => {
+                Some(enums::InputPhoto::InputPhoto(types::InputPhoto {
+                    id: photo.id,
+                    access_hash: photo.access_hash,
+                    file_reference: photo.file_reference,
+                }))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let payload = UploadPayload::EditedMedia {
+        chat: pending.chat,
+        file_name: pending.file_name.clone(),
+        mime_type: pending.mime_type,
+        caption: pending.caption,
+        reply_to: pending.reply_to,
+        random_id: pending.random_id,
+        effect_id: pending.effect_id,
+        video_attr: pending.video_attr,
+        muted_gif: pending.muted_gif,
+        video_thumb: Some(thumb_file),
+        video_cover,
+        video_timestamp: pending.video_timestamp,
+        delivery: pending.delivery,
+        spoiler: pending.spoiler,
+        caption_placement: pending.caption_placement,
+    };
+    if let Err(err) = c.media.enqueue_upload(NewUpload {
+        file_name: pending.file_name,
+        bytes: pending.video_bytes,
+        payload,
+    }) {
+        mark_upload_failed(c, pending.chat, pending.random_id);
+        c.status_banner = Some(err.to_string());
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn on_cover_upload_failed(
+    c: &mut TelegramClient,
+    upload_id: u64,
+    error: Option<&RpcErrorInfo>,
+) {
+    if let Some(pending) = c.edited_video_covers.pending.remove(&upload_id) {
+        mark_upload_failed(c, pending.chat, pending.random_id);
+    }
+    if let Some(err) = error {
+        c.status_banner = Some(format_rpc_error(err));
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
 pub(crate) fn build_edited_cloud_media(
     input_file: enums::InputFile,
-    file_name: String,
-    mime_type: String,
-    delivery: MediaDeliveryFormat,
-    spoiler: MediaSpoilerMode,
-    animation: Option<types::DocumentAttributeVideo>,
+    spec: EditedCloudMediaSpec,
 ) -> enums::InputMedia {
-    let as_file = delivery == MediaDeliveryFormat::OriginalFile;
+    let as_file = spec.delivery == MediaDeliveryFormat::OriginalFile;
     let is_image = !as_file
         && matches!(
-            mime_type.as_str(),
+            spec.mime_type.as_str(),
             "image/jpeg" | "image/png" | "image/webp"
         );
     if is_image {
         enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
-            spoiler: spoiler.is_spoiler(),
+            spoiler: spec.spoiler.is_spoiler(),
             live_photo: false,
             file: input_file,
             stickers: None,
             ttl_seconds: None,
             video: None,
         }))
-    } else if let Some(video) = animation {
+    } else if let Some(video) = spec.video_attr {
+        let mut attributes = Vec::with_capacity(3);
+        if spec.muted_gif {
+            attributes.push(enums::DocumentAttribute::Animated(
+                types::DocumentAttributeAnimated,
+            ));
+        }
+        attributes.push(enums::DocumentAttribute::Video(Box::new(video)));
+        attributes.push(enums::DocumentAttribute::Filename(
+            types::DocumentAttributeFilename {
+                file_name: spec.file_name,
+            },
+        ));
         enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
-            nosound_video: true,
-            force_file: false,
-            spoiler: spoiler.is_spoiler(),
+            nosound_video: spec.muted_gif,
+            force_file: as_file,
+            spoiler: spec.spoiler.is_spoiler(),
             file: input_file,
-            thumb: None,
-            mime_type,
-            attributes: vec![
-                enums::DocumentAttribute::Animated(types::DocumentAttributeAnimated),
-                enums::DocumentAttribute::Video(Box::new(video)),
-                enums::DocumentAttribute::Filename(types::DocumentAttributeFilename { file_name }),
-            ],
+            thumb: spec.video_thumb,
+            mime_type: spec.mime_type,
+            attributes,
             stickers: None,
-            video_cover: None,
-            video_timestamp: None,
+            video_cover: spec.video_cover,
+            video_timestamp: spec.video_timestamp,
             ttl_seconds: None,
         }))
     } else {
         enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
             nosound_video: false,
             force_file: as_file,
-            spoiler: spoiler.is_spoiler(),
+            spoiler: spec.spoiler.is_spoiler(),
             file: input_file,
             thumb: None,
-            mime_type,
+            mime_type: spec.mime_type,
             attributes: vec![enums::DocumentAttribute::Filename(
-                types::DocumentAttributeFilename { file_name },
+                types::DocumentAttributeFilename {
+                    file_name: spec.file_name,
+                },
             )],
             stickers: None,
             video_cover: None,

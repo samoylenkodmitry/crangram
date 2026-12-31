@@ -1,5 +1,7 @@
-//! A pending text is local user input. Rebuild its request with the current
+//! Pending messages are local user input. Rebuild them with the current
 //! account's peers only when the user explicitly chooses Retry.
+
+pub(crate) mod document;
 
 use super::{
     AccountKey, ChatId, ClientError, MAX_STORED_BYTES, MAX_STORED_ITEMS, STORE_NAMESPACE,
@@ -49,17 +51,24 @@ pub(crate) struct Options {
     pub(crate) quote: Option<QuoteAnchor>,
 }
 
+pub(crate) enum Content {
+    Text(Options),
+    Document(document::Document, crate::MessageAttachment),
+}
+
 pub(crate) struct Entry {
     pub(crate) target: DraftTarget,
     pub(crate) random_id: i64,
     pub(crate) date: i32,
     pub(crate) parent: Option<i64>,
     pub(crate) body: RichText,
-    pub(crate) options: Options,
+    pub(crate) content: Content,
 }
 
+const PREFIX: &str = "pending_text_v1";
+
 pub(super) fn prefix(account: AccountKey) -> String {
-    format!("{}_", account_blob_key(account, "pending_text_v1"))
+    format!("{}_", account_blob_key(account, PREFIX))
 }
 
 fn key(account: AccountKey, id: i64) -> String {
@@ -92,6 +101,15 @@ fn peer(input: &mut SliceReader<'_>) -> Result<ChatId, ClientError> {
     }
 }
 
+fn header(target: DraftTarget, message: &crate::ChatMessage) -> Result<Vec<u8>, ClientError> {
+    let mut bytes = Vec::new();
+    write_peer(&mut bytes, target.chat)?;
+    write_opt_i64(&mut bytes, target.topic_id.map(i64::from));
+    bytes.extend_from_slice(&message.date.to_le_bytes());
+    write_opt_i64(&mut bytes, message.reply_to_id);
+    Ok(bytes)
+}
+
 pub(crate) fn save(
     session: &SessionRecord,
     target: DraftTarget,
@@ -104,11 +122,7 @@ pub(crate) fn save(
     if message.text.len() > MAX_STORED_BYTES || message.entities.len() > MAX_STORED_ITEMS {
         return Err(ClientError::InvalidState("outbox message exceeds limit"));
     }
-    let mut bytes = Vec::new();
-    write_peer(&mut bytes, target.chat)?;
-    write_opt_i64(&mut bytes, target.topic_id.map(i64::from));
-    bytes.extend_from_slice(&message.date.to_le_bytes());
-    write_opt_i64(&mut bytes, message.reply_to_id);
+    let mut bytes = header(target, message)?;
     bytes.push(u8::from(options.silent));
     write_opt_i64(&mut bytes, options.effect);
     bytes.push(u8::from(options.send_as.is_some()));
@@ -148,7 +162,7 @@ pub(crate) fn save(
     write_and_flush(&key(account, message.id), &bytes)
 }
 
-fn decode(random_id: i64, bytes: &[u8]) -> Result<Entry, ClientError> {
+fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, ClientError> {
     let invalid = || ClientError::InvalidState("invalid outbox record");
     if bytes.len() > MAX_STORED_BYTES {
         return Err(invalid());
@@ -167,6 +181,17 @@ fn decode(random_id: i64, bytes: &[u8]) -> Result<Entry, ClientError> {
         || parent.is_some_and(|id| !positive(id))
     {
         return Err(invalid());
+    }
+    if is_document {
+        let (body, content) = document::decode(&mut input)?;
+        return Ok(Entry {
+            target: DraftTarget { chat, topic_id },
+            random_id,
+            date,
+            parent,
+            body,
+            content,
+        });
     }
     let silent = input.bool_u8()?;
     let effect = input.opt_i64()?;
@@ -225,13 +250,13 @@ fn decode(random_id: i64, bytes: &[u8]) -> Result<Entry, ClientError> {
         date,
         parent,
         body: RichText { text, entities },
-        options: Options {
+        content: Content::Text(Options {
             silent,
             effect,
             send_as,
             preview,
             quote,
-        },
+        }),
     })
 }
 
@@ -243,26 +268,37 @@ pub(crate) fn load(session: &SessionRecord) -> Result<Vec<Entry>, ClientError> {
     let prefix = prefix(account);
     let mut entries = Vec::new();
     for name in store.list_keys(STORE_NAMESPACE)? {
-        let Some(id) = name
-            .strip_prefix(&prefix)
+        let Some(suffix) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let is_document = suffix.starts_with(document::MARKER);
+        let Some(id) = suffix
+            .rsplit('_')
+            .next()
             .and_then(|s| s.parse::<i64>().ok())
         else {
             continue;
         };
-        if name != key(account, id) {
-            continue;
-        }
         let bytes = match store.read(STORE_NAMESPACE, &name) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => continue,
             Err(err) => {
-                log::warn!("failed to read pending text: {err}");
+                log::warn!("failed to read pending message: {err}");
                 continue;
             }
         };
-        match decode(id, &bytes) {
-            Ok(entry) => entries.push(entry),
-            Err(err) => log::warn!("skipped invalid pending text: {err}"),
+        match decode(id, is_document, &bytes) {
+            Ok(entry) => {
+                let expected = if is_document {
+                    document::key(account, entry.target.chat, id)
+                } else {
+                    key(account, id)
+                };
+                if expected == name {
+                    entries.push(entry);
+                }
+            }
+            Err(err) => log::warn!("skipped invalid pending message: {err}"),
         }
     }
     entries.sort_by_key(|entry| (entry.date, entry.random_id));

@@ -14,6 +14,7 @@ mod localization;
 pub(crate) mod notifications;
 mod offline_export_viewer;
 mod passkeys;
+mod power_night_prefs;
 mod profile_media;
 mod proxy_diagnostics;
 mod storage_usage;
@@ -465,6 +466,20 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-passkeys"),
                                 move || show_passkeys.set(true),
+                            );
+                            PillButton(
+                                "Telegram Passport".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-passport"),
+                                move || {
+                                    services
+                                        .get()
+                                        .telegram
+                                        .dispatch(crangram_client::ClientCommand::OpenPassport);
+                                },
                             );
                             PillButton(
                                 "Downloads".into(),

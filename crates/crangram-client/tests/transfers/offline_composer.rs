@@ -1,4 +1,5 @@
 //! A text submission before the primary link is ready must leave the draft intact.
+mod document;
 mod media;
 mod media_effect;
 mod quoted;

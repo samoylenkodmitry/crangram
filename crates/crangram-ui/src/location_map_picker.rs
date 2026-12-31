@@ -1,18 +1,21 @@
-//! Interactive Liquid Glass map pin picker canvas and nearby venue search section (`M11`,
-//! `README.md:726-727`).
+//! Interactive Liquid Glass Web Mercator map pin picker with geographic raster tiles
+//! (via Cranpose's shared image loader + HTTP client, with offline coordinate-grid fallback)
+//! and nearby venue search section (`M11`, `README.md:726-727`).
 
-use std::sync::Arc;
+use std::{f64::consts::PI, sync::Arc};
 
 use crangram_client::{ChatId, VenueSearchResult, VenueSearchState, VenueShareDraft};
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, LinearArrangement, Modifier,
-        Point, PointerEventKind, Rect, Row, RowSpec, Size, Stroke, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, rememberMutableStateOf,
+        Alignment, BitmapPainter, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ContentScale,
+        Image, ImageRequest, LinearArrangement, Modifier, Point, PointerEventKind, Rect, Row,
+        RowSpec, Size, Stroke, Text, TextFieldState, TextWithOptions, VerticalAlignment,
+        composable, key, rememberMutableStateOf,
     },
     text::FontWeight,
 };
 use cranpose_coroflow::Handle;
+use cranpose_services::{ImageLoadState, rememberAsyncImage};
 
 use crate::{
     icons::{IconKind, VectorIcon},
@@ -22,26 +25,74 @@ use crate::{
 };
 
 const MIN_MAP_ZOOM: u8 = 2;
-const MAX_MAP_ZOOM: u8 = 16;
+const MAX_MAP_ZOOM: u8 = 18;
+const TILE_SIZE_DP: f64 = 256.0;
+const MAX_MERCATOR_LAT: f64 = 85.051_128_78;
+const MAX_VISIBLE_TILES: usize = 12;
 
-fn map_spans(zoom: u8) -> (f64, f64) {
-    let shift = zoom.saturating_sub(MIN_MAP_ZOOM).min(14);
-    let scale = f64::from(1u32 << shift);
-    let lat_span = (160.0 / scale).clamp(0.01, 160.0);
-    let lon_span = (340.0 / scale).clamp(0.02, 340.0);
-    (lat_span, lon_span)
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MapTile {
+    z: u8,
+    x: u32,
+    y: u32,
+    left_px: i32,
+    top_px: i32,
+}
+
+impl MapTile {
+    fn url(self) -> String {
+        format!(
+            "https://tile.openstreetmap.org/{}/{}/{}.png",
+            self.z, self.x, self.y
+        )
+    }
+}
+
+fn world_size_dp(zoom: u8) -> f64 {
+    TILE_SIZE_DP * f64::from(1u32 << u32::from(zoom.min(MAX_MAP_ZOOM)))
+}
+
+fn lon_to_world_x(lon: f64, zoom: u8) -> f64 {
+    let clamped = lon.clamp(-180.0, 180.0);
+    ((clamped + 180.0) / 360.0) * world_size_dp(zoom)
+}
+
+fn lat_to_world_y(lat: f64, zoom: u8) -> f64 {
+    let clamped = lat.clamp(-MAX_MERCATOR_LAT, MAX_MERCATOR_LAT);
+    let rad = clamped.to_radians();
+    let merc = (rad.tan() + 1.0 / rad.cos()).ln();
+    (1.0 - merc / PI) * 0.5 * world_size_dp(zoom)
+}
+
+fn world_x_to_lon(wx: f64, zoom: u8) -> f64 {
+    let world = world_size_dp(zoom);
+    let wrapped = wx.rem_euclid(world);
+    let lon = (wrapped / world) * 360.0 - 180.0;
+    lon.clamp(-179.99999, 179.99999)
+}
+
+fn world_y_to_lat(wy: f64, zoom: u8) -> f64 {
+    let world = world_size_dp(zoom);
+    let clamped = wy.clamp(0.0, world);
+    let n = PI * (1.0 - 2.0 * clamped / world);
+    n.sinh()
+        .atan()
+        .to_degrees()
+        .clamp(-MAX_MERCATOR_LAT, MAX_MERCATOR_LAT)
 }
 
 fn point_to_coords(pos: Point, size: Size, center: (f64, f64), zoom: u8) -> Option<(f64, f64)> {
     if size.width <= 1.0 || size.height <= 1.0 {
         return None;
     }
-    let (lat_span, lon_span) = map_spans(zoom);
-    let nx = f64::from((pos.x / size.width).clamp(0.0, 1.0)) - 0.5;
-    let ny = 0.5 - f64::from((pos.y / size.height).clamp(0.0, 1.0));
-    let lat = (center.0 + ny * lat_span).clamp(-89.99999, 89.99999);
-    let lon = (center.1 + nx * lon_span).clamp(-179.99999, 179.99999);
-    Some((lat, lon))
+    let center_wx = lon_to_world_x(center.1, zoom);
+    let center_wy = lat_to_world_y(center.0, zoom);
+    let dx = f64::from(pos.x.clamp(0.0, size.width) - size.width * 0.5);
+    let dy = f64::from(pos.y.clamp(0.0, size.height) - size.height * 0.5);
+    Some((
+        world_y_to_lat(center_wy + dy, zoom),
+        world_x_to_lon(center_wx + dx, zoom),
+    ))
 }
 
 fn coords_to_point_in_bounds(
@@ -53,13 +104,61 @@ fn coords_to_point_in_bounds(
     if size.width <= 1.0 || size.height <= 1.0 {
         return None;
     }
-    let (lat_span, lon_span) = map_spans(zoom);
-    let nx = (coords.1 - center.1) / lon_span + 0.5;
-    let ny = 0.5 - (coords.0 - center.0) / lat_span;
-    if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+    let world = world_size_dp(zoom);
+    let center_wx = lon_to_world_x(center.1, zoom);
+    let center_wy = lat_to_world_y(center.0, zoom);
+    let mut dx = lon_to_world_x(coords.1, zoom) - center_wx;
+    if dx > world * 0.5 {
+        dx -= world;
+    } else if dx < -world * 0.5 {
+        dx += world;
+    }
+    let dy = lat_to_world_y(coords.0, zoom) - center_wy;
+    let px = f64::from(size.width) * 0.5 + dx;
+    let py = f64::from(size.height) * 0.5 + dy;
+    if !(0.0..=f64::from(size.width)).contains(&px) || !(0.0..=f64::from(size.height)).contains(&py)
+    {
         return None;
     }
-    Some(Point::new(nx as f32 * size.width, ny as f32 * size.height))
+    Some(Point::new(px as f32, py as f32))
+}
+
+fn visible_map_tiles(size: Size, center: (f64, f64), zoom: u8) -> Vec<MapTile> {
+    if size.width <= 1.0 || size.height <= 1.0 {
+        return Vec::new();
+    }
+    let num_tiles = 1i64 << u32::from(zoom.min(MAX_MAP_ZOOM));
+    let center_wx = lon_to_world_x(center.1, zoom);
+    let center_wy = lat_to_world_y(center.0, zoom);
+    let left_wx = center_wx - f64::from(size.width) * 0.5;
+    let top_wy = center_wy - f64::from(size.height) * 0.5;
+    let right_wx = center_wx + f64::from(size.width) * 0.5;
+    let bottom_wy = center_wy + f64::from(size.height) * 0.5;
+
+    let min_tx = (left_wx / TILE_SIZE_DP).floor() as i64;
+    let max_tx = (right_wx / TILE_SIZE_DP).floor() as i64;
+    let min_ty = ((top_wy / TILE_SIZE_DP).floor() as i64).clamp(0, num_tiles - 1);
+    let max_ty = ((bottom_wy / TILE_SIZE_DP).floor() as i64).clamp(0, num_tiles - 1);
+
+    let mut tiles = Vec::new();
+    for ty in min_ty..=max_ty {
+        for tx in min_tx..=max_tx {
+            if tiles.len() >= MAX_VISIBLE_TILES {
+                return tiles;
+            }
+            let wrapped_x = tx.rem_euclid(num_tiles) as u32;
+            let left_px = ((tx as f64) * TILE_SIZE_DP - left_wx).round() as i32;
+            let top_px = ((ty as f64) * TILE_SIZE_DP - top_wy).round() as i32;
+            tiles.push(MapTile {
+                z: zoom,
+                x: wrapped_x,
+                y: ty as u32,
+                left_px,
+                top_px,
+            });
+        }
+    }
+    tiles
 }
 
 fn write_coords(lat_field: TextFieldState, lon_field: TextFieldState, lat: f64, lon: f64) {
@@ -81,9 +180,22 @@ pub(crate) fn InteractiveMapPinCanvas(
         .or_else(|| venues.first().map(|v| (v.lat, v.lon)))
         .unwrap_or((0.0f64, 0.0f64));
     let center = rememberMutableStateOf(|| initial_center);
+    let last_pin = rememberMutableStateOf(|| pin);
     let canvas_size = rememberMutableStateOf(|| Size::ZERO);
 
     let current_zoom = zoom.get();
+    let measured = canvas_size.get();
+    // Follow external coordinate jumps (e.g. "Use My Location" or manual lat/lon edits)
+    // without disturbing the map while dragging a pin already inside the viewport.
+    if pin != last_pin.get_non_reactive() {
+        last_pin.set(pin);
+        if let Some(target) = pin
+            && coords_to_point_in_bounds(target, measured, center.get_non_reactive(), current_zoom)
+                .is_none()
+        {
+            center.set(target);
+        }
+    }
     let current_center = center.get();
     let bg_top = if palette.is_dark {
         Color::from_rgba_u8(16, 36, 58, 255)
@@ -108,6 +220,7 @@ pub(crate) fn InteractiveMapPinCanvas(
     let pin_color = palette.danger_red;
     let accent = palette.accent;
     let venues_overlay = Arc::clone(&venues);
+    let tiles = visible_map_tiles(measured, current_center, current_zoom);
 
     Box(
         Modifier::empty()
@@ -127,7 +240,7 @@ pub(crate) fn InteractiveMapPinCanvas(
                     0.0,
                     sz.height,
                 ));
-                // Subtle stylized terrain patches to anchor spatial orientation.
+                // Fallback terrain patches and graticule visible while raster tiles load or offline.
                 scope.draw_circle(
                     Brush::solid(contour_color),
                     Point::new(sz.width * 0.24, sz.height * 0.36),
@@ -138,7 +251,6 @@ pub(crate) fn InteractiveMapPinCanvas(
                     Point::new(sz.width * 0.78, sz.height * 0.68),
                     sz.height * 0.36,
                 );
-                // Graticule grid lines.
                 let grid_brush = Brush::solid(grid_color);
                 for col in 1..6 {
                     let x = sz.width * (col as f32 / 6.0);
@@ -156,54 +268,6 @@ pub(crate) fn InteractiveMapPinCanvas(
                         Point::new(0.0, y),
                         Point::new(sz.width, y),
                         Stroke::new(1.0),
-                    );
-                }
-                // Draw active movable pin when within viewport, or subtle center crosshair.
-                if let Some(coords) = pin {
-                    if let Some(pt) =
-                        coords_to_point_in_bounds(coords, sz, current_center, current_zoom)
-                    {
-                        if live_mode {
-                            let halo = Color(accent.0, accent.1, accent.2, 0.28);
-                            scope.draw_circle(Brush::solid(halo), pt, 20.0);
-                            scope.draw_circle_stroked(
-                                Brush::solid(accent),
-                                pt,
-                                20.0,
-                                Stroke::new(1.5),
-                            );
-                        }
-                        scope.draw_circle(
-                            Brush::solid(Color::from_rgba_u8(0, 0, 0, 72)),
-                            Point::new(pt.x, pt.y + 8.0),
-                            6.0,
-                        );
-                        scope.draw_circle(
-                            Brush::solid(pin_color),
-                            Point::new(pt.x, pt.y - 4.0),
-                            8.5,
-                        );
-                        scope.draw_circle(
-                            Brush::solid(Color::WHITE),
-                            Point::new(pt.x, pt.y - 4.0),
-                            3.2,
-                        );
-                    }
-                } else {
-                    let mid = Point::new(sz.width * 0.5, sz.height * 0.5);
-                    scope.draw_rect_at(
-                        Rect::from_origin_size(
-                            Point::new(mid.x - 9.0, mid.y - 0.75),
-                            Size::new(18.0, 1.5),
-                        ),
-                        grid_brush.clone(),
-                    );
-                    scope.draw_rect_at(
-                        Rect::from_origin_size(
-                            Point::new(mid.x - 0.75, mid.y - 9.0),
-                            Size::new(1.5, 18.0),
-                        ),
-                        grid_brush,
                     );
                 }
             })
@@ -248,7 +312,82 @@ pub(crate) fn InteractiveMapPinCanvas(
             }),
         BoxSpec::new(),
         move || {
-            let measured = canvas_size.get();
+            let mut any_tile_ready = false;
+            for tile in &tiles {
+                let tile = *tile;
+                let ready = key((tile.z, tile.x, tile.y), move || MapTileSlot(tile));
+                if ready {
+                    any_tile_ready = true;
+                }
+            }
+            if any_tile_ready && palette.is_dark {
+                Box(
+                    Modifier::empty()
+                        .fill_max_size()
+                        .background(Color::from_rgba_u8(8, 22, 42, 60)),
+                    BoxSpec::new(),
+                    || {},
+                );
+            }
+            // Draw active movable pin (or crosshair) above loaded geographic tiles.
+            Box(
+                Modifier::empty().fill_max_size().draw_behind(move |scope| {
+                    let sz = scope.size();
+                    if sz.width <= 1.0 || sz.height <= 1.0 {
+                        return;
+                    }
+                    if let Some(coords) = pin {
+                        if let Some(pt) =
+                            coords_to_point_in_bounds(coords, sz, current_center, current_zoom)
+                        {
+                            if live_mode {
+                                let halo = Color(accent.0, accent.1, accent.2, 0.28);
+                                scope.draw_circle(Brush::solid(halo), pt, 20.0);
+                                scope.draw_circle_stroked(
+                                    Brush::solid(accent),
+                                    pt,
+                                    20.0,
+                                    Stroke::new(1.5),
+                                );
+                            }
+                            scope.draw_circle(
+                                Brush::solid(Color::from_rgba_u8(0, 0, 0, 72)),
+                                Point::new(pt.x, pt.y + 8.0),
+                                6.0,
+                            );
+                            scope.draw_circle(
+                                Brush::solid(pin_color),
+                                Point::new(pt.x, pt.y - 4.0),
+                                8.5,
+                            );
+                            scope.draw_circle(
+                                Brush::solid(Color::WHITE),
+                                Point::new(pt.x, pt.y - 4.0),
+                                3.2,
+                            );
+                        }
+                    } else {
+                        let cross = Brush::solid(grid_color);
+                        let mid = Point::new(sz.width * 0.5, sz.height * 0.5);
+                        scope.draw_rect_at(
+                            Rect::from_origin_size(
+                                Point::new(mid.x - 9.0, mid.y - 0.75),
+                                Size::new(18.0, 1.5),
+                            ),
+                            cross.clone(),
+                        );
+                        scope.draw_rect_at(
+                            Rect::from_origin_size(
+                                Point::new(mid.x - 0.75, mid.y - 9.0),
+                                Size::new(1.5, 18.0),
+                            ),
+                            cross,
+                        );
+                    }
+                }),
+                BoxSpec::new(),
+                || {},
+            );
             for (idx, venue) in venues_overlay.iter().take(12).enumerate() {
                 let Some(pt) = coords_to_point_in_bounds(
                     (venue.lat, venue.lon),
@@ -295,6 +434,27 @@ pub(crate) fn InteractiveMapPinCanvas(
                     );
                 },
             );
+            if any_tile_ready {
+                Box(
+                    crate::glass::pill(
+                        Modifier::empty()
+                            .align(Alignment::BOTTOM_END)
+                            .padding(8.0)
+                            .padding_symmetric(7.0, 3.0)
+                            .test_tag("location-map-attribution"),
+                        palette.surface,
+                    ),
+                    BoxSpec::new(),
+                    move || {
+                        TextWithOptions(
+                            "© OSM".to_owned(),
+                            Modifier::empty(),
+                            text_style(9.5, FontWeight::MEDIUM, palette.text_muted),
+                            single_line_options(),
+                        );
+                    },
+                );
+            }
             Row(
                 Modifier::empty().align(Alignment::TOP_END).padding(8.0),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
@@ -315,6 +475,32 @@ pub(crate) fn InteractiveMapPinCanvas(
             );
         },
     );
+}
+
+#[composable]
+fn MapTileSlot(tile: MapTile) -> bool {
+    let tile_state = rememberAsyncImage(ImageRequest::new(tile.url()).max_size(256, 256)).value();
+    if let ImageLoadState::Ready(bitmap) = tile_state {
+        Image(
+            BitmapPainter(bitmap),
+            None,
+            Modifier::empty()
+                .align(Alignment::TOP_START)
+                .offset(tile.left_px as f32, tile.top_px as f32)
+                .size_points(TILE_SIZE_DP as f32, TILE_SIZE_DP as f32)
+                .test_tag(format!(
+                    "location-map-tile-{}-{}-{}",
+                    tile.z, tile.x, tile.y
+                )),
+            Alignment::CENTER,
+            ContentScale::FillBounds,
+            1.0,
+            None,
+        );
+        true
+    } else {
+        false
+    }
 }
 
 #[composable]

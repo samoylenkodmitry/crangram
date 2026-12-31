@@ -93,12 +93,43 @@ pub(crate) fn request_missing_custom_emojis(
     c.send_rpc_tracked(&req, PendingRpc::GetCustomEmojiDocuments { ids: missing });
 }
 
+const MAX_CUSTOM_EMOJI_BYTES: usize = 256 * 1024;
+
 pub(super) fn keep_custom_thumbnail(c: &mut TelegramClient, doc: &types::Document) {
     if let Some(bytes) = super::expressions::extract_doc_stripped_thumb(doc.thumbs.as_deref()) {
         std::sync::Arc::make_mut(&mut c.effects_dice_emoji.state.inline_thumbnails)
-            .insert(doc.id, bytes);
+            .entry(doc.id)
+            .or_insert(bytes);
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
     }
+    let is_animated = matches!(
+        doc.mime_type.as_str(),
+        "application/x-tgsticker" | "video/webm"
+    );
+    let size = usize::try_from(doc.size).unwrap_or(0);
+    let dc_id = i16::try_from(doc.dc_id).unwrap_or(0);
+    if !is_animated || dc_id <= 0 || !(1..=MAX_CUSTOM_EMOJI_BYTES).contains(&size) {
+        return;
+    }
+    let cache_key = format!("custom_emoji_{}", doc.id);
+    if let Ok(Some(cached)) = storage::load_media(&cache_key)
+        && !cached.is_empty()
+    {
+        std::sync::Arc::make_mut(&mut c.effects_dice_emoji.state.inline_thumbnails)
+            .insert(doc.id, crate::SharedBytes::from(cached));
+        c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
+        return;
+    }
+    c.media.enqueue_download(
+        cache_key,
+        crate::media::DownloadTarget::CustomEmojiAsset {
+            doc_id: doc.id,
+            access_hash: doc.access_hash,
+            file_reference: doc.file_reference.clone(),
+            dc_id,
+            size,
+        },
+    );
 }
 
 pub(crate) fn on_custom_emoji_documents(c: &mut TelegramClient, ids: &[i64], body: &[u8]) {

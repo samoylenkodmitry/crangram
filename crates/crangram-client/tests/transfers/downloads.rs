@@ -1175,3 +1175,142 @@ fn clear_chat_cache_releases_only_selected_cloud_files_and_allows_redownload() {
     wait_for_whole_film(&mut app);
     assert!(save(&mut app, FILM) == film(0..size));
 }
+
+#[test]
+fn moving_a_lower_download_to_top_reorders_queue_and_part_priority() {
+    let size_bytes = 12 * PART;
+    let requested_docs = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
+    let docs_log = Arc::clone(&requested_docs);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let allow_replies = Arc::clone(&gate);
+
+    let mut app = SignedIn::new(move |query: &[u8]| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(history(&[
+                (102, film_message_of(5002, size_bytes)),
+                (101, film_message_of(5001, size_bytes)),
+            ]));
+        }
+        if let Some((doc_id, offset, limit)) = file_part(query) {
+            lock(&docs_log).push(doc_id);
+            if allow_replies.load(std::sync::atomic::Ordering::Acquire) {
+                return file(film(offset..size_bytes.min(offset + limit)));
+            }
+            return Reply::Silence;
+        }
+        Reply::unknown()
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
+
+    app.client.dispatch(ClientCommand::DownloadDocument {
+        chat: CHAT,
+        message_id: 101,
+    });
+    app.client.dispatch(ClientCommand::DownloadDocument {
+        chat: CHAT,
+        message_id: 102,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().downloads.len() == 2));
+    assert_eq!(app.client.snapshot_ref().downloads[0].document_id, 5001);
+    assert_eq!(app.client.snapshot_ref().downloads[1].document_id, 5002);
+
+    // Move the second download (5002) to the top of the queue.
+    app.client.dispatch(ClientCommand::ManageDownload {
+        chat: CHAT,
+        message_id: 102,
+        document_id: 5002,
+        action: DownloadAction::MoveToTop,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().downloads[0].document_id == 5002));
+    assert_eq!(app.client.snapshot_ref().downloads[1].document_id, 5001);
+
+    // Pause 5001 and release part replies -> 5002 streams parts and completes ahead of 5001.
+    app.client.dispatch(ClientCommand::ManageDownload {
+        chat: CHAT,
+        message_id: 101,
+        document_id: 5001,
+        action: DownloadAction::Pause,
+    });
+    gate.store(true, std::sync::atomic::Ordering::Release);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .downloads
+            .iter()
+            .all(|d| d.document_id != 5002)
+    }));
+    assert!(lock(&requested_docs).contains(&5002));
+}
+
+#[test]
+fn shared_media_polls_tab_requests_poll_filter_and_populates_dates() {
+    use crangram_client::SharedMediaTab;
+    let saw_poll_filter = Arc::new(std::sync::Mutex::new(false));
+    let filter_flag = Arc::clone(&saw_poll_filter);
+    let mut app = SignedIn::new(move |query: &[u8]| {
+        if calls::<functions::messages::Search>(query)
+            && let Ok(req) = functions::messages::Search::from_bytes(query)
+            && matches!(
+                req.filter,
+                enums::MessagesFilter::InputMessagesFilterPoll(_)
+            )
+        {
+            *lock(&filter_flag) = true;
+            let poll_media = enums::MessageMedia::Poll(Box::new(types::MessageMediaPoll {
+                poll: types::Poll {
+                    id: 888,
+                    closed: false,
+                    public_voters: true,
+                    multiple_choice: false,
+                    quiz: true,
+                    open_answers: false,
+                    revoting_disabled: false,
+                    shuffle_answers: false,
+                    hide_results_until_close: false,
+                    creator: false,
+                    subscribers_only: false,
+                    question: types::TextWithEntities {
+                        text: "Best weekend plan?".into(),
+                        entities: vec![],
+                    },
+                    answers: vec![],
+                    close_period: None,
+                    close_date: None,
+                    countries_iso2: None,
+                    hash: 0,
+                },
+                results: Box::new(types::PollResults {
+                    min: false,
+                    has_unread_votes: false,
+                    can_view_stats: false,
+                    results: None,
+                    total_voters: Some(19),
+                    recent_voters: None,
+                    solution: None,
+                    solution_entities: None,
+                    solution_media: None,
+                }),
+                attached_media: None,
+            }));
+            return Reply::Result(history(&[(777, poll_media)]));
+        }
+        Reply::unknown()
+    });
+    app.client.dispatch(ClientCommand::OpenChatInfo(CHAT));
+    assert!(app.tick_until(|c| c.snapshot_ref().chat_info.is_some()));
+    app.client.dispatch(ClientCommand::LoadSharedMedia {
+        chat: CHAT,
+        tab: SharedMediaTab::Polls,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().chat_info.as_ref().is_some_and(|info| {
+            info.active_tab == SharedMediaTab::Polls && !info.shared_items.is_empty()
+        })
+    }));
+    assert!(*lock(&saw_poll_filter));
+    let info = app.client.snapshot_ref().chat_info.clone().expect("info");
+    assert_eq!(info.shared_items[0].message_id, 777);
+    assert_eq!(info.shared_items[0].date, 1_700_000_777);
+    assert_eq!(info.shared_items[0].title, "Best weekend plan?");
+    assert!(info.shared_items[0].subtitle.contains("Quiz"));
+    assert!(info.shared_items[0].subtitle.contains("19 votes"));
+}

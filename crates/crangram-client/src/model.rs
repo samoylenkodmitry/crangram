@@ -679,6 +679,23 @@ impl MessageReaction {
     }
 }
 
+/// Media attached to a poll question, answer option, or quiz explanation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollEmbeddedMedia {
+    /// Human-readable media label (`"Photo"`, `"Video"`, `"Sticker"`, `"File"`, `"Location"`).
+    pub kind_label: String,
+    /// Original filename for document/video/audio media.
+    pub file_name: Option<String>,
+    /// MIME type when known.
+    pub mime_type: Option<String>,
+    /// Embedded thumbnail or cached preview image bytes, if available.
+    pub preview_bytes: Option<SharedBytes>,
+    /// Intrinsic width in pixels when known.
+    pub width: u32,
+    /// Intrinsic height in pixels when known.
+    pub height: u32,
+}
+
 /// One selectable option inside a Telegram poll message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PollOptionView {
@@ -694,6 +711,8 @@ pub struct PollOptionView {
     pub chosen: bool,
     /// Whether this option is the correct answer in a quiz poll.
     pub correct: bool,
+    /// Optional media attached directly to this answer option (`pollAnswer.media`).
+    pub media: Option<PollEmbeddedMedia>,
 }
 
 /// Author's choice of presentation for a new attachment.
@@ -866,6 +885,8 @@ pub enum MessageAttachment {
         revoting_disabled: bool,
         /// Whether vote counts and percentages remain hidden until the poll closes.
         hide_results_until_close: bool,
+        /// Whether participants may add new answer choices after publication (`messages.addPollAnswer`).
+        open_answers: bool,
         /// Whether the logged-in account created this poll.
         creator: bool,
         /// Server poll state hash passed to `messages.getPollResults`.
@@ -874,6 +895,10 @@ pub enum MessageAttachment {
         solution: Option<String>,
         /// Rich formatting spans decoded from `PollResults.solution_entities`.
         solution_entities: Vec<TextSpan>,
+        /// Optional media attached to the poll question (`messageMediaPoll.attached_media`).
+        attached_media: Option<Box<PollEmbeddedMedia>>,
+        /// Optional media attached to the quiz explanation (`pollResults.solution_media`).
+        solution_media: Option<Box<PollEmbeddedMedia>>,
     },
     /// Collaborative checklist (`messageMediaToDo`, `B06`).
     Checklist {
@@ -1399,6 +1424,8 @@ pub enum SharedMediaTab {
     Links,
     /// Shared audio tracks and music.
     Audio,
+    /// Shared polls and quizzes.
+    Polls,
 }
 
 /// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
@@ -1408,6 +1435,8 @@ pub struct SharedMediaItem {
     pub forward_id: Option<i32>,
     /// Source message ID (tap jumps to this message in chat).
     pub message_id: i64,
+    /// Unix timestamp in seconds when the message was posted (`0` if unknown).
+    pub date: i32,
     /// Sender display name.
     pub sender_name: String,
     /// Primary row title or URL.
@@ -1902,6 +1931,8 @@ pub enum DownloadAction {
     Pause,
     /// Fetch missing parts of a paused or failed transfer.
     Resume,
+    /// Move this transfer to the front of the download queue so its parts fetch next.
+    MoveToTop,
     /// Remove the transfer and any pending save request from the queue.
     Cancel,
 }
@@ -2169,6 +2200,8 @@ pub struct AppSnapshot {
     pub mini_apps: crate::MiniAppsState,
     /// Telegram Passkey sign-in and account passkey management state (`A04`).
     pub passkeys: crate::PasskeysState,
+    /// Telegram Passport encrypted identity vault and bot authorization review state (`README.md:1137`).
+    pub passport: crate::PassportState,
     /// Inline rich documents, rich document editor, and editable message buttons (`B07`).
     pub rich_documents: crate::RichDocumentsState,
     /// Multi-photo/video album composer state (`M01`).
@@ -3122,13 +3155,22 @@ pub enum ClientCommand {
         options: Vec<Vec<u8>>,
     },
     /// Creates and sends a new poll or quiz message (`messages.sendMedia`).
-    CreatePoll(crate::PollDraft),
+    CreatePoll(Box<crate::PollDraft>),
     /// Closes an active poll (`messages.editMessage` with `Poll.closed = true`).
     ClosePoll {
         /// Owning chat.
         chat: ChatId,
         /// Message ID containing the poll.
         message_id: i64,
+    },
+    /// Appends a new answer choice to an open-answers poll (`messages.addPollAnswer`, `README.md:452`).
+    AddPollAnswer {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+        /// Answer text (supports Telegram Markdown formatting).
+        text: String,
     },
     /// Refreshes server-side poll tallies and quiz solution (`messages.getPollResults`).
     RefreshPollResults {
@@ -4479,6 +4521,33 @@ pub enum ClientCommand {
     FinishPasskeyLogin(crate::PasskeyLoginAssertion),
     /// Cancels an active pre-auth passkey sign-in challenge.
     CancelPasskeyLogin,
+    /// Opens the Telegram Passport secure document vault (`account.getAllSecureValues`).
+    OpenPassport,
+    /// Closes the Telegram Passport vault and request review dialog.
+    ClosePassport,
+    /// Unlocks the Telegram Passport master secret using the user's cloud password.
+    UnlockPassport {
+        /// User password used to derive/decrypt the Passport master secret.
+        password: String,
+    },
+    /// Encrypts and saves one Telegram Passport document or detail entry (`account.saveSecureValue`).
+    SavePassportValue {
+        /// Category of the Passport record.
+        kind: crate::PassportValueKind,
+        /// Populated structured fields for the record.
+        fields: Box<crate::PassportFieldValues>,
+    },
+    /// Deletes a stored Telegram Passport value (`account.deleteSecureValue`).
+    DeletePassportValue {
+        /// Category of the Passport record to remove.
+        kind: crate::PassportValueKind,
+    },
+    /// Opens a Telegram Passport third-party bot authorization request (`account.getAuthorizationForm`).
+    OpenPassportAuthRequest(Box<crate::PassportAuthRequest>),
+    /// Encrypts credentials for the requesting bot and approves sharing (`account.acceptAuthorization`).
+    AcceptPassportAuthorization,
+    /// Dismisses the pending Telegram Passport bot authorization request without sharing data.
+    DismissPassportAuthForm,
     /// Opens an inline rich document reader and fetches the full body via `messages.getRichMessage` if partial.
     OpenRichDocument {
         /// Chat containing the message.

@@ -8,13 +8,13 @@ pub(crate) use center_active_tab::CenterActiveTab;
 pub(crate) use check_pill::{CheckMark, CheckPill};
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
-    AsyncImage, MutableState,
+    AsyncImage, DisposableEffect, MutableState,
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Axis, BasicSecureTextField, BasicTextFieldDecorated,
-        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
-        ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key, KeyEventType,
-        KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
+        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
+        ColumnSpec, ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key,
+        KeyEventType, KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
         RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter, ScrollbarColors,
         ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text, TextFieldLineLimits,
         TextFieldState, TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions,
@@ -24,6 +24,10 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_animation::animateColorAsState;
+use cranpose_services::{
+    SpeechEvent, SpeechRequest, cancel_speech_recognition, rememberSpeechEvents, speech_supported,
+    start_speech_recognition, stop_speech_recognition,
+};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
@@ -965,6 +969,43 @@ pub(crate) fn StyledSearchField(
         None,
         focus.as_ref(),
     );
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DictationState {
+        Idle,
+        Listening,
+        Finalizing,
+    }
+
+    let dictation = rememberMutableStateOf(|| DictationState::Idle);
+    if speech_supported() {
+        let speech_events = rememberSpeechEvents();
+        CollectEvents(speech_events, (), move |event| {
+            if dictation.get_non_reactive() == DictationState::Idle {
+                return;
+            }
+            match event {
+                SpeechEvent::Started => {}
+                SpeechEvent::PartialTranscript(text) => {
+                    state.set_text(text);
+                }
+                SpeechEvent::FinalTranscript(text) => {
+                    state.set_text(text);
+                    dictation.set(DictationState::Idle);
+                }
+                SpeechEvent::Ended | SpeechEvent::Error(_) => {
+                    dictation.set(DictationState::Idle);
+                }
+            }
+        });
+        DisposableEffect((), move |scope| {
+            scope.on_dispose(move || {
+                if dictation.get_non_reactive() != DictationState::Idle {
+                    dictation.set(DictationState::Idle);
+                    cancel_speech_recognition();
+                }
+            })
+        });
+    }
     BasicTextFieldDecorated(state, field_mod, options, move |scope| {
         let placeholder_inner = placeholder.clone();
         let clear_cb = on_clear.clone();
@@ -993,19 +1034,66 @@ pub(crate) fn StyledSearchField(
                         sc.inner_text_field();
                     },
                 );
-                if let Some(clear) = clear_cb.clone()
-                    && !state.with_text(str::is_empty)
-                {
-                    VectorIconButtonWithModifier(
-                        IconKind::ClearSearch,
-                        IconButtonSpec::round(
-                            Color::from_rgba_u8(0, 0, 0, 0),
-                            palette.text_secondary,
-                            26.0,
-                        ),
-                        Modifier::empty().test_tag("clear-search"),
-                        move || clear.call(),
-                    );
+                match dictation.get() {
+                    DictationState::Listening | DictationState::Finalizing => {
+                        VectorIconButtonWithModifier(
+                            IconKind::Mic,
+                            IconButtonSpec::round(palette.danger_soft, palette.danger_red, 26.0),
+                            Modifier::empty()
+                                .content_description("Stop voice search")
+                                .test_tag("search-dictation-btn"),
+                            move || match dictation.get_non_reactive() {
+                                DictationState::Listening => {
+                                    dictation.set(DictationState::Finalizing);
+                                    if stop_speech_recognition().is_err() {
+                                        dictation.set(DictationState::Idle);
+                                    }
+                                }
+                                DictationState::Finalizing => {
+                                    dictation.set(DictationState::Idle);
+                                    cancel_speech_recognition();
+                                }
+                                DictationState::Idle => {}
+                            },
+                        );
+                    }
+                    DictationState::Idle => {
+                        if let Some(clear) = clear_cb.clone()
+                            && !state.with_text(str::is_empty)
+                        {
+                            VectorIconButtonWithModifier(
+                                IconKind::ClearSearch,
+                                IconButtonSpec::round(
+                                    Color::from_rgba_u8(0, 0, 0, 0),
+                                    palette.text_secondary,
+                                    26.0,
+                                ),
+                                Modifier::empty().test_tag("clear-search"),
+                                move || clear.call(),
+                            );
+                        } else if speech_supported() {
+                            let prompt_label = placeholder_inner.clone();
+                            VectorIconButtonWithModifier(
+                                IconKind::Mic,
+                                IconButtonSpec::round(
+                                    Color::from_rgba_u8(0, 0, 0, 0),
+                                    palette.text_secondary,
+                                    26.0,
+                                ),
+                                Modifier::empty()
+                                    .content_description("Voice search")
+                                    .test_tag("search-dictation-btn"),
+                                move || {
+                                    let request =
+                                        SpeechRequest::new().with_prompt(prompt_label.clone());
+                                    dictation.set(DictationState::Listening);
+                                    if start_speech_recognition(&request).is_err() {
+                                        dictation.set(DictationState::Idle);
+                                    }
+                                },
+                            );
+                        }
+                    }
                 }
             },
         );

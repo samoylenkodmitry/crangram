@@ -1480,13 +1480,21 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                         continue;
                     }
                     if let Some(ref poll) = u.poll {
-                        msg.attachment = Some(build_poll_attachment(poll, &u.results));
+                        let existing_attached = match &msg.attachment {
+                            Some(crate::model::MessageAttachment::Poll {
+                                attached_media, ..
+                            }) => attached_media.as_deref().cloned(),
+                            _ => None,
+                        };
+                        msg.attachment =
+                            Some(build_poll_attachment(poll, &u.results, existing_attached));
                         updated = true;
                     } else if let Some(crate::model::MessageAttachment::Poll {
                         ref mut options,
                         ref mut total_voters,
                         ref mut solution,
                         ref mut solution_entities,
+                        ref mut solution_media,
                         ..
                     }) = msg.attachment
                     {
@@ -1504,6 +1512,11 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                                 .map_or_else(Vec::new, |ents| {
                                     crate::updates::parse_entities(sol, ents)
                                 });
+                        }
+                        if let Some(ref media) = u.results.solution_media {
+                            *solution_media =
+                                crate::updates::extract_poll_embedded_media(media.as_ref())
+                                    .map(Box::new);
                         }
                         if let Some(ref res_list) = u.results.results {
                             for opt in options.iter_mut() {

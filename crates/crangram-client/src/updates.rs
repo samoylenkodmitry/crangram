@@ -2865,11 +2865,143 @@ fn extract_webpage_media(
     (Some(attachment), auto_dl, None)
 }
 
+/// Extracts lightweight preview metadata for media attached to a poll question,
+/// answer option, or quiz explanation.
+pub fn extract_poll_embedded_media(
+    media: &enums::MessageMedia,
+) -> Option<crate::model::PollEmbeddedMedia> {
+    match media {
+        enums::MessageMedia::Photo(p) => {
+            let enums::Photo::Photo(photo) = p.photo.as_ref()? else {
+                return None;
+            };
+            let mut preview_bytes = None;
+            let mut width = 0u32;
+            let mut height = 0u32;
+            for size in &photo.sizes {
+                match size {
+                    enums::PhotoSize::PhotoStrippedSize(s) => {
+                        if preview_bytes.is_none() {
+                            preview_bytes = expand_stripped_jpeg(&s.bytes);
+                        }
+                    }
+                    enums::PhotoSize::PhotoCachedSize(s) => {
+                        if !s.bytes.is_empty() {
+                            preview_bytes = Some(SharedBytes::from(s.bytes.clone()));
+                        }
+                        width = width.max(u32::try_from(s.w).unwrap_or(0));
+                        height = height.max(u32::try_from(s.h).unwrap_or(0));
+                    }
+                    enums::PhotoSize::PhotoSize(s) => {
+                        width = width.max(u32::try_from(s.w).unwrap_or(0));
+                        height = height.max(u32::try_from(s.h).unwrap_or(0));
+                    }
+                    enums::PhotoSize::Progressive(s) => {
+                        width = width.max(u32::try_from(s.w).unwrap_or(0));
+                        height = height.max(u32::try_from(s.h).unwrap_or(0));
+                    }
+                    enums::PhotoSize::Empty(_) | enums::PhotoSize::PhotoPathSize(_) => {}
+                }
+            }
+            Some(crate::model::PollEmbeddedMedia {
+                kind_label: "Photo".to_owned(),
+                file_name: None,
+                mime_type: Some("image/jpeg".to_owned()),
+                preview_bytes,
+                width,
+                height,
+            })
+        }
+        enums::MessageMedia::Document(d) => {
+            let enums::Document::Document(doc) = d.document.as_ref()? else {
+                return None;
+            };
+            let mut file_name = None;
+            let mut kind_label = "File".to_owned();
+            let mut width = 0u32;
+            let mut height = 0u32;
+            for attr in &doc.attributes {
+                match attr {
+                    enums::DocumentAttribute::Filename(f) if !f.file_name.trim().is_empty() => {
+                        file_name = Some(f.file_name.clone());
+                    }
+                    enums::DocumentAttribute::Video(v) => {
+                        kind_label = if v.round_message {
+                            "Video Note".to_owned()
+                        } else {
+                            "Video".to_owned()
+                        };
+                        width = u32::try_from(v.w).unwrap_or(0);
+                        height = u32::try_from(v.h).unwrap_or(0);
+                    }
+                    enums::DocumentAttribute::Audio(a) => {
+                        kind_label = if a.voice {
+                            "Voice".to_owned()
+                        } else {
+                            "Audio".to_owned()
+                        };
+                    }
+                    enums::DocumentAttribute::Sticker(_) => {
+                        "Sticker".clone_into(&mut kind_label);
+                    }
+                    enums::DocumentAttribute::Animated(_) => {
+                        "GIF".clone_into(&mut kind_label);
+                    }
+                    enums::DocumentAttribute::ImageSize(sz) => {
+                        width = width.max(u32::try_from(sz.w).unwrap_or(0));
+                        height = height.max(u32::try_from(sz.h).unwrap_or(0));
+                    }
+                    _ => {}
+                }
+            }
+            let preview_bytes = doc.thumbs.as_deref().and_then(|thumbs| {
+                thumbs.iter().find_map(|thumb| match thumb {
+                    enums::PhotoSize::PhotoCachedSize(s) if !s.bytes.is_empty() => {
+                        Some(SharedBytes::from(s.bytes.clone()))
+                    }
+                    enums::PhotoSize::PhotoStrippedSize(s) => expand_stripped_jpeg(&s.bytes),
+                    _ => None,
+                })
+            });
+            Some(crate::model::PollEmbeddedMedia {
+                kind_label,
+                file_name,
+                mime_type: (!doc.mime_type.is_empty()).then(|| doc.mime_type.clone()),
+                preview_bytes,
+                width,
+                height,
+            })
+        }
+        enums::MessageMedia::Geo(_) | enums::MessageMedia::Venue(_) => {
+            Some(crate::model::PollEmbeddedMedia {
+                kind_label: "Location".to_owned(),
+                file_name: None,
+                mime_type: None,
+                preview_bytes: None,
+                width: 0,
+                height: 0,
+            })
+        }
+        enums::MessageMedia::Contact(c) => Some(crate::model::PollEmbeddedMedia {
+            kind_label: format!("Contact: {} {}", c.first_name, c.last_name)
+                .trim()
+                .to_owned(),
+            file_name: None,
+            mime_type: None,
+            preview_bytes: None,
+            width: 0,
+            height: 0,
+        }),
+        _ => None,
+    }
+}
+
 /// Converts a TL `MessageMediaPoll` (or poll + results pair) into a [`MessageAttachment::Poll`].
 #[must_use]
 pub fn build_poll_attachment(
     poll: &types::Poll,
     results: &types::PollResults,
+    attached_media: Option<crate::model::PollEmbeddedMedia>,
 ) -> MessageAttachment {
     let voters_list = results.results.as_deref().unwrap_or(&[]);
     let question_entities = parse_entities(&poll.question.text, &poll.question.entities);
@@ -2880,6 +3012,7 @@ pub fn build_poll_attachment(
             enums::PollAnswer::PollAnswer(a) => {
                 let tally = voters_list.iter().find(|v| v.option == a.option);
                 let entities = parse_entities(&a.text.text, &a.text.entities);
+                let media = a.media.as_ref().and_then(extract_poll_embedded_media);
                 Some(PollOptionView {
                     text: a.text.text.clone(),
                     entities,
@@ -2887,6 +3020,7 @@ pub fn build_poll_attachment(
                     voters: tally.and_then(|v| v.voters),
                     chosen: tally.is_some_and(|v| v.chosen),
                     correct: tally.is_some_and(|v| v.correct),
+                    media,
                 })
             }
             enums::PollAnswer::InputPollAnswer(_) => None,
@@ -2897,6 +3031,10 @@ pub fn build_poll_attachment(
         .as_deref()
         .zip(results.solution_entities.as_deref())
         .map_or_else(Vec::new, |(text, ents)| parse_entities(text, ents));
+    let solution_media = results
+        .solution_media
+        .as_deref()
+        .and_then(extract_poll_embedded_media);
     MessageAttachment::Poll {
         poll_id: poll.id,
         question: poll.question.text.clone(),
@@ -2909,15 +3047,22 @@ pub fn build_poll_attachment(
         multiple_choice: poll.multiple_choice,
         revoting_disabled: poll.revoting_disabled,
         hide_results_until_close: poll.hide_results_until_close,
+        open_answers: poll.open_answers,
         creator: poll.creator,
         poll_hash: poll.hash,
         solution,
         solution_entities,
+        attached_media: attached_media.map(Box::new),
+        solution_media: solution_media.map(Box::new),
     }
 }
 
 fn extract_poll_attachment(media: &types::MessageMediaPoll) -> MessageAttachment {
-    build_poll_attachment(&media.poll, &media.results)
+    let attached_media = media
+        .attached_media
+        .as_deref()
+        .and_then(extract_poll_embedded_media);
+    build_poll_attachment(&media.poll, &media.results, attached_media)
 }
 
 fn extract_checklist_attachment(
@@ -3068,10 +3213,11 @@ fn extract_document_media(
     }
     if let Some(alt) = sticker_alt {
         let is_tgs = doc.mime_type == "application/x-tgsticker";
-        let is_animated_sticker = animated || is_tgs || doc.mime_type == "video/webm";
+        let is_webm = doc.mime_type == "video/webm";
+        let is_animated_sticker = animated || is_tgs || is_webm;
         let is_static_image =
             !is_animated_sticker && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
-        let auto_dl = if (is_static_image || is_tgs) && doc.size <= 512 * 1024 {
+        let auto_dl = if (is_static_image || is_tgs || is_webm) && doc.size <= 512 * 1024 {
             Some(DownloadTarget::CloudDocument {
                 chat,
                 message_id,
@@ -3083,6 +3229,8 @@ fn extract_document_media(
                 file_name: if file_name.is_empty() {
                     if is_tgs {
                         "sticker.tgs".to_owned()
+                    } else if is_webm {
+                        "sticker.webm".to_owned()
                     } else {
                         "sticker.webp".to_owned()
                     }

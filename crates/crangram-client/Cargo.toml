@@ -22,6 +22,7 @@ crangram-tl.workspace = true
 crangram-voip.workspace = true
 cranpose-audio.workspace = true
 cranpose-services.workspace = true
+filmcraft-vp9 = { version = "0.9.0", default-features = false }
 linkify = "0.12.0"
 log.workspace = true
 miniz_oxide.workspace = true

@@ -159,6 +159,19 @@ pub enum DownloadTarget {
         /// Compressed size declared by the catalog.
         size: usize,
     },
+    /// Animated (`.tgs` Lottie or `.webm` VP9+alpha) or static inline custom emoji document (`README.md:525`).
+    CustomEmojiAsset {
+        /// Telegram custom emoji document ID.
+        doc_id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Current Telegram document reference.
+        file_reference: Vec<u8>,
+        /// Storage data center.
+        dc_id: i16,
+        /// Declared document byte size.
+        size: usize,
+    },
     /// Small dialog/profile avatar (`InputPeerPhotoFileLocation`).
     PeerAvatar {
         /// Owning chat.
@@ -190,7 +203,9 @@ impl DownloadTarget {
                 message_id,
                 ..
             } => Some((ChatId::Secret(chat_id), message_id)),
-            Self::EffectSticker { .. } | Self::PeerAvatar { .. } => None,
+            Self::EffectSticker { .. }
+            | Self::CustomEmojiAsset { .. }
+            | Self::PeerAvatar { .. } => None,
         }
     }
 
@@ -220,6 +235,7 @@ impl DownloadTarget {
             Self::CloudPhoto { dc_id, .. }
             | Self::CloudDocument { dc_id, .. }
             | Self::EffectSticker { dc_id, .. }
+            | Self::CustomEmojiAsset { dc_id, .. }
             | Self::CloudDocumentThumb { dc_id, .. }
             | Self::SecretFile { dc_id, .. }
             | Self::PeerAvatar { dc_id, .. } => *dc_id,
@@ -237,7 +253,9 @@ impl DownloadTarget {
 
     fn byte_limit(&self) -> usize {
         match self {
-            Self::EffectSticker { size, .. } => (*size).min(MAX_FILE_BYTES),
+            Self::EffectSticker { size, .. } | Self::CustomEmojiAsset { size, .. } => {
+                (*size).min(MAX_FILE_BYTES)
+            }
             _ => MAX_FILE_BYTES,
         }
     }
@@ -263,6 +281,12 @@ impl DownloadTarget {
                 },
             )),
             Self::EffectSticker {
+                doc_id,
+                access_hash,
+                file_reference,
+                ..
+            }
+            | Self::CustomEmojiAsset {
                 doc_id,
                 access_hash,
                 file_reference,
@@ -432,6 +456,8 @@ pub enum UploadPayload {
     StoryMedia(Box<crate::StoryPublishUpload>),
     /// One photo or video item inside an outgoing multi-media album (`M01`).
     AlbumItem(Box<crate::AlbumUploadSpec>),
+    /// Media attached to a poll question, answer option, or quiz explanation.
+    PollMedia(Box<crate::PollMediaUploadSpec>),
     /// Replacement media for an existing sent cloud message (`messages.editMessage`).
     ReplaceMessageMedia(Box<ReplaceMediaUpload>),
     /// Secret Chat encrypted photo.
@@ -502,7 +528,7 @@ pub enum UploadPayload {
         /// Audio MIME type (e.g. `audio/mpeg`).
         mime_type: String,
     },
-    /// Pre-send edited photo/file with spoiler and caption placement options (`M02`).
+    /// Pre-send edited photo/video/file with spoiler, caption, trim, and cover options (`M02`).
     EditedMedia {
         /// Target chat.
         chat: ChatId,
@@ -518,14 +544,31 @@ pub enum UploadPayload {
         random_id: i64,
         /// Message effect captured at the start of this upload.
         effect_id: Option<i64>,
-        /// Animation metadata derived from the video-only MP4.
-        animation: Option<types::DocumentAttributeVideo>,
+        /// Video attribute derived from an edited video or muted GIF MP4.
+        video_attr: Option<types::DocumentAttributeVideo>,
+        /// Whether the video is a muted looping GIF (`nosound_video` + `DocumentAttributeAnimated`).
+        muted_gif: bool,
+        /// Uploaded custom video thumbnail (`InputFile`) paired with `video_cover`.
+        video_thumb: Option<enums::InputFile>,
+        /// Uploaded custom cover photo (`InputPhoto`) obtained via `messages.uploadMedia`.
+        video_cover: Option<enums::InputPhoto>,
+        /// Cover frame timestamp in seconds (`InputMediaUploadedDocument.video_timestamp`).
+        video_timestamp: Option<i32>,
         /// Compressed media or an original file.
         delivery: crate::MediaDeliveryFormat,
         /// Spoiler veil setting.
         spoiler: crate::MediaSpoilerMode,
         /// Caption below vs above media (`invert_media`).
         caption_placement: crate::CaptionPlacement,
+    },
+    /// First-stage custom cover image upload for an edited video (`README.md:562`).
+    EditedVideoCover {
+        /// Correlation ID into `TelegramClient::edited_video_covers`.
+        upload_id: u64,
+        /// Target chat (for failure attribution).
+        chat: ChatId,
+        /// Client random correlation ID (for optimistic message failure attribution).
+        random_id: i64,
     },
     /// Circular Telegram round video note upload (`M14`).
     RoundVideo {
@@ -605,6 +648,21 @@ pub struct OutboundUploadPart {
 
 fn upload_part_count(data: &[u8]) -> i32 {
     data.len().div_ceil(UPLOAD_PART_BYTES).max(1) as i32
+}
+
+// A restored send must use the original file ID and the same part boundaries.
+pub(crate) fn cloud_file(id: i64, name: String, bytes: &[u8]) -> enums::InputFile {
+    let parts = upload_part_count(bytes);
+    if bytes.len() > BIG_FILE_THRESHOLD {
+        enums::InputFile::Big(types::InputFileBig { id, parts, name })
+    } else {
+        enums::InputFile::InputFile(Box::new(types::InputFile {
+            id,
+            parts,
+            name,
+            md5_checksum: hex_encode(&md5(bytes)),
+        }))
+    }
 }
 
 // Initial transfers and server-requested repairs must use identical boundaries.
@@ -738,12 +796,10 @@ struct UploadJob {
     id: u64,
     file_id: i64,
     file_name: String,
-    is_big: bool,
     total_parts: i32,
     next_part: i32,
     acked_parts: i32,
     data: Vec<u8>,
-    md5_hex: String,
     in_flight: bool,
     payload: UploadPayload,
 }
@@ -887,6 +943,11 @@ impl MediaQueue {
         self.streams.open(self.ids.next(), media, target, reader);
     }
 
+    /// Moves a queued background download ahead of other downloads while keeping active playback first.
+    pub(crate) fn prioritize_parts(&mut self, target: &DownloadTarget) {
+        self.streams.prioritize(target);
+    }
+
     /// Returns the next stream that waits for a new file reference, with its old target.
     pub(crate) fn next_expired_stream(&mut self) -> Option<(u64, &DownloadTarget)> {
         self.streams.next_expired()
@@ -968,24 +1029,16 @@ impl MediaQueue {
         let mut id_bytes = [0u8; 8];
         fill_random(&mut id_bytes).map_err(|err| ClientError::Entropy(err.to_string()))?;
         let file_id = i64::from_le_bytes(id_bytes);
-        let is_big = data.len() > BIG_FILE_THRESHOLD;
         let total_parts = upload_part_count(&data);
-        let md5_hex = if is_big {
-            String::new()
-        } else {
-            hex_encode(&md5(&data))
-        };
         let id = self.ids.next();
         self.uploads.push(UploadJob {
             id,
             file_id,
             file_name: spec.file_name,
-            is_big,
             total_parts,
             next_part: 0,
             acked_parts: 0,
             data,
-            md5_hex,
             in_flight: false,
             payload,
         });
@@ -1386,6 +1439,7 @@ impl MediaQueue {
             | DownloadTarget::CloudDocument { .. }
             | DownloadTarget::CloudDocumentThumb { .. }
             | DownloadTarget::EffectSticker { .. }
+            | DownloadTarget::CustomEmojiAsset { .. }
             | DownloadTarget::PeerAvatar { .. } => finished.data,
         };
         if finished.persist_to_disk
@@ -1444,7 +1498,7 @@ impl MediaQueue {
             UploadPayload::SecretPhoto { meta, .. }
             | UploadPayload::SecretDocument { meta, .. }
             | UploadPayload::SecretVoice { meta, .. } => {
-                let input_file = if finished.is_big {
+                let input_file = if finished.data.len() > BIG_FILE_THRESHOLD {
                     enums::InputEncryptedFile::BigUploaded(types::InputEncryptedFileBigUploaded {
                         id: finished.file_id,
                         parts: finished.total_parts,
@@ -1455,7 +1509,7 @@ impl MediaQueue {
                         types::InputEncryptedFileUploaded {
                             id: finished.file_id,
                             parts: finished.total_parts,
-                            md5_checksum: finished.md5_hex,
+                            md5_checksum: hex_encode(&md5(&finished.data)),
                             key_fingerprint: meta.key_fingerprint,
                         },
                     ))
@@ -1472,26 +1526,15 @@ impl MediaQueue {
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
             | UploadPayload::AlbumItem(_)
+            | UploadPayload::PollMedia(_)
             | UploadPayload::CreateStickerPack { .. }
             | UploadPayload::HistoryImport { .. }
             | UploadPayload::Ringtone { .. }
             | UploadPayload::EditedMedia { .. }
+            | UploadPayload::EditedVideoCover { .. }
             | UploadPayload::RoundVideo { .. }
             | UploadPayload::ReplaceMessageMedia(_) => {
-                let input_file = if finished.is_big {
-                    enums::InputFile::Big(types::InputFileBig {
-                        id: finished.file_id,
-                        parts: finished.total_parts,
-                        name: finished.file_name,
-                    })
-                } else {
-                    enums::InputFile::InputFile(Box::new(types::InputFile {
-                        id: finished.file_id,
-                        parts: finished.total_parts,
-                        name: finished.file_name,
-                        md5_checksum: finished.md5_hex,
-                    }))
-                };
+                let input_file = cloud_file(finished.file_id, finished.file_name, &finished.data);
                 ReadyUpload::Cloud {
                     input_file,
                     payload: finished.payload,

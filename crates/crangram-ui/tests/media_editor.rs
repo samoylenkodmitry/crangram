@@ -405,3 +405,115 @@ fn groups_do_not_offer_editor_effects() {
     robot.find_by_tag("media-editor-send-btn").assert_exists();
     assert!(!robot.find_by_tag("media-editor-effect").exists());
 }
+
+struct SequencePicker {
+    items: std::sync::Mutex<std::collections::VecDeque<(String, String, Vec<u8>)>>,
+}
+
+impl FilePicker for SequencePicker {
+    fn pick_file(
+        &self,
+        _: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+        let next = self.items.lock().expect("lock").pop_front();
+        Box::pin(async move {
+            Ok(next.map(|(name, mime, bytes)| {
+                let mut info = ContentMetadata::named(name);
+                info.mime_type = Some(mime);
+                BytesContent::new(info, bytes).handle()
+            }))
+        })
+    }
+
+    fn pick_folder(
+        &self,
+        _: FilePickerOptions,
+    ) -> PickerFuture<Result<Option<ContentFolderRef>, FilePickerError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[test]
+fn media_editor_video_trims_recompresses_and_picks_custom_cover_frame() {
+    let frames: Vec<crangram_client::CapturedRgbaFrame> = (0..6)
+        .map(|i| {
+            crangram_client::CapturedRgbaFrame::new(
+                64,
+                64,
+                vec![(i * 40) as u8; 64 * 64 * 4],
+                (i as u64) * 500,
+            )
+            .expect("frame")
+        })
+        .collect();
+    let video_bytes = crangram_client::recompress_rgba_video(&frames, MediaQuality::Original)
+        .expect("encode test mp4");
+    let cover_png = sample_png();
+
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(("demo.mp4".to_owned(), "video/mp4".to_owned(), video_bytes));
+    queue.push_back((
+        "cover.png".to_owned(),
+        "image/png".to_owned(),
+        cover_png.clone(),
+    ));
+    set_platform_file_picker(Rc::new(SequencePicker {
+        items: std::sync::Mutex::new(queue),
+    }));
+    let _guard = PickerGuard;
+
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-edit-media").click());
+    robot.wait_for_motion();
+
+    robot.find_by_tag("media-editor-video-tool").assert_exists();
+    assert!(robot.find_by_tag("media-editor-trim-start-inc").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-trim-end-dec").click());
+    robot.wait_for_motion();
+    assert!(
+        robot
+            .find_by_tag("media-editor-video-quality-compact")
+            .click()
+    );
+    robot.wait_for_motion();
+    for _ in 0..8 {
+        if let Some(pos) = robot.find_by_tag("media-editor-video-tool").center() {
+            robot.mouse_move(pos.x, pos.y);
+            robot.shell_mut().pointer_scrolled(0.0, -80.0);
+            robot.wait_for_motion();
+        }
+    }
+    assert!(robot.find_by_tag("media-editor-cover-ts-inc").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-cover-pick-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+
+    let commands = sent.borrow();
+    let req = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            ClientCommand::SendEditedMedia { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("SendEditedMedia dispatched");
+    assert_eq!(req.spec.video_trim.start_ms, 500);
+    assert!(req.spec.video_trim.end_ms > 500);
+    assert_eq!(req.spec.quality, MediaQuality::Compact);
+    assert_eq!(
+        req.spec.video_cover,
+        crangram_client::VideoCoverSelection::CustomImage {
+            bytes: cover_png,
+            timestamp_ms: Some(1000),
+        }
+    );
+}
