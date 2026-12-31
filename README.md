@@ -4,7 +4,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 - **Pure Rust, zero `unsafe`, zero C/FFI** — no TDLib, OpenSSL, `ring`, SQLite, or `libopus`.
 - **Unified cross-platform runtime** — sockets, clock, entropy, durable blob storage, push notifications, biometrics/device lock, audio/camera, video playback, drag-and-drop, clipboard, and file/image pickers all run through `cranpose-services` with zero platform crutches in app code.
-- **Complete protocol stack built from scratch**:
+- **Protocol and application crates**
   - `crangram-tl` — build-time TL parser & codegen from official Telegram Layer 237 (`api.tl`, `mtproto.tl`, `end_to_end.md`).
   - `crangram-crypto` — AES-256-IGE/CTR, RSA-2048, Pollard's rho PQ factorization, 2048-bit DH safe-prime verification, MTProto 2.0 / E2E / VoIP KDFs, SRP-6a 2FA, 12×12 identicons & 333-emoji fingerprints, encrypted file crypto.
   - `crangram-mtproto` — sans-I/O MTProto 2.0 engine (Obfuscated2, abridged/intermediate/padded transports, auth key exchange, salt/session management, RPC multiplexing, multi-DC pool).
@@ -37,24 +37,31 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **596 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with CranGram. The comparison includes the [v0.1.22 source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) and subsequent changes. The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+CranGram tracks **597 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
-[Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
+The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
+
+**Changes since [v0.1.25](https://github.com/samoylenkodmitry/crangram/tree/v0.1.25)**
+
+- [#191–#193](https://github.com/samoylenkodmitry/crangram/compare/7870b553...634b556a) restore cross-chat quote drafts and interrupted scheduled edits. The scheduled queue supports changing repeat intervals.
+- [#194–#196](https://github.com/samoylenkodmitry/crangram/compare/634b556a...a124e07b) enforce updated moderation rights and preserve filters while paging through join requests. Cloud drafts retain the source of a quote.
+- [#197–#200](https://github.com/samoylenkodmitry/crangram/compare/a124e07b...527867fe) cover Live Photo uploads and playback, gallery spoilers and floating round videos.
+- [#201–#203](https://github.com/samoylenkodmitry/crangram/compare/527867fe...14087d28) add per-chat retention and real MP4 quality selection. A [timed link](https://telegram.org/blog/ai-sticker-search-video-improvements) can open a post at the copied playback position.
+- The [forum menu](crates/crangram-ui/tests/forum_topics.rs) offers timed mutes. The [client](crates/crangram-client/tests/transfers/topic_actions.rs) checks the server response before changing the topic. See G02 in #39.
 
 **How to read the tables**
 
-| Status | Evidence boundary |
-| --- | --- |
-| Tested | A public offline test exercises the specific behavior in the third column. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
-| Partial | CranGram covers part of the action. The note identifies the remaining work. |
-| Gap | The current implementation lacks a specific behavior. [PR #131](https://github.com/samoylenkodmitry/crangram/pull/131) records the earlier code audit. |
-| Reported | A screen report shows a problem. The note gives a reproduction check. |
-| Device | The platform or real delivery path still needs verification. |
-| Unverified | The audit found insufficient evidence for this action. |
-| Eligibility | An account, payment, region or server restriction applies. The row makes no support claim. |
-| In v0.1.20 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes this change. The evidence column lists the available checks. |
-| In v0.1.21 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.21) includes this change. The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) has desktop and iOS builds. The [Android build failed](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8236187793). |
-| In v0.1.22 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes this change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
+| Status | Behaviors | Evidence |
+| --- | ---: | --- |
+| Tested | 436 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Partial | 32 | CranGram implements part of the workflow. The row names the remaining check. |
+| Device | 34 | Verification requires a platform service, a device or live delivery. |
+| Eligibility | 36 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
+| In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
+| In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
+| In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
+
+The [offline suite at #203](https://github.com/samoylenkodmitry/crangram/pull/203#issuecomment-8255648238) covered 1,191 client and UI tests in 133 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 383 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -674,7 +681,7 @@ This audit compares **596 individual behaviors** in [Telegram’s official apps]
 | Clear one conversation’s cache | In v0.1.20 | The new confirmation preserves shared files and unsent media. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Remove old cached files automatically | In v0.1.20 | The app removes expired media at startup and when the retention period changes. It keeps unsent files and separates accounts. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) · [Startup](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-client/src/client/data_usage.rs#L179) |
 | Set storage defaults by [chat type](https://telegram.org/blog/hidden-media-zero-storage-profile-pics) | Partial | Private chats, groups and channels can each inherit the account interval or use a separate interval. The app keeps ambiguous channel files when the type is unavailable and the two intervals differ. Streaming cache limits remain separate. | [Client](crates/crangram-client/tests/transfers/data_usage.rs) |
-| Change retention for a single chat | Partial | Chat exceptions lets you search cloud chats. An exception takes priority over its category. Use default removes it. Device restart checks remain open. | [Client](crates/crangram-client/tests/transfers/data_usage.rs) [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) |
+| Change retention for a single chat | Partial | The exception picker searches cloud chats. An exception takes priority over its category. Use default removes it. Device restart checks remain open. | [Client](crates/crangram-client/tests/transfers/data_usage.rs) [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) |
 | Set automatic downloads by network | Tested | Settings dispatches media rules and usage reset. | [UI](crates/crangram-ui/tests/data_usage.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) |
 | Resume after a cold device restart | Device | Verify partial files and new platform file permissions on each target. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Transfer a file near the account limit | Device | Check storage pressure, cancellation and retry with synthetic media. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
@@ -755,7 +762,7 @@ This audit compares **596 individual behaviors** in [Telegram’s official apps]
 ### Forums and topic navigation
 
 <details>
-<summary>17 checks · G01 G02</summary>
+<summary>18 checks · G01 G02</summary>
 
 [Forum](https://core.telegram.org/api/forum) · [Threads](https://core.telegram.org/api/threads) · [Topic layouts](https://telegram.org/blog/direct-to-channel-trim-voice-and-more)
 
@@ -776,7 +783,8 @@ This audit compares **596 individual behaviors** in [Telegram’s official apps]
 | Copy a topic link | Tested | The destination uses the thread root instead of the latest post. | [UI](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/transfers/topic_links.rs) |
 | Search after switching topics | Tested | The old result set cannot replace the new scope. | [Client](crates/crangram-client/tests/transfers/search_filters.rs) · [Client](crates/crangram-client/tests/transfers/search_dates.rs) |
 | Schedule inside one topic | Tested | Changing topics clears an obsolete confirmation. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
-| Override topic notification settings | Partial | The client tracks topic preferences. Verify delivery and inheritance on devices. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
+| Mute one forum topic temporarily | Partial | The topic menu offers one hour, eight hours or two days. It shows the remaining interval. A rejected change preserves the previous deadline. Device delivery still needs verification. | [Menu](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
+| Override topic notification settings | Partial | The topic list follows the same alert rules as notification delivery. Reset restores inherited settings. Device delivery still needs verification. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
 | Choose alternate topic tab layouts | Tested | List opens the vertical topic list. Top and Bottom add scrollable rows for all loaded topics. The gradient blur follows the measured controls at large text sizes. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) · [Narrow layouts](crates/crangram-ui/tests/forum_topics.rs) |
 
 </details>
@@ -1158,16 +1166,25 @@ This audit compares **596 individual behaviors** in [Telegram’s official apps]
 
 ## Platforms & Releases
 
-Pre-built signed releases are published on [GitHub Releases](https://github.com/samoylenkodmitry/crangram/releases):
+[GitHub Releases](https://github.com/samoylenkodmitry/crangram/releases) lists the files that have finished uploading for each tag. The [release workflow](.github/workflows/release.yml) builds the following packages. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) records package verification and outstanding device checks.
 
-- **macOS** (`aarch64`, Developer ID signed & notarized `.app`)
-- **Linux** (`x86_64`)
-- **Windows** (`x86_64`)
-- **Android** (signed APKs for `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`)
-- **iOS** (`.ipa` & simulator `.app`)
-- **CranOS** (embedded natively in [samoylenkodmitry/cranos](https://github.com/samoylenkodmitry/cranos) with `--no-default-features`)
+| Target | Package |
+| --- | --- |
+| macOS arm64 | Developer ID signed and notarized app in a tar archive |
+| Linux x86_64 | Desktop tar archive |
+| Windows x86_64 | Desktop ZIP archive |
+| Android | Signed APKs for arm64-v8a, armeabi-v7a, x86_64 and x86 |
+| iOS | Unsigned device IPA and a separate simulator app ZIP. Device installation requires signing. |
+| CranOS | [CranOS](https://github.com/samoylenkodmitry/cranos) embeds the client with `--no-default-features`. |
 
 ## Tooling
+
+The comparison test checks every area total, status count and local evidence link. The second command lists direct API references and unmatched methods.
+
+```sh
+python3 -m unittest discover -s scripts/ci -p test_parity_table.py
+python3 scripts/telegram_methods.py --details
+```
 
 ```sh
 just fmt-check

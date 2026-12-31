@@ -151,23 +151,10 @@ pub(super) fn tick_expired(c: &mut TelegramClient, now: i32) {
     if !c.mutes.has_due_expiry(now) {
         return;
     }
-    let (mut dialogs_changed, topics_changed) = c.mutes.prune_expired(now);
-    for dialog in c.dialogs.values_mut() {
-        let muted = c.mutes.muted(dialog.id, None, now);
-        if dialog.muted != muted {
-            dialog.muted = muted;
-            dialogs_changed = true;
-        }
-    }
-    if c.cached_snapshot
-        .dialog_snooze_deadlines
-        .iter()
-        .any(|d| d.mute_until <= now)
-    {
-        dialogs_changed = true;
-    }
+    let (dialogs_changed, topics_changed) = c.mutes.prune_expired(now);
     if dialogs_changed {
-        super::sync::recompute_folder_unreads(c);
+        // A chat can still be silent after its timer ends.
+        super::notify_settings::sync_dialog_muted_states(c, now);
         c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
     } else if topics_changed {
         c.mark_dirty_slices(DirtySlices::MESSAGES);

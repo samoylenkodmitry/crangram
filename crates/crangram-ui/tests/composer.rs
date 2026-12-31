@@ -268,6 +268,7 @@ fn forum() -> crangram_client::AppSnapshot {
         .into_iter()
         .map(|(id, name)| crangram_client::ForumTopicSummary {
             mute_override: false,
+            snooze_until: None,
             muted: false,
             id,
             title: name.into(),

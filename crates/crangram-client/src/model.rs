@@ -2044,6 +2044,8 @@ pub enum TopicAction {
     MarkRead,
     /// Silence alerts for this topic.
     Mute,
+    /// Silence only this topic for a preset interval.
+    Snooze(crate::SnoozeDuration),
     /// Receive alerts even when the parent chat is muted.
     Unmute,
     /// Remove the topic exception and follow future changes to the parent chat.
@@ -2071,6 +2073,8 @@ pub struct ForumTopicSummary {
     pub muted: bool,
     /// The topic has its own mute setting, even if the parent currently matches it.
     pub mute_override: bool,
+    /// The deadline of an active timed topic mute, excluding permanent and inherited settings.
+    pub snooze_until: Option<i32>,
     /// Whether the topic is pinned.
     pub pinned: bool,
     /// Whether the topic is closed to new posts.

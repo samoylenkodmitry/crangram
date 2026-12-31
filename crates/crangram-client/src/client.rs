@@ -7838,17 +7838,21 @@ impl TelegramClient {
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
             self.cached_snapshot.forum_paging = forum.map_or_default(crate::ForumList::paging);
             self.cached_snapshot.forum_manage = forum_manage::snapshot_for_active(self);
-            self.cached_snapshot.forum_topics =
-                forum.map_or_else(Vec::new, |topics| topics.rows().to_vec());
+            let mut topic_rows = forum.map_or_else(Vec::new, |topics| topics.rows().to_vec());
             if let Some(chat) = self.active_chat
                 && forum.is_some()
             {
                 let now = cranpose_services::unix_time_secs() as i32;
-                for row in &mut self.cached_snapshot.forum_topics {
+                for row in &mut topic_rows {
                     row.mute_override = self.mutes.has_override(chat, row.id);
-                    row.muted = self.mutes.muted(chat, Some(row.id), now);
+                    row.snooze_until = self
+                        .mutes
+                        .topic_deadline(chat, row.id)
+                        .filter(|until| *until > now && *until < i32::MAX);
+                    row.muted = notify_settings::effective_muted(self, chat, Some(row.id), now);
                 }
             }
+            self.cached_snapshot.forum_topics = topic_rows;
             self.cached_snapshot.active_forum_topic_id = self.topic_id();
         }
 
