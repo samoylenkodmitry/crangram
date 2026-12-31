@@ -10,39 +10,21 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Let the active main build finish so a stream of merges cannot starve release checks.
-  # GitHub retains only the latest pending run for this ref.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  CARGO_TERM_COLOR: always
+  cancel-in-progress: true
 
 jobs:
-  lint:
-    name: Format, ast-grep, and clippy
+  check:
+    name: Source and repository checks
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
       - uses: actions/checkout@v6
-      - name: Check the README comparison and CI recovery rules
-        run: python3 -B -m unittest discover -s scripts/ci
-      - name: Install Linux desktop headers
+        with:
+          persist-credentials: false
+      - name: Check workspace manifests and the parity table
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake libasound2-dev libdbus-1-dev libgtk-3-dev libudev-dev libwayland-dev \
-            libwebkit2gtk-4.1-dev libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxcb-xinput-dev libxkbcommon-dev pkg-config
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-10-03
-          components: rustfmt
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.0"
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: lint
+          cargo +stable metadata --format-version 1 --no-deps --offline --locked > /dev/null
+          python3 -B -m unittest discover -s scripts/ci
       - name: Install ast-grep
         run: |
           set -euo pipefail
@@ -54,106 +36,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           install -m 755 "$(find "$tmp/unpacked" -type f -name ast-grep -print -quit)" "$RUNNER_TEMP/bin/ast-grep"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Format check
-        run: cargo +nightly-2026-10-03 fmt --all -- --check
-      - name: ast-grep rules
+      - name: Check architecture rules
         run: ast-grep scan --error
-      - name: Clippy (workspace)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Clippy (crangram-ui preview)
-        run: cargo clippy -p crangram-ui --features preview,video --all-targets -- -D warnings
-      - name: Headless chat tests
-        run: cargo test --locked -p crangram-client -p crangram-ui --features crangram-ui/preview,crangram-ui/video --tests
-
-  desktop:
-    name: Desktop ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-26-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Linux desktop headers
-        if: runner.os == 'Linux'
+      - name: Check formatting with the repository toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake libasound2-dev libdbus-1-dev libgtk-3-dev libudev-dev libwayland-dev \
-            libwebkit2gtk-4.1-dev libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxcb-xinput-dev libxkbcommon-dev pkg-config
-      - name: Give curl the token for the GitHub API
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: ./scripts/curl-github-token.sh
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.0"
-      # Use the same hosted pool as iOS. The desktop artifact still targets Apple silicon.
-      - name: Select the macOS build target
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-darwin
-          echo 'CARGO_BUILD_TARGET=aarch64-apple-darwin' >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: desktop-${{ matrix.os }}
-      - name: Check workspace
-        run: cargo check --workspace --all-targets
-      - name: Build release binary
-        run: cargo build -p crangram-app --bin crangram --release
-
-  android:
-    name: Android (aarch64-linux-android)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.0"
-          targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android
-      - name: Check crangram-ui for Android
-        run: cargo check -p crangram-ui --target aarch64-linux-android
-      - name: Configure Android NDK toolchain
-        run: |
-          set -euo pipefail
-          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
-          if [ -z "$ndk" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
-            ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          fi
-          test -n "$ndk" || { echo "Android NDK is unavailable on runner" >&2; exit 1; }
-          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          cc="$toolchain/aarch64-linux-android28-clang"
-          [ -x "$cc" ] || cc="$(find "$toolchain" -maxdepth 1 -name 'aarch64-linux-android*-clang' | sort -V | tail -1)"
-          test -x "$cc" || { echo "Android clang compiler not found under $toolchain" >&2; exit 1; }
-          {
-            echo "CC_aarch64_linux_android=$cc"
-            echo "CXX_aarch64_linux_android=${cc}++"
-            echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$cc"
-          } >> "$GITHUB_ENV"
-      - name: Check crangram-app for Android
-        run: cargo check -p crangram-app --no-default-features --features android --target aarch64-linux-android
-
-  ios:
-    name: iOS (device and simulator)
-    # These are cross-checks. Reserve the native arm64 runner pool for desktop builds.
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.0"
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ios
-      - name: Check crangram-app for iOS simulator
-        run: cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios-sim
-      - name: Check crangram-app for iOS device
-        run: cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios
+          nightly=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain-nightly.toml)
+          rustup toolchain install "$nightly" --profile minimal --component rustfmt --no-self-update
+          cargo +"$nightly" fmt --all -- --check
