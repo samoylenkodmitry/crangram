@@ -123,7 +123,7 @@ impl PendingOutgoing {
 pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: SendMedia) {
     let random_id = request.random_id;
     // The catalog or entitlement may have changed during a multipart upload.
-    if let Err(reason) = super::effects_dice_emoji::validate_media_effect(c, chat, request.effect) {
+    if let Err(reason) = quote::validate_media(c, chat, &request) {
         super::transfers::mark_upload_failed(c, chat, random_id);
         c.status_banner = Some(reason.to_owned());
         c.mark_dirty_slices(DirtySlices::BANNER);
@@ -329,6 +329,13 @@ pub(super) fn recover(
             }
         }
         c.mark_dirty();
+        return;
+    }
+    if let Submission::Upload(media, _) = request
+        && let Err(reason) = quote::validate_media(c, chat, media)
+    {
+        c.status_banner = Some(reason.into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
     let source = match pending_document(c, chat, random_id) {

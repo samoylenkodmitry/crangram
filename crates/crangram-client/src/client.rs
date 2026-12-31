@@ -2277,7 +2277,9 @@ impl TelegramClient {
             ClientCommand::StartAddAccount => accounts::handle_start_add_account(self),
             ClientCommand::CancelAddAccount => accounts::handle_cancel_add_account(self),
             ClientCommand::SignOutAccount(key) => accounts::handle_sign_out_account(self, key),
-            ClientCommand::SetDraftReply { target, reply } => target.set_reply(self, reply),
+            ClientCommand::SetDraftReply { target, reply } => {
+                target.set_reply(self, reply.map(crate::storage::DraftReply::Local));
+            }
             ClientCommand::PreviewLink { target, url } => composer_card::select(self, target, url),
             ClientCommand::SetDraftPreviewPreference { target, preference } => {
                 target.set_preview_preference(self, preference);
@@ -2410,6 +2412,16 @@ impl TelegramClient {
                 global_search::open(self, chat, message_id);
             }
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
+            ClientCommand::ComposeQuotedReply {
+                selection,
+                destination,
+            } => {
+                return DraftTarget {
+                    chat: destination,
+                    topic_id: None,
+                }
+                .compose_quote(self, selection);
+            }
             ClientCommand::OpenDraftQuote { target, selection } => {
                 draft_reply::open(self, target, &selection);
             }
@@ -2564,7 +2576,36 @@ impl TelegramClient {
                 caption,
             } => {
                 transfers::handle_send_attachment(
-                    self, target, options, file_name, mime_type, bytes, caption,
+                    self,
+                    target,
+                    transfers::UploadChoice::Local(options),
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption,
+                );
+            }
+            ClientCommand::SendQuotedAttachment {
+                target,
+                selection,
+                kind,
+                delivery,
+                file_name,
+                mime_type,
+                bytes,
+            } => {
+                transfers::handle_send_attachment(
+                    self,
+                    target,
+                    transfers::UploadChoice::Quoted {
+                        selection,
+                        kind,
+                        delivery,
+                    },
+                    file_name,
+                    mime_type,
+                    bytes,
+                    String::new(),
                 );
             }
             ClientCommand::SendEditedMedia { target, request } => {

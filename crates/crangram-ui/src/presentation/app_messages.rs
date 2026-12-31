@@ -22,6 +22,7 @@ const EVENT_BUFFER: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentTarget {
     Chat(DraftTarget),
+    Quoted(DraftTarget, crangram_client::SelectedQuote),
     Disappearing(ChatId, crangram_client::EphemeralMediaMode),
     ProfilePhoto(ProfilePhotoVisibility),
     ProfileVideo(ProfilePhotoVisibility),
@@ -78,6 +79,15 @@ impl AttachmentTarget {
                     video_shape: crangram_client::EphemeralVideoShape::Standard,
                 })
             }
+            Self::Quoted(target, selection) => ClientCommand::SendQuotedAttachment {
+                target,
+                selection,
+                kind: options.kind,
+                delivery: options.delivery,
+                file_name,
+                mime_type,
+                bytes,
+            },
             Self::Chat(target) => ClientCommand::SendAttachment {
                 target,
                 options,
