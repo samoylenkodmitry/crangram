@@ -7,9 +7,9 @@ use crangram_tl::{
 
 use super::support::{Reply, SignedIn, history, photo};
 
-fn full_item(id: i32) -> enums::Update {
+fn full_item(user_id: i64, id: i32) -> enums::Update {
     enums::Update::MessageExtendedMedia(types::UpdateMessageExtendedMedia {
-        peer: enums::Peer::User(types::PeerUser { user_id: 77 }),
+        peer: enums::Peer::User(types::PeerUser { user_id }),
         msg_id: id,
         extended_media: vec![enums::MessageExtendedMedia::MessageExtendedMedia(Box::new(
             types::MessageExtendedMedia {
@@ -42,17 +42,32 @@ fn full_item_only_replaces_the_matching_paid_preview() {
         ]))
     });
     assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
-    let messages = &app.client.snapshot_ref().active_messages;
-    assert!(messages.iter().any(|m|m.id==7 && matches!(&m.attachment,Some(MessageAttachment::InfoCard{title,..}) if title=="17 Stars")));
-    app.deliver(
+    let event = |updates| {
         types::Updates {
-            updates: vec![full_item(8), full_item(7)],
+            updates,
             users: vec![],
             chats: vec![],
             date: 1,
             seq: 0,
         }
-        .to_bytes(),
+        .to_bytes()
+    };
+    // A message in a different chat can have the same local ID.
+    app.deliver(event(vec![full_item(78, 7), full_item(77, 8)]));
+    let messages = &app.client.snapshot_ref().active_messages;
+    let locked = messages.iter().find(|m| m.id == 7).expect("locked post");
+    assert!(matches!(&locked.attachment,
+        Some(MessageAttachment::InfoCard { title, .. }) if title == "17 Stars"
+    ));
+    let order: Vec<_> = messages.iter().map(|m| m.id).collect();
+    app.deliver(event(vec![full_item(77, 7)]));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .map(|m| m.id)
+            .eq(order)
     );
     for message in &app.client.snapshot_ref().active_messages {
         if message.id == 7 {

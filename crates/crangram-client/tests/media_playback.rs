@@ -196,6 +196,25 @@ fn a_locked_video_reveals_only_the_price_and_preview_metadata() {
 }
 
 #[test]
+fn a_timed_photo_in_a_paid_wrapper_cannot_create_a_persistent_download() {
+    let mut media = photo_with_cached_size(&[1, 2, 3]);
+    let enums::MessageMedia::Photo(ref mut photo) = media else {
+        panic!("photo")
+    };
+    photo.ttl_seconds = Some(10);
+    let post = paid_post(vec![enums::MessageExtendedMedia::MessageExtendedMedia(
+        Box::new(types::MessageExtendedMedia {
+            media: Box::new(media),
+        }),
+    )]);
+    assert!(post.auto_download.is_none() && post.deferred_download.is_none());
+    assert!(matches!(
+        post.message.attachment,
+        Some(MessageAttachment::InfoCard { .. })
+    ));
+}
+
+#[test]
 fn telegram_supplied_full_paid_photo_uses_the_viewer_and_retains_content_protection() {
     let post = paid_post(vec![paid_photo()]);
     assert!(post.message.protected && post.own_protected);
