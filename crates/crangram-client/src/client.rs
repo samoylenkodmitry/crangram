@@ -9,6 +9,7 @@ mod auth;
 mod blocked;
 mod bot_extensions;
 mod bot_interactions;
+mod business_zone;
 mod chat_info;
 mod chat_settings;
 mod chat_stats;
@@ -456,6 +457,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
     },
+    BusinessZone(u64),
     StatusChoices(u64),
     GetSelfExtendedProfile {
         seq: u64,
@@ -1710,6 +1712,7 @@ pub struct TelegramClient {
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
     common_chats_seq: u64,
     saved_music_seq: u64,
+    business_zone_seq: u64,
     status_choices_seq: u64,
     self_extended_seq: u64,
     stars_balance_seq: u64,
@@ -2177,6 +2180,7 @@ impl TelegramClient {
             deep_link_preview: crate::DeepLinkPreviewState::default(),
             common_chats_seq: 0,
             saved_music_seq: 0,
+            business_zone_seq: 0,
             status_choices_seq: 0,
             self_extended_seq: 0,
             stars_balance_seq: 0,
@@ -3176,6 +3180,7 @@ impl TelegramClient {
             ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
             ClientCommand::LoadAccountLimits => account_limits::load(self),
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
+            ClientCommand::LoadBusinessZone(chat) => business_zone::load(self, chat),
             ClientCommand::LoadEmojiStatuses(list) => emoji_status::load(self, list),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
@@ -6047,6 +6052,7 @@ impl TelegramClient {
                     self, chat, message_id, body,
                 );
             }
+            PendingRpc::BusinessZone(seq) => business_zone::finish(self, seq, Some(body)),
             PendingRpc::StatusChoices(seq) => emoji_status::finish(self, seq, Some(body)),
             PendingRpc::GetSelfExtendedProfile { seq } => {
                 extended_profile::on_self_extended_result(self, seq, body);
@@ -6462,6 +6468,7 @@ impl TelegramClient {
             | PendingRpc::GetSavedMusic { .. }
             | PendingRpc::UploadContactProfilePhoto { .. }
             | PendingRpc::AcceptSuggestedProfilePhoto { .. }
+            | PendingRpc::BusinessZone(_)
             | PendingRpc::StatusChoices(_)
             | PendingRpc::GetSelfExtendedProfile { .. }
             | PendingRpc::SaveProfileMusic { .. }
@@ -6490,6 +6497,10 @@ impl TelegramClient {
             }
             PendingRpc::AcceptSuggestedProfilePhoto { .. } => {
                 extended_profile::on_accept_suggested_profile_photo_error(self, &error);
+                return;
+            }
+            PendingRpc::BusinessZone(seq) => {
+                business_zone::finish(self, seq, None);
                 return;
             }
             PendingRpc::StatusChoices(seq) => {

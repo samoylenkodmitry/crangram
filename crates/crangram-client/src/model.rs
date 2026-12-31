@@ -3680,6 +3680,8 @@ pub enum ClientCommand {
     LoadStarsSubscriptions(crate::StarsPage),
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
+    /// Fetches Telegram's current offset for the visible business profile.
+    LoadBusinessZone(ChatId),
     /// Requests selectable custom emoji for the profile status.
     LoadEmojiStatuses(crate::EmojiStatusList),
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).

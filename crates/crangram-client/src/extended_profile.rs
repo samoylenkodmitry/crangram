@@ -197,6 +197,8 @@ pub enum ProfileMusicAction {
 /// Extended profile slice attached to [`crate::ChatInfoView`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtendedProfileView {
+    /// Published location and hours, when available.
+    pub business: crate::BusinessProfile,
     /// Only cached details are available until Telegram supplies a full channel peer.
     pub local_preview: bool,
     /// User's birthday, when visible.

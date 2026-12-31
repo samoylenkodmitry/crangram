@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **635 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **638 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 474 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 477 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 394 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 395 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1172,13 +1172,16 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Business and automation
 
 <details>
-<summary>11 checks · E05 E08</summary>
+<summary>14 checks · E05 E08</summary>
 
 [Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Show business hours and address | Eligibility | Check local time and map display. | — |
+| Read a business address and open its map pin | Tested | A [published address](https://core.telegram.org/constructor/businessLocation) appears even without a valid pin. The map opens only after a tap. Invalid coordinates never reach the map handler. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) · [Map action](crates/crangram-ui/tests/extended_profile.rs) |
+| Expand weekly business hours | Tested | The profile labels the business time zone and [open state at refresh](https://core.telegram.org/constructor/businessWorkHours). It respects the clock format, keeps breaks and splits overnight periods at midnight, including Sunday into Monday. | [Intervals](crates/crangram-client/tests/transfers/extended_profile.rs) · [Profile](crates/crangram-ui/tests/extended_profile.rs) |
+| Switch to local business hours | Tested | Show my local time uses the current offsets from [Telegram](https://core.telegram.org/method/help.getTimezonesList) and the device. The original schedule stays visible if a lookup fails. The conversion applies current offsets to the whole week. | [Time zones](crates/crangram-client/tests/transfers/extended_profile.rs) · [Toggle](crates/crangram-ui/tests/extended_profile.rs) |
+| Show business hours and address | Eligibility | Check real business profiles, daylight saving transitions and the system map app. Business profile editing remains open. | — |
 | Create reusable quick replies | Eligibility | Check a shortcut with multiple messages and attachments. | — |
 | Configure greeting or away messages | Eligibility | Check audience filters and schedule boundaries. | — |
 | Create a business chat link | Eligibility | Check the prefilled message and tap count. | — |
