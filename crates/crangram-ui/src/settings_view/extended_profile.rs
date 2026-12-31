@@ -44,7 +44,6 @@ pub(crate) fn ExtendedProfileDialog(
     let day_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let month_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let year_field = remember(|| TextFieldState::new("")).with(|s| *s);
-    let emoji_id_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let local_error = rememberMutableStateOf(|| None::<String>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
@@ -145,7 +144,7 @@ pub(crate) fn ExtendedProfileDialog(
 
                             SavedMusicSettingsCard(st.saved_music.clone(), st.busy, palette, vm);
 
-                            AppearanceSettingsCard(st, emoji_id_field, local_error, palette, vm);
+                            AppearanceSettingsCard(st, local_error, palette, vm);
                         },
                     );
                     CrangramVerticalScrollbar(
@@ -459,7 +458,6 @@ fn SavedMusicSettingsCard(
 #[composable]
 fn AppearanceSettingsCard(
     state: SelfExtendedProfileState,
-    emoji_id_field: TextFieldState,
     local_error: cranpose::prelude::MutableState<Option<String>>,
     palette: CrangramPalette,
     vm: Handle<ExtendedProfileViewModel>,
@@ -507,49 +505,7 @@ fn AppearanceSettingsCard(
                     );
                 },
             );
-            StyledTextField(
-                emoji_id_field,
-                InputFieldSpec::single_line("Custom emoji document ID (optional)"),
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("ext-emoji-status-input"),
-                palette,
-            );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
-                move || {
-                    PillButtonEnabled(
-                        "Set Emoji Status".to_owned(),
-                        palette.accent,
-                        palette.text_on_accent,
-                        !busy,
-                        Modifier::empty()
-                            .weight(1.0)
-                            .test_tag("ext-emoji-status-save"),
-                        move || {
-                            let raw = emoji_id_field.text();
-                            let Ok(doc_id) = raw.trim().parse::<i64>() else {
-                                local_error.set(Some("Enter a numeric custom emoji ID.".into()));
-                                return;
-                            };
-                            local_error.set(None);
-                            vm.get().on_save_emoji_status(Some(doc_id));
-                        },
-                    );
-                    PillButtonEnabled(
-                        "Clear Status".to_owned(),
-                        palette.surface_elevated,
-                        palette.danger_red,
-                        !busy,
-                        Modifier::empty().test_tag("ext-emoji-status-clear"),
-                        move || {
-                            local_error.set(None);
-                            vm.get().on_save_emoji_status(None);
-                        },
-                    );
-                },
-            );
+            super::emoji_status::StatusPicker(&state, local_error, palette, vm);
         },
     );
 }

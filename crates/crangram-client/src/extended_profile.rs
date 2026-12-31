@@ -239,6 +239,29 @@ pub struct ExtendedProfileView {
     pub common_chats_has_more: bool,
 }
 
+/// The Telegram list selected in the profile status chooser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmojiStatusList {
+    /// Suggestions supplied by Telegram.
+    Suggested,
+    /// Statuses previously used by the current account.
+    Recent,
+}
+
+/// Progress and accessible labels for selectable custom emoji statuses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StatusChoices {
+    /// The user has not opened a list.
+    #[default]
+    Closed,
+    /// A list request is in flight.
+    Loading(EmojiStatusList),
+    /// The selected list and its usable documents in Telegram order.
+    Ready(EmojiStatusList, Vec<crate::CustomEmojiMatch>),
+    /// A user action can retry this list.
+    Failed(EmojiStatusList),
+}
+
 /// Settings editor state for the logged-in user's own extended profile (`D07`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfExtendedProfileState {
@@ -266,6 +289,8 @@ pub struct SelfExtendedProfileState {
     pub name_color: Option<PeerColorSummary>,
     /// Current profile header color.
     pub profile_color: Option<PeerColorSummary>,
+    /// The active list in the account's emoji status picker.
+    pub status_choices: StatusChoices,
     /// Current custom emoji status.
     pub emoji_status: Option<EmojiStatusSummary>,
     /// Broadcast channels owned/postable by the user that can be linked as personal channel.

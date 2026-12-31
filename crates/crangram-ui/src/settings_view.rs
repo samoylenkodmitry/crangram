@@ -10,6 +10,7 @@ mod blocked;
 mod data_portability;
 mod data_usage;
 mod downloads;
+mod emoji_status;
 mod extended_profile;
 mod inactivity;
 mod localization;

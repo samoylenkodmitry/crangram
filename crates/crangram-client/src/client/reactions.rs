@@ -161,6 +161,7 @@ pub(crate) fn on_custom_emoji_documents(c: &mut TelegramClient, ids: &[i64], bod
     }
     if updated {
         refresh_custom_emoji_labels(c);
+        super::emoji_status::refresh_labels(c);
         c.mark_dirty_slices(
             DirtySlices::REACTIONS
                 .union(DirtySlices::MESSAGES)

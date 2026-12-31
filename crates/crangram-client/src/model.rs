@@ -3680,6 +3680,8 @@ pub enum ClientCommand {
     LoadStarsSubscriptions(crate::StarsPage),
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
+    /// Requests selectable custom emoji for the profile status.
+    LoadEmojiStatuses(crate::EmojiStatusList),
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
     UpdateBirthday(Option<crate::ProfileBirthday>),
     /// Links or removes the logged-in user's personal channel (`account.updatePersonalChannel`, `D07`).

@@ -41,6 +41,7 @@ mod composer_preview;
 mod contacts_manage_ui;
 mod contacts_sync_effects;
 mod data;
+mod deadline;
 mod deep_link_sheet;
 mod desktop_host_ui;
 mod device_dialog;

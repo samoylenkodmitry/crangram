@@ -1485,6 +1485,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 now_ms,
             );
         }
+        enums::Update::UserEmojiStatus(update) => {
+            super::emoji_status::changed(c, update.user_id, &update.emoji_status);
+        }
         enums::Update::UserStatus(u) => {
             let online = matches!(u.status, enums::UserStatus::Online(_));
             let kind = if c.users.get(&u.user_id).is_some_and(|usr| usr.is_bot) {

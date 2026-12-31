@@ -15,12 +15,12 @@ use cranpose::{
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     data::AppServices,
     icons::{IconKind, VectorIcon},
-    presentation::{AppEvent, AppMessages},
+    presentation::{AppEvent, AppMessages, ExtendedProfileViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
         ConfirmActionRow, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options,
@@ -225,11 +225,7 @@ fn ExtendedMetaCard(
                         "Custom profile color".to_owned()
                     }
                 });
-                let status_label = ext.emoji_status.as_ref().map(|s| {
-                    s.collectible_title
-                        .as_deref()
-                        .map_or_else(|| format!("Emoji status #{}", s.document_id), str::to_owned)
-                });
+                let status = ext.emoji_status.clone();
                 FlowRow(
                     Modifier::empty()
                         .fill_max_width()
@@ -238,10 +234,10 @@ fn ExtendedMetaCard(
                         .main_axis_spacing(6.0)
                         .cross_axis_spacing(6.0),
                     move || {
-                        for badge in [&name_label, &profile_label, &status_label]
-                            .into_iter()
-                            .flatten()
-                        {
+                        if let Some(status) = &status {
+                            ProfileStatus(chat, status, services, palette);
+                        }
+                        for badge in [&name_label, &profile_label].into_iter().flatten() {
                             Text(
                                 badge.clone(),
                                 Modifier::empty()
@@ -703,4 +699,65 @@ fn CommonChatsCard(
             }
         },
     );
+}
+
+#[composable]
+fn ProfileStatus(
+    chat: ChatId,
+    status: &crangram_client::EmojiStatusSummary,
+    services: Handle<AppServices>,
+    palette: CrangramPalette,
+) {
+    use cranpose::prelude::{Box, BoxSpec, LaunchedEffect};
+    if status.until.is_some()
+        && !crate::deadline::rememberBeforeDeadline(status.until.map(i64::from))
+    {
+        return;
+    }
+    let vm = viewModel((), move |scope| {
+        ExtendedProfileViewModel::new(scope, services.get().as_ref())
+    });
+    let id = status.document_id;
+    let title = status.collectible_title.clone();
+    LaunchedEffect((chat, id), move |_| async move {
+        vm.get().on_status_visible(chat, id);
+    });
+    let raw = vm
+        .get()
+        .emoji_assets()
+        .collectAsStateWithLifecycle()
+        .get()
+        .inline_thumbnails
+        .get(&id)
+        .cloned();
+    if let Some(bytes) = raw {
+        Box(
+            Modifier::empty()
+                .size_points(32.0, 32.0)
+                .content_description("Emoji status".to_owned())
+                .test_tag("info-status-icon"),
+            BoxSpec::new(),
+            move || {
+                crate::message_content::CustomEmojiIcon(
+                    id,
+                    String::new(),
+                    Some(bytes.clone()),
+                    palette,
+                );
+            },
+        );
+    } else if title.is_none() {
+        Text(
+            "Emoji status",
+            Modifier::empty().test_tag("info-status-placeholder"),
+            text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
+        );
+    }
+    if let Some(label) = title {
+        Text(
+            label,
+            Modifier::empty().test_tag("info-status-collectible"),
+            text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+        );
+    }
 }

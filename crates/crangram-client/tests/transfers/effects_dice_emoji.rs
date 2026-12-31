@@ -169,7 +169,7 @@ fn sample_sticker_set(id: i64, title: &str, short_name: &str, count: i32) -> typ
     }
 }
 
-fn custom_emoji_doc(id: i64, alt: &str) -> enums::Document {
+pub(super) fn custom_emoji_doc(id: i64, alt: &str) -> enums::Document {
     enums::Document::Document(Box::new(types::Document {
         id,
         access_hash: id * 3,
