@@ -870,11 +870,18 @@ fn AuthorizedShell(
                     CompositionLocalProvider(
                         [local_safe_area_insets().provides(content_safe)],
                         move || {
-                            if split {
-                                SplitShell(ctx);
-                            } else {
-                                StackedShell(ctx);
-                            }
+                            crate::media_player::RoundVideoHost(
+                                media_vm,
+                                shell_size.get(),
+                                colors,
+                                move || {
+                                    if split {
+                                        SplitShell(ctx);
+                                    } else {
+                                        StackedShell(ctx);
+                                    }
+                                },
+                            );
                         },
                     );
                     Column(

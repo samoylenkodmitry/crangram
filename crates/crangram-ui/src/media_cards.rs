@@ -28,7 +28,7 @@ use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwn
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
     icons::{IconButtonSpec, IconKind, MorphingIcon, VectorIcon, VectorIconButton},
-    media_player::{InlineGifSurface, InlineRoundVideoSurface},
+    media_player::{InlineGifSurface, InlineRoundVideoSurface, NOTE_SIZE},
     motion::colour_shift,
     presentation::{AudioPlayRequest, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, link_style, text_style},
@@ -454,7 +454,7 @@ pub(crate) fn VideoAttachment(
         1.5
     };
     let box_w = if data.is_round {
-        184.0
+        NOTE_SIZE
     } else {
         (data.max_width - 28.0).clamp(180.0, 260.0)
     };
@@ -476,6 +476,10 @@ pub(crate) fn VideoAttachment(
     } else {
         None
     };
+    if !veiled && let Some(round) = active_round {
+        InlineRoundVideoSurface(round, data.thumb_bytes, palette, media_vm);
+        return;
+    }
     let percent = if !data.is_round && loads {
         rememberDownloadPercent(vm, chat, message_id)
     } else {
@@ -487,10 +491,7 @@ pub(crate) fn VideoAttachment(
         && (downloaded || progressive)
         && crate::motion::is_gif_autoplay_allowed();
     let badge = if data.is_round {
-        format!(
-            "VIDEO NOTE · {}",
-            format_duration(data.duration_secs.max(0) as u32)
-        )
+        format_duration(data.duration_secs.max(0) as u32)
     } else if data.is_gif {
         if downloaded {
             "GIF".to_string()
@@ -551,14 +552,7 @@ pub(crate) fn VideoAttachment(
                 );
                 return;
             }
-            if let Some(round) = active_round.clone() {
-                InlineRoundVideoSurface(
-                    round,
-                    data.thumb_bytes.clone(),
-                    palette,
-                    Callback::new(move || media_vm.get().on_stop_round()),
-                );
-            } else if inline_gif {
+            if inline_gif {
                 InlineGifSurface(data.clone(), percent.is_some(), media_vm, palette);
             } else if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
                 let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
@@ -574,7 +568,7 @@ pub(crate) fn VideoAttachment(
                 );
             }
 
-            if active_round.is_none() && !inline_gif {
+            if !inline_gif {
                 Box(
                     crate::glass::panel(
                         Modifier::empty().size_points(46.0, 46.0),
@@ -597,10 +591,17 @@ pub(crate) fn VideoAttachment(
             }
 
             let badge_inner = badge.clone();
-            Box(
+            let badge_position = if data.is_round {
                 Modifier::empty()
-                    .align(Alignment::TOP_START)
-                    .padding(6.0)
+                    .align(Alignment::BOTTOM_CENTER)
+                    .padding_each(0.0, 0.0, 0.0, box_h * 0.1)
+                    .content_description(format!("Video note, {badge}"))
+                    .test_tag("round-video-duration")
+            } else {
+                Modifier::empty().align(Alignment::TOP_START).padding(6.0)
+            };
+            Box(
+                badge_position
                     .background(Color::from_rgba_u8(6, 16, 30, 138))
                     .rounded_corners(8.0)
                     .padding_symmetric(6.0, 2.0),
