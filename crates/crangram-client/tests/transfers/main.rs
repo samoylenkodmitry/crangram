@@ -105,4 +105,5 @@ mod watch_companion;
 
 mod devices;
 mod stars_balance;
+mod stars_history;
 mod websites;

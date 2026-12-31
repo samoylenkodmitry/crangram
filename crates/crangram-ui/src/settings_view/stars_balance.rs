@@ -4,7 +4,11 @@ use crangram_client::StarsBalance;
 use cranpose::prelude::{Modifier, composable, key, rememberMutableStateOf};
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
-use crate::{presentation::SettingsViewModel, theme::CrangramPalette, widgets::PillButtonEnabled};
+use crate::{
+    presentation::SettingsViewModel,
+    theme::CrangramPalette,
+    widgets::{PillButton, PillButtonEnabled},
+};
 
 #[composable]
 pub(super) fn StarsBalanceRow(
@@ -36,5 +40,16 @@ pub(super) fn StarsBalanceRow(
                 vm.get().on_load_stars();
             },
         );
+        if revealed.get() {
+            PillButton(
+                "Stars history".into(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-stars-history"),
+                move || vm.get().on_open_stars_history(),
+            );
+        }
     });
 }

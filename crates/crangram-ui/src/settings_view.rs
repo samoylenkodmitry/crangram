@@ -20,6 +20,7 @@ mod profile_media;
 mod proxy_diagnostics;
 mod reaction_alerts;
 mod stars_balance;
+mod stars_history;
 mod storage_usage;
 mod translation;
 mod two_step;
@@ -98,6 +99,9 @@ pub(crate) fn SettingsDialog(
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
             return websites::WebsitesDialog(data.websites, vm, palette);
+        }
+        crate::presentation::SettingsPage::StarsHistory => {
+            return stars_history::StarsHistoryDialog(vm, palette);
         }
         crate::presentation::SettingsPage::Downloads => {
             return downloads::DownloadsDialog(vm, palette);

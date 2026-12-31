@@ -419,6 +419,18 @@ impl SettingsViewModel {
         self.telegram.self_extended_profile()
     }
 
+    pub(crate) fn on_open_stars_history(&self) {
+        self.page.set(super::SettingsPage::StarsHistory);
+        self.on_load_stars_history(crangram_client::StarsPage::Latest);
+    }
+
+    pub(crate) fn on_load_stars_history(&self, page: crangram_client::StarsPage) {
+        if self.page.value() == super::SettingsPage::StarsHistory {
+            self.telegram
+                .dispatch(ClientCommand::LoadStarsHistory(page));
+        }
+    }
+
     pub(crate) fn on_load_stars(&self) {
         self.telegram.dispatch(ClientCommand::LoadStarsBalance);
     }
