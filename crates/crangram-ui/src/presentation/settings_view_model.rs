@@ -438,6 +438,10 @@ impl SettingsViewModel {
         self.telegram.dispatch(command);
     }
 
+    pub(crate) fn on_load_account_limits(&self) {
+        self.telegram.dispatch(ClientCommand::LoadAccountLimits);
+    }
+
     pub(crate) fn on_load_stars(&self) {
         self.telegram.dispatch(ClientCommand::LoadStarsBalance);
     }

@@ -41,6 +41,7 @@ pub use discussion_peer::DiscussionPeer;
 mod draft_reply;
 mod draft_target;
 pub use draft_target::{DraftPreviewPreference, DraftTarget};
+mod account_limits;
 mod ai_assist;
 mod album_composer;
 mod bot_management;
@@ -558,6 +559,7 @@ pub(crate) enum PendingRpc {
     },
     Devices(devices::Request),
     StarsBalance(u64),
+    AccountLimits(u64),
     StarsHistory(u64),
     StarsSubscriptions(u64),
     Websites(websites::Request),
@@ -1700,6 +1702,7 @@ pub struct TelegramClient {
     saved_music_seq: u64,
     self_extended_seq: u64,
     stars_balance_seq: u64,
+    limits_seq: u64,
     stars_history_seq: u64,
     stars_subscriptions_seq: u64,
     pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
@@ -2164,6 +2167,7 @@ impl TelegramClient {
             saved_music_seq: 0,
             self_extended_seq: 0,
             stars_balance_seq: 0,
+            limits_seq: 0,
             stars_history_seq: 0,
             stars_subscriptions_seq: 0,
             self_extended_profile: crate::SelfExtendedProfileState::default(),
@@ -3156,6 +3160,7 @@ impl TelegramClient {
             }
             ClientCommand::LoadStarsSubscriptions(page) => stars_history::subscriptions(self, page),
             ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
+            ClientCommand::LoadAccountLimits => account_limits::load(self),
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
@@ -5053,6 +5058,7 @@ impl TelegramClient {
                 social::on_invite_imported(self, seq, body, now_ms);
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
+            PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, Some(body)),
             PendingRpc::StarsBalance(seq) => stars_balance::receive(self, seq, body),
             PendingRpc::StarsSubscriptions(seq) => {
                 stars_history::receive_subscriptions(self, seq, body);
@@ -6563,6 +6569,7 @@ impl TelegramClient {
                 stars_history::failed(self, seq);
                 return;
             }
+            PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
             PendingRpc::StarsBalance(seq) => {
                 stars_balance::failed(self, seq);
                 return;

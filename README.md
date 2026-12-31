@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **627 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **629 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 466 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 468 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -1088,13 +1088,15 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>42 checks · E01–E03</summary>
+<summary>44 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Inspect Premium status and higher limits | Eligibility | Check server limits for upload size, accounts, folders and pinned chats. | — |
+| Compare Standard and Premium limits | Tested | Settings requests the [account configuration](https://core.telegram.org/api/config) on demand. CranGram compares up to 22 limits, including chats per folder and stories per week. It shows the plan when known and skips incomplete or ambiguous pairs. Retry requests fresh data. | [Client](crates/crangram-client/tests/transfers/account_limits.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| See Telegram’s file size limit | Tested | The comparison converts the server’s part counts to a maximum file size using Telegram’s [largest upload part](https://core.telegram.org/api/files#uploading-files). Actual transfers also depend on the device and sender. | [Client](crates/crangram-client/tests/transfers/account_limits.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Verify Premium limits with eligible accounts | Eligibility | Check enforcement for file uploads, accounts, folders and pinned chats. | — |
 | Manage a subscription | Eligibility | Check renewal, cancellation and the storefront for the selected platform. | — |
 | Redeem or send a gift subscription | Eligibility | Check recipient identity and gift code validity. | — |
 | Set an animated emoji status | Eligibility | Check expiration and account rights. | — |

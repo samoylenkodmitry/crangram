@@ -3665,6 +3665,8 @@ pub enum ClientCommand {
     },
     /// Requests the current account's read-only Telegram Stars balance.
     LoadStarsBalance,
+    /// Retrieves Telegram's current standard and Premium limits.
+    LoadAccountLimits,
     /// Requests one page of the current account's Telegram Stars transactions.
     LoadStarsHistory(crate::StarsPage),
     /// Request the current user's Stars subscriptions without changing their renewal state.

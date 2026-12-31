@@ -223,7 +223,9 @@ pub use stars_history::{
     StarSubscription, StarTransaction, StarTransferStatus, StarsHistory, StarsList, StarsPage,
     StarsSubscriptions, SubscriptionStatus,
 };
+mod account_limits;
 mod stars_balance;
+pub use account_limits::{AccountLimits, LimitPair};
 pub use stars_balance::{StarAmount, StarsBalance};
 mod fact_check;
 pub use fact_check::MessageFactCheck;
