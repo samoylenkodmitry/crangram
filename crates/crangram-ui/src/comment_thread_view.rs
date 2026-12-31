@@ -16,12 +16,12 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
-        Alignment, AnimateScroll, AnimatedVisibility, Box, BoxSpec, BoxWithConstraints,
-        BoxWithConstraintsScope, CollectEvents, Column, ColumnSpec, DragAndDropTarget, DragHover,
-        DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec, Text, TextFieldState,
-        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
-        remember, rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
+        Alignment, AnimatedVisibility, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope,
+        CollectEvents, Column, ColumnSpec, DragAndDropTarget, DragHover, DroppedData, Key,
+        KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement,
+        Modifier, PaddingValues, Point, Row, RowSpec, Text, TextFieldState, TextWithOptions,
+        UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key, remember,
+        rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
         rememberMutableStateOf, slide_in_horizontally, slide_out_horizontally, unix_time_secs,
         window_insets,
     },
@@ -325,7 +325,7 @@ fn DiscussionPane(
         if prev.is_some() && prev != tail && !from_page && !searching {
             let total = list_state.total_items_count_non_reactive();
             if tail_outgoing || order.near_newest(list_state, total) {
-                list_state.animate_scroll_to_item(order.newest_row(total), 0.0);
+                trail.show_row(order.newest_row(total), 0.0);
                 unseen_below.set(0);
             } else {
                 unseen_below.set(unseen_below.get_non_reactive().saturating_add(1));
@@ -473,7 +473,7 @@ fn DiscussionPane(
             to_newest.set(true);
             discussion_vm.get().on_action(DiscussionAction::Latest);
         } else {
-            list_state.animate_scroll_to_item(order.newest_row(total_items), 0.0);
+            trail.show_row(order.newest_row(total_items), 0.0);
             unseen_below.set(0);
         }
     });

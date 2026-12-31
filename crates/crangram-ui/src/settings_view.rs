@@ -19,6 +19,7 @@ mod power_night_prefs;
 mod profile_media;
 mod proxy_diagnostics;
 mod reaction_alerts;
+mod stars_balance;
 mod storage_usage;
 mod translation;
 mod two_step;
@@ -357,6 +358,7 @@ pub(crate) fn SettingsDialog(
                                 ProfileCard(profile.clone(), palette, move || {
                                     show_profile_editor.set(!show_profile_editor.get());
                                 });
+                                stars_balance::StarsBalanceRow(saved_uid, vm, palette);
                                 PillButton(
                                     "Accounts".to_string(),
                                     palette.surface,

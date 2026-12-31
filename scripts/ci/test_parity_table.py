@@ -2,6 +2,8 @@
 
 from collections import Counter
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -10,6 +12,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ParityTable(unittest.TestCase):
+    def test_readme_source_inventory(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        inventory = subprocess.check_output(
+            [sys.executable, "-B", ROOT / "scripts/telegram_methods.py"], text=True
+        )
+        layer, total = re.search(r"Layer (\d+) · (\d+) declarations", inventory).groups()
+        referenced = re.search(r"(\d+) with a source reference", inventory)[1]
+        self.assertIn(f"direct references to {referenced} of {total} declarations", readme)
+        self.assertIn(f"[Telegram layer {layer}](schemas/api.tl)", readme)
+
     def test_readme(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         section = readme.split("\n## Feature Parity", 1)[1].split("\n## ", 1)[0]

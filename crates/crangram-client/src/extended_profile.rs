@@ -242,6 +242,8 @@ pub struct ExtendedProfileView {
 /// Settings editor state for the logged-in user's own extended profile (`D07`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfExtendedProfileState {
+    /// Read-only Stars balance requested for this signed-in account.
+    pub stars_balance: crate::StarsBalance,
     /// Whether `users.getFullUser(self)` has loaded at least once.
     pub loaded: bool,
     /// Whether initial or refresh load is in flight.

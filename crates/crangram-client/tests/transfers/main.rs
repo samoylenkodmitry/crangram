@@ -104,4 +104,5 @@ mod voip_screen_share;
 mod watch_companion;
 
 mod devices;
+mod stars_balance;
 mod websites;
