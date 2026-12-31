@@ -915,6 +915,46 @@ pub(crate) fn MessagePane(
     // actually visible in the viewport after a brief dwell.
     let timeline_read = Rc::clone(&timeline);
     let is_reading = is_active && !topics_open && conversation_visible;
+    let stale = msgs_slice.stale_paid_previews;
+    if is_reading
+        && !history_loading
+        && !stale.is_empty()
+        && vm
+            .get()
+            .connection()
+            .collectAsStateWithLifecycle()
+            .get()
+            .can_submit_message()
+    {
+        let rows = Rc::clone(&timeline);
+        CollectFlow(
+            (target, total_items, max_msg_id, Arc::clone(&stale)),
+            snapshotFlow(move || {
+                list_state
+                    .with_layout_info(|info| {
+                        info.visible_items_info
+                            .iter()
+                            .filter_map(|item| {
+                                if item.offset + item.size <= info.viewport_start_offset
+                                    || item.offset >= info.viewport_end_offset
+                                {
+                                    return None;
+                                }
+                                let index = total_items.checked_sub(item.index + 1)?;
+                                let TimelineItem::Message { msg_id, .. } = rows.get(index)? else {
+                                    return None;
+                                };
+                                stale.contains(msg_id).then_some(*msg_id)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .distinct_until_changed()
+            .filter(|ids| !ids.is_empty()),
+            move |ids| vm.get().on_paid_previews_visible(ids),
+        );
+    }
     CollectFlow(
         (
             target,

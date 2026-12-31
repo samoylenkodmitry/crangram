@@ -72,6 +72,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         interrupted_edits: Default::default(),
         active_draft_preview: Default::default(),
         composer_card: None,
+        stale_paid_previews: vec![],
         active_messages: vec![ChatMessage {
             protected: false,
             comments: None,

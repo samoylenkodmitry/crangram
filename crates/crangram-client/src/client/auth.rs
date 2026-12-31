@@ -421,6 +421,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     super::composer_card::clear(c);
     c.pending_doc_downloads.clear();
     c.message_media_ids.clear();
+    c.paid_recovery = super::paid_recovery::PaidRecovery::default();
     c.queued_avatars.clear();
     c.avatar_cache.clear();
     c.drafts.clear();
@@ -553,6 +554,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::shared_folders::on_disconnect(c);
     super::two_step::on_disconnect(c);
     super::profile_media::on_disconnect(c);
+    super::paid_recovery::disconnect(c);
     super::contact_policy::disconnect(c);
     super::bot_interactions::on_disconnect(c);
     super::bot_extensions::on_disconnect(c);

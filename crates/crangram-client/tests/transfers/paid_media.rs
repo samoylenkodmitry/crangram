@@ -143,3 +143,101 @@ fn album_previews_refresh_in_order_and_reject_a_single_file_replacement() {
     );
     check(&app, &[3, 4]);
 }
+
+#[test]
+fn reconnect_checks_only_visible_stale_posts_in_one_request() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use crangram_client::{ClientCommand, ConnectionStatus};
+
+    use super::{offline_composer::AfterReconnect, support::CHAT};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |q| {
+        if messages::GetHistory::from_bytes(q).is_ok() {
+            let post = enums::MessageMedia::PaidMedia(types::MessageMediaPaidMedia {
+                stars_amount: 3,
+                extended_media: vec![preview(None, &[])],
+            });
+            return Reply::Result(history(&[(7, post.clone()), (8, post.clone()), (9, post)]));
+        }
+        if messages::SetTyping::from_bytes(q).is_ok() {
+            return Reply::Disconnect;
+        }
+        if let Ok(req) = messages::GetExtendedMedia::from_bytes(q) {
+            assert!(matches!(req.peer, enums::InputPeer::User(u) if u.user_id == 77));
+            if sent.fetch_add(1, Ordering::SeqCst) == 1 {
+                assert_eq!(req.id, vec![9]);
+                return Reply::Silence;
+            }
+            assert_eq!(req.id, vec![7, 9]);
+            return Reply::Result(
+                types::Updates {
+                    updates: vec![full_item(77, 7)],
+                    chats: vec![],
+                    users: vec![],
+                    date: 1,
+                    seq: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    let visible = || ClientCommand::RefreshPaidPreviews {
+        chat: CHAT,
+        visible: vec![7, 7, 9, 123],
+    };
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 3));
+    app.client.dispatch(visible());
+    app.client.dispatch(ClientCommand::SendTyping(CHAT));
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    let clock = AfterReconnect::advance();
+    assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
+    assert_eq!(app.client.snapshot_ref().stale_paid_previews.len(), 3);
+    app.client.dispatch(visible());
+    app.client.dispatch(visible());
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.id == 7 && matches!(m.attachment, Some(MessageAttachment::Photo { .. })))
+    }));
+    app.client.dispatch(visible());
+    app.client.tick();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let stale = &app.client.snapshot_ref().stale_paid_previews;
+    assert!(stale.contains(&8) && stale.contains(&9) && !stale.contains(&7));
+    // A passive update after reconnect supersedes the cached preview before it scrolls into view.
+    let update = enums::Update::MessageExtendedMedia(types::UpdateMessageExtendedMedia {
+        peer: enums::Peer::User(types::PeerUser { user_id: 77 }),
+        msg_id: 8,
+        extended_media: vec![preview(Some(45), &[])],
+    });
+    app.deliver(
+        types::Updates {
+            updates: vec![update],
+            users: vec![],
+            chats: vec![],
+            date: 1,
+            seq: 0,
+        }
+        .to_bytes(),
+    );
+    assert_eq!(app.client.snapshot_ref().stale_paid_previews, vec![9]);
+    app.client.dispatch(ClientCommand::RefreshPaidPreviews {
+        chat: CHAT,
+        visible: vec![8],
+    });
+    clock.elapse(std::time::Duration::from_secs(15));
+    app.client.dispatch(visible());
+    app.client.tick();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    clock.elapse(std::time::Duration::from_millis(1));
+    app.client.dispatch(visible());
+    assert!(app.tick_until(|_| requests.load(Ordering::SeqCst) == 2));
+}

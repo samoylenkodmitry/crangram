@@ -2117,6 +2117,13 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::LoadOlderHistory);
     }
 
+    pub(crate) fn on_paid_previews_visible(&self, visible: Vec<i64>) {
+        self.telegram.dispatch(ClientCommand::RefreshPaidPreviews {
+            chat: self.chat,
+            visible,
+        });
+    }
+
     pub(crate) fn on_mark_read(&self, chat: ChatId, max_id: i64) {
         self.telegram
             .dispatch(ClientCommand::MarkRead { chat, max_id });

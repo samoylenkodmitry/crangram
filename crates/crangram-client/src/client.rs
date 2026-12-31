@@ -79,6 +79,7 @@ mod mutes;
 mod notifications;
 mod notify_settings;
 mod outgoing;
+mod paid_recovery;
 mod passkeys;
 mod passport;
 mod pinned;
@@ -365,6 +366,7 @@ pub(crate) enum PendingRpc {
         first_name: String,
         last_name: String,
     },
+    RefreshPaidPreviews,
     GetHistory {
         chat: ChatId,
         offset_id: i32,
@@ -1597,6 +1599,7 @@ pub struct TelegramClient {
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
+    paid_recovery: paid_recovery::PaidRecovery,
     pub(crate) message_media_ids: HashMap<(i64, i64), MediaObjectId>,
     pub(crate) cached_media_keys: HashSet<String>,
     pub(crate) queued_avatars: HashSet<String>,
@@ -2056,6 +2059,7 @@ impl TelegramClient {
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
+            paid_recovery: paid_recovery::PaidRecovery::default(),
             message_media_ids: HashMap::new(),
             cached_media_keys: list_media_keys(),
             queued_avatars: HashSet::new(),
@@ -2357,6 +2361,9 @@ impl TelegramClient {
             ClientCommand::DismissHistoryError => {
                 self.history_error = None;
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
+            ClientCommand::RefreshPaidPreviews { chat, visible } => {
+                paid_recovery::refresh(self, chat, visible);
             }
             ClientCommand::LoadOlderHistory => sync::handle_load_older_history(self),
             ClientCommand::Search(query) => {
@@ -4713,6 +4720,7 @@ impl TelegramClient {
                 archive_snooze::on_disconnect(self);
                 member_actions::on_disconnect(self);
                 reactions::on_disconnect(self);
+                paid_recovery::disconnect(self);
                 contact_policy::disconnect(self);
                 bot_interactions::on_disconnect(self);
                 bot_extensions::on_disconnect(self);
@@ -4923,6 +4931,7 @@ impl TelegramClient {
                 first_name,
                 last_name,
             } => sync::on_profile_updated(self, first_name, last_name, body),
+            PendingRpc::RefreshPaidPreviews => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::GetHistory { chat, .. } => sync::on_history(self, chat, body),
             PendingRpc::PeekHistory { chat } => sync::on_peek_history(self, chat, body),
             PendingRpc::LoadPinnedMessages {
@@ -6294,6 +6303,7 @@ impl TelegramClient {
                 log::debug!("optional dialog/participant fetch failed: {error}");
                 return;
             }
+            PendingRpc::RefreshPaidPreviews => return,
             PendingRpc::GetHistory { chat, offset_id } => {
                 self.fail_history(chat, None, offset_id, &error);
                 return;
@@ -7811,6 +7821,9 @@ impl TelegramClient {
             );
             self.cached_snapshot.interrupted_edits =
                 interrupted_edits::visible(self, &active_messages);
+            self.cached_snapshot.stale_paid_previews = self
+                .paid_recovery
+                .visible(self.active_chat, &active_messages);
             self.cached_snapshot.active_messages = active_messages;
             let draft = self
                 .active_chat
@@ -8255,6 +8268,7 @@ fn empty_snapshot() -> AppSnapshot {
         can_send_when_online: false,
         has_discussion: false,
         active_chat: None,
+        stale_paid_previews: Vec::new(),
         active_messages: Vec::new(),
         active_draft_preview: DraftPreviewPreference::Automatic,
         composer_card: None,
