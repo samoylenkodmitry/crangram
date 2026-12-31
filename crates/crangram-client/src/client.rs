@@ -48,6 +48,7 @@ mod account_limits;
 mod ai_assist;
 mod album_composer;
 mod bot_management;
+mod business_links;
 mod calendar;
 mod call_history;
 mod channel_direct_messages;
@@ -572,6 +573,7 @@ pub(crate) enum PendingRpc {
         slug: String,
     },
     Devices(devices::Request),
+    BusinessLinks(u64, business_links::Operation),
     StarsBalance(u64),
     AccountLimits(u64),
     StarsHistory(u64),
@@ -1718,6 +1720,7 @@ pub struct TelegramClient {
     business_zone_seq: u64,
     status_choices_seq: u64,
     self_extended_seq: u64,
+    business_links_seq: u64,
     stars_balance_seq: u64,
     limits_seq: u64,
     stars_history_seq: u64,
@@ -2186,6 +2189,7 @@ impl TelegramClient {
             business_zone_seq: 0,
             status_choices_seq: 0,
             self_extended_seq: 0,
+            business_links_seq: 0,
             stars_balance_seq: 0,
             limits_seq: 0,
             stars_history_seq: 0,
@@ -3229,6 +3233,13 @@ impl TelegramClient {
             ClientCommand::LoadStarsSubscriptions(page) => stars_history::subscriptions(self, page),
             ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
             ClientCommand::LoadAccountLimits => account_limits::load(self),
+            ClientCommand::ChangeBusinessLink { original, change } => {
+                business_links::change(self, original, change);
+            }
+            ClientCommand::LoadBusinessLinks => business_links::load(self),
+            ClientCommand::CreateBusinessLink { title, message } => {
+                business_links::create(self, title, &message);
+            }
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
             ClientCommand::LoadBusinessZone(chat) => business_zone::load(self, chat),
             ClientCommand::LoadEmojiStatuses(list) => emoji_status::load(self, list),
@@ -5132,6 +5143,9 @@ impl TelegramClient {
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, Some(body)),
+            PendingRpc::BusinessLinks(seq, action) => {
+                business_links::receive(self, seq, action, body);
+            }
             PendingRpc::StarsBalance(seq) => stars_balance::receive(self, seq, body),
             PendingRpc::StarsSubscriptions(seq) => {
                 stars_history::receive_subscriptions(self, seq, body);
@@ -6669,6 +6683,10 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
+            PendingRpc::BusinessLinks(seq, _) => {
+                business_links::failed(self, seq, &error.message);
+                return;
+            }
             PendingRpc::StarsBalance(seq) => {
                 stars_balance::failed(self, seq);
                 return;

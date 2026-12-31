@@ -7,6 +7,7 @@ mod app_icon_prefs;
 pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
+mod business_links;
 mod data_portability;
 mod data_usage;
 mod downloads;
@@ -101,6 +102,9 @@ pub(crate) fn SettingsDialog(
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
             return websites::WebsitesDialog(data.websites, vm, palette);
+        }
+        crate::presentation::SettingsPage::BusinessLinks => {
+            return business_links::BusinessLinksPage(vm, palette);
         }
         crate::presentation::SettingsPage::StarsSubscriptions => {
             return stars_history::SubscriptionsDialog(vm, palette);
@@ -369,6 +373,15 @@ pub(crate) fn SettingsDialog(
                                 });
                                 stars_balance::StarsBalanceRow(saved_uid, vm, palette);
                                 account_limits::LimitsRow(saved_uid, profile.premium, vm, palette);
+                                PillButton(
+                                    "Business chat links".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-business-links"),
+                                    move || vm.get().on_open_business_links(),
+                                );
                                 PillButton(
                                     "Accounts".to_string(),
                                     palette.surface,

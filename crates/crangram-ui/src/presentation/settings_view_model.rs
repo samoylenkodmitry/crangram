@@ -419,6 +419,25 @@ impl SettingsViewModel {
         self.telegram.self_extended_profile()
     }
 
+    pub(crate) fn on_change_business_link(
+        &self,
+        original: crangram_client::BusinessLink,
+        change: crangram_client::BusinessLinkChange,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ChangeBusinessLink { original, change });
+    }
+
+    pub(crate) fn on_open_business_links(&self) {
+        self.page.set(super::SettingsPage::BusinessLinks);
+        self.telegram.dispatch(ClientCommand::LoadBusinessLinks);
+    }
+
+    pub(crate) fn on_create_business_link(&self, title: String, message: String) {
+        self.telegram
+            .dispatch(ClientCommand::CreateBusinessLink { title, message });
+    }
+
     pub(crate) fn on_open_stars_history(&self) {
         self.page.set(super::SettingsPage::StarsHistory);
         self.on_load_stars_history(crangram_client::StarsPage::Latest);
