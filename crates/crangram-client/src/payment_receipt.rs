@@ -29,6 +29,8 @@ pub enum ReceiptStatus {
 /// Receipt data safe to present in the chat. Shipping addresses and payment credentials stay out of snapshots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiptDetails {
+    /// Seller matched to the bot in this receipt, when Telegram supplies a usable peer.
+    pub seller: Option<ReceiptSeller>,
     /// Item name from the invoice.
     pub title: String,
     /// Payment time in Unix seconds.
@@ -43,4 +45,13 @@ pub struct ReceiptDetails {
     pub shipping: Option<String>,
     /// Optional formatted tip.
     pub tip: Option<String>,
+}
+
+/// The merchant bot for a single payment. The payment provider is a different peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptSeller {
+    /// ID of the bot that issued the invoice.
+    pub bot_id: i64,
+    /// Display name of the bot.
+    pub name: String,
 }

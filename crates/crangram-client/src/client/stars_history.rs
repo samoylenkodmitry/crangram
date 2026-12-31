@@ -9,8 +9,8 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, sync, tracked_rpc};
 use crate::{
-    AuthStage, DirtySlices, SearchPhase, StarAmount, StarTransaction, StarTransferStatus,
-    StarsPage, updates::peer_to_chat_id,
+    AuthStage, DirtySlices, SearchPhase, StarAmount, StarSubscription, StarTransaction,
+    StarTransferStatus, StarsList, StarsPage, SubscriptionStatus, updates::peer_to_chat_id,
 };
 
 const PAGE_LIMIT: i32 = 30;
@@ -20,27 +20,42 @@ fn progress(c: &mut TelegramClient, phase: SearchPhase) {
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(super) fn load(c: &mut TelegramClient, page: StarsPage) {
-    let history = &mut c.self_extended_profile.stars_history;
-    if !matches!(c.auth_stage, AuthStage::Authorized) || history.phase == SearchPhase::Loading {
-        return;
+fn offset<T>(list: &mut StarsList<T>, page: StarsPage) -> Option<String> {
+    if list.phase == SearchPhase::Loading {
+        return None;
     }
-    let offset = match page {
+    match page {
         StarsPage::Latest => {
-            *history = Default::default();
-            String::new()
+            // Keep the visible page until a valid replacement arrives.
+            list.next_offset = None;
+            Some(String::new())
         }
-        StarsPage::Older => {
-            let Some(offset) = &history.next_offset else {
-                return;
-            };
-            offset.to_owned()
-        }
-    };
+        StarsPage::Older => list.next_offset.clone(),
+    }
+}
+
+fn submit(
+    c: &mut TelegramClient,
+    request: &impl crangram_tl::TlFunction,
+    response: PendingRpc,
+) -> SearchPhase {
     if !c.link.is_ready() {
-        progress(c, SearchPhase::Offline);
+        return SearchPhase::Offline;
+    }
+    if tracked_rpc(&mut c.link, &mut c.pending_rpcs, request, response).is_ok() {
+        SearchPhase::Loading
+    } else {
+        SearchPhase::Failed
+    }
+}
+
+pub(super) fn load(c: &mut TelegramClient, page: StarsPage) {
+    if !matches!(c.auth_stage, AuthStage::Authorized) {
         return;
     }
+    let Some(offset) = offset(&mut c.self_extended_profile.stars_history, page) else {
+        return;
+    };
     let request = functions::payments::GetStarsTransactions {
         ton: false,
         inbound: false,
@@ -53,11 +68,96 @@ pub(super) fn load(c: &mut TelegramClient, page: StarsPage) {
     };
     c.stars_history_seq = c.stars_history_seq.wrapping_add(1);
     let response = PendingRpc::StarsHistory(c.stars_history_seq);
-    if tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, response).is_ok() {
-        progress(c, SearchPhase::Loading);
-    } else {
-        progress(c, SearchPhase::Failed);
+    let phase = submit(c, &request, response);
+    progress(c, phase);
+}
+
+pub(super) fn subscriptions(c: &mut TelegramClient, page: StarsPage) {
+    if !matches!(c.auth_stage, AuthStage::Authorized) {
+        return;
     }
+    let Some(offset) = offset(&mut c.self_extended_profile.stars_subscriptions, page) else {
+        return;
+    };
+    let request = functions::payments::GetStarsSubscriptions {
+        missing_balance: false,
+        peer: enums::InputPeer::Self_(types::InputPeerSelf),
+        offset,
+    };
+    c.stars_subscriptions_seq = c.stars_subscriptions_seq.wrapping_add(1);
+    let response = PendingRpc::StarsSubscriptions(c.stars_subscriptions_seq);
+    c.self_extended_profile.stars_subscriptions.phase = submit(c, &request, response);
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+fn pending_subscriptions(c: &TelegramClient, seq: u64) -> bool {
+    c.stars_subscriptions_seq == seq
+        && c.self_extended_profile.stars_subscriptions.phase == SearchPhase::Loading
+}
+
+pub(super) fn subscriptions_failed(c: &mut TelegramClient, seq: u64) {
+    if pending_subscriptions(c, seq) {
+        c.self_extended_profile.stars_subscriptions.phase = SearchPhase::Failed;
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+    }
+}
+
+fn subscription(c: &TelegramClient, row: types::StarsSubscription) -> Option<StarSubscription> {
+    if row.id.is_empty()
+        || row.pricing.amount <= 0
+        || row.pricing.period <= 0
+        || row.until_date <= 0
+    {
+        return None;
+    }
+    let status = if row.missing_balance {
+        SubscriptionStatus::InsufficientBalance
+    } else if row.bot_canceled {
+        SubscriptionStatus::CanceledByBot
+    } else if row.canceled {
+        SubscriptionStatus::Canceled
+    } else if row.can_refulfill {
+        SubscriptionStatus::CanRejoin
+    } else {
+        SubscriptionStatus::Renewing
+    };
+    Some(StarSubscription {
+        id: row.id,
+        status,
+        until_date: row.until_date,
+        title: row.title.filter(|s| !s.trim().is_empty()),
+        source: sync::display_name_for_peer(c, peer_to_chat_id(&row.peer)),
+        amount: StarAmount::from_parts(row.pricing.amount, 0)?,
+        period: std::time::Duration::from_secs(u64::try_from(row.pricing.period).ok()?),
+    })
+}
+
+pub(super) fn receive_subscriptions(c: &mut TelegramClient, seq: u64, body: &[u8]) {
+    if !pending_subscriptions(c, seq) {
+        return;
+    }
+    let Ok(status) = types::payments::StarsStatus::from_bytes(body) else {
+        return subscriptions_failed(c, seq);
+    };
+    let next = status
+        .subscriptions_next_offset
+        .filter(|cursor| !cursor.is_empty());
+    if next.is_some() && next == c.self_extended_profile.stars_subscriptions.next_offset {
+        return subscriptions_failed(c, seq);
+    }
+    sync::ingest_users_chats(c, &status.users, &status.chats);
+    let Some(rows) = status
+        .subscriptions
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| subscription(c, row))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return subscriptions_failed(c, seq);
+    };
+    let list = &mut c.self_extended_profile.stars_subscriptions;
+    apply_page(list, rows, next, |row| (&row.id, ()));
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
 fn source(c: &TelegramClient, peer: &enums::StarsTransactionPeer) -> String {
@@ -134,21 +234,31 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
         return failed(c, seq);
     };
     let history = &mut c.self_extended_profile.stars_history;
-    merge(Arc::make_mut(&mut history.entries), rows);
-    history.next_offset = next;
-    progress(c, SearchPhase::Ready);
+    apply_page(history, rows, next, |row| (&row.id, row.refund));
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
 // Telegram can repeat a pending transfer on the next page with a new status.
 // A refund and the original charge are separate entries even when their IDs match.
-fn merge(entries: &mut Vec<StarTransaction>, page: Vec<StarTransaction>) {
+fn apply_page<T: Clone, K: Eq + std::hash::Hash>(
+    list: &mut StarsList<T>,
+    page: Vec<T>,
+    next: Option<String>,
+    key: impl Fn(&T) -> (&str, K),
+) {
+    if list.next_offset.is_none() {
+        list.entries = Arc::default();
+    }
+    list.next_offset = next;
+    list.phase = SearchPhase::Ready;
+    let entries = Arc::make_mut(&mut list.entries);
     let mut positions = HashMap::new();
     for (index, item) in entries.iter().enumerate() {
-        positions.insert((item.id.as_str(), item.refund), index);
+        positions.insert(key(item), index);
     }
     let mut changes = Vec::with_capacity(page.len());
     for item in &page {
-        let id = (item.id.as_str(), item.refund);
+        let id = key(item);
         let index = positions.len();
         changes.push(*positions.entry(id).or_insert(index));
     }

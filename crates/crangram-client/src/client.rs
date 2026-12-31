@@ -553,6 +553,7 @@ pub(crate) enum PendingRpc {
     Devices(devices::Request),
     StarsBalance(u64),
     StarsHistory(u64),
+    StarsSubscriptions(u64),
     Websites(websites::Request),
     GetAllStickers,
     GetStickerSet {
@@ -1688,6 +1689,7 @@ pub struct TelegramClient {
     self_extended_seq: u64,
     stars_balance_seq: u64,
     stars_history_seq: u64,
+    stars_subscriptions_seq: u64,
     pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
     pub(crate) active_contact_photo_users: HashSet<i64>,
     forward_batches: HashMap<u64, forwarding::ForwardBatchProgress>,
@@ -2149,6 +2151,7 @@ impl TelegramClient {
             self_extended_seq: 0,
             stars_balance_seq: 0,
             stars_history_seq: 0,
+            stars_subscriptions_seq: 0,
             self_extended_profile: crate::SelfExtendedProfileState::default(),
             active_contact_photo_users: HashSet::new(),
             forward_batches: HashMap::new(),
@@ -3128,6 +3131,7 @@ impl TelegramClient {
                     file_reference,
                 );
             }
+            ClientCommand::LoadStarsSubscriptions(page) => stars_history::subscriptions(self, page),
             ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
             ClientCommand::LoadSelfExtendedProfile => {
@@ -5008,6 +5012,9 @@ impl TelegramClient {
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::StarsBalance(seq) => stars_balance::receive(self, seq, body),
+            PendingRpc::StarsSubscriptions(seq) => {
+                stars_history::receive_subscriptions(self, seq, body);
+            }
             PendingRpc::StarsHistory(seq) => stars_history::receive(self, seq, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
@@ -6495,6 +6502,10 @@ impl TelegramClient {
             }
             PendingRpc::GetDefaultHistoryTtl | PendingRpc::SetDefaultHistoryTtl { .. } => {
                 history_cleanup::on_default_history_ttl_error(self, &error);
+                return;
+            }
+            PendingRpc::StarsSubscriptions(seq) => {
+                stars_history::subscriptions_failed(self, seq);
                 return;
             }
             PendingRpc::StarsHistory(seq) => {

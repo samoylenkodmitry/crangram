@@ -93,6 +93,27 @@ fn ReceiptContent(receipt: &PaymentReceipt, vm: Handle<ChatViewModel>, palette: 
             if let Some(id) = &data.transaction_id {
                 detail(format!("Transaction · {id}"));
             }
+            if let Some(seller) = &data.seller {
+                let bot_id = seller.bot_id;
+                let command = if data.transaction_id.is_some() {
+                    "/paysupport"
+                } else {
+                    "/support"
+                };
+                detail(format!(
+                    "For refunds or payment help, send {command} to {}.",
+                    seller.name
+                ));
+                PillButton(
+                    "Contact seller".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("receipt-seller"),
+                    move || vm.get().on_contact_seller(bot_id),
+                );
+            }
         }
     }
     PillButton(

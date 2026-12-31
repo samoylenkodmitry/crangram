@@ -50,6 +50,15 @@ pub(super) fn StarsBalanceRow(
                     .test_tag("settings-stars-history"),
                 move || vm.get().on_open_stars_history(),
             );
+            PillButton(
+                "Stars subscriptions".into(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-stars-subscriptions"),
+                move || vm.get().on_open_stars_subscriptions(),
+            );
         }
     });
 }

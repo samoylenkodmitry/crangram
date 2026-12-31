@@ -1676,6 +1676,12 @@ impl ChatViewModel {
             .dispatch(ClientCommand::OpenPaymentReceipt { chat, source });
     }
 
+    pub(crate) fn on_contact_seller(&self, bot_id: i64) {
+        self.on_close_receipt();
+        self.telegram
+            .dispatch(ClientCommand::OpenChat(Some(ChatId::User(bot_id))));
+    }
+
     pub(crate) fn on_close_receipt(&self) {
         self.telegram.dispatch(ClientCommand::ClosePaymentReceipt);
     }
