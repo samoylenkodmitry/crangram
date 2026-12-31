@@ -1,6 +1,7 @@
 // Full-screen native Telegram conversation pane for a channel's linked discussion group or a single post's comments.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::BTreeSet,
     rc::Rc,
@@ -35,11 +36,13 @@ use cranpose_coroflow::{
 
 use crate::{
     arrivals::Arrivals,
+    bubble_look::BubbleLook,
     chat_bars::{SelectionActionBar, SelectionBarProps},
     composer_assist::try_format_shortcut,
     drop_handler::{
         DropZoneOverlay, append_text_to_composer, dropped_text_payload, send_dropped_items,
     },
+    header_blur::{ListGrows, ListVeil},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     media_gallery::{MediaGalleryDialog, collect_discussion_gallery_items},
@@ -509,7 +512,7 @@ fn DiscussionPane(
         },
     );
 
-    let bubble_max_w = (max_width_dp * 0.78).clamp(220.0, 520.0);
+    let bubble_max_w = BubbleLook::current().widest(max_width_dp);
     let page_row = page_target.and_then(|id| {
         entries
             .iter()
@@ -937,11 +940,7 @@ fn DiscussionPane(
                                         label,
                                         ..
                                     }) => {
-                                        CenteredPillDivider(
-                                            label,
-                                            palette.sidebar_bg,
-                                            palette.text_secondary,
-                                        );
+                                        CenteredPillDivider(label, palette);
                                     }
                                     DiscussionEntry::Timeline(TimelineItem::UnreadDivider) => {}
                                     DiscussionEntry::Timeline(TimelineItem::Album {
@@ -960,7 +959,8 @@ fn DiscussionPane(
                                             rememberEntrance(&arrivals_body, last)
                                         });
                                         let album_items: Arc<[ChatMessage]> = Arc::from(slice);
-                                        let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
+                                        let top_gap =
+                                            BubbleLook::current().gap_before(grouped_with_prev);
                                         let is_highlighted = highlighted_msg.is_some_and(|id| {
                                             id >= first_msg_id && id <= last_msg_id
                                         });
@@ -1019,7 +1019,8 @@ fn DiscussionPane(
                                         let Some(msg) = msgs_body.get(msg_index).cloned() else {
                                             return;
                                         };
-                                        let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
+                                        let top_gap =
+                                            BubbleLook::current().gap_before(grouped_with_prev);
                                         let is_highlighted = highlighted_msg == Some(msg.id);
                                         let is_checked =
                                             selected_ids.get().contains(group_chat, msg.id);
@@ -1107,8 +1108,12 @@ fn DiscussionPane(
             },
         );
 
-        crate::header_blur::HeaderBlur(top_chrome_h, palette);
-        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
+        for (edge, bar) in [
+            (LiquidScrollEdge::Top, top_chrome_h),
+            (LiquidScrollEdge::Bottom, bottom_chrome_h),
+        ] {
+            ListVeil(list_state, ListGrows::Down, edge, bar, palette);
+        }
 
         let view_top = Arc::clone(&view_hdr);
         Box(
@@ -1232,11 +1237,11 @@ fn DiscussionPane(
                             show_emojis,
                             show_attach,
                             recording: recording_bot.clone(),
-                            input_placeholder: if is_thread {
+                            input_placeholder: Cow::Borrowed(if is_thread {
                                 "Add a comment…"
                             } else {
                                 "Message…"
-                            },
+                            }),
                             input_test_tag: "discussion-input",
                             send_override: Some(send_c.clone()),
                             schedule_mode: ComposerScheduleMode::Disabled,

@@ -27,11 +27,27 @@ const FIRST_SCREEN: usize = 14;
 const SIGNS: [(LineIcon, &[&str]); 5] = [
     (
         LineIcon::Megaphone,
-        &["release", "news", "announce", "update", "анонс", "новост", "релиз"],
+        &[
+            "release",
+            "news",
+            "announce",
+            "update",
+            "анонс",
+            "новост",
+            "релиз",
+        ],
     ),
     (
         LineIcon::Question,
-        &["question", "help", "support", "faq", "q&a", "вопрос", "помощ"],
+        &[
+            "question",
+            "help",
+            "support",
+            "faq",
+            "q&a",
+            "вопрос",
+            "помощ",
+        ],
     ),
     (
         LineIcon::Rocket,
@@ -43,7 +59,16 @@ const SIGNS: [(LineIcon, &[&str]); 5] = [
     ),
     (
         LineIcon::Cup,
-        &["off topic", "off-topic", "offtopic", "random", "lounge", "coffee", "флуд", "болтал"],
+        &[
+            "off topic",
+            "off-topic",
+            "offtopic",
+            "random",
+            "lounge",
+            "coffee",
+            "флуд",
+            "болтал",
+        ],
     ),
 ];
 
@@ -310,7 +335,8 @@ fn News(time: String, unread: u32, is_muted: bool, palette: CrangramPalette) {
                 );
             }
             Box(
-                Modifier::empty().height_in(if time.is_empty() { 0.0 } else { 26.0 }, f32::INFINITY),
+                Modifier::empty()
+                    .height_in(if time.is_empty() { 0.0 } else { 26.0 }, f32::INFINITY),
                 BoxSpec::new(),
                 move || LargeCountBadge(unread, fill, palette.text_on_accent),
             );

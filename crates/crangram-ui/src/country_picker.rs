@@ -7,8 +7,8 @@ use crate::{
     list_actions::ActionDialog,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, CrangramVerticalScrollbar, InputFieldSpec, StyledTextField,
-        glass_modal_modifier, single_line_options,
+        Callback, CrangramVerticalScrollbar, InputFieldSpec, StyledTextField, glass_modal_modifier,
+        single_line_options,
     },
 };
 

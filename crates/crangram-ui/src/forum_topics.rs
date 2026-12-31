@@ -12,8 +12,8 @@ use cranpose::{
     liquid::LiquidScrollEdge,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LazyListState, LazyRow, LazyRowSpec, LinearArrangement, Modifier,
-        PaddingValues, Text, composable, rememberLazyListState, rememberMutableStateOf,
+        LazyListScope, LazyListState, Modifier, PaddingValues, Text, composable,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::Scaffold,
@@ -25,6 +25,7 @@ use crate::{
         DeleteTopicConfirmDialog, ForumManageFloatingBar, ForumTopicEditorDialog, TopicEditorMode,
         TopicMutationAvailability,
     },
+    header_blur::{ListGrows, ListVeil},
     icons::IconKind,
     list_actions::{ActionChip, QuickMenu, QuickMenuItem},
     list_pane::{ListPane, PANE_OVER, list_inset},
@@ -33,6 +34,7 @@ use crate::{
     theme::{CrangramPalette, text_style},
     topic_heading::TopicHeading,
     topic_row::{self, TopicLine, TopicRow},
+    topic_tabs::{OpenTopic, TopicTabs},
     widgets::{Callback, CrangramVerticalScrollbar, GlassHairline, PillButton},
 };
 
@@ -298,9 +300,10 @@ pub(crate) fn ForumTopicsPage(
                 ColumnSpec::new(),
                 move || {
                     if layout == ForumTopicLayout::TopTabs {
-                        ForumTopicTabStrip(
+                        TopicTabs(
                             chat_id,
                             Arc::clone(&tabs),
+                            OpenTopic::None,
                             "forum-top-tabs-strip",
                             palette,
                             vm,
@@ -317,9 +320,10 @@ pub(crate) fn ForumTopicsPage(
                 ColumnSpec::new(),
                 move || {
                     if layout == ForumTopicLayout::BottomStrip {
-                        ForumTopicTabStrip(
+                        TopicTabs(
                             chat_id,
                             Arc::clone(&tabs),
+                            OpenTopic::None,
                             "forum-bottom-tabs-strip",
                             palette,
                             vm,
@@ -394,7 +398,11 @@ pub(crate) fn ForumTopicsPage(
                                         },
                                     );
                                     if at + 1 < last {
-                                        GlassHairline(palette, topic_row::TITLE_START, topic_row::END);
+                                        GlassHairline(
+                                            palette,
+                                            topic_row::TITLE_START,
+                                            topic_row::END,
+                                        );
                                     }
                                 },
                             );
@@ -405,12 +413,19 @@ pub(crate) fn ForumTopicsPage(
                             }
                         },
                     );
-                    crate::header_blur::HeaderBlur(padding.top, palette);
+                    ListVeil(
+                        list,
+                        ListGrows::Down,
+                        LiquidScrollEdge::Top,
+                        padding.top,
+                        palette,
+                    );
                     // One button over the rows is a glass of its own. A bar of tabs needs calm ground.
                     if layout == ForumTopicLayout::BottomStrip || !is_clear() {
                         crate::header_blur::BarBlur(
                             LiquidScrollEdge::Bottom,
                             padding.bottom,
+                            1.0,
                             palette,
                         );
                     }
@@ -469,52 +484,6 @@ fn NoTopics(filter: TopicFilter, palette: CrangramPalette) {
             .test_tag("no-topics")
             .padding_symmetric(12.0, 8.0),
         text_style(17.0, FontWeight::NORMAL, palette.text_secondary),
-    );
-}
-
-#[composable]
-fn ForumTopicTabStrip(
-    chat_id: ChatId,
-    topics: Arc<[ForumTopicSummary]>,
-    tag: &'static str,
-    palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
-) {
-    let scroll = rememberLazyListState();
-    LazyRow(
-        crate::glass::floating_bar(Modifier::empty(), palette)
-            .test_tag(tag)
-            .padding(4.0)
-            .clip_to_bounds(),
-        scroll,
-        LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-        move |scope| {
-            scope.item(move || {
-                PillButton(
-                    "All".to_owned(),
-                    palette.surface,
-                    palette.accent_text,
-                    Modifier::empty().test_tag("forum-strip-all"),
-                    move || vm.get().on_select_forum_topic(chat_id, None),
-                );
-            });
-            let keys = Arc::clone(&topics);
-            let items = Arc::clone(&topics);
-            scope.items(
-                LazyItems::new(items.len()).key(move |at| u64::from(keys[at].id.cast_unsigned())),
-                move |at| {
-                    let item = &items[at];
-                    let id = item.id;
-                    PillButton(
-                        item.title.clone(),
-                        palette.surface,
-                        palette.text_primary,
-                        Modifier::empty().test_tag(format!("forum-strip-topic-{id}")),
-                        move || vm.get().on_select_forum_topic(chat_id, Some(id)),
-                    );
-                },
-            );
-        },
     );
 }
 

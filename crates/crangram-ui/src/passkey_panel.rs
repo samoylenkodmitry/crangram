@@ -4,8 +4,8 @@
 use crangram_client::PasskeyChallengeView;
 use cranpose::{
     prelude::{
-        Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier, MutableState, Row, RowSpec,
-        Text, TextFieldState, composable, remember, rememberMutableStateOf,
+        Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier, MutableState, Row,
+        RowSpec, Text, TextFieldState, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -56,8 +56,8 @@ pub(crate) fn PasskeyPanel(
                 let user_handle = String::from_utf8(resp.user_handle.clone())
                     .unwrap_or_else(|_| base64url_encode(&resp.user_handle));
                 error_msg.set(None);
-                vm.get().on_finish_passkey_login(
-                    crangram_client::PasskeyLoginAssertion {
+                vm.get()
+                    .on_finish_passkey_login(crangram_client::PasskeyLoginAssertion {
                         id: resp.id,
                         raw_id,
                         client_data_json: resp.client_data_json,
@@ -65,8 +65,7 @@ pub(crate) fn PasskeyPanel(
                         signature: resp.signature,
                         user_handle,
                         migration_origin: None,
-                    },
-                );
+                    });
             }
             Err(PasskeyError::Cancelled) => {
                 error_msg.set(Some("Platform passkey sign-in cancelled.".to_owned()));
@@ -117,8 +116,7 @@ pub(crate) fn PasskeyPanel(
                         .test_tag("auth-passkey-platform-btn"),
                     move || {
                         error_msg.set(None);
-                        platform_trigger
-                            .set(platform_trigger.get_non_reactive().wrapping_add(1));
+                        platform_trigger.set(platform_trigger.get_non_reactive().wrapping_add(1));
                     },
                 );
             }
@@ -176,10 +174,8 @@ pub(crate) fn PasskeyPanel(
                             .test_tag("auth-passkey-submit"),
                         move || {
                             let id = passkey_cred_id.text().trim().to_owned();
-                            let user_handle =
-                                passkey_user_handle.text().trim().to_owned();
-                            let client_data_json =
-                                passkey_client_data.text().trim().to_owned();
+                            let user_handle = passkey_user_handle.text().trim().to_owned();
+                            let client_data_json = passkey_client_data.text().trim().to_owned();
                             let auth_data = passkey_auth_data.text().trim().to_owned();
                             let sig = passkey_signature.text().trim().to_owned();
                             if id.is_empty()
@@ -189,8 +185,7 @@ pub(crate) fn PasskeyPanel(
                                 || sig.is_empty()
                             {
                                 error_msg.set(Some(
-                                    "Complete all passkey assertion fields first."
-                                        .to_owned(),
+                                    "Complete all passkey assertion fields first.".to_owned(),
                                 ));
                                 return;
                             }

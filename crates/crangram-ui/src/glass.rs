@@ -10,6 +10,7 @@ use cranpose::{
 use cranpose_animation::animate_float_as_state_with_initial;
 
 use crate::{
+    bubble_look::BubbleLook,
     data::GlassSurface,
     live_glass::material,
     motion::{Entrance, colour_shift, entering},
@@ -59,13 +60,12 @@ impl BubbleLayout {
     }
 
     pub(crate) fn surface(self, tint: Color, ring: Color) -> Modifier {
-        const OUTER: f32 = 16.0;
-        const JOIN: f32 = 4.0;
-        let top = if self.grouped_with_prev { JOIN } else { OUTER };
+        let BubbleLook { corner, join, .. } = BubbleLook::current();
+        let top = if self.grouped_with_prev { join } else { corner };
         let shape = if self.outgoing {
-            RoundedCornerShape::new(OUTER, top, JOIN, OUTER)
+            RoundedCornerShape::new(corner, top, join, corner)
         } else {
-            RoundedCornerShape::new(top, OUTER, OUTER, JOIN)
+            RoundedCornerShape::new(top, corner, corner, join)
         };
         let surface = material(GlassSurface::Bubbles)
             .lay(Modifier::empty(), LiquidShape::Corners(shape), tint)
@@ -146,17 +146,14 @@ pub(crate) fn Bubble(size: f32, palette: CrangramPalette) {
     if !crate::live_glass::is_clear() {
         return;
     }
-    let drop = Pane {
-        surface: GlassSurface::Bubbles,
-        shape: LiquidShape::Circle,
-        tint: palette.surface.with_alpha(0.0),
-    };
-    Box(
-        drop.lay(Modifier::empty().size_points(size, size))
-            .hide_from_accessibility(),
-        BoxSpec::new(),
-        || {},
+    // A picture is much brighter than the water, so the rim over it needs less light.
+    const SHINE: f32 = 0.4;
+    let drop = material(GlassSurface::Bubbles).dimmed(SHINE).lay(
+        Modifier::empty().size_points(size, size),
+        LiquidShape::Circle,
+        palette.surface.with_alpha(0.0),
     );
+    Box(drop.hide_from_accessibility(), BoxSpec::new(), || {});
 }
 
 /// The glass of a button with a label.

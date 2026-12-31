@@ -50,12 +50,17 @@ pub(crate) struct ChatMenu {
 
 /// The button of the menu. The menu opens under it.
 #[composable]
-pub(crate) fn ChatMenuButton(menu: ChatMenu, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
+pub(crate) fn ChatMenuButton(
+    menu: ChatMenu,
+    size: f32,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
     let is_open = rememberMutableStateOf(|| false);
     let button = rememberMutableStateOf(|| Rect::from_size(cranpose::prelude::Size::ZERO));
     VectorIconButtonWithModifier(
         IconKind::More,
-        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+        IconButtonSpec::round(palette.surface, palette.text_primary, size),
         Modifier::empty()
             .test_tag("chat-menu-btn")
             .report_window_rect_state(button),

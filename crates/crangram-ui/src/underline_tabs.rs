@@ -2,11 +2,7 @@
 
 use std::sync::Arc;
 
-use cranpose::{
-    liquid::LiquidMotion,
-    prelude::*,
-    text::FontWeight,
-};
+use cranpose::{liquid::LiquidMotion, prelude::*, text::FontWeight};
 use cranpose_animation::{animateColorAsState, animateFloatAsState};
 
 use crate::{
@@ -37,6 +33,8 @@ pub(crate) struct UnderlineTabsSpec {
     /// The room on both sides of a label, over the line.
     pub(crate) inset: f32,
     pub(crate) gap: f32,
+    /// The room under the line.
+    pub(crate) under: f32,
     /// The room before the first tab and after the last one.
     pub(crate) start: f32,
 }
@@ -118,14 +116,17 @@ fn TabLabel(
                 touch.wash(place, spec.height * 0.5, ink.with_alpha(0.12)),
                 move |_: Point| on_click(),
             )
-            .padding_each(spec.inset, 0.0, spec.inset, LINE_ROOM),
+            .padding_each(spec.inset, 0.0, spec.inset, LINE_ROOM + spec.under * 0.5),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            for part in [Some(tab.label.clone()), tab.count.map(|count| count.to_string())]
-                .into_iter()
-                .flatten()
+            for part in [
+                Some(tab.label.clone()),
+                tab.count.map(|count| count.to_string()),
+            ]
+            .into_iter()
+            .flatten()
             {
                 TextWithOptions(
                     part,
@@ -162,17 +163,15 @@ fn Underline(
         };
         let size = Size::new((right - left).max(0.0), LINE_ROOM);
         line.measure(Constraints::tight(size.width, size.height));
-        LayoutModifierMeasureResult::new(size, left, spec.height - LINE_ROOM)
+        LayoutModifierMeasureResult::new(size, left, spec.height - spec.under - LINE_ROOM)
     });
     let tide = local_tide();
     let ink = palette.accent_text;
     Box(
-        place
-            .test_tag("tab-underline")
-            .draw_behind(move |scope| {
-                let phase = tide.as_ref().map_or(0.0, |tide| tide.frame().wave_phase());
-                draw_wave(scope, ink, phase);
-            }),
+        place.test_tag("tab-underline").draw_behind(move |scope| {
+            let phase = tide.as_ref().map_or(0.0, |tide| tide.frame().wave_phase());
+            draw_wave(scope, ink, phase);
+        }),
         BoxSpec::new(),
         || {},
     );

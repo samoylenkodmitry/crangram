@@ -700,6 +700,8 @@ pub(crate) struct InputFieldSpec {
     pub(crate) radius: f32,
     pub(crate) pad_h: f32,
     pub(crate) pad_v: f32,
+    /// The room after the text for a button inside the field.
+    pub(crate) end_room: f32,
     pub(crate) on_submit: Option<Callback>,
     pub(crate) on_up_when_empty: Option<Callback>,
     pub(crate) focus_requester: Option<FocusRef>,
@@ -715,6 +717,7 @@ impl InputFieldSpec {
             radius: 10.0,
             pad_h: 12.0,
             pad_v: 10.0,
+            end_room: 0.0,
             on_submit: None,
             on_up_when_empty: None,
             focus_requester: None,
@@ -758,6 +761,7 @@ impl InputFieldSpec {
             radius: 18.0,
             pad_h: 14.0,
             pad_v: 9.0,
+            end_room: 0.0,
             on_submit: None,
             on_up_when_empty: None,
             focus_requester: None,
@@ -868,6 +872,7 @@ pub(crate) fn StyledTextField(
     let radius = spec.radius;
     let pad_h = spec.pad_h;
     let pad_v = spec.pad_v;
+    let end_room = spec.end_room;
     let glow = rememberFieldGlow();
     let field_mod = wire_key_handlers(
         glow.lit(
@@ -875,7 +880,7 @@ pub(crate) fn StyledTextField(
             radius,
             palette,
         )
-        .padding_symmetric(pad_h, pad_v),
+        .padding_each(pad_h, pad_v, pad_h + end_room, pad_v),
         state,
         spec.on_submit,
         spec.on_up_when_empty,

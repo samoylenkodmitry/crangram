@@ -80,8 +80,7 @@ pub(crate) fn LargeButton(
     } else {
         place
     };
-    let mut surface = crate::glass::pill(place, glass)
-    .semantics(move |config| {
+    let mut surface = crate::glass::pill(place, glass).semantics(move |config| {
         config.role = Some(SemanticsWidgetRole::Button);
         config.enabled = enabled;
     });
@@ -103,11 +102,9 @@ pub(crate) fn LargeButton(
             Row(
                 Modifier::empty(),
                 RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(if is_main || !fills_width {
-                        12.0
-                    } else {
-                        20.0
-                    }))
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(
+                        if is_main || !fills_width { 12.0 } else { 20.0 },
+                    ))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     if let Some(icon) = leading {

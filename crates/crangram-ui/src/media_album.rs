@@ -215,6 +215,7 @@ pub(crate) fn MediaAlbumBubble(
                                             palette,
                                             vm,
                                             media_vm,
+                                            None,
                                         );
                                     },
                                 );

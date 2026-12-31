@@ -84,9 +84,13 @@ fn LayoutRow(
         .fill_max_width()
         .test_tag(choice.tag)
         .content_description(layout.label())
-        .selectable(is_active, Some(SemanticsWidgetRole::RadioButton), move || {
-            vm.get().on_set_forum_topic_layout(layout);
-        });
+        .selectable(
+            is_active,
+            Some(SemanticsWidgetRole::RadioButton),
+            move || {
+                vm.get().on_set_forum_topic_layout(layout);
+            },
+        );
     Row(
         touch
             .wash(place, 24.0, palette.accent_text.with_alpha(0.12))
@@ -101,8 +105,18 @@ fn LayoutRow(
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
                 move || {
                     for (text, size, weight, ink) in [
-                        (choice.title, 20.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                        (choice.note, 16.0, FontWeight::NORMAL, palette.text_secondary),
+                        (
+                            choice.title,
+                            20.0,
+                            FontWeight::SEMI_BOLD,
+                            palette.text_primary,
+                        ),
+                        (
+                            choice.note,
+                            16.0,
+                            FontWeight::NORMAL,
+                            palette.text_secondary,
+                        ),
                     ] {
                         TextWithOptions(
                             text,
@@ -125,9 +139,7 @@ fn LayoutRow(
 fn LayoutPicture(layout: ForumTopicLayout, palette: CrangramPalette) {
     let (ink, dots) = (palette.text_primary, palette.accent_text);
     Canvas(
-        Modifier::empty()
-            .size(PICTURE)
-            .hide_from_accessibility(),
+        Modifier::empty().size(PICTURE).hide_from_accessibility(),
         move |scope| {
             const EDGE: f32 = 2.0;
             const LEFT: f32 = 12.0;

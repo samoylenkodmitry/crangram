@@ -10,7 +10,7 @@ use crate::{
     line_icons::LineIcon,
     list_actions::{QuickMenu, QuickMenuItem},
     presentation::{ChatViewModel, TopicFilter, TopicOrder, TopicView},
-    theme::{CrangramPalette, text_style},
+    theme::{CrangramPalette, on_background, text_style},
     underline_tabs::{UnderlineTab, UnderlineTabs, UnderlineTabsSpec},
     widgets::Callback,
 };
@@ -22,6 +22,7 @@ const TABS: UnderlineTabsSpec = UnderlineTabsSpec {
     height: 46.0,
     inset: 14.0,
     gap: 16.0,
+    under: 0.0,
     start: 0.0,
 };
 
@@ -46,7 +47,10 @@ pub(crate) fn TopicHeading(
                 Modifier::empty()
                     .test_tag("topics-title")
                     .padding_each(10.0, 0.0, 10.0, 4.0),
-                text_style(38.0, FontWeight::BOLD, palette.text_primary),
+                on_background(
+                    text_style(38.0, FontWeight::BOLD, palette.text_primary),
+                    palette,
+                ),
             );
             Row(
                 Modifier::empty().fill_max_width(),

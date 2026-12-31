@@ -11,8 +11,8 @@ use cranpose::{
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         HorizontalAlignment, ImeAction, Key, KeyEventType, KeyboardOptions, KeyboardType,
-        LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec,
-        ScrollState, Size, Spacer, Text, TextFieldState, TextObfuscationMode, UnhandledKeyEvents,
+        LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec, ScrollState,
+        Size, Spacer, Text, TextFieldState, TextObfuscationMode, UnhandledKeyEvents,
         VerticalAlignment, composable, key, local_uri_handler, remember, rememberMutableStateOf,
         window_insets,
     },

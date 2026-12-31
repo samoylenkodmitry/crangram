@@ -264,11 +264,25 @@ impl CrangramPalette {
         for (text, share) in [
             (&mut self.text_secondary, 0.35),
             (&mut self.text_muted, 0.45),
-            (&mut self.bubble_out_meta, 0.6),
         ] {
             *text = crate::glass::mix(*text, ink, share);
         }
-        self
+        // Both sides of a chat speak through the same water. A trace of the accent marks the own
+        // side.
+        Self {
+            bubble_out: crate::glass::mix(self.bubble_in, self.accent, 0.12),
+            bubble_out_meta: self.text_secondary,
+            bubble_out_link: self.accent_text,
+            bubble_out_forwarded: self.accent_text,
+            bubble_out_code_bg: self.code_bg,
+            bubble_out_reply_bg: self.code_bg,
+            bubble_out_reply_bar: self.accent_text,
+            bubble_out_doc_bg: self.accent_soft,
+            bubble_out_doc_icon_bg: self.accent_soft,
+            bubble_out_spoiler_cover: self.spoiler_cover,
+            bubble_out_spoiler_dot: self.spoiler_dot,
+            ..self
+        }
     }
 
     // The colour of a wallpaper by night and by day: its mean, darker by night and lighter by day,
@@ -421,6 +435,20 @@ pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextSty
         font_weight: Some(weight),
         ..SpanStyle::default()
     })
+}
+
+/// The style of words that stand on the background itself under clear glass. A soft shadow in the
+/// colour of the page keeps them readable over a bright spot.
+pub(crate) fn on_background(mut style: TextStyle, palette: CrangramPalette) -> TextStyle {
+    const BLUR: f32 = 7.0;
+    if crate::live_glass::is_clear() {
+        style.span_style.shadow = Some(cranpose::text::Shadow {
+            color: palette.window_bg.with_alpha(0.8),
+            blur_radius: BLUR,
+            ..cranpose::text::Shadow::default()
+        });
+    }
+    style
 }
 
 pub(crate) fn centered_text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {

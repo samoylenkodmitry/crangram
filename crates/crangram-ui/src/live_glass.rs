@@ -53,6 +53,8 @@ pub(crate) struct Material {
     look: GlassLook,
     // The least blur of the backdrop in dp.
     blur: f32,
+    // The share of the light on the rim.
+    shine: f32,
     is_dark: bool,
     reduce_transparency: bool,
 }
@@ -93,12 +95,14 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
         Some(live) => Material {
             look: live.tuning.with(|tuning| tuning.look(surface)),
             blur: 0.0,
+            shine: 1.0,
             is_dark: live.is_dark,
             reduce_transparency: live.reduce_transparency,
         },
         None => Material {
             look: GlassLook::shipped(GlassStyle::default(), surface),
             blur: 0.0,
+            shine: 1.0,
             is_dark: true,
             reduce_transparency: false,
         },
@@ -114,6 +118,14 @@ impl Material {
     pub(crate) fn blurred(self, radius: f32) -> Self {
         Self {
             blur: radius,
+            ..self
+        }
+    }
+
+    /// The same material with `share` of the light on its rim.
+    pub(crate) fn dimmed(self, share: f32) -> Self {
+        Self {
+            shine: share,
             ..self
         }
     }
@@ -184,8 +196,8 @@ impl Material {
             .touch(GlassTouch::Lift);
         glass.adaptive_frost = self.value(GlassKnob::Frost);
         glass.specular_highlight = Some(self.rim());
-        let line = self.value(GlassKnob::InnerLine);
-        let glint = self.value(GlassKnob::Glints);
+        let line = self.value(GlassKnob::InnerLine) * self.shine;
+        let glint = self.value(GlassKnob::Glints) * self.shine;
         glass.inner_rim = (line > 0.0 || glint > 0.0).then(|| GlassInnerRim {
             depth_dp: self.value(GlassKnob::GlowDepth),
             amount: line,
@@ -210,12 +222,12 @@ impl Material {
             angle_radians: FRAC_PI_2,
             spread_radians: self.value(GlassKnob::RimSpread),
             curvature: 1.0,
-            diffuse_amount: self.value(GlassKnob::Glow),
+            diffuse_amount: self.value(GlassKnob::Glow) * self.shine,
             diffuse_height_dp: depth,
             diffuse_spread_radians: self.value(GlassKnob::RimSpread),
             saturation: self.value(GlassKnob::RimColour),
             luma_gain: 1.0,
-            color_bias: self.value(GlassKnob::RimLight),
+            color_bias: self.value(GlassKnob::RimLight) * self.shine,
         }
     }
 

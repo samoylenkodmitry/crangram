@@ -160,9 +160,7 @@ fn a_chosen_background_shows_at_once_and_after_a_restart() {
         let saved = screen.saved.value();
         assert_eq!(
             saved,
-            format!(
-                "backdrop = {name}\ntint = blue\nswipe_right = read\nswipe_left = archive\n"
-            )
+            format!("backdrop = {name}\ntint = blue\nswipe_right = read\nswipe_left = archive\n")
         );
         drop(screen);
         assert_eq!(app(&saved).wallpaper().source(), chosen.source());
