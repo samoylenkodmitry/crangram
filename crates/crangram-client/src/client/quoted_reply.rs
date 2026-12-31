@@ -7,7 +7,7 @@ use crangram_tl::api::enums;
 use super::{TelegramClient, downloads, messaging};
 use crate::{ChatId, QuoteSource, ReplyExcerpt, SelectedQuote};
 
-fn peer(c: &TelegramClient, chat: ChatId) -> Option<enums::InputPeer> {
+pub(super) fn peer(c: &TelegramClient, chat: ChatId) -> Option<enums::InputPeer> {
     let peer = c.input_peer_for(chat)?;
     if matches!(&peer, enums::InputPeer::User(user) if user.access_hash == 0) {
         return None;
@@ -72,16 +72,25 @@ impl VerifiedQuote {
     }
 }
 
-pub(super) fn prepare(
-    c: &TelegramClient,
-    destination: ChatId,
-    selection: SelectedQuote,
-) -> Result<VerifiedQuote, &'static str> {
-    let (original, source_peer) = validate(c, destination, &selection)?;
-    let mut header = messaging::reply_header(Some(selection.message_id), None);
+pub(super) fn header(
+    target: super::DraftTarget,
+    id: i32,
+    source_peer: enums::InputPeer,
+) -> Option<enums::InputReplyTo> {
+    let mut header = messaging::reply_header(Some(id), target.thread_root());
     if let Some(enums::InputReplyTo::Message(reply)) = &mut header {
         reply.reply_to_peer_id = Some(source_peer);
     }
+    header
+}
+
+pub(super) fn prepare(
+    c: &TelegramClient,
+    target: super::DraftTarget,
+    selection: SelectedQuote,
+) -> Result<VerifiedQuote, &'static str> {
+    let (original, source_peer) = validate(c, target.chat, &selection)?;
+    let header = header(target, selection.message_id, source_peer);
     let author = if original.sender_name.is_empty() {
         messaging::dialog_title_for(c, selection.source)
     } else {

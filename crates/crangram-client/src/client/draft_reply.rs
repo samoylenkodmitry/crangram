@@ -3,32 +3,46 @@
 use crangram_tl::api::{enums, types};
 
 use super::{DraftTarget, TelegramClient, downloads};
-use crate::{AttachmentReply, ChatId, DirtySlices, MessageQuote, updates};
+use crate::{
+    AttachmentReply, ChatId, DirtySlices, MessageQuote, SelectedQuote, storage::DraftReply, updates,
+};
 
-pub(super) fn accepts(target: DraftTarget, c: &TelegramClient, reply: &AttachmentReply) -> bool {
-    if target.chat.is_secret() || reply.message_id <= 0 || i32::try_from(reply.message_id).is_err()
-    {
+pub(super) fn accepts(target: DraftTarget, c: &TelegramClient, reply: &DraftReply) -> bool {
+    if target.chat.is_secret() || reply.id() <= 0 || i32::try_from(reply.id()).is_err() {
         return false;
     }
-    let Some(quote) = &reply.quote else {
-        return Some(reply.message_id) != target.thread_root().map(i64::from);
+    let Some(quote) = reply.quote() else {
+        return Some(reply.id()) != target.thread_root().map(i64::from);
     };
     // A draft can arrive before its history page.
-    !updates::chat_protected(target.chat, &c.chats)
-        && downloads::cloud_message(c, target.chat, reply.message_id)
-            .is_none_or(|msg| !msg.protected && !msg.is_service && quote.matches(msg))
+    let source = reply.source().unwrap_or(target.chat);
+    if let Some(chat) = reply.source() {
+        let id = match chat {
+            ChatId::Group(id) | ChatId::Channel(id) | ChatId::User(id) => id,
+            ChatId::Secret(_) => return false,
+        };
+        if chat == target.chat || !(1..ChatId::CHANNEL_OFFSET).contains(&id) {
+            return false;
+        }
+    }
+    !updates::chat_protected(source, &c.chats)
+        && downloads::cloud_message(c, source, reply.id()).is_none_or(|msg| {
+            !msg.protected
+                && !msg.is_service
+                && quote.matches(msg)
+                && (reply.source().is_none() || msg.external_quote_id(source).is_some())
+        })
 }
 
 pub(super) fn incoming(
     target: DraftTarget,
     c: &TelegramClient,
     draft: &types::DraftMessage,
-) -> Option<AttachmentReply> {
+) -> Option<DraftReply> {
     let enums::InputReplyTo::Message(header) = draft.reply_to.as_ref()? else {
         return None;
     };
-    if header.reply_to_peer_id.is_some()
-        || header.monoforum_peer_id.is_some()
+    if header.monoforum_peer_id.is_some()
         || header.todo_item_id.is_some()
         || header.poll_option.is_some()
         || header.quote_rich.is_some()
@@ -53,28 +67,47 @@ pub(super) fn incoming(
         }
         None => None,
     };
-    let reply = AttachmentReply {
-        message_id: header.reply_to_msg_id.into(),
-        quote,
+    let reply = match &header.reply_to_peer_id {
+        Some(peer) => DraftReply::External(SelectedQuote {
+            source: updates::input_peer_to_chat_id(peer, c.session.user_id)?,
+            message_id: header.reply_to_msg_id,
+            excerpt: quote?,
+        }),
+        None => DraftReply::Local(AttachmentReply {
+            message_id: header.reply_to_msg_id.into(),
+            quote,
+        }),
     };
     accepts(target, c, &reply).then_some(reply)
 }
 
+pub(super) fn current(c: &TelegramClient, target: DraftTarget, selection: &SelectedQuote) -> bool {
+    target.is_active(c)
+        && matches!(target.reply(c), Some(DraftReply::External(stored)) if stored == selection)
+}
+
+pub(super) fn open(c: &mut TelegramClient, target: DraftTarget, selection: &SelectedQuote) {
+    if current(c, target, selection) && super::quote_jump::check_access(c, selection.source) {
+        super::sync::handle_open_chat(c, Some(selection.source));
+        super::chat_tools::handle_jump_to_message(c, selection.source, selection.message_id.into());
+    }
+}
+
 pub(super) fn forget(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
     forget_matching(c, |key, reply| {
-        key == chat.stable_key() && message_ids.contains(&reply.message_id)
+        key == chat.stable_key() && message_ids.contains(&reply.id())
     });
 }
 
 /// Remove the cached header even if the original has never entered local history.
-pub(super) fn forget_matching(
-    c: &mut TelegramClient,
-    matches: impl Fn(i64, &AttachmentReply) -> bool,
-) {
-    let chats = c.drafts.forget_replies(|key, reply| matches(*key, reply));
+pub(super) fn forget_matching(c: &mut TelegramClient, matches: impl Fn(i64, &DraftReply) -> bool) {
+    let affected = |key: &i64, reply: &DraftReply| {
+        matches(reply.source().map_or(*key, ChatId::stable_key), reply)
+    };
+    let chats = c.drafts.forget_replies(affected);
     let topics = c
         .topic_drafts
-        .forget_replies(|(key, _), reply| matches(*key, reply));
+        .forget_replies(|(key, _), reply| affected(key, reply));
     if chats {
         let result = crate::storage::save_drafts_for_session(&c.session, &c.drafts);
         super::draft_target::report_write(c, result);

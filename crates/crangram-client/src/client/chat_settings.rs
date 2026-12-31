@@ -868,7 +868,7 @@ pub(crate) fn sync_chat_message_protection(
     let key = chat.stable_key();
     if chat_protected {
         super::draft_reply::forget_matching(c, |owner, reply| {
-            owner == key && reply.quote.is_some()
+            owner == key && reply.quote().is_some()
         });
     }
     let mut changed = false;

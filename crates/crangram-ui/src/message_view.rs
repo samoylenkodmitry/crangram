@@ -379,7 +379,10 @@ fn DraftEffects(target: DraftTarget, draft: TextFieldState, vm: Handle<ChatViewM
             .filter_map(move |state| {
                 (state.active_chat == Some(target.chat)
                     && state.draft_target(target.chat) == target)
-                    .then_some(state.messages.active_draft_reply)
+                    .then_some((
+                        state.messages.active_draft_reply,
+                        state.messages.active_draft_external,
+                    ))
             })
             .distinct_until_changed(),
         move |_| vm.get().on_draft_reply_changed(target),
@@ -522,7 +525,7 @@ pub(crate) fn MessagePane(
         } => key(*message_id, || {
             remember(|| field_with_cursor_at_end(original)).with(|s| *s)
         }),
-        ComposerMode::Normal | ComposerMode::Reply { .. } => draft,
+        ComposerMode::Normal | ComposerMode::Reply { .. } | ComposerMode::External(_) => draft,
     };
 
     let selected_msg = rememberMutableStateOf(|| None::<MessageSelection>);
@@ -4253,7 +4256,7 @@ pub(crate) fn ComposerArea(
         (chat_id, composer_state.id()),
         vm.get().composer_mode(),
         move |mode| {
-            if matches!(mode, ComposerMode::Reply { .. }) {
+            if matches!(mode, ComposerMode::Reply { .. } | ComposerMode::External(_)) {
                 focus_on_reply.request_focus();
             }
         },
@@ -4346,6 +4349,7 @@ pub(crate) fn ComposerArea(
         .get()
         .messages
         .active_forum_topic_id;
+    let external = matches!(composer_mode, ComposerMode::External(_));
     let reply_to_id = match composer_mode {
         ComposerMode::Reply { message_id, .. } => Some(message_id),
         _ => None,
@@ -4535,11 +4539,25 @@ pub(crate) fn ComposerArea(
             });
             let banner = match composer_mode.clone() {
                 ComposerMode::Normal => None,
+                ComposerMode::External(selection) => {
+                    let dialogs = vm.get().dialogs_slice().collectAsStateWithLifecycle().get();
+                    let title = dialogs
+                        .dialogs
+                        .iter()
+                        .find(|dialog| dialog.id == selection.source && !dialog.title.is_empty())
+                        .map_or_else(
+                            || "Quoting another chat".to_owned(),
+                            |dialog| format!("Quoting {}", dialog.title),
+                        );
+                    Some(((title, selection.excerpt.text().to_owned()), None))
+                }
                 ComposerMode::Reply { preview, .. } => Some((
                     match preview {
-                        crate::presentation::ReplyPreview::Message(text) => ("Replying", text),
+                        crate::presentation::ReplyPreview::Message(text) => {
+                            ("Replying".to_owned(), text)
+                        }
                         crate::presentation::ReplyPreview::Quote(quote) => {
-                            ("Quoting", quote.text().to_owned())
+                            ("Quoting".to_owned(), quote.text().to_owned())
                         }
                     },
                     None,
@@ -4550,7 +4568,7 @@ pub(crate) fn ComposerArea(
                     has_replaceable_media,
                 } => Some((
                     (
-                        "Editing",
+                        "Editing".to_owned(),
                         if original.is_empty() && has_replaceable_media {
                             "Media attachment".to_owned()
                         } else {
@@ -4561,10 +4579,14 @@ pub(crate) fn ComposerArea(
                 )),
             };
             let last_banner = rememberLatest(banner.clone());
-            let open_reply = reply_to_id.map(|id| {
-                let jump = on_open_reply.clone();
-                Callback::new(move || jump.call(id))
-            });
+            let open_reply = if external {
+                Some(Callback::new(move || vm.get().on_open_draft_quote()))
+            } else {
+                reply_to_id.map(|id| {
+                    let jump = on_open_reply.clone();
+                    Callback::new(move || jump.call(id))
+                })
+            };
             Unfolding(banner.is_some(), move || {
                 let Some(((title, preview), replace_msg_id)) = last_banner.clone() else {
                     return;
@@ -4589,7 +4611,7 @@ pub(crate) fn ComposerArea(
                 );
             });
             let tray_focus = composer_focus.clone();
-            AttachmentTray(show_attach.get(), move || {
+            AttachmentTray(!external && show_attach.get(), move || {
                 let tray_focus = tray_focus.clone();
                 let scroll = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
                 Column(
@@ -4920,7 +4942,7 @@ pub(crate) fn ComposerArea(
             });
             let expressions = Arc::clone(&expression_picker);
             let catalog = Arc::clone(&sticker_gif_catalog);
-            Unfolding(show_emojis.get(), move || {
+            Unfolding(!external && show_emojis.get(), move || {
                 ExpressionPickerPanel(
                     chat_id,
                     composer_state,
@@ -4941,6 +4963,7 @@ pub(crate) fn ComposerArea(
                     on_up_empty: on_up_empty.clone(),
                     send_cb: send_cb.clone(),
                     can_submit: !offline && !pending,
+                    text_only: external,
                     choose_effect: can_pick_effect.then(|| {
                         Callback::new(move || {
                             show_attach.set(false);
@@ -5099,6 +5122,7 @@ struct ComposerInputSlot {
     on_up_empty: Callback,
     send_cb: Callback,
     can_submit: bool,
+    text_only: bool,
     choose_effect: Option<Callback>,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
@@ -5182,21 +5206,23 @@ fn ComposerInputOrRecordingSlot(
                     on_open_send_as.clone(),
                 );
             }
-            Box(
-                Modifier::empty().test_tag("composer-attach-btn"),
-                BoxSpec::new(),
-                move || {
-                    VectorIconButton(
-                        if show_attach.get() {
-                            IconKind::Close
-                        } else {
-                            IconKind::Attach
-                        },
-                        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
-                        move || show_attach.set(!show_attach.get()),
-                    );
-                },
-            );
+            if !slot.text_only {
+                Box(
+                    Modifier::empty().test_tag("composer-attach-btn"),
+                    BoxSpec::new(),
+                    move || {
+                        VectorIconButton(
+                            if show_attach.get() {
+                                IconKind::Close
+                            } else {
+                                IconKind::Attach
+                            },
+                            IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                            move || show_attach.set(!show_attach.get()),
+                        );
+                    },
+                );
+            }
             key(composer_state.id(), || {
                 StyledTextField(
                     composer_state,
@@ -5214,22 +5240,24 @@ fn ComposerInputOrRecordingSlot(
                     palette,
                 );
             });
-            Box(
-                Modifier::empty().test_tag("composer-emoji-btn"),
-                BoxSpec::new(),
-                move || {
-                    VectorIconButton(
-                        if show_emojis.get() {
-                            IconKind::Close
-                        } else {
-                            IconKind::Emoji
-                        },
-                        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
-                        move || show_emojis.set(!show_emojis.get()),
-                    );
-                },
-            );
-            if !has_text {
+            if !slot.text_only {
+                Box(
+                    Modifier::empty().test_tag("composer-emoji-btn"),
+                    BoxSpec::new(),
+                    move || {
+                        VectorIconButton(
+                            if show_emojis.get() {
+                                IconKind::Close
+                            } else {
+                                IconKind::Emoji
+                            },
+                            IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                            move || show_emojis.set(!show_emojis.get()),
+                        );
+                    },
+                );
+            }
+            if !has_text && !slot.text_only {
                 Box(
                     Modifier::empty().test_tag("composer-round-video-btn"),
                     BoxSpec::new(),
@@ -5247,18 +5275,22 @@ fn ComposerInputOrRecordingSlot(
                 );
             }
             let send = send_cb.clone();
-            let kind = if has_text {
+            let kind = if has_text || slot.text_only {
                 IconKind::Send
             } else {
                 IconKind::Mic
             };
-            let enabled = !has_text || slot.can_submit;
+            let enabled = if has_text {
+                slot.can_submit
+            } else {
+                !slot.text_only
+            };
             let spec = if enabled {
                 IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0)
             } else {
                 IconButtonSpec::round(palette.surface, palette.text_muted, 42.0)
             };
-            let mut button = Modifier::empty().test_tag(if has_text {
+            let mut button = Modifier::empty().test_tag(if has_text || slot.text_only {
                 "composer-send-btn"
             } else {
                 "composer-mic-btn"
@@ -5282,7 +5314,7 @@ fn ComposerInputOrRecordingSlot(
 
 #[composable]
 fn ModeBanner(
-    label: &'static str,
+    label: String,
     preview: String,
     open_reply: Option<Callback>,
     replace_media: Option<Callback>,
@@ -5312,6 +5344,7 @@ fn ModeBanner(
                 || {},
             );
             let preview_col = preview.clone();
+            let title = label.clone();
             let mut text = Modifier::empty().weight(1.0);
             if let Some(open) = open_reply.clone() {
                 text = text
@@ -5323,10 +5356,11 @@ fn ModeBanner(
                 text,
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
                 move || {
-                    Text(
-                        label,
+                    TextWithOptions(
+                        title.clone(),
                         Modifier::empty(),
                         text_style(11.5, FontWeight::BOLD, palette.accent_text),
+                        single_line_options(),
                     );
                     TextWithOptions(
                         preview_col.clone(),

@@ -67,6 +67,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         dialog_batch: None,
         active_chat: Some(CHAT),
         active_draft_reply: None,
+        active_draft_external: None,
         interrupted_edits: Default::default(),
         active_draft_preview: Default::default(),
         composer_card: None,

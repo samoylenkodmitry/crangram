@@ -41,7 +41,7 @@ fn incoming(date: i32, text: Option<&str>, topic: Option<i32>) -> types::UpdateD
     }
 }
 
-fn deliver_draft(app: &mut SignedIn, update: types::UpdateDraftMessage) {
+pub(super) fn deliver_draft(app: &mut SignedIn, update: types::UpdateDraftMessage) {
     app.deliver(
         types::UpdateShort {
             update: enums::Update::DraftMessage(Box::new(update)),
@@ -598,7 +598,7 @@ fn unarchived_forum() -> Vec<u8> {
     dialogs.to_bytes()
 }
 
-fn quoted_update(date: i32, topic: Option<i32>) -> types::UpdateDraftMessage {
+pub(super) fn quoted_update(date: i32, topic: Option<i32>) -> types::UpdateDraftMessage {
     let mut update = incoming(date, Some("A draft"), topic);
     let target = crangram_client::client::DraftTarget {
         chat: CHAT,
@@ -618,6 +618,45 @@ fn quoted_update(date: i32, topic: Option<i32>) -> types::UpdateDraftMessage {
         length: 3,
     })]);
     update
+}
+
+fn external_update(date: i32, topic: Option<i32>) -> types::UpdateDraftMessage {
+    let mut external = quoted_update(date, topic);
+    let enums::DraftMessage::DraftMessage(body) = &mut external.draft else {
+        panic!("draft")
+    };
+    let Some(enums::InputReplyTo::Message(header)) = &mut body.reply_to else {
+        panic!("reply")
+    };
+    header.reply_to_peer_id = Some(enums::InputPeer::Chat(types::InputPeerChat { chat_id: 11 }));
+    external
+}
+
+#[test]
+fn editing_a_cross_chat_draft_after_restart_preserves_source_and_topic() {
+    let (mut app, saved) = capture_drafts();
+    deliver_draft(&mut app, external_update(5, Some(42)));
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == CHAT)));
+    app.client.dispatch(ClientCommand::SaveTopicDraft {
+        chat: CHAT,
+        topic_id: 42,
+        text: "Edited".into(),
+    });
+    assert!(app.tick_until(|_| saved.lock().expect("capture").is_some()));
+    let req = saved.lock().expect("capture").take().expect("request");
+    let Some(enums::InputReplyTo::Message(header)) = req.reply_to else {
+        panic!("missing external reply")
+    };
+    assert!(
+        matches!(header.reply_to_peer_id, Some(enums::InputPeer::Chat(peer)) if peer.chat_id == 11)
+    );
+    assert_eq!((header.reply_to_msg_id, header.top_msg_id), (93, Some(42)));
+    assert_eq!(header.quote_text.as_deref(), Some("A🌙"));
+    assert_eq!(header.quote_offset, Some(7));
+    assert!(
+        matches!(header.quote_entities.as_deref(), Some([enums::MessageEntity::Bold(span)]) if span.offset == 0 && span.length == 3)
+    );
 }
 
 type SavedRequest = std::sync::Arc<std::sync::Mutex<Option<messages::SaveDraft>>>;
@@ -685,15 +724,18 @@ fn dialog_replies_respect_server_order_and_never_retarget_an_external_quote() {
     assert!(app.client.snapshot_ref().active_draft_reply.is_none());
     deliver_draft(&mut app, quoted_update(8, None));
     assert!(app.client.snapshot_ref().active_draft_reply.is_some());
-    let mut external = quoted_update(9, None);
-    let enums::DraftMessage::DraftMessage(body) = &mut external.draft else {
-        panic!("draft")
-    };
-    let Some(enums::InputReplyTo::Message(header)) = &mut body.reply_to else {
-        panic!("reply")
-    };
-    header.reply_to_peer_id = Some(enums::InputPeer::Chat(types::InputPeerChat { chat_id: 11 }));
-    deliver_draft(&mut app, external);
+    deliver_draft(&mut app, external_update(9, None));
+    let selection = app
+        .client
+        .snapshot_ref()
+        .active_draft_external
+        .as_ref()
+        .expect("external draft");
+    assert_eq!(
+        (selection.source, selection.message_id),
+        (ChatId::Group(11), 93)
+    );
+    assert_eq!(selection.excerpt.text(), "A🌙");
     assert!(app.client.snapshot_ref().active_draft_reply.is_none());
     assert_eq!(draft(&app), Some("A draft"));
 }
@@ -1114,6 +1156,48 @@ fn deleting_the_quoted_message_forgets_only_its_reply_even_without_loaded_histor
     }
     reopen_chat(&mut app);
     assert!(app.client.snapshot_ref().active_draft_reply.is_none());
+    assert_eq!(draft(&app), Some("A draft"));
+}
+
+#[test]
+fn deleting_the_same_id_in_the_destination_preserves_an_external_quote() {
+    let mut app = open(None);
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    let mut update = quoted_update(5, None);
+    let enums::DraftMessage::DraftMessage(body) = &mut update.draft else {
+        panic!("draft")
+    };
+    let Some(enums::InputReplyTo::Message(header)) = &mut body.reply_to else {
+        panic!("reply")
+    };
+    header.reply_to_peer_id = Some(enums::InputPeer::Channel(types::InputPeerChannel {
+        channel_id: FORUM + 1,
+        access_hash: 1,
+    }));
+    deliver_draft(&mut app, update);
+    for channel_id in [FORUM, FORUM + 1] {
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::DeleteChannelMessages(Box::new(
+                    types::UpdateDeleteChannelMessages {
+                        channel_id,
+                        messages: vec![93],
+                        pts: 6,
+                        pts_count: 1,
+                    },
+                )),
+                date: 7,
+            }
+            .to_bytes(),
+        );
+        assert_eq!(
+            app.client.snapshot_ref().active_draft_external.is_some(),
+            channel_id == FORUM
+        );
+        assert_eq!(draft(&app), Some("A draft"));
+    }
+    reopen_chat(&mut app);
+    assert!(app.client.snapshot_ref().active_draft_external.is_none());
     assert_eq!(draft(&app), Some("A draft"));
 }
 
