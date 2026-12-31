@@ -1,5 +1,7 @@
 //! Layer 237 TL update conversion, UTF-16 entity mapping, sync state, and base64url encoding.
 
+mod gift_receipt;
+
 use core::net::{IpAddr, SocketAddr};
 use std::collections::HashMap;
 
@@ -2486,7 +2488,7 @@ fn format_message_action(
                 "Requested to allow sharing and forwarding in this chat".to_owned()
             }
         }
-        _ => "Service message".to_owned(),
+        _ => gift_receipt::describe(action).unwrap_or_else(|| "Service message".to_owned()),
     }
 }
 
