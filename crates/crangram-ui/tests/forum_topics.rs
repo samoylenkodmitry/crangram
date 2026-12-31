@@ -13,7 +13,7 @@ use crangram_client::{
     AppSnapshot, ChatId, ClientCommand, ForumPaging, ForumTopicSummary, TopicHistory,
 };
 use crangram_ui::PreviewCommands;
-use cranpose::{liquid::LiquidScrollEdge, prelude::EdgeInsets};
+use cranpose::prelude::EdgeInsets;
 use support::{Robot, SENT, conversation, render, render_with_insets};
 
 const FORUM: ChatId = ChatId::Channel(700);
@@ -301,6 +301,8 @@ fn scroll_topics(forum: &mut Forum) -> (f32, f32) {
         .center()
         .expect("upper row");
     forum.robot.drag(from.x, from.y, to.x, to.y);
+    // A long fling runs for more than a second. The water in the glass comes to rest after it.
+    (0..60).for_each(|_| forum.robot.advance_time(16_666_667));
     forum.robot.wait_for_motion();
     (to.y, from.y)
 }
@@ -422,11 +424,11 @@ fn a_topic_announces_unread_count_and_the_state_of_its_icons() {
 }
 
 #[test]
-fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() {
+fn the_header_blurs_a_scrolled_forum_and_leaves_its_short_thread_sharp() {
     for insets in header_blur::insets() {
         let mut view = open_with_insets(long_forum(), insets);
         scroll_topics(&mut view);
-        header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+        header_blur::check_header(&mut view.robot, Some("chat-header-info"), insets.top);
         let middle = view.robot.viewport_size().1 as f32 / 2.0;
         let row = (1..=40)
             .map(|id| format!("forum-topic-{id}"))
@@ -439,7 +441,7 @@ fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() 
             .expect("a topic at the middle of the list");
         view.tap(&row);
         assert!(!view.shows_topics());
-        header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+        header_blur::check_header(&mut view.robot, None, insets.top);
     }
 }
 
@@ -668,37 +670,6 @@ fn measured_forum_bars_leave_the_first_topic_visible_at_large_type() {
             let tab = bounds("forum-strip-all");
             let create = bounds("forum-new-topic-btn");
             assert!(create.y >= tab.y + tab.height);
-        }
-        let (edge, control) = if layout == ForumTopicLayout::BottomStrip {
-            (LiquidScrollEdge::Bottom, bounds("forum-strip-all"))
-        } else if layout == ForumTopicLayout::TopTabs {
-            (LiquidScrollEdge::Top, bounds("forum-strip-all"))
-        } else {
-            (LiquidScrollEdge::Top, bounds("chat-header-info"))
-        };
-        let (start, end) = view
-            .robot
-            .shell_mut()
-            .with_layout_tree(|tree| {
-                header_blur::edge_frost(
-                    tree.expect("a laid out forum").root(),
-                    control.x + control.width / 2.0,
-                    control.y + control.height / 2.0,
-                    edge,
-                )
-            })
-            .expect("the last floating control needs a gradient behind it");
-        match edge {
-            LiquidScrollEdge::Top => {
-                assert!(
-                    start >= control.y + control.height
-                        && end > start
-                        && end <= first.y + first.height / 2.0
-                );
-            }
-            LiquidScrollEdge::Bottom => {
-                assert!(start <= control.y && end < start && end > control.y - control.height);
-            }
         }
     }
 }

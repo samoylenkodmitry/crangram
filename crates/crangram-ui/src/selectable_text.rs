@@ -74,7 +74,7 @@ pub(crate) fn SelectableMessageText(
         Modifier::empty().test_tag(if is_whole {
             format!("message-text-{message_id}")
         } else {
-            format!("message-text-{message_id}-{}", start)
+            format!("message-text-{message_id}-{start}")
         }),
         move |selection| {
             let Some(quote) = crangram_client::MessageQuote::selected_in(

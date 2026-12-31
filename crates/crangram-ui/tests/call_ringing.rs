@@ -2,8 +2,6 @@
 
 #![cfg(feature = "preview")]
 
-#[path = "support/header_blur.rs"]
-mod header_blur;
 mod support;
 
 use std::rc::Rc;
@@ -14,6 +12,7 @@ mod call;
 use call::incoming;
 use crangram_ui::PreviewCommands;
 use crangram_voip::protocol::{CallEndReason, CallId, CallState};
+use cranpose::prelude::EdgeInsets;
 use support::{conversation, render_commands};
 
 // An endless animation runs at every frame. The slow drift of the wallpaper wakes the app for one
@@ -63,7 +62,10 @@ fn active_call_replaces_ringing_actions_with_audio_controls() {
 
 #[test]
 fn a_new_ring_replaces_the_old_banner_without_an_intermediate_empty_snapshot() {
-    for insets in header_blur::insets() {
+    for insets in [
+        EdgeInsets::default(),
+        EdgeInsets::from_components(0.0, 47.0, 0.0, 34.0),
+    ] {
         let mut snap = conversation();
         let mut call = incoming();
         call.call_id = Some(CallId(7));
@@ -85,7 +87,9 @@ fn a_new_ring_replaces_the_old_banner_without_an_intermediate_empty_snapshot() {
             .bounds()
             .expect("minimized call");
         assert!(banner.y >= insets.top);
-        header_blur::check_header(&mut robot, "chat-header-info", banner.y + banner.height);
+        let header = robot.find_by_tag("chat-header-info").bounds();
+        let header = header.expect("the chat header");
+        assert!(header.y >= banner.y + banner.height, "{header:?}");
 
         call.state = CallState::Ended(CallEndReason::Hangup);
         call.end_reason = Some(CallEndReason::Hangup);

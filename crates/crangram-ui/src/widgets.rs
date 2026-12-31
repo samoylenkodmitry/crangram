@@ -7,6 +7,7 @@ use std::{rc::Rc, time::Duration};
 
 pub(crate) use center_active_tab::CenterActiveTab;
 pub(crate) use check_pill::{CheckMark, CheckPill};
+use coroflow::FlowExt;
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
     AsyncImage, MutableState,
@@ -16,15 +17,16 @@ use cranpose::{
         BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key, KeyEventType,
         KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
-        RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter, ScrollbarColors,
-        ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text, TextFieldLineLimits,
-        TextFieldState, TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, fade_in, fade_out, remember, rememberMutableStateOf,
-        scale_in, scale_out,
+        PointerEventKind, RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter,
+        ScrollbarColors, ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text,
+        TextFieldLineLimits, TextFieldState, TextObfuscationMode, TextOptions, TextOverflow,
+        TextWithOptions, VerticalAlignment, composable, fade_in, fade_out, remember,
+        rememberMutableStateOf, scale_in, scale_out,
     },
     text::FontWeight,
 };
 use cranpose_animation::animateColorAsState;
+use cranpose_coroflow::{CollectFlow, snapshotFlow};
 pub(crate) use search_input::SearchInput;
 
 use crate::{
@@ -609,28 +611,96 @@ pub(crate) fn ConfirmActionRow(
     );
 }
 
+// A list at rest shows no scrollbar after this time.
+const SCROLLBAR_LINGERS: Duration = Duration::from_millis(900);
+
 #[composable]
 pub(crate) fn CrangramVerticalScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
     state: S,
     palette: CrangramPalette,
     modifier: Modifier,
 ) {
-    let base = palette.text_muted;
-    let colors = ScrollbarColors {
-        track: Color(base.0, base.1, base.2, 0.08),
-        thumb: Color(base.0, base.1, base.2, 0.46),
-        dragged_thumb: Color(palette.accent.0, palette.accent.1, palette.accent.2, 0.90),
+    let list = state.clone().into();
+    let shown = rememberMutableStateOf(|| false);
+    let is_held = rememberMutableStateOf(|| false);
+    let place = || {
+        let list = list.clone();
+        snapshotFlow(move || match &list {
+            ScrollbarAdapter::Scroll(scroll) => (0, scroll.value()),
+            ScrollbarAdapter::LazyList(list) => (
+                list.first_visible_item_index(),
+                list.first_visible_item_scroll_offset(),
+            ),
+        })
+        .distinct_until_changed()
     };
-    let spec = ScrollbarSpec::default()
-        .thickness(5.5)
-        .min_thumb_extent(38.0)
-        .colors(colors);
-    // 22dp pointer hit strip with a slim 5.5dp pill painted on the trailing edge.
-    Scrollbar(
+    let mut has_started = false;
+    CollectFlow((), place(), move |_| {
+        // The place where the list starts is no motion.
+        if std::mem::replace(&mut has_started, true) {
+            shown.set(true);
+        }
+    });
+    CollectFlow((), place().debounce(SCROLLBAR_LINGERS), move |_| {
+        if !is_held.get_non_reactive() {
+            shown.set(false);
+        }
+    });
+    // A strip of 22 dp takes the pointer. The pill lies on its outer edge.
+    Box(
         modifier
             .fill_max_height()
             .padding_each(0.0, 6.0, 2.0, 6.0)
             .width(22.0),
+        BoxSpec::new(),
+        move || {
+            let state = state.clone();
+            AnimatedVisibility(shown.get(), fade_in(), fade_out(), move || {
+                ShownScrollbar(state.clone(), is_held, shown, palette);
+            });
+        },
+    );
+}
+
+// A pointer on the bar keeps it on the screen.
+#[composable]
+fn ShownScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
+    state: S,
+    is_held: MutableState<bool>,
+    shown: MutableState<bool>,
+    palette: CrangramPalette,
+) {
+    let base = palette.text_muted;
+    let colors = ScrollbarColors {
+        track: Color::TRANSPARENT,
+        thumb: Color(base.0, base.1, base.2, 0.40),
+        dragged_thumb: Color(palette.accent.0, palette.accent.1, palette.accent.2, 0.90),
+    };
+    let spec = ScrollbarSpec::default()
+        .thickness(3.5)
+        .min_thumb_extent(38.0)
+        .colors(colors);
+    Scrollbar(
+        Modifier::empty()
+            .fill_max_size()
+            .test_tag("list-scrollbar")
+            .pointer_input((), move |scope| async move {
+                scope
+                    .await_pointer_event_scope(|events| async move {
+                        loop {
+                            match events.await_pointer_event().await.kind {
+                                PointerEventKind::Exit
+                                | PointerEventKind::Up
+                                | PointerEventKind::Cancel => {
+                                    is_held.set(false);
+                                    shown.set(false);
+                                }
+                                _ => is_held.set(true),
+                            }
+                        }
+                    })
+                    .await;
+            }),
         state,
         Axis::Vertical,
         spec,

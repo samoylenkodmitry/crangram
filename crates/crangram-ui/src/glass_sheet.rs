@@ -7,7 +7,7 @@ use cranpose::{
 };
 
 use crate::{
-    live_glass::is_clear,
+    live_glass::{is_clear, provide_glass_ground},
     theme::{CrangramPalette, text_style},
     widgets::single_line_options,
 };
@@ -41,7 +41,7 @@ pub(crate) fn GlassSheet(
         on_dismiss,
         move || {
             SheetTitle(title, palette, closing.clone());
-            content();
+            provide_glass_ground(|| content());
         },
     );
 }

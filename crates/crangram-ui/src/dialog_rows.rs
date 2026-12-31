@@ -29,8 +29,8 @@ use crate::{
     chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
     data::{ChatSwipeAction, FolderLabel, FolderTags},
     drop_handler::{dropped_text_payload, send_dropped_items},
+    header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    list_pane::{ListPane, list_inset, pane_room},
     message_view::MessagePaneDrop,
     motion::{
         CountBadge, Entrance, RowOrder, TypingDots, entering, gliding, rememberPresence,
@@ -46,6 +46,8 @@ use crate::{
 
 const FIRST_SCREEN: usize = 14;
 const ROW_RADIUS: f32 = 18.0;
+// The last row can rise over the button that starts a chat.
+const UNDER_LAST: f32 = 84.0;
 // A list scrolled further than this holds its rows.
 const HELD_AFTER: f32 = 24.0;
 // A list that moves further than this takes the focus from the search field.
@@ -156,6 +158,8 @@ pub(crate) struct DialogRowsSpec {
 /// What the lists of the pane share.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct DialogRowsContext {
+    /// The room under the system bar.
+    pub(crate) safe_top: f32,
     /// The room under the header.
     pub(crate) top: f32,
     pub(crate) bottom: f32,
@@ -350,18 +354,15 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
             let spec = spec.clone();
             let visible_archive = visible_archive.clone();
             let pull_conn_for_list = Rc::clone(&pull_conn) as Rc<dyn NestedScrollConnection>;
-            ListPane(list, 0, palette);
             NestedScroll(pull_conn_for_list, move || {
                 LazyColumn(
-                    Modifier::empty()
-                        .fill_max_size()
-                        .padding_symmetric(list_inset(), 0.0),
+                    Modifier::empty().fill_max_size(),
                     list,
                     LazyColumnSpec::new().content_padding(PaddingValues::new(
                         0.0,
-                        ctx.top + 2.0 + pane_room(),
+                        ctx.top + 2.0,
                         0.0,
-                        ctx.bottom + 8.0,
+                        ctx.bottom + UNDER_LAST,
                     )),
                     move |scope| {
                         let archive = visible_archive.clone();
@@ -450,6 +451,12 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                     },
                 );
             });
+            ListVeil(
+                list,
+                ListGrows::Down,
+                HeaderWords::line(ctx.safe_top),
+                palette,
+            );
             if pulled > 6.0
                 && let Some(tab) = pull_archive.clone()
             {

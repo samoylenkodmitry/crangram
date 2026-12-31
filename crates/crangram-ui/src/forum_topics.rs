@@ -9,11 +9,10 @@ use crangram_client::{
     model::{ChatId, ForumTopicSummary},
 };
 use cranpose::{
-    liquid::LiquidScrollEdge,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
         LazyListScope, LazyListState, Modifier, PaddingValues, Text, composable,
-        rememberMutableStateOf,
+        rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::Scaffold,
@@ -25,11 +24,9 @@ use crate::{
         DeleteTopicConfirmDialog, ForumManageFloatingBar, ForumTopicEditorDialog, TopicEditorMode,
         TopicMutationAvailability,
     },
-    header_blur::{ListGrows, ListVeil},
+    header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::IconKind,
     list_actions::{ActionChip, QuickMenu, QuickMenuItem},
-    list_pane::{ListPane, PANE_OVER, list_inset},
-    live_glass::is_clear,
     presentation::{ChatViewModel, TopicFilter, TopicView},
     theme::{CrangramPalette, text_style},
     topic_heading::TopicHeading,
@@ -285,6 +282,7 @@ pub(crate) fn ForumTopicsPage(
             move |_| vm.get().on_load_more_topics(chat_id, paging),
         );
     }
+    let safe_top = window_insets().safe_area.top;
     let top_topics = Arc::clone(&topics);
     let bottom_topics = Arc::clone(&topics);
     Scaffold(
@@ -358,24 +356,19 @@ pub(crate) fn ForumTopicsPage(
                 move || {
                     let topics = Arc::clone(&topics);
                     let rows = Arc::clone(&rows);
-                    if last > 0 {
-                        ListPane(list, 1, palette);
-                    }
                     LazyColumn(
-                        Modifier::empty()
-                            .fill_max_size()
-                            .padding_symmetric(list_inset(), 0.0),
+                        Modifier::empty().fill_max_size(),
                         list,
                         LazyColumnSpec::new().content_padding(PaddingValues::new(
                             padding.start,
                             padding.top,
                             padding.end,
-                            padding.bottom + PANE_OVER,
+                            padding.bottom,
                         )),
                         move |scope| {
                             scope.item(move || {
                                 Box(
-                                    Modifier::empty().padding_each(0.0, 0.0, 0.0, 14.0 + PANE_OVER),
+                                    Modifier::empty().padding_each(6.0, 0.0, 6.0, 20.0),
                                     BoxSpec::new(),
                                     move || TopicHeading(view, unread, palette, vm),
                                 );
@@ -413,22 +406,7 @@ pub(crate) fn ForumTopicsPage(
                             }
                         },
                     );
-                    ListVeil(
-                        list,
-                        ListGrows::Down,
-                        LiquidScrollEdge::Top,
-                        padding.top,
-                        palette,
-                    );
-                    // One button over the rows is a glass of its own. A bar of tabs needs calm ground.
-                    if layout == ForumTopicLayout::BottomStrip || !is_clear() {
-                        crate::header_blur::BarBlur(
-                            LiquidScrollEdge::Bottom,
-                            padding.bottom,
-                            1.0,
-                            palette,
-                        );
-                    }
+                    ListVeil(list, ListGrows::Down, HeaderWords::title(safe_top), palette);
                     CrangramVerticalScrollbar(
                         list,
                         palette,

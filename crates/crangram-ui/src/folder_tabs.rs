@@ -3,13 +3,14 @@
 use std::{cell::RefCell, sync::Arc};
 
 use coroflow::FlowExt;
-use crangram_client::model::FolderTab;
+use crangram_client::{SharedFoldersState, model::FolderTab};
 use cranpose::{
     prelude::{
         Box, BoxSpec, Color, LaunchedEffect, LazyItems, LazyListScope, LazyRow, LazyRowSpec,
-        LinearArrangement, Modifier, MutableState, PaddingValues, PagerState, Point, Row, RowSpec,
-        TextWithOptions, VerticalAlignment, composable, derivedStateOf, remember,
-        rememberLazyListState, rememberMutableStateOf, rememberPagerState,
+        LinearArrangement, Modifier, MutableState, PaddingValues, PagerState, Point,
+        PointerEventKind, Row, RowSpec, TextWithOptions, VerticalAlignment, composable,
+        derivedStateOf, remember, rememberLazyListState, rememberMutableStateOf,
+        rememberPagerState,
     },
     text::FontWeight,
 };
@@ -25,13 +26,16 @@ use crate::{
     widgets::{IdCallback, single_line_options},
 };
 
-/// The height of the row of folders with the room under it.
-pub(crate) const TABS_HEIGHT: f32 = HEIGHT + 2.0 * AROUND + BELOW;
+const HEIGHT: f32 = 38.0;
+const NAME: f32 = 15.0;
 
-const START: f32 = 4.0;
-const HEIGHT: f32 = 34.0;
-const AROUND: f32 = 4.0;
-const BELOW: f32 = 8.0;
+/// What the names of the folders lie on. A person sees glass there while they touch the row or turn
+/// the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Touched {
+    No,
+    Yes,
+}
 
 /// Which folder the list shows, and how it moves to another one.
 #[derive(Clone, Copy, PartialEq)]
@@ -91,12 +95,16 @@ pub(crate) fn rememberFolderTurn(
     FolderTurn { pager, hop }
 }
 
+/// The names of the folders from edge to edge. The first and the last one come to rest `beside`
+/// the edge.
 #[composable]
 pub(crate) fn FolderTabsRow(
     folders: Arc<[FolderTab]>,
     turn: FolderTurn,
+    beside: f32,
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
+    shared: Arc<SharedFoldersState>,
     on_manage_folder: IdCallback,
 ) {
     let tabs = rememberLazyListState();
@@ -104,31 +112,51 @@ pub(crate) fn FolderTabsRow(
     let last = folders.len().saturating_sub(1);
     let shown = derivedStateOf(move || pager.current_page().min(last)).get();
 
-    crate::widgets::CenterActiveTab(tabs, shown, START);
+    crate::widgets::CenterActiveTab(tabs, shown, beside);
 
-    let room = Modifier::empty()
-        .fill_max_width()
-        .padding_each(12.0, 0.0, 12.0, BELOW);
-    // The rows of the list pass under the tabs, so the tabs lie on a glass of their own.
+    let is_held = rememberMutableStateOf(|| false);
+    let touched = derivedStateOf(move || {
+        if is_held.get() || pager.is_scroll_in_progress() {
+            Touched::Yes
+        } else {
+            Touched::No
+        }
+    })
+    .get();
     Box(
-        crate::glass::panel(room, HEIGHT * 0.5 + AROUND, palette.sidebar_bg)
-            .rounded_corners(HEIGHT * 0.5 + AROUND)
-            .clip_to_bounds()
-            .padding_vertical(AROUND),
+        Modifier::empty()
+            .fill_max_width()
+            .pointer_input((), move |scope| async move {
+                scope
+                    .await_pointer_event_scope(|events| async move {
+                        loop {
+                            match events.await_pointer_event().await.kind {
+                                PointerEventKind::Down => is_held.set(true),
+                                PointerEventKind::Up
+                                | PointerEventKind::Cancel
+                                | PointerEventKind::Exit => is_held.set(false),
+                                _ => {}
+                            }
+                        }
+                    })
+                    .await;
+            }),
         BoxSpec::new(),
         move || {
             let folders = Arc::clone(&folders);
             let on_manage_row = on_manage_folder.clone();
+            let shared = Arc::clone(&shared);
             LazyRow(
                 Modifier::empty().fill_max_width(),
                 tabs,
                 LazyRowSpec::new()
-                    .content_padding(PaddingValues::symmetric(START, 0.0))
+                    .content_padding(PaddingValues::symmetric(beside, 0.0))
                     .horizontal_arrangement(LinearArrangement::SpacedBy(1.0)),
                 move |scope| {
                     let keys = Arc::clone(&folders);
                     let tabs = Arc::clone(&folders);
                     let on_manage_item = on_manage_row.clone();
+                    let shared = Arc::clone(&shared);
                     scope.items(
                         LazyItems::new(folders.len())
                             .key(move |idx| u64::from(keys[idx].id.cast_unsigned())),
@@ -136,12 +164,20 @@ pub(crate) fn FolderTabsRow(
                             let tab = tabs[idx].clone();
                             let id = tab.id;
                             let manage_cb = on_manage_item.clone();
+                            let manage_shared = manage_cb.clone();
+                            // A second tap on a shared folder shows its links and updates.
+                            let opens_shared =
+                                idx == shown && shared.chatlist_filter_ids.contains(&id);
                             FolderTabLabel(
                                 tab,
-                                idx == shown,
+                                (idx == shown).then_some(touched),
                                 palette,
                                 move || {
-                                    vm.get().on_select_folder(id);
+                                    if opens_shared {
+                                        manage_shared.call(i64::from(id));
+                                    } else {
+                                        vm.get().on_select_folder(id);
+                                    }
                                 },
                                 move || {
                                     manage_cb.call(i64::from(id));
@@ -154,11 +190,12 @@ pub(crate) fn FolderTabsRow(
             TabLens(
                 TabRow {
                     tabs,
-                    start: START,
+                    start: beside,
                     height: HEIGHT,
                 },
                 pager,
                 turn.hop.get(),
+                touched == Touched::Yes,
                 palette,
             );
         },
@@ -168,17 +205,17 @@ pub(crate) fn FolderTabsRow(
 #[composable]
 fn FolderTabLabel(
     tab: FolderTab,
-    active: bool,
+    active: Option<Touched>,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
     on_manage: impl Fn() + 'static,
 ) {
     let touch = rememberTouch();
     let ink = animateColorAsState(
-        if active {
-            palette.text_on_accent
-        } else {
-            palette.text_primary
+        match active {
+            Some(Touched::Yes) => palette.text_on_accent,
+            Some(Touched::No) => palette.accent_text,
+            None => palette.text_primary,
         },
         colour_shift(),
         "tab ink",
@@ -208,8 +245,8 @@ fn FolderTabLabel(
                 tab.title.clone(),
                 touch.lift(Modifier::empty(), 0.07),
                 text_style(
-                    13.0,
-                    if active {
+                    NAME,
+                    if active.is_some() {
                         FontWeight::SEMI_BOLD
                     } else {
                         FontWeight::MEDIUM
@@ -218,12 +255,8 @@ fn FolderTabLabel(
                 ),
                 single_line_options(),
             );
-            if tab.unread_count > 0 && active {
-                CountBadge(
-                    tab.unread_count,
-                    Color::from_rgba_u8(255, 255, 255, 64),
-                    palette.text_on_accent,
-                );
+            if tab.unread_count > 0 && active.is_some() {
+                CountBadge(tab.unread_count, Color(ink.0, ink.1, ink.2, 0.2), ink);
             }
         },
     );

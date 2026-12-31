@@ -1,4 +1,4 @@
-//! Every glass of the app answers a finger by itself.
+//! Every glass of the app answers a finger by itself, and its water swings with a moving list.
 
 #![cfg(feature = "preview")]
 
@@ -6,33 +6,25 @@
 mod glass;
 mod support;
 
-use crangram_client::{MessageAttachment, model::FolderTab};
+use coroflow::MutableStateFlow;
+use crangram_client::{AppSnapshot, ChatMessage, MessageAttachment};
+use crangram_ui::PreviewCommands;
 use cranpose::{
     LayoutBox,
     prelude::{Point, PointerSource},
 };
+use cranpose_ui_graphics::GLASS_SLOSH_UNIFORMS;
 use glass::glass_number;
-use support::{Robot, SENT, conversation, render};
+use support::{Robot, SENT, conversation, render, render_commands};
 
 const FRAME: u64 = 16_666_667;
+const WIDTH: u32 = 390;
 // The slot of the strength of the light under a finger in the shader of a glass.
 const TOUCH_LIGHT: usize = 120;
 
 fn app() -> Robot {
     let mut snapshot = conversation();
     snapshot.dialogs[0].unread_count = 0;
-    snapshot.folders = vec![
-        FolderTab {
-            id: 0,
-            title: "All".to_owned(),
-            unread_count: 0,
-        },
-        FolderTab {
-            id: 7,
-            title: "Work".to_owned(),
-            unread_count: 0,
-        },
-    ];
     let mut robot = render(snapshot, |_| {});
     robot.set_viewport(1100, 800);
     robot.wait_for_motion();
@@ -99,10 +91,8 @@ fn bars_bubbles_and_buttons_light_up_and_swell_under_a_finger() {
         let at = robot.find_by_tag(tag).center().expect(tag);
         assert_answers(&mut robot, at, tag);
     }
-    for text in ["Work", SENT] {
-        let at = robot.find_by_text(text).center().expect(text);
-        assert_answers(&mut robot, at, text);
-    }
+    let at = robot.find_by_text(SENT).center().expect(SENT);
+    assert_answers(&mut robot, at, SENT);
 }
 
 #[test]
@@ -149,4 +139,64 @@ fn message_and_album_glass_follow_the_sender_side_of_the_group() {
         });
         assert_eq!(corners, expected, "{text}");
     }
+}
+
+fn long_chat() -> AppSnapshot {
+    let mut snapshot = conversation();
+    let sample = snapshot.active_messages.remove(0);
+    snapshot.active_messages = (1..=40)
+        .map(|id| ChatMessage {
+            id,
+            text: format!("History item {id}."),
+            outgoing: id % 2 == 0,
+            ..sample.clone()
+        })
+        .collect();
+    snapshot
+}
+
+fn clear_chat() -> Robot {
+    let saved = MutableStateFlow::new("style = clear".to_owned());
+    let commands = PreviewCommands::new(|_| {}).with_glass(saved);
+    let mut robot = render_commands(long_chat(), commands, None);
+    robot.set_viewport(WIDTH, 844);
+    robot.shell_mut().set_pointer_source(PointerSource::Touch);
+    robot.wait_for_motion();
+    robot
+}
+
+// How far the water in the bubble of message `id` ran from its place, with its speed.
+fn swing(robot: &mut Robot, id: i64) -> f32 {
+    let text = format!("History item {id}.");
+    let at = robot.find_by_text(&text).center().expect("a message");
+    GLASS_SLOSH_UNIFORMS
+        .map(|slot| glass_number(robot, at, slot).abs())
+        .into_iter()
+        .sum()
+}
+
+// Drags the chat down by 12 dp a frame. Returns the largest swing of the bubble of message `id`.
+fn drag(robot: &mut Robot, id: i64) -> f32 {
+    let x = WIDTH as f32 / 2.0;
+    robot.mouse_move(x, 300.0);
+    robot.mouse_down();
+    let mut most = 0.0_f32;
+    for step in 1..=12_u8 {
+        robot.mouse_move(x, 300.0 + 12.0 * f32::from(step));
+        robot.advance_time(FRAME);
+        most = most.max(swing(robot, id));
+    }
+    robot.mouse_up();
+    most
+}
+
+#[test]
+fn a_bubble_swings_with_the_list_and_rests_after_it() {
+    let mut robot = clear_chat();
+    assert!(swing(&mut robot, 36) < 0.001, "still water at rest");
+    let most = drag(&mut robot, 36);
+    assert!(most > 0.2, "the water runs with the list: {most}");
+    robot.wait_for_motion();
+    let left = swing(&mut robot, 36);
+    assert!(left < 0.001, "the water settles: {left}");
 }

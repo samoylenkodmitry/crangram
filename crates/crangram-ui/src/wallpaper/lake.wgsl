@@ -103,10 +103,10 @@ fn running(p: vec2<f32>, turns: f32, drift: f32) -> vec2<f32> {
 fn ripples(at: vec2<f32>, far: f32, drift: f32) -> vec2<f32> {
     // The wind blows towards the eye, so the crests lie across the view.
     let long = at * vec2<f32>(0.20, 1.0);
-    var slope = 0.45 * turned_by(running(turned_by(long, 0.24) * 5.0, 19.0, drift), -0.24) / (1.0 + squared(far * 5.0));
-    slope += 0.62 * turned_by(running(turned_by(long, -0.30) * 17.0 + 3.7, 59.0, drift), 0.30) / (1.0 + squared(far * 17.0));
-    slope += 0.66 * turned_by(running(turned_by(long, 0.17) * 52.0 + 8.1, 127.0, drift), -0.17) / (1.0 + squared(far * 52.0));
-    slope += 0.60 * turned_by(running(turned_by(long, -0.09) * 150.0 + 5.3, 251.0, drift), 0.09) / (1.0 + squared(far * 150.0));
+    var slope = 0.45 * turned_by(running(turned_by(long, 0.24) * 5.0, 7.0, drift), -0.24) / (1.0 + squared(far * 5.0));
+    slope += 0.50 * turned_by(running(turned_by(long, -0.30) * 17.0 + 3.7, 16.0, drift), 0.30) / (1.0 + squared(far * 17.0));
+    slope += 0.24 * turned_by(running(turned_by(long, 0.17) * 52.0 + 8.1, 31.0, drift), -0.17) / (1.0 + squared(far * 52.0));
+    slope += 0.10 * turned_by(running(turned_by(long, -0.09) * 150.0 + 5.3, 53.0, drift), 0.09) / (1.0 + squared(far * 150.0));
     return slope;
 }
 
@@ -116,9 +116,9 @@ fn water(place: Place, x: f32, below: f32, unit: f32, day: f32) -> vec3<f32> {
     let at = vec2<f32>(x * depth, depth);
     let far = depth * depth * 0.0032;
     let gust = 0.75 + 0.55 * soft(vec2<f32>(at.x * 0.35, at.y * 0.55) + 0.25 * turned(place.drift));
-    var slope = ripples(at, far, place.drift) * gust * (0.85 + 0.75 * place.energy);
+    var slope = ripples(at, far, place.drift) * gust * (0.85 + 0.20 * place.energy);
     slope += place.wave.push * vec2<f32>(1.0, 1.5) * 1.5;
-    slope.y += place.surge * 5.0;
+    slope.y += place.surge * 1.6;
 
     // Low light mirrors on the water far away. Near the eye one looks through it.
     let rise = below / sqrt(1.30 + below * below);

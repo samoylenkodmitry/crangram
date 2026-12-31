@@ -46,6 +46,30 @@ pub(crate) fn provide_shipped_glass(content: impl FnOnce()) {
     CompositionLocalProvider([local_live_glass().provides(None)], content);
 }
 
+/// What a surface lies on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Ground {
+    #[default]
+    Page,
+    /// Another glass. A bubble in a bubble looks heavy, so what lies there is flat.
+    Glass,
+}
+
+fn local_ground() -> CompositionLocal<Ground> {
+    thread_local! {
+        static GROUND: OnceCell<CompositionLocal<Ground>> = const { OnceCell::new() };
+    }
+    GROUND.with(|slot| {
+        slot.get_or_init(|| compositionLocalOf(Ground::default))
+            .clone()
+    })
+}
+
+/// Tells the surfaces of `content` that they lie on glass.
+pub(crate) fn provide_glass_ground(content: impl FnOnce()) {
+    CompositionLocalProvider([local_ground().provides(Ground::Glass)], content);
+}
+
 /// The numbers of one surface in one theme.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Material {
@@ -58,8 +82,22 @@ pub(crate) struct Material {
     has_words: bool,
     // What sets its drop apart. A surface without one takes the seed of its place in the UI.
     seed: Option<DropSeed>,
+    // How much of the motion of a list reaches the water in it.
+    share: f32,
+    // A flat surface has a soft fill in place of an edge, and still answers a finger.
+    is_flat: bool,
     is_dark: bool,
     reduce_transparency: bool,
+}
+
+// A bubble rides on the list. A bar only feels it.
+fn motion_share(surface: GlassSurface) -> f32 {
+    match surface {
+        GlassSurface::Bubbles => 1.0,
+        GlassSurface::Bars | GlassSurface::Cards | GlassSurface::Pills | GlassSurface::Accents => {
+            0.45
+        }
+    }
 }
 
 pub(crate) fn is_transparency_reduced() -> bool {
@@ -101,6 +139,8 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
             shine: 1.0,
             has_words: true,
             seed: None,
+            share: motion_share(surface),
+            is_flat: false,
             is_dark: live.is_dark,
             reduce_transparency: live.reduce_transparency,
         },
@@ -110,6 +150,8 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
             shine: 1.0,
             has_words: true,
             seed: None,
+            share: motion_share(surface),
+            is_flat: false,
             is_dark: true,
             reduce_transparency: false,
         },
@@ -118,7 +160,33 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
 
 impl Material {
     fn value(&self, knob: GlassKnob) -> f32 {
-        self.look.value(knob)
+        use GlassKnob as Knob;
+        match knob {
+            Knob::Bend
+            | Knob::Depth
+            | Knob::Dispersion
+            | Knob::RimWidth
+            | Knob::RimLight
+            | Knob::Glow
+            | Knob::Outline
+            | Knob::LensWidth
+            | Knob::LensLight
+            | Knob::Wave
+            | Knob::ShadowStrength
+                if self.is_flat =>
+            {
+                0.0
+            }
+            _ => self.look.value(knob),
+        }
+    }
+
+    /// The same material for a surface that may lie on another glass. Clear glass is flat there.
+    pub(crate) fn grounded(self) -> Self {
+        Self {
+            is_flat: is_clear() && local_ground().current() == Ground::Glass,
+            ..self
+        }
     }
 
     /// The same material with a blur of at least `radius` dp.
@@ -135,6 +203,8 @@ impl Material {
         Self {
             shine: share,
             has_words: false,
+            // The picture under it stays round.
+            share: 0.12,
             ..self
         }
     }
@@ -153,11 +223,12 @@ impl Material {
         let height = self.value(GlassKnob::Wave);
         let feels = height > 0.0 || glass.lens.is_some();
         let seed = self.seed.unwrap_or_else(DropSeed::here);
+        let share = self.share;
         match local_tide().filter(|_| feels && !self.reduce_transparency) {
             Some(tide) => modifier.glass_effect_with(glass, move || {
-                let frame = tide.frame();
+                let frame = tide.glass();
                 GlassDynamics {
-                    ripple: Some(frame.ripple(height, seed)),
+                    ripple: Some(frame.ripple(height, seed, share)),
                     lean: Some(tide.lean(&frame)),
                     ..GlassDynamics::default()
                 }
@@ -268,8 +339,23 @@ impl Material {
         )
     }
 
-    /// `tint`, no more opaque than the glass allows.
+    /// `tint`, no more opaque than the glass allows. A flat surface keeps the colour of a control
+    /// and gives any other one a soft fill.
     pub(crate) fn tint(&self, tint: Color) -> Color {
+        if self.is_flat {
+            let [most, least] = [
+                tint.0.max(tint.1).max(tint.2),
+                tint.0.min(tint.1).min(tint.2),
+            ];
+            if tint.3 > 0.5 && most - least > 0.4 {
+                return tint;
+            }
+            return if self.is_dark {
+                Color::WHITE.with_alpha(0.075)
+            } else {
+                Color::WHITE.with_alpha(0.42)
+            };
+        }
         let most = self.value(if luma(tint) > 0.65 {
             GlassKnob::TintLight
         } else {

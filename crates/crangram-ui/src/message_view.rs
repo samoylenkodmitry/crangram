@@ -26,7 +26,7 @@ use crangram_voip::protocol::CallMedia;
 use cranpose::{
     AnimatedContent, AnimatedVisibility, BackHandler, LaunchedEffect, MutableState,
     clipboard_session::clipboard_write_text,
-    liquid::{LiquidMotion, LiquidScrollEdge},
+    liquid::LiquidMotion,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column, ColumnSpec,
         CornerRadii, DragAndDropTarget, DragHover, DroppedData, HapticFeedback,
@@ -57,6 +57,7 @@ use crate::{
         InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar, SelectionBarProps,
     },
     chat_menu::{Callee, ChatMenu, ChatMenuButton, UnmuteBar, UnmuteButton},
+    chat_translation::{ChatTranslation, TranslateArrivals},
     composer_assist::{ComposerAutocompleteBar, ComposerFormatStrip, try_format_shortcut},
     data::{AppServices, RecordingSlice},
     drop_handler::{
@@ -66,7 +67,7 @@ use crate::{
     effects_dice_emoji_ui::EffectPickerSource,
     expression_picker::ExpressionPickerPanel,
     forum_topics::{CoveredEdges, ForumTopicsModel, ForumTopicsPage},
-    header_blur::{ListGrows, ListVeil},
+    header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::{
         AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
         VectorIconButtonWithModifier,
@@ -512,12 +513,20 @@ pub(crate) fn MessagePane(
         .highlighted_msg_id()
         .collectAsStateWithLifecycle()
         .get();
-    let translations_disabled = vm
-        .get()
-        .transcribe_translate()
-        .collectAsStateWithLifecycle()
-        .get()
-        .active_chat_translations_disabled;
+    let translate = Arc::new(
+        vm.get()
+            .transcribe_translate()
+            .collectAsStateWithLifecycle()
+            .get(),
+    );
+    let translation = ChatTranslation::of(chat_id, &state.messages.active_messages, &translate);
+    let translations_disabled = translate.active_chat_translations_disabled;
+    TranslateArrivals(
+        chat_id,
+        Arc::clone(&state.messages.active_messages),
+        translate,
+        vm,
+    );
 
     let target = state.draft_target(chat_id);
     let draft = key(target, || {
@@ -1542,16 +1551,16 @@ pub(crate) fn MessagePane(
         crate::message_effect::MessageEffectOverlay(chat_id, vm);
         // The forum scaffold measures its own controls together with the chat header.
         if !topics_open {
-            for (edge, bar) in [
-                (LiquidScrollEdge::Top, top_chrome_h),
-                (LiquidScrollEdge::Bottom, bottom_chrome_h),
-            ] {
-                ListVeil(list_state, ListGrows::Up, edge, bar, palette);
-            }
+            ListVeil(
+                list_state,
+                ListGrows::Up,
+                HeaderWords::title(safe_top),
+                palette,
+            );
         }
 
-        let msgs_top = Arc::clone(&msgs_col);
         let topics_top = Arc::clone(&topics_col);
+        let translation = translation.clone();
         Column(
             header_place
                 .clone()
@@ -1574,6 +1583,7 @@ pub(crate) fn MessagePane(
                         in_forum,
                         has_pinned: has_pinned_entry,
                         translations_disabled,
+                        translation: translation.clone(),
                     },
                     topic_title.clone().filter(|_| !has_topic_tabs),
                     palette,
@@ -1690,14 +1700,6 @@ pub(crate) fn MessagePane(
                         vm,
                     );
                 });
-                if !topics_open && !search_open {
-                    crate::chat_translation_bar::ChatTranslationBar(
-                        chat_id,
-                        Arc::clone(&msgs_top),
-                        palette,
-                        vm,
-                    );
-                }
                 if pending_secret && let ChatId::Secret(secret_id) = chat_id {
                     PendingSecretRequestBanner(secret_id, palette, vm);
                 }
@@ -2298,7 +2300,7 @@ impl HeaderSizes {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct ChatHeaderFlags {
     has_discussion: bool,
     secret_ttl: i32,
@@ -2308,6 +2310,7 @@ struct ChatHeaderFlags {
     in_forum: bool,
     has_pinned: bool,
     translations_disabled: bool,
+    translation: Option<ChatTranslation>,
     width: f32,
 }
 
@@ -2675,6 +2678,7 @@ fn ChatHeader(
                     chat: chat_id,
                     is_muted,
                     translations_disabled: flags.translations_disabled,
+                    translation: flags.translation.clone(),
                     history: !flags.topics_open,
                     topics: flags.in_forum,
                     pinned: flags.has_pinned,

@@ -15,7 +15,7 @@ use crangram_client::{
 use cranpose::{
     BackHandler, LaunchedEffect, TextFieldBuffer,
     clipboard_session::clipboard_write_text,
-    liquid::{LiquidMotion, LiquidScrollEdge},
+    liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope,
         CollectEvents, Column, ColumnSpec, DragAndDropTarget, DragHover, DroppedData, Key,
@@ -42,7 +42,7 @@ use crate::{
     drop_handler::{
         DropZoneOverlay, append_text_to_composer, dropped_text_payload, send_dropped_items,
     },
-    header_blur::{ListGrows, ListVeil},
+    header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     media_gallery::{MediaGalleryDialog, collect_discussion_gallery_items},
@@ -1108,12 +1108,12 @@ fn DiscussionPane(
             },
         );
 
-        for (edge, bar) in [
-            (LiquidScrollEdge::Top, top_chrome_h),
-            (LiquidScrollEdge::Bottom, bottom_chrome_h),
-        ] {
-            ListVeil(list_state, ListGrows::Down, edge, bar, palette);
-        }
+        ListVeil(
+            list_state,
+            ListGrows::Down,
+            HeaderWords::title(safe_top),
+            palette,
+        );
 
         let view_top = Arc::clone(&view_hdr);
         Box(

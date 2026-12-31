@@ -79,8 +79,15 @@ fn foreign_msg(id: i64, text: &str) -> ChatMessage {
     }
 }
 
+fn choose(robot: &mut support::Robot, row: &str) {
+    assert!(robot.find_by_tag("chat-menu-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text(row).click(), "{row}");
+    robot.wait_for_motion();
+}
+
 #[test]
-fn chat_translation_bar_toggles_whole_chat_translation_and_peer_disable() {
+fn the_chat_menu_turns_whole_chat_translation_on_and_off() {
     let _guard = IncomingGuard::acquire();
 
     let mut snap = conversation();
@@ -98,8 +105,7 @@ fn chat_translation_bar_toggles_whole_chat_translation_and_peer_disable() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    robot.find_by_tag("chat-translate-bar").assert_exists();
-    assert!(robot.find_by_tag("chat-translate-toggle-btn").click());
+    choose(&mut robot, "Translate to English");
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
@@ -109,8 +115,7 @@ fn chat_translation_bar_toggles_whole_chat_translation_and_peer_disable() {
         }
     )));
 
-    assert!(robot.find_by_tag("chat-translate-disable-btn").click());
-    robot.wait_for_motion();
+    choose(&mut robot, "Disable translations");
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
         ClientCommand::TogglePeerTranslations {
@@ -120,7 +125,7 @@ fn chat_translation_bar_toggles_whole_chat_translation_and_peer_disable() {
     )));
     drop(robot);
 
-    // When whole-chat auto-translate is already active, the bar shows "Show original" and
+    // When whole-chat auto-translate is already active, the menu shows "Show original" and
     // triggers a batch translate request for untranslated messages plus disabling on toggle.
     let mut active_snap = conversation();
     active_snap.active_messages = vec![
@@ -139,10 +144,6 @@ fn chat_translation_bar_toggles_whole_chat_translation_and_peer_disable() {
     let mut active_robot = render(active_snap, move |cmd| active_sink.borrow_mut().push(cmd));
     active_robot.wait_for_motion();
 
-    active_robot
-        .find_by_tag("chat-translate-bar")
-        .assert_exists();
-    active_robot.find_by_text("Show original").assert_exists();
     assert!(active_cmds.borrow().iter().any(|cmd| matches!(
         cmd,
         ClientCommand::TranslateChatMessages {
@@ -151,12 +152,7 @@ fn chat_translation_bar_toggles_whole_chat_translation_and_peer_disable() {
             ..
         } if message_ids.contains(&1) && message_ids.contains(&2)
     )));
-    assert!(
-        active_robot
-            .find_by_tag("chat-translate-toggle-btn")
-            .click()
-    );
-    active_robot.wait_for_motion();
+    choose(&mut active_robot, "Show original");
     assert!(active_cmds.borrow().iter().any(|cmd| matches!(
         cmd,
         ClientCommand::SetChatAutoTranslate {
@@ -166,14 +162,18 @@ fn chat_translation_bar_toggles_whole_chat_translation_and_peer_disable() {
     )));
     drop(active_robot);
 
-    // Disabled peer translations hide the bar completely.
+    // A chat with translations turned off offers none.
     let mut disabled_snap = conversation();
     disabled_snap.active_messages = vec![foreign_msg(1, "Привет, как дела?")];
     disabled_snap
         .transcribe_translate
         .active_chat_translations_disabled = true;
     let mut disabled_robot = render(disabled_snap, |_| {});
-    assert!(!disabled_robot.find_by_tag("chat-translate-bar").exists());
+    assert!(disabled_robot.find_by_tag("chat-menu-btn").click());
+    disabled_robot.wait_for_motion();
+    disabled_robot.find_by_tag("chat-menu").assert_exists();
+    let mut offer = disabled_robot.find_by_text("Translate to English");
+    assert!(!offer.exists());
 }
 
 #[test]

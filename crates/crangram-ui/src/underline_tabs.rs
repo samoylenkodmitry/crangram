@@ -169,7 +169,7 @@ fn Underline(
     let ink = palette.accent_text;
     Box(
         place.test_tag("tab-underline").draw_behind(move |scope| {
-            let phase = tide.as_ref().map_or(0.0, |tide| tide.frame().wave_phase());
+            let phase = tide.as_ref().map_or(0.0, |tide| tide.glass().wave_phase());
             draw_wave(scope, ink, phase);
         }),
         BoxSpec::new(),

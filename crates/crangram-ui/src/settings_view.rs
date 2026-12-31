@@ -564,7 +564,7 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-privacy"),
                                 move || vm.get().on_open_privacy(),
                             );
-                            crate::top_peers_strip::TopPeersSettingsCard(
+                            crate::top_peers_settings_card::TopPeersSettingsCard(
                                 top_peers_col.clone(),
                                 palette,
                                 vm,

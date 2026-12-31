@@ -14,6 +14,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    chat_translation::ChatTranslation,
     glass::soft_indication,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     motion::{Entrance, entering},
@@ -39,6 +40,7 @@ pub(crate) struct ChatMenu {
     pub(crate) chat: ChatId,
     pub(crate) is_muted: bool,
     pub(crate) translations_disabled: bool,
+    pub(crate) translation: Option<ChatTranslation>,
     pub(crate) history: bool,
     pub(crate) topics: bool,
     pub(crate) pinned: bool,
@@ -158,6 +160,13 @@ fn ChatMenuCard(
                 close();
                 vm.get().on_popout_chat(chat);
             });
+            if let Some(translation) = menu.translation.clone() {
+                let turned = translation.turned();
+                ChatMenuRow(IconKind::Edit, translation.label(), palette, move || {
+                    close();
+                    vm.get().on_set_chat_auto_translate(chat, turned);
+                });
+            }
             if !chat.is_secret() {
                 let (label, action) = if menu.translations_disabled {
                     (
@@ -191,10 +200,11 @@ fn ChatMenuCard(
 #[composable]
 fn ChatMenuRow(
     icon: IconKind,
-    label: &'static str,
+    label: impl Into<String>,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
 ) {
+    let label = label.into();
     Row(
         Modifier::empty()
             .fill_max_width()
@@ -208,7 +218,7 @@ fn ChatMenuRow(
         move || {
             VectorIcon(icon, palette.accent_text, 18.0);
             Text(
-                label,
+                label.clone(),
                 Modifier::empty(),
                 text_style(15.0, FontWeight::MEDIUM, palette.text_primary),
             );

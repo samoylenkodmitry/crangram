@@ -14,7 +14,7 @@ const HEIGHT: f32 = 0.70;
 pub(crate) fn PaperPlane(width: f32) {
     let tide = crate::tide::local_tide();
     let bob = move || {
-        let phase = tide.as_ref().map_or(0.0, |tide| tide.frame().wave_phase());
+        let phase = tide.as_ref().map_or(0.0, |tide| tide.glass().wave_phase());
         GraphicsLayer {
             translation_y: 5.0 * phase.sin(),
             rotation_z: 1.6 * (phase + 0.9).sin(),

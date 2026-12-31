@@ -26,8 +26,8 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 use crate::{
     admin_log_dialog::AdminLogDialog,
     data::AppServices,
+    header_blur::{HeaderVeil, HeaderWords},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    list_pane::ListPane,
     live_glass::is_clear,
     media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     member_actions_dialog::MemberActionsDialog,
@@ -327,10 +327,6 @@ fn ChatInfoContents(
             } else {
                 list_mod
             };
-            // The members and the files lie on one pane. A gallery has none under its pictures.
-            if active_mode == InfoTabMode::Members || !(shared_items.is_empty() || gallery_active) {
-                ListPane(list, shared_header_offset, palette);
-            }
             LazyColumn(
                 list_mod,
                 list,
@@ -1329,16 +1325,11 @@ fn ChatInfoContents(
                     }
                 },
             );
-            // The avatar occupies the space between the controls at rest.
-            let covered = derivedStateOf(move || {
-                let height = controls.get().height;
-                if list.first_visible_item_index() == 0 {
-                    height.min(insets.top + list.first_visible_item_scroll_offset())
-                } else {
-                    height
-                }
+            // The avatar stands between the controls at rest.
+            let is_covered = derivedStateOf(move || {
+                list.first_visible_item_index() > 0 || list.first_visible_item_scroll_offset() > 8.0
             });
-            crate::header_blur::HeaderBlur(covered.get(), palette);
+            HeaderVeil(is_covered.get(), HeaderWords::line(insets.top), palette);
             Box(
                 Modifier::empty()
                     .report_size_state(controls)

@@ -141,7 +141,8 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
     robot.find_by_tag("open-settings-btn").assert_exists();
-    tap(&mut robot, "lock-app-btn");
+    tap(&mut robot, "open-settings-btn");
+    tap(&mut robot, "lock-now");
     robot.find_by_tag("app-locked").assert_exists();
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);

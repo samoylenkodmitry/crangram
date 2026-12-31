@@ -1,34 +1,34 @@
-use cranpose::{LayoutBox, liquid::LiquidScrollEdge, prelude::EdgeInsets};
-use cranpose_ui_graphics::{RenderEffect, is_gradient_blur_shader};
+use cranpose::{LayoutBox, prelude::EdgeInsets};
+use cranpose_ui_graphics::{Rect, RenderEffect, is_gradient_blur_shader};
 
 use super::support::Robot;
 
-// The gradient shader exposes both radii and the normalized extent of the ramp.
-pub(crate) fn edge_frost(
-    node: &LayoutBox,
-    x: f32,
-    y: f32,
-    edge: LiquidScrollEdge,
-) -> Option<(f32, f32)> {
+// Every gradient blur on the page, with the place where its ramp starts and ends.
+fn gradient_blurs(node: &LayoutBox, found: &mut Vec<(Rect, [f32; 2])>) {
     let modifiers = node.node_data.modifier_slices();
     if let Some(layer) = modifiers.graphics_layer()
         && let Some(RenderEffect::Shader { shader }) = &layer.backdrop_effect
         && is_gradient_blur_shader(shader)
         && let [outer, inner, _, start, end, ..] = shader.uniforms()
         && outer > inner
-        && node.rect.contains(x, y)
     {
         let bounds = node.rect;
-        let position = |fraction: f32| match edge {
-            LiquidScrollEdge::Top => bounds.y + fraction * bounds.height,
-            LiquidScrollEdge::Bottom => bounds.y + (1.0 - fraction) * bounds.height,
-        };
-        return Some((position(*start), position(*end)));
+        found.push((
+            bounds,
+            [start, end].map(|part| bounds.y + part * bounds.height),
+        ));
     }
-    node.children
-        .iter()
-        .rev()
-        .find_map(|child| edge_frost(child, x, y, edge))
+    for child in &node.children {
+        gradient_blurs(child, found);
+    }
+}
+
+fn blurs(robot: &mut Robot) -> Vec<(Rect, [f32; 2])> {
+    let mut found = Vec::new();
+    robot.shell_mut().with_layout_tree(|tree| {
+        gradient_blurs(tree.expect("a laid out screen").root(), &mut found);
+    });
+    found
 }
 
 pub(crate) fn insets() -> [EdgeInsets; 2] {
@@ -38,34 +38,27 @@ pub(crate) fn insets() -> [EdgeInsets; 2] {
     ]
 }
 
-pub(crate) fn check_header(robot: &mut Robot, control: &str, inset: f32) {
-    check_header_through(robot, control, control, inset);
-}
-
-pub(crate) fn check_header_through(robot: &mut Robot, control: &str, last: &str, inset: f32) {
+/// Rows that slid under the header blur away beside a system bar of `inset`. The glass of `control`
+/// bends sharp rows, and nothing blurs the other end of the screen. No `control` means that no row
+/// slid there, so the background stays sharp.
+pub(crate) fn check_header(robot: &mut Robot, control: Option<&str>, inset: f32) {
     robot.set_viewport(320, 640);
     robot.wait_for_motion();
+    let found = blurs(robot);
+    let Some(control) = control else {
+        assert_eq!(found, [], "nothing lies under the header");
+        return;
+    };
     let button = robot.find_by_tag(control).bounds().expect("header control");
     assert!(button.y >= inset, "{control} under the system bar");
-    let (start, end) = robot
-        .shell_mut()
-        .with_layout_tree(|tree| {
-            edge_frost(
-                tree.expect("a laid out screen").root(),
-                button.x + button.width / 2.0,
-                button.y + button.height / 2.0,
-                LiquidScrollEdge::Top,
-            )
-        })
-        .expect("a gradient behind the header");
-    let last = robot.find_by_tag(last).bounds().expect("last control");
-    let bottom = last.y + last.height;
+    let [(bounds, [start, end])] = found[..] else {
+        panic!("one blur at the top of the page: {found:?}");
+    };
+    assert_eq!((bounds.y, bounds.width), (0.0, 320.0));
+    assert!(start <= inset && end > start, "it covers the system bar");
     assert!(
-        start >= bottom,
-        "scrolling text can show through {control}: blur fades at {start}, control ends at {bottom}"
-    );
-    assert!(
-        end > start && end < bottom + button.height,
-        "the transition must finish near the header"
+        end < button.y + button.height,
+        "{control} ends at {}, the blur at {end}",
+        button.y + button.height
     );
 }
