@@ -96,6 +96,7 @@ impl SearchLink {
             TelegramDeepLink::Story { username, story_id } => {
                 ("Open story", format!("@{username} · Story #{story_id}"))
             }
+            TelegramDeepLink::GiftCode(_) => ("Check Premium gift", "Preview only".to_owned()),
             TelegramDeepLink::FolderInvite { slug } => {
                 ("Review chat folder", format!("addlist/{slug}"))
             }

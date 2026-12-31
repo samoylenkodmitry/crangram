@@ -58,9 +58,21 @@ impl fmt::Debug for ProxyKind {
     }
 }
 
+/// A gift slug can be redeemed. Diagnostic output must omit its value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GiftCode(pub(crate) String);
+
+impl fmt::Debug for GiftCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GiftCode(<redacted>)")
+    }
+}
+
 /// A destination parsed from a Telegram link (`D09`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TelegramDeepLink {
+    /// A read-only Telegram Premium gift check.
+    GiftCode(GiftCode),
     /// A public peer or a post outside a specific thread.
     Username {
         /// Username without the leading at sign.
@@ -248,6 +260,12 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
     {
         return invite(hash);
     }
+    if path.eq_ignore_ascii_case("giftcode") {
+        return None;
+    }
+    if let Some(slug) = path.strip_prefix("giftcode/") {
+        return gift_code(slug);
+    }
     if let Some(slug) = path.strip_prefix("addlist/") {
         return folder_invite(slug);
     }
@@ -325,6 +343,9 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
 fn native(action: &str, query: &str) -> Option<TelegramDeepLink> {
     if action.eq_ignore_ascii_case("join") {
         return invite(parameter(query, "invite")??);
+    }
+    if action.eq_ignore_ascii_case("giftcode") {
+        return gift_code(parameter(query, "slug")??);
     }
     if action.eq_ignore_ascii_case("addlist") {
         return folder_invite(parameter(query, "slug")??);
@@ -421,6 +442,10 @@ fn invite(hash: &str) -> Option<TelegramDeepLink> {
     valid_slug(hash).then(|| TelegramDeepLink::Invite {
         hash: hash.to_owned(),
     })
+}
+
+fn gift_code(slug: &str) -> Option<TelegramDeepLink> {
+    valid_slug(slug).then(|| TelegramDeepLink::GiftCode(GiftCode(slug.to_owned())))
 }
 
 fn folder_invite(slug: &str) -> Option<TelegramDeepLink> {

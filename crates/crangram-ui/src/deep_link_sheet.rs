@@ -149,6 +149,7 @@ fn header_title(state: &DeepLinkPreviewState) -> &'static str {
             ..
         }) => "Custom Emoji Pack",
         Some(DeepLinkPreview::StickerPack { .. }) => "Sticker Pack",
+        Some(DeepLinkPreview::GiftCode { .. }) => "Telegram Premium gift",
         Some(DeepLinkPreview::FolderInvite { .. }) => "Shared Chat Folder",
         Some(DeepLinkPreview::Story { .. }) => "Telegram Story",
         Some(DeepLinkPreview::Call { .. }) => "Voice & Video Call",
@@ -336,6 +337,67 @@ fn PreviewContent(
                             .fill_max_width()
                             .test_tag("deep-link-install-pack"),
                         move || vm.get().on_install_sticker_pack(slug.clone()),
+                    );
+                },
+            );
+        }
+        DeepLinkPreview::GiftCode {
+            days,
+            sender,
+            recipient,
+            used,
+            giveaway,
+        } => {
+            use crangram_client::deep_link_preview::GiftRecipient;
+            let recipient = match recipient {
+                GiftRecipient::CurrentAccount => "For your account".to_owned(),
+                GiftRecipient::Unspecified => "No recipient specified".to_owned(),
+                GiftRecipient::Other(Some(name)) => format!("For {name}"),
+                GiftRecipient::Other(None) => "For another account".to_owned(),
+            };
+            Column(
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-gift-code"),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    let duration = if days == 1 {
+                        "1 day of Premium".to_owned()
+                    } else {
+                        format!("{days} days of Premium")
+                    };
+                    Text(
+                        duration,
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    if let Some(from) = sender.as_deref() {
+                        Text(
+                            format!("From {from}"),
+                            Modifier::empty(),
+                            text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                        );
+                    }
+                    Text(
+                        recipient.clone(),
+                        Modifier::empty(),
+                        text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                    );
+                    if giveaway {
+                        Text(
+                            "Giveaway prize",
+                            Modifier::empty(),
+                            text_style(14.0, FontWeight::MEDIUM, palette.accent_text),
+                        );
+                    }
+                    Text(
+                        if used {
+                            "Already redeemed"
+                        } else {
+                            "Unused · Preview only"
+                        },
+                        Modifier::empty(),
+                        text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
                     );
                 },
             );

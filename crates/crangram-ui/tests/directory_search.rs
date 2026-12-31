@@ -153,6 +153,23 @@ fn an_empty_contact_query_does_not_display_previous_global_matches() {
 
 #[test]
 fn pasted_forum_post_is_an_explicit_destination_not_a_global_text_query() {
+    check_link_action(
+        "https://t.me/public_test/17/82",
+        "Open message",
+        "@public_test · Topic 17 · Message 82",
+    );
+}
+
+#[test]
+fn premium_gift_stays_out_of_search_and_waits_for_explicit_review() {
+    check_link_action(
+        "https://t.me/giftcode/SyntheticOne",
+        "Check Premium gift",
+        "Preview only",
+    );
+}
+
+fn check_link_action(target: &str, action: &str, detail: &str) {
     let mut snap = conversation();
     snap.active_chat = None;
     let commands = Rc::new(RefCell::new(Vec::new()));
@@ -163,7 +180,6 @@ fn pasted_forum_post_is_an_explicit_destination_not_a_global_text_query() {
         PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd)),
         Some(Rc::clone(&time)),
     );
-    let target = "https://t.me/public_test/17/82";
     open_search(&mut robot);
     assert!(robot.shell_mut().on_paste(target));
     robot.wait_for_motion();
@@ -175,10 +191,8 @@ fn pasted_forum_post_is_an_explicit_destination_not_a_global_text_query() {
         cmd,
         ClientCommand::OpenTelegramLink(_)
     )));
-    robot.find_by_text("Open message").assert_exists();
-    robot
-        .find_by_text("@public_test · Topic 17 · Message 82")
-        .assert_exists();
+    robot.find_by_text(action).assert_exists();
+    robot.find_by_text(detail).assert_exists();
     assert!(robot.find_by_tag("search-link").click());
     robot.wait_for_motion();
     assert_eq!(

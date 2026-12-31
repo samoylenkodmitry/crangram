@@ -426,7 +426,7 @@ pub use contacts_manage::{
     AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
     parse_csv_contacts, parse_vcard_contacts,
 };
-pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
+pub use deep_link::{BotStartScope, GiftCode, ProxyKind, StickerPackKind};
 pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
 pub use dialog_batch::{
     DEFAULT_ARCHIVED_PIN_LIMIT, DEFAULT_MAIN_PIN_LIMIT, DialogBatchAction, DialogBatchFailure,

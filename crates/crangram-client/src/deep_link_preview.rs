@@ -97,6 +97,19 @@ pub enum DeepLinkPreview {
         /// Whether the pack contains animated/video stickers.
         animated: bool,
     },
+    /// Result of a read-only Premium gift code check. This never holds the slug.
+    GiftCode {
+        /// Number of days offered by Telegram.
+        days: i32,
+        /// Sender name when supplied with the response.
+        sender: Option<String>,
+        /// A named recipient, the current user, or an unrestricted gift.
+        recipient: GiftRecipient,
+        /// Whether Telegram reports that the code was used.
+        used: bool,
+        /// Whether the gift came from a giveaway.
+        giveaway: bool,
+    },
     /// Shareable folder preview (`chatlists.checkChatlistInvite`).
     FolderInvite {
         /// Folder invite slug.
@@ -159,4 +172,15 @@ impl DeepLinkPreviewState {
     pub const fn is_open(&self) -> bool {
         self.loading || self.preview.is_some() || self.error.is_some()
     }
+}
+
+/// Telegram may restrict a gift to a particular account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GiftRecipient {
+    /// Telegram specified no recipient.
+    Unspecified,
+    /// The signed-in user.
+    CurrentAccount,
+    /// A different user. Telegram may omit the display name.
+    Other(Option<String>),
 }

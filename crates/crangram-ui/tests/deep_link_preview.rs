@@ -212,3 +212,52 @@ fn extended_link_previews_handle_bot_sticker_folder_share_and_redacted_proxy() {
         .find_by_text("Credentials provided in link (redacted for safety).")
         .assert_exists();
 }
+
+#[test]
+fn gift_sheet_shows_recipient_and_redeemed_state_without_an_apply_action() {
+    use crangram_client::deep_link_preview::GiftRecipient;
+    for (recipient, used, recipient_text, status) in [
+        (
+            GiftRecipient::CurrentAccount,
+            false,
+            "For your account",
+            "Unused · Preview only",
+        ),
+        (
+            GiftRecipient::Other(None),
+            true,
+            "For another account",
+            "Already redeemed",
+        ),
+        (
+            GiftRecipient::Unspecified,
+            false,
+            "No recipient specified",
+            "Unused · Preview only",
+        ),
+    ] {
+        let mut snap = conversation();
+        snap.deep_link_preview = DeepLinkPreviewState {
+            preview: Some(DeepLinkPreview::GiftCode {
+                days: 90,
+                sender: Some("Reader Club".into()),
+                recipient,
+                used,
+                giveaway: true,
+            }),
+            ..Default::default()
+        };
+        let mut robot = render(snap, |_| {});
+        robot.find_by_tag("deep-link-gift-code").assert_exists();
+        for expected in [
+            "90 days of Premium",
+            "From Reader Club",
+            "Giveaway prize",
+            recipient_text,
+            status,
+        ] {
+            robot.find_by_text(expected).assert_exists();
+        }
+        assert!(!robot.find_by_text("Redeem").exists());
+    }
+}
