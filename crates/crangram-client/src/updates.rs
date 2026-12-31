@@ -1853,8 +1853,11 @@ pub fn extract_chat_message(
                 DeliveryState::Read
             };
             let is_ephemeral = matches!(attachment, Some(MessageAttachment::EphemeralMedia(_)));
+            let own_protected = m.noforwards
+                || is_ephemeral
+                || matches!(&m.media, Some(enums::MessageMedia::PaidMedia(_)));
             let chat_msg = ChatMessage {
-                protected: m.noforwards || is_ephemeral || chat_protected(chat, chats),
+                protected: own_protected || chat_protected(chat, chats),
                 comments: m
                     .replies
                     .as_ref()
@@ -1890,7 +1893,7 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
-                own_protected: m.noforwards || is_ephemeral,
+                own_protected,
                 auto_download,
                 deferred_download,
                 ephemeral_download,
@@ -2662,6 +2665,12 @@ pub(crate) fn extract_media(
     Option<DownloadTarget>,
     Option<DownloadTarget>,
 ) {
+    let media = match media {
+        enums::MessageMedia::PaidMedia(post) => {
+            crate::paid_media::single(&post.extended_media).unwrap_or(media)
+        }
+        other => other,
+    };
     match media {
         enums::MessageMedia::Photo(p) => {
             let Some(enums::Photo::Photo(photo)) = p.photo.as_ref() else {
@@ -2873,15 +2882,7 @@ pub(crate) fn extract_media(
             None,
         ),
         enums::MessageMedia::Invoice(inv) => (Some(crate::invoice::preview(inv)), None, None),
-        enums::MessageMedia::PaidMedia(pm) => (
-            Some(MessageAttachment::InfoCard {
-                badge: "PAID MEDIA".to_owned(),
-                title: format!("{} Telegram Stars", pm.stars_amount),
-                subtitle: format!("{} media item(s)", pm.extended_media.len()),
-            }),
-            None,
-            None,
-        ),
+        enums::MessageMedia::PaidMedia(pm) => (Some(crate::paid_media::summary(pm)), None, None),
         enums::MessageMedia::VideoStream(_) => (
             Some(MessageAttachment::InfoCard {
                 badge: "LIVE STREAM".to_owned(),

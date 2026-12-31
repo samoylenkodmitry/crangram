@@ -737,3 +737,33 @@ fn platform_share_requires_client_approval_for_the_visible_original() {
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("gallery-share").exists());
 }
+
+#[test]
+fn a_locked_post_has_no_viewer_until_the_full_photo_arrives_and_stays_protected() {
+    use coroflow::MutableStateFlow;
+    let mut full = photo_message(113, "Photo post");
+    full.protected = true;
+    let mut locked = full.clone();
+    locked.attachment = Some(MessageAttachment::InfoCard {
+        badge: "LOCKED".into(),
+        title: "17 Stars".into(),
+        subtitle: "Photo · 1920 × 1080".into(),
+    });
+    let mut snap = conversation();
+    snap.active_messages = vec![locked];
+    let updates = MutableStateFlow::new(snap.clone());
+    let actions = crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    robot.find_by_text("LOCKED").assert_exists();
+    robot.find_by_text("17 Stars").assert_exists();
+    assert!(!robot.find_by_tag("photo-attachment-113").exists());
+    snap.active_messages = vec![full];
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("17 Stars").exists());
+    assert!(robot.find_by_tag("photo-attachment-113").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("media-gallery-modal").assert_exists();
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    assert!(!robot.find_by_tag("gallery-share").exists());
+}

@@ -1462,6 +1462,7 @@ pub(crate) enum MediaObjectId {
     Photo(i64),
     Document(i64),
     WebPagePhoto(i64),
+    PaidPreview,
 }
 
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.

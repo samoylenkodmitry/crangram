@@ -14,6 +14,7 @@ mod notifications;
 mod notify_settings;
 mod offline_composer;
 mod outbox_edits;
+mod paid_media;
 mod parity_wave2;
 mod parity_wave3a;
 mod parity_wave3b;
