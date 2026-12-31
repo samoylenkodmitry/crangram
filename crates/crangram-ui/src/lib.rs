@@ -96,6 +96,7 @@ mod live_glass;
 mod live_location_effects;
 mod live_photo_view;
 mod location_contact_dialog;
+mod location_fields;
 mod location_map_picker;
 mod look_picker;
 mod markdown_reader;

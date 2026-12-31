@@ -520,7 +520,7 @@ fn timed_snooze_validates_reply_and_archived_unread_mentions_surface_and_clear()
 
 #[test]
 fn live_mentions_guard_duplicates_and_open_chat_and_idle_snooze_expires() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use crangram_tl::api::functions::messages::SetTyping;
 
@@ -721,7 +721,9 @@ fn live_mentions_guard_duplicates_and_open_chat_and_idle_snooze_expires() {
         1
     );
 
-    // 4. Timed snooze expires automatically on idle ticks with no further updates or commands.
+    // Freeze the platform clock before the server assigns the snooze deadline.
+    let clock = super::offline_composer::AfterReconnect;
+    clock.elapse(Duration::ZERO);
     app.client.dispatch(ClientCommand::SendTyping(alice));
     assert!(app.tick_until(|c| {
         c.snapshot_ref()
@@ -734,28 +736,25 @@ fn live_mentions_guard_duplicates_and_open_chat_and_idle_snooze_expires() {
                 .any(|d| d.chat == alice)
     }));
 
-    let deadline = Instant::now() + Duration::from_secs(4);
-    let mut expired = false;
-    while Instant::now() < deadline {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waiting for a 1s wall-clock mute deadline to expire across idle ticks"
-        )]
-        std::thread::sleep(Duration::from_millis(120));
-        app.client.tick();
-        let snap = app.client.snapshot_ref();
-        let still_muted = snap
+    let deadline = app
+        .client
+        .snapshot_ref()
+        .dialog_snooze_deadlines
+        .iter()
+        .find(|d| d.chat == alice)
+        .expect("snoozed dialog")
+        .mute_until;
+    let remaining = u64::try_from(deadline - unix_time_secs() as i32).expect("future deadline");
+    clock.elapse(Duration::from_secs(remaining));
+    app.client.tick();
+    let snapshot = app.client.snapshot_ref();
+    assert!(
+        !snapshot
             .dialogs
             .iter()
             .find(|d| d.id == alice)
-            .is_some_and(|d| d.muted);
-        if !still_muted && snap.dialog_snooze_deadlines.is_empty() {
-            expired = true;
-            break;
-        }
-    }
-    assert!(
-        expired,
-        "timed snooze should expire on idle ticks without extra network traffic"
+            .expect("dialog after expiry")
+            .muted
     );
+    assert!(snapshot.dialog_snooze_deadlines.is_empty());
 }

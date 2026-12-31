@@ -1228,3 +1228,72 @@ fn speech_dictation_keeps_recording_off_after_settings_until_an_explicit_start()
         assert_eq!(backend.starts.lock().expect("starts").len(), 1);
     });
 }
+
+#[path = "support/profile_settings.rs"]
+mod settings;
+
+#[test]
+fn business_pin_needs_an_explicit_location_request_and_a_separate_publication() {
+    let _serial = LOCATION_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let provider = Arc::new(StubLocationProvider::new());
+    set_platform_location(Arc::clone(&provider) as _);
+    let _guard = LocationGuard;
+    let mut snap = settings::settings_snapshot(crangram_client::ProfileMediaState::default());
+    snap.self_extended_profile.loaded = true;
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&changes);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::UpdateBusinessAddress { address, .. } = cmd {
+            sink.borrow_mut().push(address);
+        }
+    });
+    for tag in [
+        "open-settings-btn",
+        "settings-business-address",
+        "business-address-text",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(robot.shell_mut().on_paste("Market"));
+    robot.wait_for_motion();
+    assert_eq!(provider.starts.load(Ordering::Acquire), 0);
+    assert!(robot.find_by_tag("location-use-current-btn").click());
+    robot.wait_for_motion();
+    assert_eq!(provider.starts.load(Ordering::Acquire), 1);
+    assert!(robot.find_by_text("Cancel location request").click());
+    robot.wait_for_motion();
+    assert_eq!(provider.stops.load(Ordering::Acquire), 1);
+    assert!(robot.find_by_tag("location-use-current-btn").click());
+    robot.wait_for_motion();
+    publish_location(LocationReading {
+        status: LocationStatus::Live,
+        fix: Some(LocationFix {
+            latitude: 45.125,
+            longitude: -21.625,
+            horizontal_accuracy_m: None,
+            altitude_m: None,
+            heading_deg: None,
+            speed_mps: None,
+            timestamp_ms: unix_time_ms(),
+        }),
+    });
+    robot.wait_for_motion();
+    assert_eq!(provider.stops.load(Ordering::Acquire), 2);
+    assert!(robot.find_by_tag("business-address-review").click());
+    robot.wait_for_motion();
+    assert!(changes.borrow().is_empty());
+    assert!(robot.find_by_tag("business-address-confirm").click());
+    robot.wait_for_motion();
+    let saved = changes.borrow();
+    let [Some(place)] = saved.as_slice() else {
+        panic!("expected one reviewed address")
+    };
+    assert_eq!(place.address(), "Market");
+    assert_eq!(
+        place.pin().expect("reviewed pin").degrees(),
+        (45.125, -21.625)
+    );
+}

@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **657 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **665 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 496 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 504 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 410 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 411 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -774,7 +774,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Forums and topic navigation
 
 <details>
-<summary>18 checks · G01 G02</summary>
+<summary>19 checks · G01 G02</summary>
 
 [Forum](https://core.telegram.org/api/forum) · [Threads](https://core.telegram.org/api/threads) · [Topic layouts](https://telegram.org/blog/direct-to-channel-trim-voice-and-more)
 
@@ -798,6 +798,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Mute one forum topic temporarily | Partial | The topic menu offers one hour, eight hours or two days. It shows the remaining interval. A rejected change preserves the previous deadline. Device delivery still needs verification. | [Menu](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
 | Override topic notification settings | Partial | The topic list follows the same alert rules as notification delivery. Reset restores inherited settings. Device delivery still needs verification. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
 | Choose alternate topic tab layouts | Tested | List opens the vertical topic list. Top and Bottom add scrollable rows for all loaded topics. The gradient blur follows the measured controls at large text sizes. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) · [Narrow layouts](crates/crangram-ui/tests/forum_topics.rs) |
+| Read combined topic updates | Tested | A single service message preserves the new name, reopened state and visibility when they change together. | [Client](crates/crangram-client/tests/media_playback.rs) |
 
 </details>
 
@@ -884,7 +885,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Calls and live broadcasts
 
 <details>
-<summary>18 checks · C01–C03</summary>
+<summary>19 checks · C01–C03</summary>
 
 [Calls](https://core.telegram.org/api/calls) · [Group calls](https://core.telegram.org/api/group-calls) · [Group call verification](https://core.telegram.org/api/end-to-end/group-calls) · [Conference links](https://telegram.org/blog/group-calls-made-easy)
 
@@ -908,6 +909,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Join a live broadcast or replay | Partial | The room supports viewer state. Actual broadcast playback remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Comment during a live stream | Tested | Live stream comment overlay sends free comments (`phone.sendGroupCallMessage` without paid stars), supports admin deletion and renders remote paid highlights read-only. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Stream from an external broadcasting app | Tested | RTMP broadcast setup (`phone.getGroupCallStreamRtmpUrl`) masks the stream key by default, copies without revealing, supports explicit reveal/hide and rotates revoked keys. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
+| Read group call history in chat | Tested | A service message identifies voice and video calls. Ended calls can show a duration. | [Client](crates/crangram-client/tests/media_playback.rs) |
 
 </details>
 
@@ -1093,7 +1095,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>50 checks · E01–E03</summary>
+<summary>51 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1149,18 +1151,22 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Send a paid message | Partial | The [linked channel inbox](https://core.telegram.org/api/paid-messages) shows the Stars price per message and updates it when the price changes. Paid sends remain disabled in both private chats and channel inboxes. Confirmation and payment still need support. | [Price changes](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [Send guard](crates/crangram-ui/tests/channel_direct_messages.rs) |
 | Send a paid reaction | Eligibility | Check identity visibility, amount and undo. | — |
 | Join a paid channel | Eligibility | The current invitation preview refuses a paid subscription. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
+| Identify a paid message refund | Tested | The receipt shows the number of refunded messages and the amount in Stars. | [Client](crates/crangram-client/tests/media_playback.rs) |
 
 </details>
 
 ### Gifts and channel revenue
 
 <details>
-<summary>11 checks · E04 E06</summary>
+<summary>14 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
+| Read a Premium or Stars gift in chat | Tested | The receipt shows the duration or Stars count. It keeps redemption codes and payment references private. Gift notes with spoilers stay hidden. | [Client](crates/crangram-client/tests/media_playback.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Read giveaway results and prizes | Tested | The service message distinguishes winners and unclaimed prizes. A Stars prize shows the amount. | [Client](crates/crangram-client/tests/media_playback.rs) |
+| Read collectible transfers and refunds | Tested | The receipt shows the collectible name and number. A refund takes priority over a transfer. An expired offer has a separate label. | [Client](crates/crangram-client/tests/media_playback.rs) |
 | Send a gift with a message | Eligibility | Check visibility, signature and recipient restrictions. | — |
 | Display collectible gifts on a profile | Eligibility | Check collections, visibility and theme selection. | — |
 | Upgrade or craft a collectible | Eligibility | Check costs and irreversible changes before confirmation. | — |
@@ -1178,7 +1184,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Business and automation
 
 <details>
-<summary>27 checks · E05 E08</summary>
+<summary>28 checks · E05 E08</summary>
 
 [Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
 
@@ -1187,7 +1193,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Read a business address and open its map pin | Tested | A [published address](https://core.telegram.org/constructor/businessLocation) appears even without a valid pin. The map opens only after a tap. Invalid coordinates never reach the map handler. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) · [Map action](crates/crangram-ui/tests/extended_profile.rs) |
 | Expand weekly business hours | Tested | The profile labels the business time zone and [open state at refresh](https://core.telegram.org/constructor/businessWorkHours). It respects the clock format, keeps breaks and splits overnight periods at midnight, including Sunday into Monday. | [Intervals](crates/crangram-client/tests/transfers/extended_profile.rs) · [Profile](crates/crangram-ui/tests/extended_profile.rs) |
 | Switch to local business hours | Tested | Show my local time uses the current offsets from [Telegram](https://core.telegram.org/method/help.getTimezonesList) and the device. The original schedule stays visible if a lookup fails. The conversion applies current offsets to the whole week. | [Time zones](crates/crangram-client/tests/transfers/extended_profile.rs) · [Toggle](crates/crangram-ui/tests/extended_profile.rs) |
-| Show business hours and address | Eligibility | Check real business profiles, daylight saving transitions and the system map app. Business profile editing remains open. | — |
+| Edit a [business address](https://core.telegram.org/method/account.updateBusinessLocation) | Tested | Owners can enter coordinates or request a location once. The form shows the public address and optional pin before publication. Removal requires confirmation. | [Client](crates/crangram-client/tests/transfers/extended_profile/business_address.rs) · [UI](crates/crangram-ui/tests/profile_media.rs) · [Location](crates/crangram-ui/tests/cranpose_services.rs) |
+| Show business hours and address | Eligibility | Check real business profiles, published locations, daylight saving transitions and the system map app. Editing hours remains open. | — |
 | Create a quick reply or append text | Tested | Settings checks the [shortcut name and limits](https://core.telegram.org/method/messages.checkQuickReplyShortcut) before editing. The owner can add formatted text to a new or existing shortcut. Saving preserves the current draft. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Review and send a quick reply | Tested | The attachment menu in a private chat lists [shortcuts](https://core.telegram.org/api/business#quick-reply-shortcuts). Review shows the text and media labels. Send uses the reviewed IDs. A remote change invalidates the selection. | [Picker](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Rename a quick reply | Tested | The [name editor](https://core.telegram.org/method/messages.editQuickReplyShortcut) starts with the current command. The owner cannot reuse another shortcut name. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
@@ -1217,7 +1224,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Identity and regional services
 
 <details>
-<summary>5 checks · E07 E09</summary>
+<summary>6 checks · E07 E09</summary>
 
 [Passport](https://core.telegram.org/api/passport) · [Age verification](https://core.telegram.org/api/age-verification) · [Fragment](https://core.telegram.org/api/fragment) · [Verification](https://core.telegram.org/api/bots/verification) · [Login links](https://core.telegram.org/api/url-authorization)
 
@@ -1228,6 +1235,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Review a third-party verification badge | Eligibility | Check the issuer and the explanation before trusting a badge. | — |
 | Use a collectible public address | Eligibility | Check entitlement before changing an assigned handle. | — |
 | Open a regional wallet integration | Eligibility | Availability depends on the provider and region. The Mini App guard rejects unsupported wallet targets. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |
+| Distinguish a wallet decision from a Mini App response | Tested | The conversation summary hides the session identifier and Mini App payload. | [Client](crates/crangram-client/tests/media_playback.rs) |
 
 </details>
 

@@ -659,3 +659,217 @@ fn invoice_receipts_show_the_amount_without_exposing_payload_or_charge_identifie
         }));
     assert_eq!(receipt_text(refund), "Payment refunded · 1.45 USD");
 }
+
+#[test]
+fn premium_and_star_gift_messages_omit_private_codes_and_payment_references() {
+    let gift = enums::MessageAction::GiftCode(Box::new(types::MessageActionGiftCode {
+        via_giveaway: true,
+        unclaimed: false,
+        boost_peer: None,
+        days: 90,
+        slug: "private-code".into(),
+        currency: Some("USD".into()),
+        amount: Some(1234),
+        crypto_currency: None,
+        crypto_amount: None,
+        message: Some(types::TextWithEntities {
+            text: "Congratulations".into(),
+            entities: vec![],
+        }),
+    }));
+    assert_eq!(
+        receipt_text(gift),
+        "Premium giveaway · 90 days\nCongratulations"
+    );
+    let stars = enums::MessageAction::GiftStars(Box::new(types::MessageActionGiftStars {
+        currency: "USD".into(),
+        amount: 143,
+        stars: 37,
+        crypto_currency: None,
+        crypto_amount: None,
+        transaction_id: Some("private".into()),
+    }));
+    assert_eq!(receipt_text(stars), "Gift · 37 Stars");
+    let premium = enums::MessageAction::GiftPremium(Box::new(types::MessageActionGiftPremium {
+        currency: "USD".into(),
+        amount: 100,
+        days: 1,
+        crypto_currency: None,
+        crypto_amount: None,
+        message: Some(types::TextWithEntities {
+            text: "private".into(),
+            entities: vec![enums::MessageEntity::Spoiler(types::MessageEntitySpoiler {
+                offset: 0,
+                length: 7,
+            })],
+        }),
+    }));
+    assert_eq!(receipt_text(premium), "Premium gift · 1 day");
+}
+
+#[test]
+fn giveaway_results_distinguish_unclaimed_prizes() {
+    let results = enums::MessageAction::GiveawayResults(types::MessageActionGiveawayResults {
+        stars: true,
+        winners_count: 2,
+        unclaimed_count: 1,
+    });
+    assert_eq!(
+        receipt_text(results),
+        "Stars giveaway · 2 winners · 1 unclaimed"
+    );
+    let prize = enums::MessageAction::PrizeStars(Box::new(types::MessageActionPrizeStars {
+        unclaimed: true,
+        stars: 84,
+        transaction_id: "private".into(),
+        boost_peer: bare_channel_message(123).peer_id,
+        giveaway_msg_id: 123,
+    }));
+    assert_eq!(receipt_text(prize), "Unclaimed prize · 84 Stars");
+}
+
+fn collectible() -> enums::StarGift {
+    enums::StarGift::Unique(Box::new(types::StarGiftUnique {
+        require_premium: false,
+        resale_ton_only: false,
+        theme_available: false,
+        burned: false,
+        crafted: false,
+        onchain_sale: false,
+        fixed_sale: false,
+        my_sale: false,
+        offer_min_amount: None,
+        fee_bps: None,
+        id: 45,
+        gift_id: 12,
+        title: "Tulip".into(),
+        slug: "private-slug".into(),
+        num: 16,
+        owner_id: None,
+        owner_name: Some("private".into()),
+        owner_address: Some("private-wallet".into()),
+        attributes: vec![],
+        availability_issued: 52,
+        availability_total: 81,
+        gift_address: Some("private-address".into()),
+        resell_amount: None,
+        released_by: None,
+        value_amount: None,
+        value_currency: None,
+        value_usd_amount: None,
+        theme_peer: None,
+        peer_color: None,
+        host_id: None,
+        offer_min_stars: None,
+        craft_chance_permille: None,
+    }))
+}
+
+#[test]
+fn collectible_receipts_show_the_number_and_prioritize_a_refund_over_a_transfer() {
+    for (refunded, expected) in [
+        (false, "Collectible transferred · Tulip #16"),
+        (true, "Collectible refunded · Tulip #16"),
+    ] {
+        let action = types::MessageActionStarGiftUnique {
+            upgrade: false,
+            transferred: true,
+            saved: false,
+            refunded,
+            prepaid_upgrade: false,
+            assigned: false,
+            from_offer: false,
+            craft: false,
+            name_hidden: true,
+            gift: collectible(),
+            can_export_at: None,
+            transfer_stars: None,
+            from_id: None,
+            peer: None,
+            saved_id: None,
+            resale_amount: None,
+            can_transfer_at: None,
+            can_resell_at: None,
+            drop_original_details_stars: None,
+            can_craft_at: None,
+            message: None,
+        };
+        assert_eq!(
+            receipt_text(enums::MessageAction::StarGiftUnique(Box::new(action))),
+            expected
+        );
+    }
+    let offer = types::MessageActionStarGiftPurchaseOfferDeclined {
+        expired: true,
+        gift: collectible(),
+        price: enums::StarsAmount::StarsAmount(types::StarsAmount {
+            amount: 15,
+            nanos: 0,
+        }),
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::StarGiftPurchaseOfferDeclined(offer)),
+        "Gift offer expired · Tulip #16"
+    );
+}
+
+#[test]
+fn service_messages_keep_combined_topic_changes_and_conference_state() {
+    let action = types::MessageActionTopicEdit {
+        title: Some("Events".into()),
+        closed: Some(false),
+        hidden: Some(true),
+        icon_emoji_id: None,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::TopicEdit(Box::new(action))),
+        "Topic renamed to “Events” · Reopened · Hidden"
+    );
+    let call = types::MessageActionConferenceCall {
+        missed: false,
+        active: false,
+        video: true,
+        call_id: 789,
+        duration: Some(85),
+        other_participants: None,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::ConferenceCall(call)),
+        "Group video call ended (1:25)"
+    );
+}
+
+#[test]
+fn service_updates_show_the_refund_and_keep_app_and_wallet_data_private() {
+    let refund = types::MessageActionPaidMessagesRefunded {
+        count: 2,
+        stars: 100,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::PaidMessagesRefunded(refund)),
+        "2 paid messages refunded · 100 Stars"
+    );
+    let request = types::MessageActionWebViewDataSentMe {
+        text: "button".into(),
+        data: "private".into(),
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::WebViewDataSentMe(request)),
+        "Received Mini App data"
+    );
+    let wallet = types::MessageActionWalletTonConnectRequest {
+        accepted: false,
+        declined: true,
+        session_id: 789,
+        expires: 123,
+        topic: Some("private".into()),
+        trace_id: Some("private".into()),
+        dapp_name: None,
+    };
+    assert_eq!(
+        receipt_text(enums::MessageAction::WalletTonConnectRequest(Box::new(
+            wallet
+        ))),
+        "Wallet connection declined"
+    );
+}

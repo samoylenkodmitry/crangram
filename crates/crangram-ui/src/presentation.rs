@@ -12,6 +12,8 @@ mod auth_view_model;
 mod bot_extensions_view_model;
 mod bot_management_view_model;
 mod browser_view_model;
+mod business_address_editor;
+pub(crate) use business_address_editor::{AddressReview, BusinessAddressEditor};
 mod business_reply_editor;
 mod calendar_view_model;
 mod call_view_model;
