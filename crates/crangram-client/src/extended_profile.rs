@@ -267,6 +267,8 @@ pub enum StatusChoices {
 /// Settings editor state for the logged-in user's own extended profile (`D07`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfExtendedProfileState {
+    /// Account-wide quick replies for private conversations.
+    pub quick_replies: crate::QuickReplies,
     /// Owner's published chat links loaded on demand.
     pub business_links: crate::BusinessLinks,
     /// Read-only Stars balance requested for this signed-in account.

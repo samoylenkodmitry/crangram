@@ -3706,6 +3706,8 @@ pub enum ClientCommand {
         /// Telegram file reference bytes.
         file_reference: Vec<u8>,
     },
+    /// Manage or send Telegram Business quick replies.
+    QuickReply(crate::QuickReplyAction),
     /// Changes an existing link if its contents still match the reviewed entry.
     ChangeBusinessLink {
         /// Link displayed to the owner before confirmation.

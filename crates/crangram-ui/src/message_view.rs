@@ -4520,7 +4520,20 @@ pub(crate) fn ComposerArea(
         .collectAsStateWithLifecycle()
         .get();
     let bot_chat = vm.get().bot_chat().collectAsStateWithLifecycle().get();
+    let show_quick_replies = rememberMutableStateOf(|| false);
     let can_expire = chat_id.is_other_user(owner) && !bot_chat.is_bot_chat;
+    let can_use_shortcuts = schedule_enabled
+        && can_expire
+        && matches!(composer_mode, ComposerMode::Normal)
+        && matches!(delivery_mode, SendDeliveryMode::Normal);
+    if can_use_shortcuts && show_quick_replies.get() {
+        crate::quick_replies::QuickRepliesSheet(
+            chat_id,
+            vm,
+            palette,
+            Callback::new(move || show_quick_replies.set(false)),
+        );
+    }
     let has_messages = !vm
         .get()
         .ui_state()
@@ -4892,6 +4905,24 @@ pub(crate) fn ComposerArea(
                                 if external {
                                     return;
                                 }
+                                if !chat_id.is_secret() {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-effects-dice-btn"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            AttachmentAction(
+                                                IconKind::Emoji,
+                                                "Dice & Effects",
+                                                palette,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    effect_picker
+                                                        .set(Some(EffectPickerSource::Attachment));
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                                 Box(
                                     Modifier::empty().test_tag("composer-attach-round-video"),
                                     BoxSpec::new(),
@@ -4940,22 +4971,6 @@ pub(crate) fn ComposerArea(
                                                 move || {
                                                     show_attach.set(false);
                                                     vm.get().on_open_rich_composer(chat_id, None);
-                                                },
-                                            );
-                                        },
-                                    );
-                                    Box(
-                                        Modifier::empty().test_tag("composer-effects-dice-btn"),
-                                        BoxSpec::new(),
-                                        move || {
-                                            AttachmentAction(
-                                                IconKind::Emoji,
-                                                "Dice & Effects",
-                                                palette,
-                                                move || {
-                                                    show_attach.set(false);
-                                                    effect_picker
-                                                        .set(Some(EffectPickerSource::Attachment));
                                                 },
                                             );
                                         },
@@ -5041,6 +5056,23 @@ pub(crate) fn ComposerArea(
                                         show_attach.set(false);
                                         trigger_menu_paste(&paste_click);
                                     });
+                                }
+                                if !disappearing && can_use_shortcuts {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-quick-replies"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            AttachmentAction(
+                                                IconKind::Reply,
+                                                "Quick replies",
+                                                palette,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_quick_replies.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
                                 }
                             },
                         );

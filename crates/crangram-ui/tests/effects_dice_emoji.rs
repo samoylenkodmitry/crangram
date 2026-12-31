@@ -823,3 +823,69 @@ fn large_picker_tabs_keep_their_label_width_when_the_window_narrows() {
     robot.wait_for_motion();
     robot.find_by_tag("c08-emoji-pack-search").assert_exists();
 }
+
+#[test]
+fn private_chat_reviews_every_shortcut_part_before_an_explicit_send() {
+    use crangram_client::{
+        QuickReplyAction as Action, QuickReplyStatus as Status, ReplyPart, ReplyReview,
+        ReplyShortcut, ShortcutId,
+    };
+    let mut snap = conversation();
+    let review = ReplyReview {
+        shortcut: ReplyShortcut {
+            id: ShortcutId(3),
+            name: "hours".into(),
+            count: 2,
+        },
+        parts: vec![
+            ReplyPart {
+                id: 24,
+                text: "Open today".into(),
+                media: None,
+            },
+            ReplyPart {
+                id: 25,
+                text: String::new(),
+                media: Some("Photo".into()),
+            },
+        ]
+        .into(),
+    };
+    snap.self_extended_profile.quick_replies.status = Status::Review(review.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::QuickReply(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    robot.set_viewport(320, 560);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    let area = robot
+        .find_by_tag("composer-attachment-viewport")
+        .bounds()
+        .expect("tray");
+    let entry = robot
+        .find_by_tag("composer-quick-replies")
+        .bounds()
+        .expect("shortcut");
+    robot.mouse_move(area.x + area.width / 2.0, area.y + area.height / 2.0);
+    robot
+        .shell_mut()
+        .pointer_scrolled(0.0, -(entry.y + entry.height - area.y));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-quick-replies").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Open today").assert_exists();
+    robot.find_by_text("Photo").assert_exists();
+    robot.find_by_text("Send 2 messages").assert_exists();
+    assert_eq!(commands.borrow().as_slice(), &[Action::Load]);
+    assert!(robot.find_by_tag("quick-reply-send").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        &[Action::Load, Action::Send { chat: CHAT, review }]
+    );
+}

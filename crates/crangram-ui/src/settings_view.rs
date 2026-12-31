@@ -103,6 +103,19 @@ pub(crate) fn SettingsDialog(
         crate::presentation::SettingsPage::Websites => {
             return websites::WebsitesDialog(data.websites, vm, palette);
         }
+        crate::presentation::SettingsPage::QuickReplies => {
+            return AccountPage(
+                "Quick replies",
+                "quick-replies-back",
+                vm,
+                palette,
+                move || {
+                    let picker =
+                        viewModel("quick-replies", move |scope| vm.get().quick_replies(scope));
+                    crate::quick_replies::QuickRepliesPanel(picker, palette);
+                },
+            );
+        }
         crate::presentation::SettingsPage::BusinessLinks => {
             return business_links::BusinessLinksPage(vm, palette);
         }
@@ -373,6 +386,15 @@ pub(crate) fn SettingsDialog(
                                 });
                                 stars_balance::StarsBalanceRow(saved_uid, vm, palette);
                                 account_limits::LimitsRow(saved_uid, profile.premium, vm, palette);
+                                PillButton(
+                                    "Quick replies".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-quick-replies"),
+                                    move || vm.get().on_open_quick_replies(),
+                                );
                                 PillButton(
                                     "Business chat links".into(),
                                     palette.surface,

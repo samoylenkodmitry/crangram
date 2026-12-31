@@ -919,6 +919,7 @@ pub(crate) fn on_self_mutation_error(c: &mut TelegramClient, err: &RpcErrorInfo)
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    super::quick_replies::disconnected(c);
     super::business_links::disconnected(c);
     super::stars_balance::failed(c, c.stars_balance_seq);
     super::account_limits::finish(c, c.limits_seq, None);

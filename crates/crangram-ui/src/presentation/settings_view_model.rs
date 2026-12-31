@@ -428,6 +428,14 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::ChangeBusinessLink { original, change });
     }
 
+    pub(crate) fn on_open_quick_replies(&self) {
+        self.page.set(super::SettingsPage::QuickReplies);
+    }
+
+    pub(crate) fn quick_replies(&self, scope: MainScope) -> super::QuickRepliesViewModel {
+        super::QuickRepliesViewModel::new(scope, self.telegram.clone(), None)
+    }
+
     pub(crate) fn on_open_business_links(&self) {
         self.page.set(super::SettingsPage::BusinessLinks);
         self.telegram.dispatch(ClientCommand::LoadBusinessLinks);

@@ -26,6 +26,8 @@ mod data_usage_view_model;
 mod deep_link_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
+mod quick_replies_view_model;
+pub(crate) use quick_replies_view_model::QuickRepliesViewModel;
 mod effect_picker_view_model;
 mod extended_profile_view_model;
 mod forward_view_model;
