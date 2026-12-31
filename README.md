@@ -47,7 +47,8 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 - [#194–#196](https://github.com/samoylenkodmitry/crangram/compare/634b556a...a124e07b) enforce updated moderation rights and preserve filters while paging through join requests. Cloud drafts retain the source of a quote.
 - [#197–#200](https://github.com/samoylenkodmitry/crangram/compare/a124e07b...527867fe) cover Live Photo uploads and playback, gallery spoilers and floating round videos.
 - [#201–#203](https://github.com/samoylenkodmitry/crangram/compare/527867fe...14087d28) add per-chat retention and real MP4 quality selection. A [timed link](https://telegram.org/blog/ai-sticker-search-video-improvements) can open a post at the copied playback position.
-- The [forum menu](crates/crangram-ui/tests/forum_topics.rs) offers timed mutes. The [client](crates/crangram-client/tests/transfers/topic_actions.rs) checks the server response before changing the topic. See G02 in #39.
+- [#204](https://github.com/samoylenkodmitry/crangram/pull/204) adds timed mutes to the [forum menu](crates/crangram-ui/tests/forum_topics.rs). The [client](crates/crangram-client/tests/transfers/topic_actions.rs) checks the server response before changing the topic. See G02 in #39.
+- [Incoming Telegram links](crates/crangram-ui/tests/notification_taps.rs) show a destination and the active account before navigation. A change of account dismisses the prompt. See M16 and X04 in #39.
 
 **How to read the tables**
 
@@ -61,7 +62,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #203](https://github.com/samoylenkodmitry/crangram/pull/203#issuecomment-8255648238) covered 1,191 client and UI tests in 133 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 383 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #204](https://github.com/samoylenkodmitry/crangram/pull/204#issuecomment-8255844516) covered 1,194 client and UI tests in 133 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 383 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -640,7 +641,7 @@ The [offline suite at #203](https://github.com/samoylenkodmitry/crangram/pull/20
 | --- | --- | --- | --- |
 | Seek before a video finishes loading | Tested | The player requests parts from the chosen time. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | [Copy a video link at the current time](https://telegram.org/blog/ai-sticker-search-video-improvements) | Partial | The player copies a channel or group link with the current second. Forum links preserve the open topic. Protected and temporary messages hide the action. Physical clipboard checks remain open. | [Player](crates/crangram-ui/tests/media_playback.rs) · [Links](crates/crangram-client/tests/deep_links.rs) |
-| Open a [timed message link](https://core.telegram.org/api/links#message-links) | Partial | The player waits for the linked post. It accepts seconds, a minutes and seconds clock or a duration like `1h23m10s`. External app handoff and website previews still need checks. | [Navigation](crates/crangram-client/tests/transfers/topic_links.rs) · [Player](crates/crangram-ui/tests/media_playback.rs) |
+| Open a [timed message link](https://core.telegram.org/api/links#message-links) | Partial | The [launch prompt](crates/crangram-ui/tests/notification_taps.rs) preserves the time. The player waits for the linked post. It accepts seconds, a clock such as `1:23` or a duration such as `1h23m10s`. Device handoff and website previews need checks. | [Navigation](crates/crangram-client/tests/transfers/topic_links.rs) · [Player](crates/crangram-ui/tests/media_playback.rs) |
 | Start at a timestamp from a caption | Tested | The first video frame starts at the selected second. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Recover a stale file reference | Tested | The stream resumes after reference renewal and stops on replacement. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Replay after clearing cache | Tested | Reopening a cleared stream starts a fresh request. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
@@ -1022,7 +1023,7 @@ The [offline suite at #203](https://github.com/samoylenkodmitry/crangram/pull/20
 | Drop files from the desktop | Device | Check mixed file types and the destination after a chat switch. | [UI](crates/crangram-ui/tests/search_paste.rs) |
 | Paste an image or styled clipboard text | Device | Check actual OS clipboard formats and preserved entities. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
 | Share into CranGram from another app | Tested | Cranpose incoming content opens a destination picker to send shared text or files while deduplicating desktop drops. | [UI](crates/crangram-ui/tests/chat_translate_and_incoming_share.rs) |
-| Open registered links from another app | Device | Verify app launch, correct account and cancellation for each platform. | [Client](crates/crangram-client/tests/deep_links.rs) |
+| Open registered links from another app | Device | Android and the Apple apps declare `tg://`. Android also requests Telegram web links. The OS decides which app receives a link. Test real launches and the desktop associations on each platform. | [Manifest checks](scripts/ci/test_incoming_links.py) · [UI](crates/crangram-ui/tests/notification_taps.rs) |
 
 </details>
 

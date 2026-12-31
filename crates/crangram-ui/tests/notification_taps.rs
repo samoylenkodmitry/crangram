@@ -178,3 +178,80 @@ fn settings_request_is_explicit_and_tracks_the_platform_answer() {
     robot.wait_for_motion();
     robot.find_by_text("Allow notifications").assert_exists();
 }
+
+#[test]
+fn incoming_telegram_links_require_confirmation_by_the_active_account() {
+    use crangram_client::ConnectionStatus;
+
+    let _guard = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    clear_opened_links();
+    let post = "tg://resolve?domain=public_test&post=45&t=1m23s";
+    publish_opened_link(post);
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.connection = ConnectionStatus::Connecting;
+    let updates = MutableStateFlow::new(snap.clone());
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&opened);
+    let observer = PreviewCommands::new(move |cmd| {
+        if let ClientCommand::OpenTelegramLink(link) = cmd {
+            sink.borrow_mut().push(link);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = render_commands(snap.clone(), observer, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("opened-link-dialog").exists());
+    snap.profile = Some(profile());
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(
+        robot.find_by_tag("opened-link-dialog").exists(),
+        "Expected a pending link, got {:?}",
+        robot.get_all_text()
+    );
+    assert!(
+        robot.find_by_text("@public_test · Message 45").exists(),
+        "Wrong destination: {:?}",
+        robot.get_all_text()
+    );
+    robot.find_by_text("Connecting…").assert_exists();
+    assert!(opened.borrow().is_empty());
+    snap.connection = ConnectionStatus::Connected;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("opened-link-confirm").click());
+    robot.wait_for_motion();
+    assert_eq!(*opened.borrow(), [post]);
+    for other in [
+        "https://example.org/test",
+        "https://t.me.bad/test",
+        "tg://unknown",
+        "@public_test",
+    ] {
+        publish_opened_link(other);
+    }
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("opened-link-dialog").exists());
+    let topic = "https://t.me/c/700/17/82?t=83";
+    publish_opened_link(topic);
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Private chat · Topic 17 · Message 82")
+        .assert_exists();
+    assert!(robot.find_by_tag("opened-link-cancel").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("opened-link-dialog").exists());
+    publish_opened_link(topic);
+    robot.wait_for_motion();
+    robot.find_by_tag("opened-link-dialog").assert_exists();
+    snap.profile = Some(AccountProfile {
+        user_id: 8,
+        ..profile()
+    });
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("opened-link-dialog").exists());
+    assert_eq!(*opened.borrow(), [post]);
+}

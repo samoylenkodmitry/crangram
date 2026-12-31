@@ -25,14 +25,17 @@ def cranpose_root():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="CranGram.app for the iOS simulator")
-    app = parser.parse_args().app.resolve(strict=True)
+    parser.add_argument("--telegram-link", action="store_true", help="Launch through a timed post URL")
+    args = parser.parse_args()
+    app = args.app.resolve(strict=True)
     source = cranpose_root()
     spec = importlib.util.spec_from_file_location(
         "ios_robot", source / "scripts/a11y/ios_robot.py"
     )
     robot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(robot)
-    suite = robot.SUITES["touch"]._replace(test_class="CranGramLaunchTests", loses_the_gpu=False)
+    test_class = "CranGramLinkLaunchTests" if args.telegram_link else "CranGramLaunchTests"
+    suite = robot.SUITES["touch"]._replace(test_class=test_class, loses_the_gpu=False)
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="ios-launch-", dir=target))
