@@ -658,24 +658,15 @@ fn measured_forum_bars_leave_the_first_topic_visible_at_large_type() {
         view.robot.shell_mut().set_font_scale(1.3);
         view.robot.wait_for_motion();
         let mut bounds = |tag: &str| view.robot.find_by_tag(tag).bounds().expect("forum control");
-        let layout_bar = bounds("forum-layout-bar");
+        let order = bounds("topic-order");
         let first = bounds("forum-topic-all");
-        let left = bounds("forum-layout-vertical");
-        let right = bounds("forum-layout-bottom-strip");
         assert!(
-            left.height >= 44.0
-                && right.height >= 44.0
-                && (left.width - right.width).abs() <= 1.0
-                && right.x + right.width <= layout_bar.x + layout_bar.width,
-            "{right:?}"
+            order.height >= 44.0 && order.x + order.width <= 320.0,
+            "{order:?}"
         );
-        assert!(
-            first.y >= layout_bar.y + layout_bar.height,
-            "{layout_bar:?}, {first:?}"
-        );
+        assert!(first.y >= order.y + order.height, "{order:?}, {first:?}");
         if layout == ForumTopicLayout::TopTabs {
             let tab = bounds("forum-strip-all");
-            assert!(tab.y >= layout_bar.y + layout_bar.height);
             assert!(first.y >= tab.y + tab.height);
         }
         if layout == ForumTopicLayout::BottomStrip {
@@ -688,7 +679,7 @@ fn measured_forum_bars_leave_the_first_topic_visible_at_large_type() {
         } else if layout == ForumTopicLayout::TopTabs {
             (LiquidScrollEdge::Top, bounds("forum-strip-all"))
         } else {
-            (LiquidScrollEdge::Top, left)
+            (LiquidScrollEdge::Top, order)
         };
         let (start, end) = view
             .robot

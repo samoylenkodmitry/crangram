@@ -89,7 +89,7 @@ fn only_the_visible_qr_can_refresh_at_its_own_deadline() {
     updates.set(snapshot);
     time.run_current();
     robot.wait_for_motion();
-    robot.find_by_text("Send Code").assert_exists();
+    robot.find_by_text("Send code").assert_exists();
     time.advance_until_idle();
     assert_eq!(requests.get(), 1);
     clear_platform_clock();

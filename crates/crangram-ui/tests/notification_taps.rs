@@ -79,7 +79,7 @@ fn launch_waits_for_sign_in_and_live_taps_respect_the_account_and_call() {
     robot.set_viewport(320, 640);
     time.run_current();
     robot.wait_for_motion();
-    robot.find_by_text("Change API Credentials").assert_exists();
+    robot.find_by_text("Advanced settings").assert_exists();
     assert!(commands.borrow().is_empty());
     snap.auth = AuthStage::Authorized;
     updates.set(snap.clone());
