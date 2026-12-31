@@ -519,8 +519,12 @@ fn decode_ephemeral_message(
     } else {
         EphemeralMessageRole::TemporaryPost
     };
-    let expires_at_secs = (role == EphemeralMessageRole::TemporaryPost)
-        .then(|| i64::from(msg.date).saturating_add(DEFAULT_EPHEMERAL_TTL_SECS));
+    let now_secs = cranpose_services::unix_time_secs() as i64;
+    let expires_at_secs = (role == EphemeralMessageRole::TemporaryPost).then(|| {
+        i64::from(msg.date)
+            .max(now_secs)
+            .saturating_add(DEFAULT_EPHEMERAL_TTL_SECS)
+    });
     EphemeralPostItem {
         id: msg.id,
         chat,
