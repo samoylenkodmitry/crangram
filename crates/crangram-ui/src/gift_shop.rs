@@ -46,13 +46,24 @@ pub(crate) fn SendGift(
     let vm = viewModel(chat, move |scope| {
         ExtendedProfileViewModel::new(scope, services.get().as_ref())
     });
-    PillButton(
-        "Send Gift".into(),
-        palette.accent,
-        palette.text_on_accent,
-        Modifier::empty().test_tag("send-gift"),
-        move || vm.get().on_gift(GiftAction::Open(chat)),
-    );
+    if info.extended.gift_access.is_some() {
+        PillButton(
+            "Send Gift".into(),
+            palette.accent,
+            palette.text_on_accent,
+            Modifier::empty().test_tag("send-gift"),
+            move || vm.get().on_gift(GiftAction::Open(chat)),
+        );
+    }
+    if info.extended.accepts_collectibles {
+        PillButton(
+            "Transfer collectible".into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            Modifier::empty().test_tag("transfer-gift"),
+            move || vm.get().on_gift(GiftAction::OpenTransfers(chat)),
+        );
+    }
     let Some(order) = &info.extended.gift_shop else {
         return;
     };
@@ -218,6 +229,65 @@ fn Order(shop: &GiftShop, recipient: &str, editor: Editor, vm: Profile, palette:
     );
     let detail = |text: &str| Detail(text.to_owned(), palette);
     match &shop.step {
+        GiftStep::Collectibles(gifts, cursor) => {
+            detail("Choose a collectible from your gifts.");
+            if gifts.is_empty() {
+                detail("No transferable gifts on this page.");
+            }
+            for gift in gifts.iter() {
+                let id = gift.id;
+                PillButton(
+                    format!("{} · {}", gift.name, gift.cost()),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    Modifier::empty().test_tag(format!("gift-transfer-select-{id}")),
+                    move || vm.get().on_gift(GiftAction::ReviewTransfer(session, id)),
+                );
+            }
+            if cursor.is_some() {
+                PillButton(
+                    "More collectibles".into(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    Modifier::empty().test_tag("gift-transfer-more"),
+                    move || vm.get().on_gift(GiftAction::MoreTransfers(session)),
+                );
+            }
+        }
+        GiftStep::CheckingTransfer(_) => detail("Checking ownership and transfer fee…"),
+        GiftStep::ConfirmTransfer(gift) => {
+            Detail(format!("Transfer {} to {recipient}?", gift.name), palette);
+            detail("The recipient will own this collectible. You cannot undo the transfer.");
+            let label = if gift.fee.is_some() {
+                format!("Transfer for {}", gift.cost())
+            } else {
+                "Transfer for free".into()
+            };
+            PillButton(
+                label,
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty().test_tag("gift-transfer-confirm"),
+                move || vm.get().on_gift(GiftAction::ConfirmTransfer(session)),
+            );
+        }
+        GiftStep::TransferResult(status) => {
+            use crangram_client::StarPayment;
+            detail(match status {
+                StarPayment::Sending => {
+                    "Telegram is processing the transfer. Closing this window cannot cancel it."
+                }
+                StarPayment::Paid => "Telegram confirmed the transfer.",
+                StarPayment::Unconfirmed => {
+                    "Check your gifts before trying again. Telegram did not confirm the transfer."
+                }
+                StarPayment::Offline => "Reconnect to Telegram to start the transfer.",
+                StarPayment::RefreshRequired => {
+                    "The gift or its price changed. Reopen your collectibles."
+                }
+                StarPayment::LowBalance => payment_message(*status),
+            });
+        }
         GiftStep::Loading => detail("Loading gifts…"),
         GiftStep::Checking(_) => detail("Checking availability and price…"),
         GiftStep::Choose => {

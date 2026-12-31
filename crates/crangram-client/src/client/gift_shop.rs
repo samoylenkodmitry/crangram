@@ -1,5 +1,6 @@
 //! Gift ordering follows the open full profile. A submitted payment outlives the sheet.
 mod purchase;
+mod transfer;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -23,12 +24,14 @@ use crate::{
 #[derive(Default)]
 pub(super) struct State {
     serial: u64,
+    transfer: Option<transfer::Submitted>,
     form: Option<(u64, i64)>,
     payments: HashMap<ChatId, (u64, StarPayment)>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Request {
+    Transfer(transfer::Request),
     Catalog(u64),
     Config(u64),
     Check(u64),
@@ -131,11 +134,16 @@ pub(super) fn act(c: &mut TelegramClient, action: GiftAction) {
         return;
     }
     match action {
+        GiftAction::OpenTransfers(chat) => transfer::open(c, chat),
+        GiftAction::MoreTransfers(id) => transfer::more(c, id),
+        GiftAction::ReviewTransfer(id, gift) => transfer::review(c, id, gift),
+        GiftAction::ConfirmTransfer(id) => transfer::confirm(c, id),
         GiftAction::Open(chat) => open(c, chat),
         GiftAction::Review(id, draft) => purchase::review(c, id, draft),
         GiftAction::Confirm(id) => purchase::confirm(c, id),
         GiftAction::Close(id) => {
             if shop(c).is_some_and(|s| s.session == id) {
+                transfer::close(c, id);
                 if let Some(info) = &c.chat_info {
                     let chat = info.chat;
                     if c.gift_state
@@ -243,6 +251,7 @@ fn catalog(c: &mut TelegramClient, id: u64, body: &[u8]) {
 
 pub(super) fn receive(c: &mut TelegramClient, req: Request, body: &[u8], now_ms: u64) {
     match req {
+        Request::Transfer(req) => transfer::receive(c, req, body, now_ms),
         Request::Catalog(id) => catalog(c, id, body),
         Request::Config(id) => {
             if let Ok(types::help::AppConfig {
@@ -263,6 +272,7 @@ pub(super) fn receive(c: &mut TelegramClient, req: Request, body: &[u8], now_ms:
 
 pub(super) fn fail(c: &mut TelegramClient, req: Request, error: &str) {
     match req {
+        Request::Transfer(req) => transfer::failed(c, req, error),
         Request::Config(_) => {}
         Request::Pay(chat, id) => purchase::failed(c, chat, id, error),
         Request::Catalog(id) | Request::Check(id) | Request::Form(id) => {
@@ -282,6 +292,7 @@ pub(super) fn fail(c: &mut TelegramClient, req: Request, error: &str) {
 }
 
 pub(super) fn disconnect(c: &mut TelegramClient) {
+    transfer::disconnect(c);
     for (_, status) in c.gift_state.payments.values_mut() {
         if *status == StarPayment::Sending {
             *status = StarPayment::Unconfirmed;
@@ -294,7 +305,11 @@ pub(super) fn disconnect(c: &mut TelegramClient) {
             GiftStep::Payment(StarPayment::Sending) => change(c, id, |s| {
                 s.step = GiftStep::Payment(StarPayment::Unconfirmed);
             }),
-            GiftStep::Loading | GiftStep::Checking(_) | GiftStep::Confirm(_) => {
+            GiftStep::Loading
+            | GiftStep::Checking(_)
+            | GiftStep::Confirm(_)
+            | GiftStep::CheckingTransfer(_)
+            | GiftStep::ConfirmTransfer(_) => {
                 fail(c, Request::Form(id), "OFFLINE");
             }
             _ => {}

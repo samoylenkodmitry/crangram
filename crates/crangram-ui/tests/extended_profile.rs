@@ -933,3 +933,85 @@ fn a_large_text_profile_refreshes_only_the_managed_chat_after_an_uncertain_chang
     robot.wait_for_motion();
     assert_eq!(*opened.borrow(), [chat]);
 }
+
+#[test]
+fn a_collectible_transfer_shows_the_recipient_and_cost_before_confirmation() {
+    use std::sync::Arc;
+
+    use crangram_client::{GiftAction, GiftShop, GiftStep, StarPayment, TransferGift};
+    let mut snap = peer_profile();
+    let profile = snap.chat_info.as_mut().expect("profile");
+    profile.extended = ExtendedProfileView {
+        accepts_collectibles: true,
+        ..Default::default()
+    };
+    profile.common_chats_count = None;
+    let chat = profile.chat;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&calls);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |command| {
+        if let ClientCommand::Gift(action) = command {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("send-gift").exists());
+    assert!(robot.find_by_tag("transfer-gift").click());
+    robot.wait_for_motion();
+    assert_eq!(*calls.borrow(), [GiftAction::OpenTransfers(chat)]);
+    let mut show = |session, step| {
+        snap.chat_info.as_mut().expect("chat").extended.gift_shop = Some(Arc::new(GiftShop {
+            session,
+            step,
+            test: false,
+            note_limit: None,
+            designs: Arc::default(),
+        }));
+        updates.set(snap.clone());
+    };
+    let gift = TransferGift {
+        id: 45,
+        message_id: 51,
+        name: "Tulip #16".into(),
+        fee: std::num::NonZeroU64::new(19),
+    };
+    show(
+        11,
+        GiftStep::Collectibles(Arc::new(vec![gift.clone()]), None),
+    );
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gift-transfer-select-45").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        calls.borrow().last(),
+        Some(&GiftAction::ReviewTransfer(11, 45))
+    );
+    show(12, GiftStep::CheckingTransfer(Arc::new(gift.clone())));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("gift-transfer-confirm").exists());
+    show(13, GiftStep::ConfirmTransfer(Arc::new(gift)));
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Transfer Tulip #16 to Alice (@alice)?")
+        .assert_exists();
+    robot.find_by_text("Transfer for 19 Stars").assert_exists();
+    assert_eq!(calls.borrow().len(), 2);
+    assert!(robot.find_by_tag("gift-transfer-confirm").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        calls.borrow().last(),
+        Some(&GiftAction::ConfirmTransfer(13))
+    );
+    show(13, GiftStep::TransferResult(StarPayment::Unconfirmed));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("gift-transfer-confirm").exists());
+    robot
+        .find_by_text(
+            "Check your gifts before trying again. Telegram did not confirm the transfer.",
+        )
+        .assert_exists();
+}

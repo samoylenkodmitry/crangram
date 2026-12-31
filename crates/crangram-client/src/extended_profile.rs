@@ -201,6 +201,8 @@ pub struct ExtendedProfileView {
     pub bot_chat: Option<crate::BotChatAccess>,
     /// Gift categories accepted on this profile, independent of displayed gifts.
     pub gift_access: Option<crate::GiftAccess>,
+    /// The recipient permits collectible gifts from this account.
+    pub accepts_collectibles: bool,
     /// Active order for this recipient.
     pub gift_shop: Option<std::sync::Arc<crate::GiftShop>>,
     /// Public gifts advertised by the full user or channel profile.

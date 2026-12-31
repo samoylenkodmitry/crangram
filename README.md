@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **707 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **710 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 546 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 549 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 427 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 429 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1177,7 +1177,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>24 checks · E04 E06</summary>
+<summary>27 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1197,7 +1197,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Upgrade or craft a collectible | Eligibility | Check costs and irreversible changes before confirmation. | — |
 | Browse the gift marketplace | Eligibility | CranGram still needs the resale catalog. Verify offers and withdrawal restrictions. | — |
 | Bid in a gift auction | Eligibility | CranGram still needs an auction screen and bid confirmation. Verify refunds with an eligible account. | — |
-| Transfer a collectible | Eligibility | CranGram still needs a transfer flow. Show the recipient and fee before confirmation. | — |
+| Choose a [collectible](https://core.telegram.org/api/gifts) for a user or channel | Tested | Users control collectible permissions separately. A [broadcast channel](https://core.telegram.org/constructor/channelFull) must allow gifts. The owner can page through eligible gifts. The picker skips refunded, hosted and time-locked items. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/transfer.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Review a [free gift transfer](https://core.telegram.org/method/payments.transferStarGift) | Tested | CranGram rechecks the saved gift before confirmation. The recipient gains ownership. Closing the review cancels the action. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/transfer.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Confirm a [transfer fee](https://core.telegram.org/constructor/inputInvoiceStarGiftTransfer) in Stars | Tested | A new fee or mismatched invoice cancels the review. Only the current confirmation can submit once. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/transfer.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Verify a collectible transfer on Telegram | Eligibility | Verify recipient ownership on a second device. Check the sender’s Stars history after a paid transfer. | — |
 | Apply a boost to a channel | Eligibility | Distinguish read-only status from an actual allocation. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Start a giveaway | Eligibility | Check admin rights, eligibility rules and results. | — |
 | Identify a sponsored channel post or bot banner | Tested | A swipe past the last channel post reveals the card. A bot banner sits above history. The card distinguishes recommendations and shows the sponsor and additional terms on request. | [Cards](crates/crangram-ui/tests/reporting/sponsored.rs) |
