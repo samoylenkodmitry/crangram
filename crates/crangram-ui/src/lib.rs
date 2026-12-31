@@ -159,6 +159,7 @@ mod settings_view;
 mod shared_folders_dialog;
 mod shared_media_gallery;
 mod slosh;
+mod sponsored;
 mod sticker_cutout_panel;
 mod stickers_gifs_ui;
 mod stories_ui;

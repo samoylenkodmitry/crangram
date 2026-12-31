@@ -5,6 +5,8 @@ use crate::model::ChatId;
 /// What the user is reporting to Telegram.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReportTarget {
+    /// A card returned by messages.getSponsoredMessages.
+    Sponsored(crate::SponsoredKey),
     /// One or more specific cloud messages reported through Telegram's interactive `messages.report` tree.
     Messages {
         /// Chat containing the messages.
@@ -25,6 +27,7 @@ impl ReportTarget {
     pub const fn chat(&self) -> ChatId {
         match self {
             Self::Messages { chat, .. } | Self::Peer { chat } => *chat,
+            Self::Sponsored(key) => key.chat,
         }
     }
 }

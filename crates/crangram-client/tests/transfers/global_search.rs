@@ -63,6 +63,7 @@ fn matching() -> ClientCommand {
 fn pages_keep_each_message_scope_and_rank_then_fall_back_to_the_last_date() {
     let mut step = 0;
     let mut app = SignedIn::new(move |wire| {
+        assert!(crangram_tl::api::functions::contacts::Search::from_bytes(wire).is_err());
         let Ok(req) = SearchGlobal::from_bytes(wire) else {
             return Reply::Silence;
         };
@@ -444,4 +445,175 @@ fn paid_requests_are_never_authorized_and_a_free_slot_needs_confirmation() {
     app.client.dispatch(posts("Cached"));
     assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.hits.len() == 1));
     assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn global_search_includes_remote_channels_and_bots_without_history() {
+    use crangram_tl::api::functions::contacts::Search;
+
+    use super::{
+        bot_interactions::sample_bot_user,
+        support::channel::{ChannelKind, channel},
+    };
+    let mut app = SignedIn::new(|wire| {
+        if let Ok(search) = Search::from_bytes(wire) {
+            assert_eq!(search.q, "studio");
+            let bot = enums::Peer::User(types::PeerUser { user_id: 888 });
+            let news = enums::Peer::Channel(types::PeerChannel { channel_id: 222 });
+            return Reply::Result(
+                types::contacts::Found {
+                    my_results: vec![bot.clone()],
+                    results: vec![news, bot],
+                    chats: vec![channel(222, "Studio news", ChannelKind::Broadcast)],
+                    users: vec![sample_bot_user(888, 12, "Studio assistant", "studio_bot")],
+                }
+                .to_bytes(),
+            );
+        }
+        if SearchGlobal::from_bytes(wire).is_ok() {
+            return page(&[], None, 0);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::Search("@studio".into()));
+    assert!(
+        app.tick_until(|c| {
+            let s = c.snapshot_ref();
+            s.dialog_search.phase == SearchPhase::Ready && s.search_results.len() == 2
+        }),
+        "contacts.search peers should survive an empty messages.searchGlobal page"
+    );
+    let s = app.client.snapshot_ref();
+    let peers = &s.search_results;
+    assert_eq!(peers[0].id, ChatId::User(888));
+    assert_eq!(peers[0].username.as_deref(), Some("studio_bot"));
+    assert_eq!(peers[1].id, ChatId::Channel(222));
+    assert_eq!(peers[1].title, "Studio news");
+    assert!(peers[1].is_channel);
+    assert!(!s.dialogs.iter().any(|peer| peer.id == ChatId::Channel(222)));
+    app.client
+        .dispatch(ClientCommand::OpenSearchChat(ChatId::Channel(222)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(ChatId::Channel(222))));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .recent_searches
+            .iter()
+            .any(|peer| peer.id == ChatId::Channel(222))
+    );
+}
+
+#[test]
+fn a_late_directory_result_cannot_replace_the_current_channel_search() {
+    use crangram_tl::api::functions::contacts::Search;
+
+    use super::support::channel::{ChannelKind, channel};
+    let found = |id, name| {
+        types::contacts::Found {
+            my_results: vec![],
+            results: vec![enums::Peer::Channel(types::PeerChannel { channel_id: id })],
+            chats: vec![channel(id, name, ChannelKind::Broadcast)],
+            users: vec![],
+        }
+        .to_bytes()
+    };
+    let mut app = SignedIn::new(move |wire| {
+        if let Ok(search) = Search::from_bytes(wire) {
+            if search.q == "earlier" {
+                return Reply::Hold;
+            }
+            assert!(search.broadcasts);
+            return Reply::Result(found(222, "Now"));
+        }
+        if let Ok(search) = SearchGlobal::from_bytes(wire) {
+            if search.q == "now" {
+                return Reply::FlushOldestHeldResult(found(111, "Earlier"));
+            }
+            return page(&[], None, 0);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::Search("earlier".into()));
+    assert!(app.tick_until(|c| {
+        let search = &c.snapshot_ref().dialog_search;
+        search.query == "earlier" && search.phase == SearchPhase::Ready
+    }));
+    assert_eq!(
+        app.client.snapshot_ref().dialog_search.directory,
+        Some(SearchPhase::Loading)
+    );
+    app.client.dispatch(ClientCommand::SearchScoped {
+        query: "now".into(),
+        filters: GlobalFilters {
+            peers: SearchPeers::Channels,
+            ..GlobalFilters::default()
+        },
+    });
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().dialog_search.directory == Some(SearchPhase::Ready))
+    );
+    let s = app.client.snapshot_ref();
+    assert_eq!(s.search_results.len(), 1);
+    assert_eq!(s.search_results[0].id, ChatId::Channel(222));
+    app.client
+        .dispatch(ClientCommand::OpenSearchChat(ChatId::Channel(111)));
+    app.client.tick();
+    assert_ne!(
+        app.client.snapshot_ref().active_chat,
+        Some(ChatId::Channel(111))
+    );
+}
+
+#[test]
+fn a_saved_contact_without_a_chat_stays_available_when_directory_lookup_fails() {
+    use crangram_tl::api::functions::contacts::{GetContacts, Search};
+    let mut app = SignedIn::new(|wire| {
+        if GetContacts::from_bytes(wire).is_ok() {
+            let mut friend = super::bot_interactions::sample_bot_user(333, 12, "Kai", "kayaker");
+            if let enums::User::User(person) = &mut friend {
+                person.bot = false;
+                person.contact = true;
+                person.bot_info_version = None;
+            }
+            return Reply::Result(
+                types::contacts::Contacts {
+                    contacts: vec![types::Contact {
+                        user_id: 333,
+                        mutual: true,
+                    }],
+                    saved_count: 1,
+                    users: vec![friend],
+                }
+                .to_bytes(),
+            );
+        }
+        if Search::from_bytes(wire).is_ok() {
+            return Reply::Error(500, "INTERNAL".into());
+        }
+        if SearchGlobal::from_bytes(wire).is_ok() {
+            return page(&[], None, 0);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::RefreshDialogs);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .contacts
+            .iter()
+            .any(|row| row.user_id == 333)
+    }));
+    app.client.dispatch(ClientCommand::Search("@KAY".into()));
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().search_results.len(), 1);
+    assert!(app.tick_until(|c| {
+        let search = &c.snapshot_ref().dialog_search;
+        search.phase == SearchPhase::Ready && search.directory == Some(SearchPhase::Failed)
+    }));
+    let s = app.client.snapshot_ref();
+    assert_eq!(s.search_results[0].id, ChatId::User(333));
+    assert_eq!(s.search_results[0].preview, "@kayaker");
+    assert!(s.recent_searches.is_empty());
+    app.client
+        .dispatch(ClientCommand::OpenSearchChat(ChatId::User(333)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(ChatId::User(333))));
 }

@@ -1,6 +1,11 @@
 // Reactive repository bridging TelegramClient ticks and commands into fine-grained coroflow streams.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
@@ -83,6 +88,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) read_inbox_max_id: i64,
     pub(crate) voice_playback_speed: f32,
+    pub(crate) sponsored: Option<Arc<crangram_client::SponsoredCard>>,
     pub(crate) pinned_messages: Arc<[PinnedMessageSummary]>,
     pub(crate) pinned_list: PinnedListState,
     pub(crate) in_chat_search: Option<InChatSearchState>,
@@ -188,6 +194,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         first_unread_id: snap.first_unread_id,
         read_inbox_max_id: snap.read_inbox_max_id,
         voice_playback_speed: snap.voice_playback_speed,
+        sponsored: snap.sponsored.clone(),
         pinned_messages: Arc::from(snap.pinned_messages.as_slice()),
         pinned_list: snap.pinned_list.clone(),
         in_chat_search: snap.in_chat_search.clone(),
@@ -250,6 +257,8 @@ struct TelegramRepositoryInner {
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     report_flow: MutableStateFlow<Option<ReportFlow>>,
+    // Several panes may observe one offer during a layout change.
+    viewed_sponsor: Cell<Option<crangram_client::SponsoredKey>>,
     chat_settings: MutableStateFlow<crangram_client::ChatSettingsState>,
     chat_invites: MutableStateFlow<Option<crangram_client::ChatInvitesState>>,
     admin_log: MutableStateFlow<crangram_client::AdminLogState>,
@@ -411,6 +420,7 @@ impl TelegramRepository {
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
                 report_flow: MutableStateFlow::new(report_flow),
+                viewed_sponsor: Cell::default(),
                 chat_settings: MutableStateFlow::new(chat_settings),
                 chat_invites: MutableStateFlow::new(chat_invites),
                 admin_log: MutableStateFlow::new(admin_log),
@@ -501,6 +511,7 @@ impl TelegramRepository {
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 report_flow: MutableStateFlow::new(initial.report_flow.clone()),
+                viewed_sponsor: Cell::default(),
                 chat_settings: MutableStateFlow::new(initial.chat_settings.clone()),
                 chat_invites: MutableStateFlow::new(initial.chat_invites.clone()),
                 admin_log: MutableStateFlow::new(initial.admin_log.clone()),
@@ -626,6 +637,16 @@ impl TelegramRepository {
     }
 
     pub(crate) fn dispatch_with_feedback(&self, cmd: ClientCommand) -> DispatchFeedback {
+        if let ClientCommand::Sponsored(key, crangram_client::SponsoredAction::Viewed) = &cmd
+            && self
+                .inner
+                .viewed_sponsor
+                .replace(Some(key.clone()))
+                .as_ref()
+                == Some(key)
+        {
+            return DispatchFeedback::Handled;
+        }
         let feedback;
         let pending_export = {
             let mut guard = self.inner.client.borrow_mut();
@@ -695,6 +716,9 @@ impl TelegramRepository {
             self.inner.active_chat.set(snap.active_chat);
         }
         if dirty.intersects(DirtySlices::MESSAGES) {
+            if snap.sponsored.is_none() {
+                self.inner.viewed_sponsor.set(None);
+            }
             self.inner.messages.set(messages_slice_from(snap));
             self.inner.poll_voters.set(snap.poll_voters.clone());
             self.inner.report_flow.set(snap.report_flow.clone());

@@ -84,6 +84,7 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId) {
         .dialogs
         .get(&chat.stable_key())
         .filter(|d| d.id == chat)
+        .or_else(|| c.search_results.iter().find(|d| d.id == chat))
         .map(RecentPeer::from)
         .or_else(|| {
             // Telegram can return frequent contacts before their dialog page.

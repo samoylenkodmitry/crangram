@@ -2391,6 +2391,8 @@ pub struct AppSnapshot {
     pub chat_info: Option<ChatInfoView>,
     /// Active interactive spam, message, or peer report flow, if open.
     pub report_flow: Option<ReportFlow>,
+    /// Sponsored content for the current conversation, outside chat history.
+    pub sponsored: Option<Arc<crate::SponsoredCard>>,
     /// Account lifetime after inactivity on every device.
     pub inactivity: crate::AccountInactivity,
     /// Phone number change and immediate account deletion state (`A10`).
@@ -2623,6 +2625,8 @@ pub enum ClientCommand {
     ReorderFolders(Vec<i32>),
     /// Opens a chat (or closes with `None` on mobile back).
     OpenChat(Option<ChatId>),
+    /// Interact with the active channel or bot offer.
+    Sponsored(crate::SponsoredKey, crate::SponsoredAction),
     /// Refreshes dialogs and contacts.
     RefreshDialogs,
     /// Fetches the next page of dialogs when scrolling near the end of the chat list.

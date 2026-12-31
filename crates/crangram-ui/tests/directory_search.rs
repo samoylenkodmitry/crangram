@@ -810,3 +810,50 @@ fn a_keyboard_result_stays_visible_after_rotation_with_large_text() {
     time.run_current();
     assert_eq!(&*opened.borrow(), &[(chat, Some(14))]);
 }
+
+#[test]
+fn a_new_channel_in_remote_search_opens_from_the_matching_query() {
+    use crangram_client::ChatId;
+    let mut snapshot = conversation();
+    snapshot.active_chat = None;
+    let current = MutableStateFlow::new(snapshot.clone());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let trace = Rc::clone(&events);
+    let preview = PreviewCommands::new(move |event| trace.borrow_mut().push(event))
+        .with_snapshots(current.as_state_flow());
+    let clock = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(snapshot.clone(), preview, Some(Rc::clone(&clock)));
+    open_search(&mut robot);
+    assert!(robot.shell_mut().on_paste("@studio"));
+    clock.advance_until_idle();
+    robot.wait_for_motion();
+    let mut channel = snapshot.dialogs[0].clone();
+    channel.id = ChatId::Channel(222);
+    channel.title = "Studio news".into();
+    channel.username = Some("studio".into());
+    channel.preview = "@studio".into();
+    channel.draft = None;
+    channel.is_channel = true;
+    snapshot.dialog_search.query = "@studio".into();
+    snapshot.dialog_search.phase = SearchPhase::Ready;
+    snapshot.dialog_search.directory = Some(SearchPhase::Loading);
+    current.set(snapshot.clone());
+    clock.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Searching…").assert_exists();
+    assert!(!robot.find_by_text("No matching chats found").exists());
+    snapshot.search_results = vec![channel];
+    snapshot.dialog_search.directory = Some(SearchPhase::Ready);
+    current.set(snapshot);
+    clock.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Studio news").click());
+    clock.run_current();
+    robot.wait_for_motion();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenSearchChat(ChatId::Channel(222))))
+    );
+}

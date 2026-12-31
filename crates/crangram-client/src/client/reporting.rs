@@ -44,7 +44,9 @@ fn cancel_pending_reports(c: &mut TelegramClient) {
     c.pending_rpcs.retain(|_, rpc| {
         !matches!(
             rpc,
-            PendingRpc::ReportMessages { .. } | PendingRpc::ReportPeer { .. }
+            PendingRpc::ReportMessages { .. }
+                | PendingRpc::ReportPeer { .. }
+                | PendingRpc::SponsoredReport(_)
         )
     });
 }
@@ -95,13 +97,21 @@ pub(crate) fn start_peer_report(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn choose_option(c: &mut TelegramClient, option: Vec<u8>) {
+    if let Some(ReportFlow {
+        target: ReportTarget::Sponsored(key),
+        ..
+    }) = &c.report_flow
+    {
+        super::sponsored::choose(c, key.clone(), option);
+        return;
+    }
     let Some((chat, message_ids)) = c.report_flow.as_ref().and_then(|flow| {
         if flow.submitting {
             return None;
         }
         match &flow.target {
             ReportTarget::Messages { chat, message_ids } => Some((*chat, message_ids.clone())),
-            ReportTarget::Peer { .. } => None,
+            ReportTarget::Peer { .. } | ReportTarget::Sponsored(_) => None,
         }
     }) else {
         return;

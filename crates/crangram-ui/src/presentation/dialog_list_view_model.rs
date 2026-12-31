@@ -177,7 +177,17 @@ fn build_dialog_list_state(
         search_phase: if link.is_some() {
             SearchPhase::Ready
         } else if current {
-            dialogs.dialog_search.phase
+            let search = &dialogs.dialog_search;
+            match search.directory {
+                Some(phase)
+                    if search.phase == SearchPhase::Ready
+                        && dialogs.search_results.is_empty()
+                        && search.hits.is_empty() =>
+                {
+                    phase
+                }
+                _ => search.phase,
+            }
         } else {
             SearchPhase::Loading
         },

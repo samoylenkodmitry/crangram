@@ -5,6 +5,8 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "reporting/sponsored.rs"]
+mod sponsored;
 mod support;
 
 use crangram_client::{
