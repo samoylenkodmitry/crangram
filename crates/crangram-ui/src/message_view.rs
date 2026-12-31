@@ -4714,7 +4714,7 @@ pub(crate) fn ComposerArea(
                 );
             });
             let tray_focus = composer_focus.clone();
-            AttachmentTray(!external && show_attach.get(), move || {
+            AttachmentTray(show_attach.get(), move || {
                 let tray_focus = tray_focus.clone();
                 let scroll = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
                 Column(
@@ -4736,7 +4736,7 @@ pub(crate) fn ComposerArea(
                             .ephemeral_mode()
                             .collectAsStateWithLifecycle()
                             .get();
-                        let private_chat = schedule_enabled && can_expire;
+                        let private_chat = !external && schedule_enabled && can_expire;
                         let disappearing = private_chat && expiry.is_ephemeral();
                         if !disappearing {
                             ComposerFormatStrip(
@@ -4843,6 +4843,23 @@ pub(crate) fn ComposerArea(
                                 if disappearing {
                                     return;
                                 }
+                                AttachmentAction(
+                                    IconKind::Document,
+                                    if scheduled_attachment {
+                                        "Schedule file"
+                                    } else {
+                                        "File"
+                                    },
+                                    palette,
+                                    move || {
+                                        show_attach.set(false);
+                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
+                                    },
+                                );
+                                // Other pickers cannot preserve a reply to another chat.
+                                if external {
+                                    return;
+                                }
                                 if !chat_id.is_secret() {
                                     Box(
                                         Modifier::empty().test_tag("composer-attach-album"),
@@ -4873,19 +4890,6 @@ pub(crate) fn ComposerArea(
                                                 vm.get().on_pick_edited_media(chat_id);
                                             },
                                         );
-                                    },
-                                );
-                                AttachmentAction(
-                                    IconKind::Document,
-                                    if scheduled_attachment {
-                                        "Schedule file"
-                                    } else {
-                                        "File"
-                                    },
-                                    palette,
-                                    move || {
-                                        show_attach.set(false);
-                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                                     },
                                 );
                                 Box(
@@ -5066,7 +5070,7 @@ pub(crate) fn ComposerArea(
                     on_up_empty: on_up_empty.clone(),
                     send_cb: send_cb.clone(),
                     can_submit: !offline && !pending,
-                    text_only: external,
+                    external_quote: external,
                     choose_effect: can_pick_effect.then(|| {
                         Callback::new(move || {
                             show_attach.set(false);
@@ -5225,7 +5229,7 @@ struct ComposerInputSlot {
     on_up_empty: Callback,
     send_cb: Callback,
     can_submit: bool,
-    text_only: bool,
+    external_quote: bool,
     choose_effect: Option<Callback>,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
@@ -5309,23 +5313,21 @@ fn ComposerInputOrRecordingSlot(
                     on_open_send_as.clone(),
                 );
             }
-            if !slot.text_only {
-                Box(
-                    Modifier::empty().test_tag("composer-attach-btn"),
-                    BoxSpec::new(),
-                    move || {
-                        VectorIconButton(
-                            if show_attach.get() {
-                                IconKind::Close
-                            } else {
-                                IconKind::Attach
-                            },
-                            IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
-                            move || show_attach.set(!show_attach.get()),
-                        );
-                    },
-                );
-            }
+            Box(
+                Modifier::empty().test_tag("composer-attach-btn"),
+                BoxSpec::new(),
+                move || {
+                    VectorIconButton(
+                        if show_attach.get() {
+                            IconKind::Close
+                        } else {
+                            IconKind::Attach
+                        },
+                        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                        move || show_attach.set(!show_attach.get()),
+                    );
+                },
+            );
             key(composer_state.id(), || {
                 StyledTextField(
                     composer_state,
@@ -5343,7 +5345,7 @@ fn ComposerInputOrRecordingSlot(
                     palette,
                 );
             });
-            if !slot.text_only {
+            if !slot.external_quote {
                 Box(
                     Modifier::empty().test_tag("composer-emoji-btn"),
                     BoxSpec::new(),
@@ -5360,7 +5362,7 @@ fn ComposerInputOrRecordingSlot(
                     },
                 );
             }
-            if !has_text && !slot.text_only {
+            if !has_text && !slot.external_quote {
                 Box(
                     Modifier::empty().test_tag("composer-round-video-btn"),
                     BoxSpec::new(),
@@ -5378,7 +5380,7 @@ fn ComposerInputOrRecordingSlot(
                 );
             }
             let send = send_cb.clone();
-            let kind = if has_text || slot.text_only {
+            let kind = if has_text || slot.external_quote {
                 IconKind::Send
             } else {
                 IconKind::Mic
@@ -5386,14 +5388,14 @@ fn ComposerInputOrRecordingSlot(
             let enabled = if has_text {
                 slot.can_submit
             } else {
-                !slot.text_only
+                !slot.external_quote
             };
             let spec = if enabled {
                 IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0)
             } else {
                 IconButtonSpec::round(palette.surface, palette.text_muted, 42.0)
             };
-            let mut button = Modifier::empty().test_tag(if has_text || slot.text_only {
+            let mut button = Modifier::empty().test_tag(if has_text || slot.external_quote {
                 "composer-send-btn"
             } else {
                 "composer-mic-btn"

@@ -315,3 +315,50 @@ fn cancelling_a_private_picker_preserves_expiry_until_explicitly_cleared() {
     assert!(robot.find_by_text("File").exists());
     assert_eq!(editor_text(&mut robot), DRAFT);
 }
+
+#[test]
+fn cross_chat_picker_preserves_the_source_and_leaves_the_text_draft_alone() {
+    set_platform_file_picker(Rc::new(PickerResult::Jpeg));
+    let _scope = PickerScope;
+    let mut snap = super::conversation();
+    let selection = crangram_client::SelectedQuote {
+        source: crangram_client::ChatId::User(2),
+        message_id: 1,
+        excerpt: super::synced_excerpt().quote.expect("quote"),
+    };
+    snap.active_draft_external = Some(selection.clone());
+    let choices = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&choices);
+    let mut robot = super::render(snap, move |cmd| match cmd {
+        ClientCommand::SendQuotedAttachment {
+            target,
+            selection: picked,
+            kind,
+            bytes,
+            ..
+        } => {
+            assert_eq!(target.chat, CHAT);
+            assert_eq!(picked, selection);
+            assert_eq!(bytes, b"original bytes");
+            sink.borrow_mut().push(kind);
+        }
+        ClientCommand::SendAttachment { .. } | ClientCommand::SendText { .. } => {
+            panic!("lost the quoted source")
+        }
+        _ => {}
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    for action in ["File", "Photo"] {
+        assert!(robot.find_by_tag("composer-attach-btn").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("composer-attach-album").exists());
+        assert!(robot.find_by_text(action).click());
+        robot.wait_for_motion();
+        assert_eq!(editor_text(&mut robot), DRAFT);
+    }
+    assert_eq!(
+        *choices.borrow(),
+        [AttachmentKind::File, AttachmentKind::Media]
+    );
+}

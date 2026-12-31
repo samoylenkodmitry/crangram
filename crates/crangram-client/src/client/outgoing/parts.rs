@@ -9,9 +9,7 @@ use super::{
     ChatId, DirtySlices, OutgoingState, PendingRpc, Submission, TelegramClient, missing_receipt,
 };
 use crate::{
-    client::{
-        effects_dice_emoji::validate_media_effect, tracked_rpc, transfers::mark_upload_failed,
-    },
+    client::{tracked_rpc, transfers::mark_upload_failed},
     media::{UploadAck, upload_part_query},
     storage::{load_media, message_media_cache_key},
 };
@@ -175,7 +173,7 @@ pub(in crate::client) fn part_saved(
         fail(c, chat, random_id);
         return;
     }
-    if let Err(reason) = validate_media_effect(c, chat, request.effect) {
+    if let Err(reason) = super::quote::validate_media(c, chat, request) {
         mark_upload_failed(c, chat, random_id);
         c.status_banner = Some(reason.into());
         c.mark_dirty_slices(DirtySlices::BANNER);

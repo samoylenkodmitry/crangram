@@ -9,7 +9,7 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, draft_reply, messaging};
 use crate::{
-    AttachmentReply, AuthStage, ChatId, ClientCommand, DirtySlices,
+    AuthStage, ChatId, ClientCommand, DirtySlices,
     storage::{
         DraftReply, DraftSync, save_draft_preview_prefs_for_session, save_drafts_for_session,
         save_topic_drafts_for_session,
@@ -308,8 +308,42 @@ impl DraftTarget {
         true
     }
 
-    pub(super) fn set_reply(self, c: &mut TelegramClient, reply: Option<AttachmentReply>) {
-        let reply = reply.map(DraftReply::Local);
+    pub(super) fn compose_quote(
+        self,
+        c: &mut TelegramClient,
+        selection: crate::SelectedQuote,
+    ) -> super::DispatchFeedback {
+        use super::DispatchFeedback;
+        if c.active_chat != Some(selection.source) || !matches!(c.auth_stage, AuthStage::Authorized)
+        {
+            return DispatchFeedback::rejected(
+                c,
+                "Open the original chat to compose a reply.".into(),
+            );
+        }
+        if let Err(reason) = super::quoted_reply::validate(c, self.chat, &selection) {
+            return DispatchFeedback::rejected(c, reason.into());
+        }
+        if super::contact_policy::reject(c, self.chat) {
+            return DispatchFeedback::KeepDraft;
+        }
+        let reply = DraftReply::External(selection);
+        if self
+            .state(c)
+            .and_then(|state| state.reply.as_ref())
+            .is_some_and(|existing| existing != &reply)
+        {
+            return DispatchFeedback::rejected(
+                c,
+                "This chat already has a draft reply. Finish it or choose another chat.".into(),
+            );
+        }
+        super::sync::handle_open_chat(c, Some(self.chat));
+        self.set_reply(c, Some(reply));
+        DispatchFeedback::Handled
+    }
+
+    pub(super) fn set_reply(self, c: &mut TelegramClient, reply: Option<DraftReply>) {
         if !matches!(c.auth_stage, AuthStage::Authorized)
             || !self.valid()
             || self.chat.is_secret()

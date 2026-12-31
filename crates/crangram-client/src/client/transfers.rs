@@ -136,10 +136,52 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     super::location_contact::on_config_updated(c);
 }
 
+pub(super) enum UploadChoice {
+    Local(crate::AttachmentOptions),
+    Quoted {
+        selection: crate::SelectedQuote,
+        kind: crate::AttachmentKind,
+        delivery: crate::SendDeliveryMode,
+    },
+}
+
+impl UploadChoice {
+    fn prepare(
+        self,
+        c: &TelegramClient,
+        target: super::DraftTarget,
+    ) -> Result<UploadReplyOptions, &'static str> {
+        match self {
+            Self::Local(options) => Ok(UploadReplyOptions::new(c, options, |id| {
+                target.upload_reply_ids(id)
+            })),
+            Self::Quoted {
+                selection,
+                kind,
+                delivery,
+            } => {
+                if !super::draft_reply::current(c, target, &selection) {
+                    return Err("The quote changed. Choose the attachment again.");
+                }
+                let (header, excerpt) =
+                    super::quoted_reply::prepare(c, target, selection)?.into_parts(c);
+                Ok(UploadReplyOptions {
+                    kind,
+                    delivery,
+                    parent: None,
+                    header,
+                    external: Some(excerpt),
+                })
+            }
+        }
+    }
+}
+
 // An upload does not consume the independent text editor. Leave its cloud draft alone.
 pub(crate) struct UploadReplyOptions {
     kind: crate::AttachmentKind,
     delivery: crate::SendDeliveryMode,
+    external: Option<crate::ReplyExcerpt>,
     pub(super) parent: Option<i64>,
     pub(crate) header: Option<enums::InputReplyTo>,
 }
@@ -191,6 +233,7 @@ impl UploadReplyOptions {
         Self {
             kind: options.kind,
             delivery: options.delivery,
+            external: None,
             parent,
             header,
         }
@@ -211,10 +254,10 @@ impl UploadReplyOptions {
     }
 }
 
-pub(crate) fn handle_send_attachment(
+pub(super) fn handle_send_attachment(
     c: &mut TelegramClient,
     target: super::DraftTarget,
-    options: crate::AttachmentOptions,
+    choice: UploadChoice,
     file_name: String,
     mime_type: String,
     bytes: Vec<u8>,
@@ -230,7 +273,14 @@ pub(crate) fn handle_send_attachment(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
+    let reply = match choice.prepare(c, target) {
+        Ok(reply) => reply,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
     handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply);
 }
 
@@ -570,7 +620,10 @@ pub(super) fn push_optimistic_media(
         forwarded_from: None,
         forwarded_from_chat: None,
         reply_to_id: reply.parent,
-        reply_preview: reply.preview().map(Into::into),
+        reply_preview: reply
+            .external
+            .clone()
+            .or_else(|| reply.preview().map(Into::into)),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(attachment),

@@ -2659,6 +2659,13 @@ pub enum ClientCommand {
         /// Reply typed in the recipient picker.
         response: crate::RichText,
     },
+    /// Opens the destination composer with this selection and retains both text drafts.
+    ComposeQuotedReply {
+        /// Source message and exact selection.
+        selection: crate::SelectedQuote,
+        /// Writable cloud chat for the unsent reply.
+        destination: ChatId,
+    },
     /// Opens the original from a restored cross-chat quote banner.
     OpenDraftQuote {
         /// Composer that currently owns the draft.
@@ -2803,6 +2810,23 @@ pub enum ClientCommand {
     },
     /// Dismisses the open message reaction participant list.
     ClearMessageReactions,
+    /// Sends a picked photo or file in reply to a quote from another chat.
+    SendQuotedAttachment {
+        /// Destination captured before the picker opened.
+        target: crate::client::DraftTarget,
+        /// Original chat, message and selected text.
+        selection: crate::SelectedQuote,
+        /// Photo or uncompressed file.
+        kind: AttachmentKind,
+        /// Delivery mode captured with the selection.
+        delivery: SendDeliveryMode,
+        /// Original filename.
+        file_name: String,
+        /// Original MIME type.
+        mime_type: String,
+        /// Picked content.
+        bytes: Vec<u8>,
+    },
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
         /// Destination captured when the user started the upload.

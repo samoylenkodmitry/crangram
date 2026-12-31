@@ -1226,12 +1226,11 @@ fn a_live_protection_change_dismisses_forwarding_and_rechecks_selection() {
     assert!(!robot.find_by_tag("selection-bar").exists());
 }
 
-#[test]
-fn quoting_in_another_chat_keeps_the_composer_draft() {
+fn choose_quote_destination() -> (Robot, Rc<RefCell<Vec<ClientCommand>>>) {
     use crangram_client::ChatId;
 
     let mut snap = conversation();
-    snap.active_messages[0].text = "🦀 цитата конце".to_owned();
+    "🦀 цитата конце".clone_into(&mut snap.active_messages[0].text);
     let mut destination = snap.dialogs[0].clone();
     destination.id = ChatId::User(88);
     destination.title = "Study group".into();
@@ -1269,6 +1268,41 @@ fn quoting_in_another_chat_keeps_the_composer_draft() {
     assert!(robot.find_by_text("Study group").click());
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("forward-hide-author").exists());
+    (robot, log)
+}
+
+#[test]
+fn reply_in_another_chat_opens_a_composer_without_sending_anything() {
+    let (mut robot, log) = choose_quote_destination();
+    assert!(robot.find_by_tag("compose-quote").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quote-dialog").exists());
+    let commands = log.borrow();
+    let mut replies = commands.iter().filter(|cmd| {
+        matches!(
+            cmd,
+            ClientCommand::ComposeQuotedReply { .. }
+                | ClientCommand::ReplyInChat { .. }
+                | ClientCommand::SendText { .. }
+        )
+    });
+    let Some(ClientCommand::ComposeQuotedReply {
+        selection,
+        destination,
+    }) = replies.next()
+    else {
+        panic!("expected a draft");
+    };
+    assert_eq!(*destination, crangram_client::ChatId::User(88));
+    assert_eq!(selection.source, CHAT);
+    assert_eq!(selection.excerpt.text(), "цитата");
+    assert!(replies.next().is_none());
+}
+
+#[test]
+fn quoting_in_another_chat_keeps_the_composer_draft() {
+    use crangram_client::ChatId;
+    let (mut robot, log) = choose_quote_destination();
     assert!(robot.find_by_tag("quote-response").click());
     assert!(robot.shell_mut().on_paste("A different reply"));
     robot.wait_for_motion();
@@ -1376,7 +1410,7 @@ fn a_remote_cross_chat_quote_never_targets_the_local_message_with_the_same_id() 
         time.advance_until_idle();
         robot.wait_for_motion();
         assert_eq!(robot.find_by_text("Quoting Other chat").exists(), present);
-        assert_eq!(robot.find_by_tag("composer-attach-btn").exists(), !present);
+        robot.find_by_tag("composer-attach-btn").assert_exists();
         if !present {
             continue;
         }

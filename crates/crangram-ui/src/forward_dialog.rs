@@ -132,7 +132,7 @@ fn QuoteEditor(
     }
     let submit = move || {
         if let Some(id) = destination {
-            match vm.get().on_send_quote(id, &editor.text()) {
+            match vm.get().on_quote(id, Some(&editor.text())) {
                 Ok(()) => close(),
                 Err(reason) => error.set(Some(reason)),
             }
@@ -155,14 +155,34 @@ fn QuoteEditor(
             text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
         );
     }
-    crate::widgets::PillButtonEnabled(
-        "Send reply".into(),
-        palette.accent,
-        palette.text_on_accent,
-        destination.is_some() && !editor.text().trim().is_empty(),
-        Modifier::empty().fill_max_width().test_tag("send-quote"),
-        submit,
-    );
+    if editor.text().is_empty() && vm.get().can_compose_quote() {
+        crate::widgets::PillButtonEnabled(
+            "Open composer".into(),
+            palette.accent,
+            palette.text_on_accent,
+            destination.is_some(),
+            Modifier::empty().fill_max_width().test_tag("compose-quote"),
+            move || {
+                if let Some(id) = destination
+                    && editor.text().is_empty()
+                {
+                    match vm.get().on_quote(id, None) {
+                        Ok(()) => close(),
+                        Err(reason) => error.set(Some(reason)),
+                    }
+                }
+            },
+        );
+    } else {
+        crate::widgets::PillButtonEnabled(
+            "Send reply".into(),
+            palette.accent,
+            palette.text_on_accent,
+            destination.is_some() && !editor.text().trim().is_empty(),
+            Modifier::empty().fill_max_width().test_tag("send-quote"),
+            submit,
+        );
+    }
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),

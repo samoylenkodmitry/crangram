@@ -1062,17 +1062,18 @@ impl ChatViewModel {
             Some(target) => AttachmentTarget::Discussion(target),
             None => AttachmentTarget::Chat(self.ui_state.value().draft_target(chat)),
         };
-        let reply = if chat.is_secret() {
-            None
-        } else {
-            self.composer_mode.value().into_reply()
-        };
-        let delivery = if chat.is_secret()
-            || matches!(self.composer_mode.value(), ComposerMode::Edit { .. })
-        {
+        let mode = self.composer_mode.value();
+        let delivery = if chat.is_secret() || matches!(mode, ComposerMode::Edit { .. }) {
             SendDeliveryMode::Normal
         } else {
             self.delivery_mode.value()
+        };
+        let (target, reply) = match (target, mode) {
+            (AttachmentTarget::Chat(draft), ComposerMode::External(selection)) => {
+                (AttachmentTarget::Quoted(draft, selection), None)
+            }
+            (target, _) if chat.is_secret() => (target, None),
+            (target, mode) => (target, mode.into_reply()),
         };
         (
             target,

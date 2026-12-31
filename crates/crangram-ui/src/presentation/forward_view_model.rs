@@ -149,7 +149,12 @@ impl ForwardViewModel {
         self.selection.as_ref().map(|q| q.excerpt.text())
     }
 
-    pub(crate) fn on_send_quote(&self, destination: ChatId, text: &str) -> Result<(), String> {
+    pub(crate) fn can_compose_quote(&self) -> bool {
+        // A discussion-only message leaves the cache when its pane closes.
+        self.telegram.active_chat().value() == Some(self.source)
+    }
+
+    pub(crate) fn on_quote(&self, destination: ChatId, text: Option<&str>) -> Result<(), String> {
         let Some(selection) = &self.selection else {
             return Err("Select a passage to reply.".into());
         };
@@ -161,17 +166,23 @@ impl ForwardViewModel {
         {
             return Err("Choose another chat.".into());
         }
-        let response = crangram_client::parse_markdown(text.trim());
-        if response.text.trim().is_empty() {
-            return Err("Enter a reply.".into());
-        }
-        let result = self
-            .telegram
-            .dispatch_with_feedback(ClientCommand::ReplyInChat {
+        let command = if let Some(text) = text {
+            let response = crangram_client::parse_markdown(text.trim());
+            if response.text.trim().is_empty() {
+                return Err("Enter a reply.".into());
+            }
+            ClientCommand::ReplyInChat {
                 selection: selection.clone(),
                 destination,
                 response,
-            });
+            }
+        } else {
+            ClientCommand::ComposeQuotedReply {
+                selection: selection.clone(),
+                destination,
+            }
+        };
+        let result = self.telegram.dispatch_with_feedback(command);
         if result == crangram_client::client::DispatchFeedback::Handled {
             Ok(())
         } else {

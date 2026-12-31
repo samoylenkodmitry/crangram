@@ -15,7 +15,7 @@ pub(super) fn peer(c: &TelegramClient, chat: ChatId) -> Option<enums::InputPeer>
     Some(peer)
 }
 
-fn validate<'a>(
+pub(super) fn validate<'a>(
     c: &'a TelegramClient,
     destination: ChatId,
     selection: &SelectedQuote,
