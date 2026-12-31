@@ -41,6 +41,8 @@ const VOICE_PLAYBACK_CHUNK: usize = OPUS_SAMPLE_RATE as usize / 2;
 const MAX_CDN_REUPLOAD_RETRIES: u8 = 3;
 const MAX_DOWNLOADS_PER_DC: usize = 4;
 
+use crate::video_quality::{Rendition, VideoAlternatives, VideoQuality};
+
 /// Behavioral kind of a queued cloud document download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloudDocKind {
@@ -106,6 +108,8 @@ pub enum DownloadTarget {
         file_reference: Vec<u8>,
         /// Storage DC ID.
         dc_id: i16,
+        /// Other video files available for playback of the same message.
+        alternatives: VideoAlternatives,
         /// Classification of the document payload.
         kind: CloudDocKind,
         /// Original filename.
@@ -191,6 +195,81 @@ pub enum DownloadTarget {
 }
 
 impl DownloadTarget {
+    pub(crate) fn alternatives(&self) -> Option<&VideoAlternatives> {
+        match self {
+            Self::CloudDocument {
+                alternatives,
+                kind: CloudDocKind::Video,
+                ..
+            } if alternatives.primary().is_some() => Some(alternatives),
+            _ => None,
+        }
+    }
+
+    fn rendition(&self, file: &Rendition) -> Option<Self> {
+        let Self::CloudDocument {
+            chat,
+            message_id,
+            file_name,
+            alternatives,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(Self::CloudDocument {
+            chat: *chat,
+            message_id: *message_id,
+            doc_id: file.id,
+            access_hash: file.access_hash,
+            file_reference: file.file_reference.clone(),
+            dc_id: file.dc_id,
+            kind: CloudDocKind::Video,
+            file_name: file_name.clone(),
+            mime_type: "video/mp4".to_owned(),
+            alternatives: alternatives.clone(),
+        })
+    }
+
+    pub(crate) fn selected_file(&self, source: i64, quality: VideoQuality) -> Option<Self> {
+        let alternatives = self.alternatives()?;
+        if alternatives.primary()? != source {
+            return None;
+        }
+        self.rendition(
+            alternatives
+                .files()
+                .iter()
+                .find(|file| file.quality == quality)?,
+        )
+    }
+
+    // A refreshed message carries the primary again. Renew the exact file that
+    // the player opened, even if the server returned the variants in another order.
+    pub(crate) fn renewed_file(&self, fresh: Self) -> Option<Self> {
+        if self.is_same_document(&fresh) {
+            return Some(fresh);
+        }
+        let Self::CloudDocument { doc_id, .. } = self else {
+            return None;
+        };
+        let variants = fresh.alternatives()?;
+        if self.alternatives()?.primary() != variants.primary() {
+            return None;
+        }
+        let old = self
+            .alternatives()?
+            .files()
+            .iter()
+            .find(|file| file.id == *doc_id)?;
+        fresh.rendition(
+            variants
+                .files()
+                .iter()
+                .find(|file| file.id == *doc_id && file.quality == old.quality)?,
+        )
+    }
+
     /// Identifies the owning message for message-scoped download targets.
     pub(crate) const fn message_key(&self) -> Option<(ChatId, i64)> {
         match *self {

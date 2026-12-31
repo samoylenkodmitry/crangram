@@ -54,7 +54,7 @@ use crate::{
     motion::{Entrance, entering},
     presentation::{
         ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel, VideoDisplayMode,
-        VideoQualityPreset, VideoRotation,
+        VideoRotation,
     },
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, content_image_key, single_line_options},
@@ -309,6 +309,60 @@ fn player_background() -> Modifier {
         .padding(16.0)
 }
 
+// The display mode changes the surface. Only a new file may replace the media item.
+#[derive(Clone, PartialEq)]
+struct VideoPlayback {
+    #[cfg(feature = "video")]
+    player: cranpose_services::Player,
+}
+
+#[cfg(feature = "video")]
+#[composable]
+fn rememberVideoPlayback(
+    video: &ActiveVideo,
+    captions_enabled: bool,
+    media_vm: Handle<MediaPlayerViewModel>,
+) -> VideoPlayback {
+    let player = rememberPlayer();
+    let item = rememberStreamItem(&video.stream, &video.mime_type);
+    if video.is_gif {
+        PlayMedia(player.clone(), item, MediaPlayback::Loop);
+    } else {
+        let handle = player.clone();
+        let stream = video.stream.clone();
+        let duration = video.duration_secs;
+        let cursor = video.cursor;
+        DisposableEffect((player.id(), stream.clone()), move |scope| {
+            // A prepared Cranpose player opens a replacement immediately.
+            let needs_prepare = handle.playback_state() == PlayerState::Idle;
+            handle.set_media_items(vec![item], 0, cursor.position);
+            if needs_prepare {
+                handle.prepare();
+            }
+            if cursor.playing {
+                handle.play();
+            } else {
+                handle.pause();
+            }
+            scope.on_dispose(move || {
+                let position = if handle.playback_state() == PlayerState::Ended {
+                    Duration::ZERO
+                } else {
+                    handle.current_position()
+                };
+                media_vm
+                    .get()
+                    .on_video_position(&stream, duration, position);
+            })
+        });
+    }
+    let track_player = player.clone();
+    LaunchedEffect((player.id(), captions_enabled), async move |_| {
+        apply_video_track_preferences(&track_player, captions_enabled);
+    });
+    VideoPlayback { player }
+}
+
 #[composable]
 pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
     let state = media_vm.get().state().collectAsStateWithLifecycle().get();
@@ -317,7 +371,10 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
     };
     let rotation = state.video_rotation;
     let captions_enabled = state.video_captions_enabled;
-    let quality = state.video_quality;
+    #[cfg(feature = "video")]
+    let playback = rememberVideoPlayback(&video, captions_enabled, media_vm);
+    #[cfg(not(feature = "video"))]
+    let playback = VideoPlayback {};
     let want_pip = state.video_display_mode == VideoDisplayMode::PictureInPicture;
 
     #[cfg(feature = "video")]
@@ -358,15 +415,7 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
     };
 
     if want_pip {
-        VideoPipMiniPlayer(
-            video,
-            rotation,
-            captions_enabled,
-            quality,
-            pip_surface,
-            media_vm,
-            palette,
-        );
+        VideoPipMiniPlayer(video, rotation, playback, pip_surface, media_vm, palette);
         return;
     }
     crate::glass::GlassDialog(
@@ -377,7 +426,7 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
                 video.clone(),
                 rotation,
                 captions_enabled,
-                quality,
+                playback.clone(),
                 media_vm,
                 palette,
             );
@@ -386,21 +435,13 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
 }
 
 #[cfg(feature = "video")]
-fn apply_video_track_preferences(
-    player: &cranpose_services::Player,
-    captions_enabled: bool,
-    quality: VideoQualityPreset,
-) {
+fn apply_video_track_preferences(player: &cranpose_services::Player, captions_enabled: bool) {
     let mut params = TrackSelectionParameters::default();
     params = if captions_enabled {
         params.with_enabled_type(TrackType::Text)
     } else {
         params.with_disabled_type(TrackType::Text)
     };
-    if let Some((width, height, bitrate)) = quality.cap() {
-        params = params.with_max_video_size(width, height);
-        params.max_video_bitrate = Some(bitrate);
-    }
     player.set_track_selection_parameters(params);
 }
 
@@ -410,39 +451,11 @@ fn VideoPlayerModalBody(
     video: ActiveVideo,
     rotation: VideoRotation,
     captions_enabled: bool,
-    quality: VideoQualityPreset,
+    playback: VideoPlayback,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
-    let player = rememberPlayer();
-    let item = rememberStreamItem(&video.stream, &video.mime_type);
-    if video.is_gif {
-        PlayMedia(player.clone(), item, MediaPlayback::Loop);
-    } else {
-        let handle = player.clone();
-        let stream = video.stream.clone();
-        let duration = video.duration_secs;
-        let start = video.start;
-        DisposableEffect((player.id(), stream.clone()), move |scope| {
-            handle.set_media_items(vec![item], 0, start);
-            handle.prepare();
-            handle.play();
-            scope.on_dispose(move || {
-                let position = if handle.playback_state() == PlayerState::Ended {
-                    Duration::ZERO
-                } else {
-                    handle.current_position()
-                };
-                media_vm
-                    .get()
-                    .on_video_position(&stream, duration, position);
-            })
-        });
-    }
-    let track_player = player.clone();
-    LaunchedEffect((player.id(), captions_enabled, quality), async move |_| {
-        apply_video_track_preferences(&track_player, captions_enabled, quality);
-    });
+    let player = playback.player;
     UnhandledKeyEvents(move |event| {
         let closes = event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape;
         if closes {
@@ -460,6 +473,7 @@ fn VideoPlayerModalBody(
         let player_inner = player.clone();
         let thumb = video.thumb_bytes.clone();
         let title = video.title.clone();
+        let quality_stream = video.stream.clone();
         let spec_inner = spec.clone();
         Column(
             Modifier::empty().fill_max_size(),
@@ -498,17 +512,81 @@ fn VideoPlayerModalBody(
                         );
                     },
                 );
-                VideoControlsBar(rotation, captions_enabled, quality, media_vm, palette);
+                let quality_player = player_inner.clone();
+                let stream = quality_stream.clone();
+                VideoControlsBar(
+                    move || {
+                        VideoQualityMenu(stream.clone(), quality_player.clone(), media_vm, palette);
+                    },
+                    rotation,
+                    captions_enabled,
+                    media_vm,
+                    palette,
+                );
             },
         );
     });
 }
 
+#[cfg(feature = "video")]
+#[composable]
+fn VideoQualityMenu(
+    stream: crangram_client::MediaStream,
+    player: cranpose_services::Player,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let choices = stream.video_qualities().collectAsStateWithLifecycle().get();
+    let Some(first) = choices.first() else { return };
+    let active = stream.video_quality().unwrap_or(*first);
+    let expanded = rememberMutableStateOf(|| false);
+    let pill = Color::from_rgba_u8(255, 255, 255, 28);
+    let fg = Color::from_rgb_u8(245, 248, 252);
+    if !expanded.get() {
+        PillButton(
+            format!("Quality: {}p", active.pixels),
+            pill,
+            fg,
+            Modifier::empty().test_tag("video-quality-btn"),
+            move || expanded.set(true),
+        );
+        return;
+    }
+    for (index, choice) in choices.iter().copied().enumerate() {
+        let source = stream.clone();
+        let handle = player.clone();
+        let selected = active == choice;
+        let label = if index == 0 {
+            format!("Original · {}p", choice.pixels)
+        } else {
+            format!("{}p", choice.pixels)
+        };
+        PillButton(
+            label,
+            if selected { palette.accent } else { pill },
+            fg,
+            Modifier::empty()
+                .test_tag(format!("video-quality-{}", choice.pixels))
+                .semantics(move |s| s.selected = Some(selected)),
+            move || {
+                expanded.set(false);
+                if !selected {
+                    let cursor = crate::presentation::VideoCursor {
+                        position: handle.current_position(),
+                        playing: handle.play_when_ready(),
+                    };
+                    media_vm.get().on_video_quality(&source, choice, cursor);
+                }
+            },
+        );
+    }
+}
+
 #[composable]
 fn VideoControlsBar(
+    quality: impl Fn() + 'static,
     rotation: VideoRotation,
     captions_enabled: bool,
-    quality: VideoQualityPreset,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
@@ -549,17 +627,7 @@ fn VideoControlsBar(
                 Modifier::empty().test_tag("video-captions-btn"),
                 move || media_vm.get().on_toggle_video_captions(),
             );
-            PillButton(
-                format!("Quality: {}", quality.label()),
-                if quality == VideoQualityPreset::Auto {
-                    dark_pill
-                } else {
-                    active_pill
-                },
-                light_fg,
-                Modifier::empty().test_tag("video-quality-btn"),
-                move || media_vm.get().on_cycle_video_quality(),
-            );
+            quality();
             PillButton(
                 "PiP".to_owned(),
                 dark_pill,
@@ -585,8 +653,7 @@ enum PipHostSurface {
 fn VideoPipMiniPlayer(
     video: ActiveVideo,
     rotation: VideoRotation,
-    captions_enabled: bool,
-    quality: VideoQualityPreset,
+    playback: VideoPlayback,
     system_pip: PipHostSurface,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
@@ -594,41 +661,14 @@ fn VideoPipMiniPlayer(
     let insets = window_insets().safe_area;
     let chat = video.stream.chat();
     let message_id = video.stream.message_id();
-    let title = video.title.clone();
-    let thumb = video.thumb_bytes.clone();
+    let title = video.title;
+    let thumb = video.thumb_bytes;
     let angle = rotation.degrees();
 
     #[cfg(feature = "video")]
-    let pip_player = {
-        let player = rememberPlayer();
-        let item = rememberStreamItem(&video.stream, &video.mime_type);
-        let handle = player.clone();
-        let stream = video.stream.clone();
-        let duration = video.duration_secs;
-        let start = video.start;
-        DisposableEffect((player.id(), stream.clone()), move |scope| {
-            handle.set_media_items(vec![item], 0, start);
-            handle.prepare();
-            handle.play();
-            scope.on_dispose(move || {
-                let position = if handle.playback_state() == PlayerState::Ended {
-                    Duration::ZERO
-                } else {
-                    handle.current_position()
-                };
-                media_vm
-                    .get()
-                    .on_video_position(&stream, duration, position);
-            })
-        });
-        let track_player = player.clone();
-        LaunchedEffect((player.id(), captions_enabled, quality), async move |_| {
-            apply_video_track_preferences(&track_player, captions_enabled, quality);
-        });
-        player
-    };
+    let pip_player = playback.player;
     #[cfg(not(feature = "video"))]
-    let _ = (captions_enabled, quality);
+    let _ = playback;
 
     let is_system_pip = system_pip == PipHostSurface::SystemWindow;
     Box(
@@ -803,7 +843,7 @@ fn VideoPlayerModalBody(
     video: ActiveVideo,
     rotation: VideoRotation,
     captions_enabled: bool,
-    quality: VideoQualityPreset,
+    _playback: VideoPlayback,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
@@ -857,7 +897,7 @@ fn VideoPlayerModalBody(
                     );
                 },
             );
-            VideoControlsBar(rotation, captions_enabled, quality, media_vm, palette);
+            VideoControlsBar(|| {}, rotation, captions_enabled, media_vm, palette);
             Text(
                 "Video playback is unavailable on this build.",
                 Modifier::empty(),

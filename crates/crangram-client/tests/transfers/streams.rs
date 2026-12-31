@@ -408,6 +408,7 @@ fn cdn_film(queue: &mut MediaQueue, folder: &TempDir) -> ProgressiveMedia {
 
 fn queue_film(queue: &mut MediaQueue, media: &ProgressiveMedia) {
     let target = DownloadTarget::CloudDocument {
+        alternatives: Default::default(),
         chat: CHAT,
         message_id: 1,
         doc_id: 1,
@@ -522,4 +523,131 @@ fn bytes_of_a_cdn_with_a_wrong_hash_never_reach_the_player() {
     }
 
     assert_eq!(read().unwrap_err().kind(), io::ErrorKind::Other);
+}
+
+// Telegram can return an HLS manifest next to a real MP4. Only the MP4 is
+// a progressive video source. The shorter dimension labels a portrait video.
+fn split_film(reference: u8) -> enums::MessageMedia {
+    let mut original = film_message(FILM_BYTES);
+    let enums::MessageMedia::Document(media) = &mut original else {
+        panic!("film")
+    };
+    let enums::MessageMedia::Document(candidate) =
+        film_with_reference(FILM + 2, 8 * PART, reference)
+    else {
+        panic!("variant")
+    };
+    let Some(enums::Document::Document(mut compact)) = candidate.document else {
+        panic!("document")
+    };
+    let enums::DocumentAttribute::Video(info) = &mut compact.attributes[0] else {
+        panic!("video")
+    };
+    info.w = 432;
+    info.h = 768;
+    let mut playlist = compact.clone();
+    "application/x-mpegurl".clone_into(&mut playlist.mime_type);
+    playlist.id += 1;
+    media.alt_documents = Some(vec![
+        enums::Document::Document(playlist),
+        enums::Document::Document(compact),
+    ]);
+    original
+}
+
+fn film_config(ignore: bool) -> Reply {
+    use crangram_tl::TlSerialize;
+    let config = enums::JsonValue::JsonObject(types::JsonObject {
+        value: vec![types::JsonObjectValue {
+            key: "video_ignore_alt_documents".into(),
+            value: enums::JsonValue::JsonBool(types::JsonBool { value: ignore }),
+        }],
+    });
+    Reply::Result(types::help::AppConfig { hash: 123, config }.to_bytes())
+}
+
+#[test]
+fn telegram_quality_uses_distinct_files_renews_the_selected_reference_and_keeps_the_original() {
+    let mut reference = 0;
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            reference += 1;
+            return Reply::Result(history(&[(FILM, split_film(reference))]));
+        }
+        if calls::<functions::help::GetAppConfig>(query) {
+            return film_config(false);
+        }
+        match file_part(query) {
+            Some((id, _, _)) if id == i64::from(FILM + 2) && reference_of(query) == Some(1) => {
+                Reply::Error(400, "FILE_REFERENCE_EXPIRED".to_owned())
+            }
+            Some((id, _, limit)) if id == i64::from(FILM + 2) && reference_of(query) == Some(2) => {
+                file(vec![12; limit])
+            }
+            Some((id, _, limit)) if id == i64::from(FILM) => file(vec![99; limit]),
+            _ => Reply::unknown(),
+        }
+    });
+    let original = play(&mut app, FILM_BYTES);
+    let offers = original.video_qualities();
+    assert!(app.tick_until(|_| !offers.value().is_empty()));
+    let choices = offers.value();
+    assert_eq!(
+        choices.iter().map(|v| v.pixels).collect::<Vec<_>>(),
+        [1080, 432]
+    );
+    let switched = original
+        .with_video_quality(choices[1])
+        .expect("alternative file");
+    assert_eq!(switched.size(), (PART * 8) as u64);
+    assert_eq!(switched.original_size(), original.size());
+    app.client
+        .dispatch(ClientCommand::StreamMedia(switched.clone()));
+    assert_eq!(
+        read(&mut app, &switched, 0, 20).expect("renewed rendition"),
+        vec![12; 20]
+    );
+    let restored = switched
+        .with_video_quality(choices[0])
+        .expect("original file");
+    app.client
+        .dispatch(ClientCommand::StreamMedia(restored.clone()));
+    assert_eq!(
+        read(&mut app, &restored, 0, 20).expect("original bytes"),
+        vec![99; 20]
+    );
+    assert!(
+        original
+            .with_video_quality(crangram_client::VideoQuality {
+                pixels: 240,
+                size: 2048
+            })
+            .is_none()
+    );
+}
+
+#[test]
+fn telegram_can_disable_alternative_video_files_without_blocking_the_primary() {
+    let config = Arc::new(Mutex::new(false));
+    let requested = Arc::clone(&config);
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(history(&[(FILM, split_film(1))]));
+        }
+        if calls::<functions::help::GetAppConfig>(query) {
+            *lock(&requested) = true;
+            return film_config(true);
+        }
+        match file_part(query) {
+            Some((id, _, limit)) if id == i64::from(FILM) => file(vec![99; limit]),
+            _ => Reply::unknown(),
+        }
+    });
+    let primary = play(&mut app, FILM_BYTES);
+    assert_eq!(
+        read(&mut app, &primary, 0, 20).expect("primary bytes"),
+        vec![99; 20]
+    );
+    assert!(*lock(&config));
+    assert!(primary.video_qualities().value().is_empty());
 }

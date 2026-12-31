@@ -284,6 +284,8 @@ pub use voice_recorder::{
 };
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
+mod video_quality;
+pub use video_quality::{VideoAlternatives, VideoQuality};
 mod media_stream;
 pub mod member_actions;
 pub use media_stream::MediaStream;

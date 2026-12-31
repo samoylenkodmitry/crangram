@@ -109,9 +109,11 @@ pub(crate) use media_editor_view_model::{
     AdjustmentKind, MediaEditorSession, MediaEditorViewModel, MotionChoice,
     summary_badge as media_editor_summary_badge,
 };
+#[cfg(feature = "video")]
+pub(crate) use media_player_view_model::VideoCursor;
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
-    VideoDisplayMode, VideoPlayRequest, VideoQualityPreset, VideoRotation,
+    VideoDisplayMode, VideoPlayRequest, VideoRotation,
 };
 pub(crate) use member_actions_view_model::MemberActionsViewModel;
 pub(crate) use mini_apps_view_model::MiniAppsViewModel;

@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **593 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with CranGram. The comparison includes the [v0.1.22 source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) and subsequent changes. The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **594 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with CranGram. The comparison includes the [v0.1.22 source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) and subsequent changes. The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -625,7 +625,7 @@ This audit compares **593 individual behaviors** in [Telegram’s official apps]
 ### Video and round notes
 
 <details>
-<summary>15 checks · C05 M14 M16</summary>
+<summary>16 checks · C05 M14 M16</summary>
 
 [Files](https://core.telegram.org/api/files) · [Video controls](https://telegram.org/blog/AI-sticker-search-video-improvements) · [Streaming](https://telegram.org/blog/downloads-attachments-streaming)
 
@@ -636,7 +636,8 @@ This audit compares **593 individual behaviors** in [Telegram’s official apps]
 | Recover a stale file reference | Tested | The stream resumes after reference renewal and stops on replacement. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Replay after clearing cache | Tested | Reopening a cleared stream starts a fresh request. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Rotate or toggle captions | Tested | The player dispatches rotation and caption controls. | [UI](crates/crangram-ui/tests/video_controls.rs) |
-| Choose video quality | Partial | Presets exist. Adaptive switching between real stream variants needs verification. | [UI](crates/crangram-ui/tests/video_controls.rs) |
+| Choose [video quality](https://core.telegram.org/api/files) | Partial | The player offers the original and available MP4 resolutions. It hides the selector for single-file videos or when Telegram disables alternatives. Automatic bandwidth adjustment and device decoding need verification. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| Keep the selected file through picture in picture | Partial | The full-screen and floating views share a player. Switching files uses the current playback position. System overlays still need device checks. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Use picture in picture | Tested | Uses Cranpose's `PlayerDisplayController` (`Use::picture_in_picture()`) for system Picture-in-Picture on desktop and Android with OS-exit synchronization, falling back cleanly to the in-app floating PiP player on hosts without a system controller. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Fallback](crates/crangram-ui/tests/video_controls.rs) |
 | Double tap the video edges to skip | Tested | The right and left edges skip ten seconds. A double tap resets zoom first. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Preview frames while scrubbing | Device | A muted decoder follows the slider on the active stream. The video seeks once on release. Phone checks remain open. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
