@@ -88,6 +88,11 @@ impl ChatInvitesViewModel {
         });
     }
 
+    pub(crate) fn on_search_requests(&self, chat: ChatId, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchJoinRequests { chat, query });
+    }
+
     pub(crate) fn on_load_more_requests(&self, chat: ChatId) {
         self.telegram
             .dispatch(ClientCommand::LoadMoreJoinRequests { chat });

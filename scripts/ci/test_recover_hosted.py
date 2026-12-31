@@ -86,6 +86,55 @@ class HostedRecovery(unittest.TestCase):
         self.job["conclusion"] = "success"
         self.check()
 
+    def disconnect(self):
+        self.run["conclusion"] = "failure"
+        self.job.update(
+            runner_id=7, runner_name="Hosted Agent", runner_group_name="GitHub Actions",
+            conclusion="failure",
+            steps=[{"status": "completed", "conclusion": "success"},
+                   {"status": "in_progress", "conclusion": None},
+                   {"status": "pending", "conclusion": None}],
+        )
+        self.responses["check-runs/5/annotations"] = [{
+            "path": ".github", "annotation_level": "failure",
+            "message": "The hosted runner lost communication with the server. More details.",
+        }]
+
+    def test_hosted_disconnect_during_ci_retries_only_the_failed_jobs(self):
+        self.disconnect()
+        self.check(True)
+        self.run.update(event="push", head_branch="main")
+        self.check(True)
+        self.responses["git/ref/heads/main"]["object"]["sha"] = "new"
+        self.check()
+
+    def test_disconnect_does_not_retry_a_started_release(self):
+        self.disconnect()
+        self.release()
+        self.check()
+
+    def test_disconnect_does_not_override_a_step_failure_or_cancellation(self):
+        self.disconnect()
+        self.job["steps"][0]["conclusion"] = "failure"
+        self.check()
+        self.disconnect()
+        self.job["steps"][1].update(status="completed", conclusion="success")
+        self.check()
+        self.disconnect()
+        self.job["conclusion"] = "cancelled"
+        self.check()
+        self.disconnect()
+        self.job["runner_group_name"] = "private"
+        self.check()
+        self.disconnect()
+        self.responses["check-runs/5/annotations"].append({
+            "path": "main.rs", "annotation_level": "failure", "message": "compiler error",
+        })
+        self.check()
+        self.disconnect()
+        self.responses["check-runs/5/annotations"][0]["path"] = "main.rs"
+        self.check()
+
     def test_real_failures_and_manual_cancellations_stay_visible(self):
         for change in ({"runner_id": 9}, {"steps": [{}]}, {"runner_name": "mac"}):
             with self.subTest(change=change):

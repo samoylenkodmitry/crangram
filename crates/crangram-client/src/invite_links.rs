@@ -98,9 +98,11 @@ pub struct ChatInvitesState {
     pub active_links: Vec<ChatInviteLinkView>,
     /// Revoked invite links.
     pub revoked_links: Vec<ChatInviteLinkView>,
+    /// Server-side filter for the current page of join requests. Empty shows all requests.
+    pub request_query: String,
     /// Pending join requests awaiting administrator review.
     pub pending_requests: Vec<PendingJoinRequestView>,
-    /// Total pending join requests reported by Telegram.
+    /// Number of pending requests matching the current search.
     pub pending_requests_total: i32,
     /// Whether additional pages of active invite links exist on Telegram.
     pub has_more_active: bool,
@@ -128,6 +130,7 @@ impl ChatInvitesState {
             chat,
             active_links: Vec::new(),
             revoked_links: Vec::new(),
+            request_query: String::new(),
             pending_requests: Vec::new(),
             pending_requests_total: 0,
             has_more_active: false,

@@ -52,6 +52,7 @@ pub(crate) fn handle_load_chat_invites(c: &mut TelegramClient, chat: ChatId) {
     if matches!(chat, ChatId::User(_) | ChatId::Secret(_)) {
         return;
     }
+    cancel_request_pages(&mut c.pending_rpcs);
     let ready = c.link.is_ready();
     let peer = c.input_peer_for(chat);
     let state = c
@@ -104,25 +105,7 @@ pub(crate) fn handle_load_chat_invites(c: &mut TelegramClient, chat: ChatId) {
         }
     }
 
-    let req_importers = functions::messages::GetChatInviteImporters {
-        requested: true,
-        subscription_expired: false,
-        peer,
-        link: None,
-        q: None,
-        offset_date: 0,
-        offset_user: enums::InputUser::Empty(types::InputUserEmpty),
-        limit: JOIN_REQUESTS_LIMIT,
-    };
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &req_importers,
-        PendingRpc::GetChatInviteImporters {
-            chat,
-            mode: InvitePageMode::Replace,
-        },
-    ) {
+    if let Err(reason) = load_requests(c, chat, peer, None) {
         first_error.get_or_insert(reason);
     }
 
@@ -200,6 +183,92 @@ pub(crate) fn handle_load_more_invite_links(
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
+pub(crate) fn handle_search_join_requests(c: &mut TelegramClient, chat: ChatId, query: String) {
+    let Some(state) = c.chat_invites.as_mut().filter(|s| s.chat == chat) else {
+        return;
+    };
+    let term = query.trim();
+    if state.request_query == term && (state.error.is_none() || state.loading) {
+        return;
+    }
+    if term.len() == query.len() {
+        state.request_query = query;
+    } else {
+        term.clone_into(&mut state.request_query);
+    }
+    state.status_message = None;
+    replace_request_page(c, chat);
+}
+
+fn replace_request_page(c: &mut TelegramClient, chat: ChatId) {
+    let Some(state) = c.chat_invites.as_mut().filter(|s| s.chat == chat) else {
+        return;
+    };
+    state.pending_requests.clear();
+    state.pending_requests_total = 0;
+    state.has_more_requests = false;
+    state.loading = true;
+    state.loading_more = false;
+    state.error = None;
+    cancel_request_pages(&mut c.pending_rpcs);
+    if !c.link.is_ready() {
+        set_invites_error(c, chat, "Reconnect to search join requests".into());
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        set_invites_error(c, chat, "Chat peer is unavailable for join requests".into());
+        return;
+    };
+    if let Err(reason) = load_requests(c, chat, peer, None) {
+        set_invites_error(c, chat, reason);
+        return;
+    }
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+}
+
+// Only one invite panel owns the requester cache. Retire its old read before
+// a new query can accept responses, including a repeat of an earlier query.
+fn cancel_request_pages(pending: &mut HashMap<i64, PendingRpc>) {
+    pending.retain(|_, rpc| !matches!(rpc, PendingRpc::GetChatInviteImporters { .. }));
+}
+
+fn load_requests(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    peer: enums::InputPeer,
+    cursor: Option<(i32, enums::InputUser)>,
+) -> Result<(), String> {
+    let (offset_date, offset_user, mode) = match cursor {
+        Some((date, user)) => (date, user, InvitePageMode::Append),
+        None => (
+            0,
+            enums::InputUser::Empty(types::InputUserEmpty),
+            InvitePageMode::Replace,
+        ),
+    };
+    let query = c
+        .chat_invites
+        .as_ref()
+        .filter(|s| s.chat == chat && !s.request_query.is_empty());
+    let req = functions::messages::GetChatInviteImporters {
+        requested: true,
+        subscription_expired: false,
+        peer,
+        link: None,
+        q: query.map(|s| s.request_query.clone()),
+        offset_date,
+        offset_user,
+        limit: JOIN_REQUESTS_LIMIT,
+    };
+    tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::GetChatInviteImporters { chat, mode },
+    )
+    .map(|_| ())
+}
+
 pub(crate) fn handle_load_more_join_requests(c: &mut TelegramClient, chat: ChatId) {
     if !c.link.is_ready() {
         set_invites_error(c, chat, "Reconnect to load more join requests".into());
@@ -229,31 +298,11 @@ pub(crate) fn handle_load_more_join_requests(c: &mut TelegramClient, chat: ChatI
         return;
     };
 
-    let req = functions::messages::GetChatInviteImporters {
-        requested: true,
-        subscription_expired: false,
-        peer,
-        link: None,
-        q: None,
-        offset_date,
-        offset_user,
-        limit: JOIN_REQUESTS_LIMIT,
-    };
-    if let Some(state) = c.chat_invites.as_mut()
-        && state.chat == chat
-    {
+    if let Some(state) = c.chat_invites.as_mut() {
         state.loading_more = true;
         state.error = None;
     }
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &req,
-        PendingRpc::GetChatInviteImporters {
-            chat,
-            mode: InvitePageMode::Append,
-        },
-    ) {
+    if let Err(reason) = load_requests(c, chat, peer, Some((offset_date, offset_user))) {
         set_invites_error(c, chat, reason);
         return;
     }
@@ -261,6 +310,7 @@ pub(crate) fn handle_load_more_join_requests(c: &mut TelegramClient, chat: ChatI
 }
 
 pub(crate) fn handle_close_chat_invites(c: &mut TelegramClient) {
+    cancel_request_pages(&mut c.pending_rpcs);
     c.chat_invites = None;
     c.invite_requester_cache.clear();
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -645,6 +695,11 @@ pub(crate) fn handle_decide_join_request(
         set_invites_error(c, chat, "Chat peer is unavailable".into());
         return;
     };
+    if !c.chat_invites.as_ref().is_some_and(|s| {
+        s.chat == chat && !s.busy && s.pending_requests.iter().any(|row| row.user_id == user_id)
+    }) {
+        return;
+    }
     let Some(input_user) = resolve_requester_user(c, user_id) else {
         set_invites_error(
             c,
@@ -704,6 +759,16 @@ pub(crate) fn on_decide_join_request_result(
             JoinRequestDecision::Approve => "Join request approved".into(),
             JoinRequestDecision::Decline => "Join request declined".into(),
         });
+        // A reviewed requester can no longer serve as the cursor for the remaining list.
+        if before == 1
+            && state.pending_requests.is_empty()
+            && state.has_more_requests
+            && !state.loading
+            && !state.loading_more
+        {
+            replace_request_page(c, pending.chat);
+            return;
+        }
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
@@ -714,6 +779,14 @@ pub(crate) fn handle_decide_all_join_requests(
     link: Option<String>,
     decision: JoinRequestDecision,
 ) {
+    // Telegram's bulk decision applies to the entire list, irrespective of search.
+    if !c
+        .chat_invites
+        .as_ref()
+        .is_some_and(|s| s.chat == chat && s.request_query.is_empty() && !s.busy && !s.loading)
+    {
+        return;
+    }
     if !c.link.is_ready() {
         set_invites_error(c, chat, "Reconnect to review join requests".into());
         return;
@@ -780,7 +853,9 @@ pub(crate) fn on_update_pending_join_requests(
     if let Some(state) = c.chat_invites.as_mut()
         && state.chat == chat
     {
-        state.pending_requests_total = update.requests_pending.max(0);
+        if state.request_query.is_empty() {
+            state.pending_requests_total = update.requests_pending.max(0);
+        }
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         if c.link.is_ready() && !has_pending_loads(&c.pending_rpcs, chat) {
             handle_load_chat_invites(c, chat);
@@ -801,6 +876,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    cancel_request_pages(&mut c.pending_rpcs);
     c.chat_invites = None;
     c.invite_requester_cache.clear();
 }

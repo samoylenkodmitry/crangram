@@ -565,3 +565,341 @@ fn invite_links_cursor_pagination_loads_second_pages_with_exact_cursors() {
         vec![(0, None), (1_700_000_111, Some((901, 901_777)))]
     );
 }
+
+fn requester_page(user_id: i64, date: i32, count: i32) -> Vec<u8> {
+    types::messages::ChatInviteImporters {
+        count,
+        importers: vec![types::ChatInviteImporter {
+            requested: true,
+            via_chatlist: false,
+            user_id,
+            date,
+            about: None,
+            approved_by: None,
+        }],
+        users: vec![sample_user(user_id, "Requester", user_id * 10)],
+    }
+    .to_bytes()
+}
+
+#[test]
+fn request_search_paginates_with_the_server_query_and_discards_superseded_replies() {
+    let chat = ChatId::Group(951);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&calls);
+    let mut app = SignedIn::new(move |data| {
+        if GetExportedChatInvites::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::messages::ExportedChatInvites {
+                    count: 0,
+                    invites: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetChatInviteImporters::from_bytes(data) {
+            assert!(req.requested && req.link.is_none());
+            let cursor = match req.offset_user {
+                enums::InputUser::InputUser(user) => Some((user.user_id, user.access_hash)),
+                enums::InputUser::Empty(_) => None,
+                _ => panic!("unexpected cursor"),
+            };
+            lock(&observed).push((req.q.clone(), req.offset_date, cursor));
+            return match req.q.as_deref() {
+                None => Reply::Result(requester_page(910, 10, 2)),
+                Some("Ада") if cursor.is_none() => Reply::Result(requester_page(911, 11, 2)),
+                Some("Ада") => Reply::Result(requester_page(912, 12, 2)),
+                Some("old") => Reply::Hold,
+                Some("next") => Reply::FlushOldestHeldResult(requester_page(913, 13, 2)),
+                _ => panic!("unexpected search"),
+            };
+        }
+        assert!(
+            HideAllChatJoinRequests::from_bytes(data).is_err(),
+            "bulk decision escaped the filter"
+        );
+        assert!(
+            HideChatJoinRequest::from_bytes(data).is_err(),
+            "decision for a stale row"
+        );
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    let search = |query: &str| ClientCommand::SearchJoinRequests {
+        chat,
+        query: query.into(),
+    };
+    app.client.dispatch(search("old"));
+    app.client.tick();
+    app.client.dispatch(search(" Ада "));
+    app.client.tick();
+    app.client.dispatch(search("Ада"));
+    app.client
+        .dispatch(ClientCommand::LoadMoreJoinRequests { chat });
+    app.client.tick();
+    let state = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("filtered");
+    assert_eq!(state.request_query, "Ада");
+    assert_eq!(
+        state
+            .pending_requests
+            .iter()
+            .map(|row| row.user_id)
+            .collect::<Vec<_>>(),
+        [911, 912]
+    );
+    assert!(!state.has_more_requests && !state.loading && !state.loading_more);
+    app.client.dispatch(ClientCommand::DecideAllJoinRequests {
+        chat,
+        link: None,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.dispatch(ClientCommand::DecideJoinRequest {
+        chat,
+        user_id: 910,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.tick();
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    let refreshed = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("refresh");
+    assert_eq!(refreshed.request_query, "Ада");
+    assert_eq!(refreshed.pending_requests.len(), 1);
+    assert_eq!(refreshed.pending_requests[0].user_id, 911);
+    assert!(refreshed.has_more_requests);
+
+    app.client.dispatch(search("next"));
+    app.client.tick();
+    let state = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("new query");
+    assert_eq!(state.request_query, "next");
+    assert!(state.loading && state.pending_requests.is_empty());
+    app.client.dispatch(search("  "));
+    app.client.tick();
+    let state = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("cleared");
+    assert!(state.request_query.is_empty() && !state.loading);
+    assert_eq!(state.pending_requests[0].user_id, 910);
+    app.client.dispatch(ClientCommand::CloseChatInvites);
+    app.client.dispatch(search("old"));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().chat_invites.is_none());
+    assert_eq!(
+        *lock(&calls),
+        [
+            (None, 0, None),
+            (Some("old".into()), 0, None),
+            (Some("Ада".into()), 0, None),
+            (Some("Ада".into()), 11, Some((911, 9110))),
+            (Some("Ада".into()), 0, None),
+            (Some("next".into()), 0, None),
+            (None, 0, None),
+        ]
+    );
+}
+
+#[test]
+fn invite_links_and_request_search_cross_a_full_page_without_duplicate_rows() {
+    let chat = ChatId::Group(952);
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetExportedChatInvites::from_bytes(data) {
+            assert_eq!(req.limit, 50);
+            let kind = if req.revoked { "revoked" } else { "active" };
+            let indexes = if let Some(cursor) = req.offset_link {
+                assert_eq!(cursor, format!("https://t.me/+{kind}50"));
+                assert_eq!(req.offset_date, Some(1_700_000_000));
+                50..=51
+            } else {
+                assert_eq!(req.offset_date, None);
+                1..=50
+            };
+            let invites = indexes
+                .map(|i| {
+                    exported(
+                        &format!("https://t.me/+{kind}{i}"),
+                        None,
+                        req.revoked,
+                        false,
+                        false,
+                        None,
+                        None,
+                    )
+                })
+                .collect();
+            return Reply::Result(
+                types::messages::ExportedChatInvites {
+                    count: 51,
+                    invites,
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetChatInviteImporters::from_bytes(data) {
+            assert!(req.requested && req.link.is_none());
+            assert_eq!(req.limit, 50);
+            let first = match req.q.as_deref() {
+                None => 10_000,
+                Some("Ada") => 20_000,
+                _ => panic!("wrong search"),
+            };
+            let indexes = match req.offset_user {
+                enums::InputUser::Empty(_) => 1..=50,
+                enums::InputUser::InputUser(u) => {
+                    assert_eq!((u.user_id, u.access_hash), (first + 50, (first + 50) * 10));
+                    assert_eq!(req.offset_date, 1_700_000_050);
+                    50..=51
+                }
+                _ => panic!("wrong cursor"),
+            };
+            let (importers, users) = indexes
+                .map(|i| {
+                    let user_id = first + i64::from(i);
+                    (
+                        types::ChatInviteImporter {
+                            requested: true,
+                            via_chatlist: false,
+                            user_id,
+                            date: 1_700_000_000 + i,
+                            about: None,
+                            approved_by: None,
+                        },
+                        sample_user(user_id, "Ada", user_id * 10),
+                    )
+                })
+                .unzip();
+            return Reply::Result(
+                types::messages::ChatInviteImporters {
+                    count: 51,
+                    importers,
+                    users,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    let page = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("first page");
+    assert!(page.has_more_active && page.has_more_revoked && page.has_more_requests);
+    for revoked in [false, true] {
+        app.client
+            .dispatch(ClientCommand::LoadMoreInviteLinks { chat, revoked });
+        app.client.tick();
+    }
+    for first in [10_000, 20_000] {
+        if first == 20_000 {
+            app.client.dispatch(ClientCommand::SearchJoinRequests {
+                chat,
+                query: "Ada".into(),
+            });
+            app.client.tick();
+        }
+        app.client
+            .dispatch(ClientCommand::LoadMoreJoinRequests { chat });
+        app.client.tick();
+        let page = app
+            .client
+            .snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .expect("second page");
+        assert!(!page.has_more_active && !page.has_more_revoked && !page.has_more_requests);
+        assert_eq!(page.active_links.len(), 51);
+        assert_eq!(page.revoked_links.len(), 51);
+        assert_eq!(page.active_links[50].link, "https://t.me/+active51");
+        assert_eq!(page.revoked_links[50].link, "https://t.me/+revoked51");
+        assert_eq!(page.pending_requests.len(), 51);
+        assert_eq!(page.pending_requests[50].user_id, first + 51);
+    }
+}
+
+#[test]
+fn reviewing_the_last_visible_match_fetches_the_remaining_requests_for_that_search() {
+    let chat = ChatId::Group(953);
+    let mut approved = false;
+    let mut app = SignedIn::new(move |data| {
+        if GetExportedChatInvites::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::messages::ExportedChatInvites {
+                    count: 0,
+                    invites: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetChatInviteImporters::from_bytes(data) {
+            if req.q.is_none() {
+                assert!(!approved, "refresh lost the search");
+                return Reply::Result(requester_page(700, 40, 2));
+            }
+            assert_eq!(req.q.as_deref(), Some("Ada"));
+            assert_eq!(req.offset_date, 0);
+            if approved {
+                return Reply::Result(requester_page(702, 42, 1));
+            }
+            return Reply::Result(requester_page(701, 41, 2));
+        }
+        if let Ok(req) = HideChatJoinRequest::from_bytes(data) {
+            assert!(req.approved && !approved);
+            approved = true;
+            return Reply::Result(enums::Updates::TooLong(types::UpdatesTooLong).to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    app.client.dispatch(ClientCommand::SearchJoinRequests {
+        chat,
+        query: "Ada".into(),
+    });
+    app.client.tick();
+    app.client.dispatch(ClientCommand::DecideJoinRequest {
+        chat,
+        user_id: 701,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .is_some_and(|page| !page.loading && !page.busy)
+    }));
+    let page = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("remaining match");
+    assert_eq!(page.request_query, "Ada");
+    assert_eq!(page.pending_requests.first().map(|r| r.user_id), Some(702));
+    assert_eq!(page.pending_requests_total, 1);
+    assert!(!page.has_more_requests);
+}

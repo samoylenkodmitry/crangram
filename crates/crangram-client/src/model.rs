@@ -3741,6 +3741,13 @@ pub enum ClientCommand {
         /// Whether to load the next page of revoked (`true`) or active (`false`) links.
         revoked: bool,
     },
+    /// Searches Telegram's pending join requests. An empty query restores the full list.
+    SearchJoinRequests {
+        /// Group or channel in the open invite panel.
+        chat: ChatId,
+        /// Name or username to match.
+        query: String,
+    },
     /// Loads the next cursor page of pending join requests (`messages.getChatInviteImporters`).
     LoadMoreJoinRequests {
         /// Target group or channel.
