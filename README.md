@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **671 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **673 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 510 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 512 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -1095,7 +1095,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>54 checks · E01–E03</summary>
+<summary>56 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1146,7 +1146,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Play a video in a mixed paid album | Tested | The client waits for a complete [album](https://core.telegram.org/api/paid-media). The gallery opens the selected video in the Cranpose player. Offline tests cover the player request and seeking through simulated file parts. Device playback remains unverified. | [Stream](crates/crangram-client/tests/transfers/paid_media.rs) · [Player](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
 | Replace an open paid preview | Tested | A [server update](https://core.telegram.org/constructor/updateMessageExtendedMedia) replaces the matching single preview in the current chat and keeps content protection. | [In-memory server](crates/crangram-client/tests/transfers/paid_media.rs) |
 | Recover an unlock missed during a disconnect | Tested | The conversation batches visible previews from before the disconnect into a [refresh request](https://core.telegram.org/method/messages.getExtendedMedia). The client skips fresh posts and respects Telegram’s [per-message interval](https://core.telegram.org/api/paid-media). This check covers a single photo in a running session. | [Client](crates/crangram-client/tests/transfers/paid_media.rs) · [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
-| Unlock a paid media item | Eligibility | Checkout remains unavailable. Verify payment confirmation and cancellation with an eligible account. | — |
+| Review [a locked post](https://core.telegram.org/api/paid-media#viewing-paid-media) before spending Stars | Tested | Review purchase opens the form for this message. An eligible form must identify a merchant and match the original Stars amount. A different seller in a private chat blocks confirmation. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) · [Client](crates/crangram-client/tests/transfers/paid_media.rs) |
+| Receive the media after payment | Tested | The viewer requires the original media in a matching Telegram update. A payment result alone keeps the preview locked. An unlock from a second session dismisses an open confirmation. | [Client](crates/crangram-client/tests/transfers/paid_media.rs) |
+| Verify paid media on a live account | Eligibility | Check real channel seller forms, cancellation and delivery. The client requires an identified bot or broadcast channel. | — |
 | Check the private message price | Tested | The composer shows the [account-specific price](https://core.telegram.org/api/paid-messages) in Stars. A new price during lookup invalidates an older waiver. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Send without a fee after a waiver | Tested | An explicit zero price restores the draft. The outgoing text request carries no spending authorization. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Check a [Premium contact requirement](https://core.telegram.org/api/privacy) | Tested | The private chat checks the full profile before blocking contact. An eligible account can use the composer. Ordinary chats skip the extra lookup. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |

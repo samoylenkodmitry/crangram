@@ -745,6 +745,7 @@ fn a_locked_post_has_no_viewer_until_the_full_photo_arrives_and_stays_protected(
     full.protected = true;
     let mut locked = full.clone();
     locked.attachment = Some(MessageAttachment::PaidPreview {
+        stars: 17,
         price: "17 Stars".into(),
         items: vec![crangram_client::PaidPreviewItem {
             description: "Photo · 1920 × 1080".into(),
@@ -754,15 +755,30 @@ fn a_locked_post_has_no_viewer_until_the_full_photo_arrives_and_stays_protected(
     let mut snap = conversation();
     snap.active_messages = vec![locked];
     let updates = MutableStateFlow::new(snap.clone());
-    let actions = crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let output = Rc::clone(&sent);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| output.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), actions, None);
     robot.find_by_text("LOCKED").assert_exists();
     robot.find_by_text("17 Stars").assert_exists();
     assert!(!robot.find_by_tag("photo-attachment-113").exists());
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("paid-preview-review").click());
+    robot.wait_for_motion();
+    assert!(matches!(
+        &sent.borrow()[..],
+        [ClientCommand::ReviewInvoice {
+            chat: CHAT,
+            source: 113
+        }]
+    ));
+    assert!(!robot.find_by_tag("media-gallery-modal").exists());
     snap.active_messages = vec![full];
     updates.set(snap);
     robot.wait_for_motion();
     assert!(!robot.find_by_text("17 Stars").exists());
+    assert!(!robot.find_by_tag("paid-preview-review").exists());
     assert!(robot.find_by_tag("photo-attachment-113").click());
     robot.wait_for_motion();
     robot.find_by_tag("media-gallery-modal").assert_exists();
@@ -779,6 +795,7 @@ fn a_locked_album_shows_public_thumbnails_and_metadata_without_a_gallery() {
         panic!("generated image")
     };
     album.attachment = Some(MessageAttachment::PaidPreview {
+        stars: 29,
         price: "29 Stars".into(),
         items: vec![
             PaidPreviewItem {
@@ -818,6 +835,7 @@ fn reconnect_refreshes_only_stale_previews_inside_the_viewport() {
     let mut post = photo_message(120, "Protected post");
     post.protected = true;
     post.attachment = Some(MessageAttachment::PaidPreview {
+        stars: 1,
         price: "1 Star".into(),
         items: vec![crangram_client::PaidPreviewItem {
             description: "Photo".into(),

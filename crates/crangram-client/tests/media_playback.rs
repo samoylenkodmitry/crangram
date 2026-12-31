@@ -177,7 +177,7 @@ fn a_locked_video_reveals_only_the_price_and_preview_metadata() {
         }));
     let post = paid_post(vec![preview.clone()]);
     assert!(post.auto_download.is_none() && post.deferred_download.is_none());
-    let Some(MessageAttachment::PaidPreview { price, items }) = post.message.attachment else {
+    let Some(MessageAttachment::PaidPreview { price, items, .. }) = post.message.attachment else {
         panic!("paid preview")
     };
     assert_eq!(price, "1 Star");

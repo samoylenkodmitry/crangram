@@ -1688,6 +1688,10 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
         false
     };
     if replacement {
+        let revealed = matches!(
+            list[index].attachment,
+            Some(crate::MessageAttachment::PaidAlbum(_))
+        );
         c.paid_recovery.received(key);
         if c.discussion.is_some() {
             let attachment = list[index].attachment.clone();
@@ -1695,6 +1699,9 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
                 message.attachment.clone_from(&attachment);
                 message.protected = true;
             });
+        }
+        if revealed {
+            super::checkout::revealed(c, chat, id);
         }
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
@@ -1718,6 +1725,7 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
     };
     extracted.message.attachment = attachment;
     register_extracted_media(c, &mut extracted);
+    super::checkout::revealed(c, chat, id);
     super::discussion::for_message_mut(c, chat, id, |msg| {
         msg.attachment.clone_from(&extracted.message.attachment);
         msg.protected = true;

@@ -1722,6 +1722,12 @@ impl ChatViewModel {
             .dispatch(ClientCommand::OpenBotRequestedPeerPicker(request));
     }
 
+    pub(crate) fn can_review_post(&self, chat: ChatId) -> bool {
+        matches!(chat, ChatId::User(_) | ChatId::Channel(_))
+            && self.chat == chat
+            && self.active_chat() == Some(chat)
+    }
+
     pub(crate) fn on_review_invoice(&self, source: i64) {
         self.telegram.dispatch(ClientCommand::ReviewInvoice {
             chat: self.chat,

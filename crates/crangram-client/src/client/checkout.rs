@@ -12,13 +12,76 @@ use crate::{
     OrderDetails, OrderQuote,
 };
 
-fn offer(c: &TelegramClient, chat: ChatId, source: i64) -> Option<&InvoiceOffer> {
+enum Source<'a> {
+    Bot(&'a InvoiceOffer),
+    Post(InvoiceOffer, Publisher<'a>),
+}
+
+#[derive(Clone, Copy)]
+enum Publisher<'a> {
+    Bot(i64),
+    Channel(&'a str),
+}
+
+impl Source<'_> {
+    fn terms(&self) -> &InvoiceOffer {
+        match self {
+            Self::Bot(offer) => offer,
+            Self::Post(offer, _) => offer,
+        }
+    }
+}
+
+fn unchanged(c: &TelegramClient, view: &Checkout, order: &InvoiceReview) -> bool {
+    let Some(source) = offer(c, view.chat, view.source) else {
+        return false;
+    };
+    if let Source::Post(_, Publisher::Channel(name)) = &source
+        && order.seller != *name
+    {
+        return false;
+    }
+    source.terms() == &order.offer
+}
+
+fn offer(c: &TelegramClient, chat: ChatId, source: i64) -> Option<Source<'_>> {
     if c.active_chat != Some(chat) || chat.is_secret() || source <= 0 {
         return None;
     }
     let key = chat.stable_key();
-    if !c.messages.get(&key)?.iter().any(|m| m.id == source) {
-        return None;
+    let message = c.messages.get(&key)?.iter().find(|m| m.id == source)?;
+    if let Some(crate::MessageAttachment::PaidPreview { stars, items, .. }) = &message.attachment {
+        if *stars <= 0
+            || items.is_empty()
+            || !message.protected
+            || message.outgoing
+            || (message.forwarded_from.is_some() && message.forwarded_from_chat.is_none())
+            || c.message_media_ids.get(&(key, source)) != Some(&super::MediaObjectId::PaidPreview)
+        {
+            return None;
+        }
+        let publisher = match message.forwarded_from_chat.unwrap_or(chat) {
+            ChatId::User(id) => Publisher::Bot(id),
+            ChatId::Channel(id) => {
+                let channel = c.chats.get(&id).filter(|r| {
+                    r.is_broadcast
+                        && !r.is_megagroup
+                        && !r.history_forbidden
+                        && !r.title.trim().is_empty()
+                })?;
+                Publisher::Channel(&channel.title)
+            }
+            _ => return None,
+        };
+        return Some(Source::Post(
+            InvoiceOffer {
+                currency: "XTR".into(),
+                amount: *stars,
+                test: c.session.env == crangram_mtproto::Environment::Test,
+                shipping: false,
+            },
+            publisher,
+        ));
     }
     c.bot_store
         .inline_keyboards
@@ -27,7 +90,7 @@ fn offer(c: &TelegramClient, chat: ChatId, source: i64) -> Option<&InvoiceOffer>
         .iter()
         .flatten()
         .find_map(|b| match &b.action {
-            InlineButtonAction::ReviewInvoice(value) => Some(value),
+            InlineButtonAction::ReviewInvoice(value) => Some(Source::Bot(value)),
             _ => None,
         })
 }
@@ -116,6 +179,17 @@ pub(super) fn close(c: &mut TelegramClient, session: u64) {
     }
 }
 
+// Another device may already have bought the item during review.
+pub(super) fn revealed(c: &mut TelegramClient, chat: ChatId, source: i64) {
+    if c.bot_store
+        .checkout
+        .as_ref()
+        .is_some_and(|view| view.chat == chat && view.source == source)
+    {
+        dismiss(c);
+    }
+}
+
 pub(super) fn deleted(c: &mut TelegramClient, channel: Option<i64>, ids: &[i32]) {
     let Some(v) = c.bot_store.checkout.as_ref() else {
         return;
@@ -157,7 +231,7 @@ pub(super) fn validate(c: &mut TelegramClient, session: u64, details: OrderDetai
     {
         return;
     }
-    if offer(c, view.chat, view.source) != Some(&order.offer) {
+    if offer(c, view.chat, view.source).as_ref().map(Source::terms) != Some(&order.offer) {
         return dismiss(c);
     }
     let Some(invoice) = input(c, view.chat, view.source) else {
@@ -218,7 +292,11 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
     };
     match &view.status {
         CheckoutStatus::Loading => {
-            let (status, form_id) = match review::form(body, offer) {
+            let post = match &offer {
+                Source::Bot(_) => None,
+                Source::Post(_, publisher) => Some(*publisher),
+            };
+            let (status, form_id) = match review::form(body, offer.terms(), post) {
                 Some((review, Some(id))) => {
                     (CheckoutStatus::StarsReview(Arc::new(review)), Some(id))
                 }
@@ -231,7 +309,7 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
             }
         }
         CheckoutStatus::Review(order)
-            if order.quote == OrderQuote::Checking && &order.offer == offer =>
+            if order.quote == OrderQuote::Checking && &order.offer == offer.terms() =>
         {
             let result = review::delivery(body, order).unwrap_or(OrderQuote::Failed(
                 "Delivery options unavailable. Check your address or retry.",

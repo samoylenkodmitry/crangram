@@ -50,7 +50,11 @@ fn contacts(invoice: &types::Invoice) -> (Vec<ContactField>, Vec<ContactField>) 
     (fields, provider)
 }
 
-pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<(InvoiceReview, Option<i64>)> {
+pub(super) fn form(
+    bytes: &[u8],
+    offer: &InvoiceOffer,
+    post: Option<super::Publisher<'_>>,
+) -> Option<(InvoiceReview, Option<i64>)> {
     use enums::payments::PaymentForm;
     let (invoice, title, bot, users, mut form_id) = match PaymentForm::from_bytes(bytes).ok()? {
         PaymentForm::PaymentForm(f) if f.invoice.currency != "XTR" => {
@@ -61,7 +65,12 @@ pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<(InvoiceReview,
         }
         _ => return None,
     };
-    if bot <= 0
+    let channel = match post {
+        Some(super::Publisher::Channel(name)) => Some(name),
+        Some(super::Publisher::Bot(id)) if id != bot => return None,
+        _ => None,
+    };
+    if (bot <= 0 && channel.is_none())
         || invoice.currency != offer.currency
         || invoice.test != offer.test
         || invoice.shipping_address_requested != offer.shipping
@@ -92,6 +101,12 @@ pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<(InvoiceReview,
                     .cloned()
             })
     });
+    let seller = channel.map(str::to_owned).or(seller);
+    let title = if post.is_some() && title.trim().is_empty() {
+        "Paid media".into()
+    } else {
+        title
+    };
     // A user must know the recipient before sharing delivery information.
     if seller.is_none() && !fields.is_empty() {
         return None;
@@ -109,6 +124,10 @@ pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<(InvoiceReview,
         || invoice.phone_to_provider
     {
         form_id = None;
+    }
+    // A protected post has no order fields. Never collect details for an unrelated form.
+    if post.is_some() && form_id.is_none() {
+        return None;
     }
     Some((
         InvoiceReview {

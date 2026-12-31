@@ -1012,6 +1012,8 @@ pub enum MessageAttachment {
     PaidAlbum(crate::PaidAlbum),
     /// Paid post with server-supplied previews only. No original media is available.
     PaidPreview {
+        /// Original integer amount from Telegram for server price verification.
+        stars: i64,
         /// Total price for the post.
         price: String,
         /// Public previews in Telegram order.

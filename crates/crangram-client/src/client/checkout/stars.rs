@@ -25,9 +25,7 @@ pub(in crate::client) fn review(c: &mut TelegramClient, session: u64) {
     let CheckoutStatus::StarsReview(order) = &view.status else {
         return;
     };
-    if c.bot_store.stars_form.is_none()
-        || super::offer(c, view.chat, view.source) != Some(&order.offer)
-    {
+    if c.bot_store.stars_form.is_none() || !super::unchanged(c, view, order) {
         return super::dismiss(c);
     }
     let order = Arc::clone(order);
@@ -55,7 +53,7 @@ pub(in crate::client) fn confirm(c: &mut TelegramClient, session: u64) {
     let key = (view.chat, view.source);
     if !matches!(c.auth_stage, AuthStage::Authorized)
         || c.bot_store.star_payments.contains_key(&key)
-        || super::offer(c, key.0, key.1) != Some(&order.offer)
+        || !super::unchanged(c, view, order)
     {
         return super::dismiss(c);
     }

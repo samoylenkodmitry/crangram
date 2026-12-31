@@ -119,7 +119,7 @@ fn album_previews_refresh_in_order_and_reject_a_single_file_replacement() {
     let check = |app: &SignedIn, expected: &[u8]| {
         let post = &app.client.snapshot_ref().active_messages[0];
         assert!(post.protected);
-        let Some(MessageAttachment::PaidPreview { price, items }) = &post.attachment else {
+        let Some(MessageAttachment::PaidPreview { price, items, .. }) = &post.attachment else {
             panic!("locked album")
         };
         assert_eq!(price, "29 Stars");
@@ -482,4 +482,232 @@ fn a_new_client_reads_the_current_entitlement_and_cannot_export_an_old_photo() {
         .dispatch(ClientCommand::OpenPaidPhoto(stale.clone()));
     assert_eq!(stale.state().value(), PaidPhotoState::Unavailable);
     assert!(load_cached_message_media(CHAT, 12).is_none());
+}
+
+// A post has no Buy keyboard. The amount must come from the locked attachment.
+#[derive(Clone, Copy)]
+enum Seller {
+    Bot(i64),
+    Channel(i64),
+}
+
+fn post_history(media: enums::MessageMedia, seller: Seller) -> Vec<u8> {
+    use super::support::channel::{ChannelKind, channel};
+    let bytes = history(&[(7, media)]);
+    let Seller::Channel(channel_id) = seller else {
+        return bytes;
+    };
+    let mut page = types::messages::Messages::from_bytes(&bytes).expect("history");
+    let enums::Message::Message(post) = &mut page.messages[0] else {
+        panic!("post")
+    };
+    post.fwd_from = Some(types::MessageFwdHeader {
+        imported: false,
+        saved_out: false,
+        from_id: Some(enums::Peer::Channel(types::PeerChannel { channel_id })),
+        from_name: None,
+        date: post.date,
+        channel_post: Some(91),
+        post_author: None,
+        saved_from_peer: None,
+        saved_from_msg_id: None,
+        saved_from_id: None,
+        saved_from_name: None,
+        saved_date: None,
+        psa_type: None,
+    });
+    page.chats = vec![channel(channel_id, "Studio", ChannelKind::Broadcast)];
+    page.to_bytes()
+}
+
+fn paid_post(seller: Seller, price: i64, unlocked: i32) -> SignedIn {
+    use crangram_tl::api::functions::payments;
+
+    use super::bot_interactions::{sample_bot_user, sample_invoice};
+    let mut app = SignedIn::new(move |q| {
+        if messages::GetHistory::from_bytes(q).is_ok() {
+            let media = enums::MessageMedia::PaidMedia(types::MessageMediaPaidMedia {
+                stars_amount: 17,
+                extended_media: vec![preview(None, &[])],
+            });
+            return Reply::Result(post_history(media, seller));
+        }
+        if let Ok(form) = payments::GetPaymentForm::from_bytes(q) {
+            assert!(
+                matches!(form.invoice,enums::InputInvoice::Message(ref input) if input.msg_id==7 && matches!(&input.peer,enums::InputPeer::User(p) if p.user_id==77))
+            );
+            let mut invoice = sample_invoice("XTR");
+            invoice.test = false;
+            invoice.prices = vec![types::LabeledPrice {
+                label: "Photo".into(),
+                amount: price,
+            }];
+            let (bot_id, title, users) = match seller {
+                Seller::Bot(id) => (
+                    id,
+                    "Mountain photo".to_owned(),
+                    vec![sample_bot_user(id, 9001, "Photos", "photos_bot")],
+                ),
+                Seller::Channel(_) => (0, String::new(), vec![]),
+            };
+            return Reply::Result(
+                types::payments::PaymentFormStars {
+                    form_id: 414,
+                    bot_id,
+                    title,
+                    description: String::new(),
+                    photo: None,
+                    invoice,
+                    users,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(payment) = payments::SendStarsForm::from_bytes(q) {
+            assert!(matches!(seller, Seller::Bot(77)));
+            assert_eq!(price, 17);
+            assert_eq!(payment.form_id, 414);
+            assert!(
+                matches!(payment.invoice,enums::InputInvoice::Message(input) if input.msg_id==7 && matches!(&input.peer,enums::InputPeer::User(p) if p.user_id==77))
+            );
+            return Reply::Result(
+                types::payments::PaymentResult {
+                    updates: enums::Updates::UpdateShort(types::UpdateShort {
+                        update: full_item(77, unlocked),
+                        date: 123,
+                    }),
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| !c.snapshot_ref().active_messages.is_empty()));
+    app.client.dispatch(ClientCommand::ReviewInvoice {
+        chat: super::support::CHAT,
+        source: 7,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .bot_chat
+            .checkout
+            .as_ref()
+            .is_some_and(|v| !matches!(v.status, crangram_client::CheckoutStatus::Loading))
+    }));
+    app
+}
+
+#[test]
+fn a_forwarded_paid_channel_post_identifies_the_original_publisher_without_a_bot() {
+    let app = paid_post(Seller::Channel(712), 17, 7);
+    let review = app
+        .client
+        .snapshot_ref()
+        .bot_chat
+        .checkout
+        .as_ref()
+        .expect("review");
+    let crangram_client::CheckoutStatus::StarsReview(order) = &review.status else {
+        panic!("unexpected status {:?}", review.status)
+    };
+    assert_eq!(order.seller, "Studio");
+    assert_eq!(order.title, "Paid media");
+    assert_eq!(order.subtotal, "17 Stars");
+}
+
+fn confirm_media(app: &mut SignedIn) -> u64 {
+    use crangram_client::CheckoutStatus;
+    let review = app
+        .client
+        .snapshot_ref()
+        .bot_chat
+        .checkout
+        .as_ref()
+        .expect("review");
+    let CheckoutStatus::StarsReview(order) = &review.status else {
+        panic!("missing review")
+    };
+    assert_eq!(order.subtotal, "17 Stars");
+    assert_eq!(order.seller, "@photos_bot");
+    app.client
+        .dispatch(ClientCommand::ReviewStarPayment(review.session));
+    app.client.tick();
+    let current = app
+        .client
+        .snapshot_ref()
+        .bot_chat
+        .checkout
+        .as_ref()
+        .expect("confirmation");
+    assert!(matches!(current.status, CheckoutStatus::ConfirmStars(_)));
+    current.session
+}
+
+#[test]
+fn only_a_matching_telegram_update_reveals_a_paid_post() {
+    for target in [7, 8] {
+        let mut app = paid_post(Seller::Bot(77), 17, target);
+        let token = confirm_media(&mut app);
+        app.client
+            .dispatch(ClientCommand::ConfirmStarPayment(token));
+        assert!(
+            app.tick_until(|c| c.snapshot_ref().bot_chat.checkout.as_ref().is_none_or(
+                |v| matches!(
+                    v.status,
+                    crangram_client::CheckoutStatus::Payment(crangram_client::StarPayment::Paid)
+                )
+            ))
+        );
+        let post = &app.client.snapshot_ref().active_messages[0];
+        assert!(post.protected);
+        if target == 7 {
+            assert!(matches!(
+                post.attachment,
+                Some(MessageAttachment::Photo { .. })
+            ));
+            assert!(app.client.snapshot_ref().bot_chat.checkout.is_none());
+        } else {
+            assert!(matches!(
+                post.attachment,
+                Some(MessageAttachment::PaidPreview { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_changed_price_or_wrong_private_seller_never_exposes_a_payment_action() {
+    for (seller, price) in [(77, 18), (78, 17)] {
+        let app = paid_post(Seller::Bot(seller), price, 7);
+        assert!(
+            app.client
+                .snapshot_ref()
+                .bot_chat
+                .checkout
+                .as_ref()
+                .is_some_and(|v| v.status == crangram_client::CheckoutStatus::Unavailable)
+        );
+        assert!(matches!(
+            app.client.snapshot_ref().active_messages[0].attachment,
+            Some(MessageAttachment::PaidPreview { .. })
+        ));
+    }
+}
+
+#[test]
+fn an_unlock_from_another_session_clears_the_open_confirmation() {
+    let mut app = paid_post(Seller::Bot(77), 17, 7);
+    let token = confirm_media(&mut app);
+    app.deliver(
+        types::UpdateShort {
+            update: full_item(77, 7),
+            date: 123,
+        }
+        .to_bytes(),
+    );
+    assert!(app.client.snapshot_ref().bot_chat.checkout.is_none());
+    app.client
+        .dispatch(ClientCommand::ConfirmStarPayment(token));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().bot_chat.checkout.is_none());
 }
