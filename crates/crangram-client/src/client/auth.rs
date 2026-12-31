@@ -413,6 +413,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();
+    c.interrupted_edits.clear();
     c.pending_random_ids.clear();
     c.pending_webpages.clear();
     super::composer_card::clear(c);
@@ -486,6 +487,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::interrupted_edits::forget(c, |_, _, _| true);
     super::outgoing::forget(c, |_, _| true);
     super::downloads::restore::clear(c);
     super::search_history::clear(c);

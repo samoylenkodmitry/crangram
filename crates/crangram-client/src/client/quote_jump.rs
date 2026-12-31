@@ -59,8 +59,8 @@ impl Origin {
 }
 
 /// Check both the peer reference and current permission before accepting history.
-pub(super) fn check_access(c: &mut TelegramClient, chat: ChatId) -> bool {
-    let allowed = match chat {
+pub(super) fn accessible(c: &TelegramClient, chat: ChatId) -> bool {
+    match chat {
         ChatId::Channel(id) => {
             c.channel_access_hash(id).is_some()
                 && !c
@@ -74,7 +74,11 @@ pub(super) fn check_access(c: &mut TelegramClient, chat: ChatId) -> bool {
             .is_some_and(|peer| !peer.is_channel && !peer.history_forbidden),
         ChatId::User(id) => c.session.user_id == Some(id) || c.access_hash_for(chat) != 0,
         ChatId::Secret(_) => false,
-    };
+    }
+}
+
+pub(super) fn check_access(c: &mut TelegramClient, chat: ChatId) -> bool {
+    let allowed = accessible(c, chat);
     if !allowed {
         c.status_banner = Some(CHAT_UNAVAILABLE.into());
         c.mark_dirty_slices(DirtySlices::BANNER);

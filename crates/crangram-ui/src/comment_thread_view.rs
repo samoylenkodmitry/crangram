@@ -818,6 +818,7 @@ fn DiscussionPane(
                                             move || {
                                                 MessageItemRow(
                                                     MessageRowData {
+                                                        interrupted_edit: None,
                                                         chat_id: root_chat,
                                                         msg: msg.clone(),
                                                         is_group: false,
@@ -1030,6 +1031,7 @@ fn DiscussionPane(
                                             move || {
                                                 MessageItemRow(
                                                     MessageRowData {
+                                                        interrupted_edit: None,
                                                         chat_id: group_chat,
                                                         msg: msg.clone(),
                                                         is_group: true,

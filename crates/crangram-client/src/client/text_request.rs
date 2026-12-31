@@ -34,7 +34,7 @@ impl TextRequest {
         target: super::DraftTarget,
         random_id: i64,
         preview: Option<PreviewLayout>,
-        selection: Option<super::outgoing::QuoteCheck>,
+        selection: Option<crate::storage::outbox::QuoteAnchor>,
     ) -> Result<String, String> {
         let chat = target.chat;
         let id = self.send(&mut c.link)?;

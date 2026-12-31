@@ -2,6 +2,7 @@
 //! account's peers only when the user explicitly chooses Retry.
 
 pub(crate) mod document;
+pub(crate) mod edits;
 
 use super::{
     AccountKey, ChatId, ClientError, MAX_STORED_BYTES, MAX_STORED_ITEMS, STORE_NAMESPACE,
@@ -13,9 +14,17 @@ use crate::{LinkPreview, PreviewLayout, PreviewSize, RichText, client::DraftTarg
 // Old records start the preview with 0, 1 or 2. The prefix ensures that
 // truncation never silently turns a selected quote into a plain reply.
 const QUOTED: u8 = 3;
+const CROSS_CHAT: u8 = 4;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ExternalPost {
+    pub(crate) chat: ChatId,
+    pub(crate) id: i32,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct QuoteAnchor {
+    pub(crate) external: Option<ExternalPost>,
     offset: i32,
     bytes: usize,
     digest: [u8; 32],
@@ -24,23 +33,72 @@ pub(crate) struct QuoteAnchor {
 impl QuoteAnchor {
     pub(crate) fn capture(quote: &crate::MessageQuote) -> Self {
         Self {
+            external: None,
             offset: quote.offset(),
             bytes: quote.text().len(),
-            digest: Self::fingerprint(quote),
+            digest: fingerprint(quote.text(), quote.spans()),
         }
     }
 
-    fn fingerprint(quote: &crate::MessageQuote) -> [u8; 32] {
-        let mut selection = Vec::new();
-        write_string(&mut selection, quote.text());
-        write_entities(&mut selection, quote.spans());
-        crangram_crypto::sha256(&selection)
+    pub(crate) fn cross_chat(selection: &crate::SelectedQuote) -> Self {
+        Self {
+            external: Some(ExternalPost {
+                chat: selection.source,
+                id: selection.message_id,
+            }),
+            ..Self::capture(&selection.excerpt)
+        }
     }
 
     pub(crate) fn resolve(&self, message: &crate::ChatMessage) -> Option<crate::MessageQuote> {
         crate::MessageQuote::at(message, self.offset, self.bytes)
-            .filter(|quote| Self::fingerprint(quote) == self.digest)
+            .filter(|quote| fingerprint(quote.text(), quote.spans()) == self.digest)
     }
+}
+
+pub(crate) fn fingerprint(text: &str, spans: &[crate::TextSpan]) -> [u8; 32] {
+    let mut bytes = Vec::new();
+    write_string(&mut bytes, text);
+    write_entities(&mut bytes, spans);
+    crangram_crypto::sha256(&bytes)
+}
+
+fn write_preview(bytes: &mut Vec<u8>, preview: &LinkPreview) {
+    match preview {
+        LinkPreview::Automatic => bytes.push(0),
+        LinkPreview::Hidden => bytes.push(1),
+        LinkPreview::Selected { url, layout } => {
+            bytes.push(2);
+            bytes.push(u8::from(layout.above));
+            bytes.push(match layout.size {
+                PreviewSize::Automatic => 0,
+                PreviewSize::Small => 1,
+                PreviewSize::Large => 2,
+            });
+            write_string(bytes, url);
+        }
+    }
+}
+
+fn read_preview(input: &mut SliceReader<'_>, tag: u8) -> Result<LinkPreview, ClientError> {
+    Ok(match tag {
+        0 => LinkPreview::Automatic,
+        1 => LinkPreview::Hidden,
+        2 => {
+            let above = input.bool_u8()?;
+            let size = match input.u8()? {
+                0 => PreviewSize::Automatic,
+                1 => PreviewSize::Small,
+                2 => PreviewSize::Large,
+                _ => return Err(ClientError::InvalidState("invalid link preview")),
+            };
+            LinkPreview::Selected {
+                url: input.string()?,
+                layout: PreviewLayout { above, size },
+            }
+        }
+        _ => return Err(ClientError::InvalidState("invalid link preview")),
+    })
 }
 
 pub(crate) struct Options {
@@ -132,30 +190,25 @@ pub(crate) fn save(
     write_string(&mut bytes, &message.text);
     write_entities(&mut bytes, &message.entities);
     if let Some(quote) = &options.quote {
-        if message.reply_to_id.is_none() || quote.bytes > MAX_STORED_BYTES {
+        if message.reply_to_id.is_some() == quote.external.is_some()
+            || quote.bytes > MAX_STORED_BYTES
+        {
             return Err(ClientError::InvalidState("invalid quoted reply"));
         }
-        bytes.push(QUOTED);
+        if let Some(post) = quote.external {
+            bytes.push(CROSS_CHAT);
+            write_peer(&mut bytes, post.chat)?;
+            bytes.extend_from_slice(&post.id.to_le_bytes());
+        } else {
+            bytes.push(QUOTED);
+        }
         bytes.extend_from_slice(&quote.offset.to_le_bytes());
         let len = u32::try_from(quote.bytes)
             .map_err(|_| ClientError::InvalidState("quote exceeds limit"))?;
         bytes.extend_from_slice(&len.to_le_bytes());
         bytes.extend_from_slice(&quote.digest);
     }
-    match &options.preview {
-        LinkPreview::Automatic => bytes.push(0),
-        LinkPreview::Hidden => bytes.push(1),
-        LinkPreview::Selected { url, layout } => {
-            bytes.push(2);
-            bytes.push(u8::from(layout.above));
-            bytes.push(match layout.size {
-                PreviewSize::Automatic => 0,
-                PreviewSize::Small => 1,
-                PreviewSize::Large => 2,
-            });
-            write_string(&mut bytes, url);
-        }
-    }
+    write_preview(&mut bytes, &options.preview);
     if bytes.len() > MAX_STORED_BYTES {
         return Err(ClientError::InvalidState("outbox record exceeds limit"));
     }
@@ -206,15 +259,27 @@ fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, Clie
         return Err(invalid());
     }
     let mut tag = input.u8()?;
-    let quote = if tag == QUOTED {
+    let quote = if matches!(tag, QUOTED | CROSS_CHAT) {
+        let external = if tag == CROSS_CHAT {
+            let source = peer(&mut input)?;
+            let id = input.i32()?;
+            if source == chat || id <= 0 || parent.is_some() {
+                return Err(invalid());
+            }
+            Some(ExternalPost { chat: source, id })
+        } else {
+            parent.ok_or_else(invalid)?;
+            None
+        };
         let offset = input.i32()?;
         let bytes = input.u32()? as usize;
-        if parent.is_none() || offset < 0 || bytes == 0 || bytes > MAX_STORED_BYTES {
+        if offset < 0 || bytes == 0 || bytes > MAX_STORED_BYTES {
             return Err(invalid());
         }
         let digest = input.fixed()?;
         tag = input.u8()?;
         Some(QuoteAnchor {
+            external,
             offset,
             bytes,
             digest,
@@ -222,25 +287,7 @@ fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, Clie
     } else {
         None
     };
-    let preview = match tag {
-        0 => LinkPreview::Automatic,
-        1 => LinkPreview::Hidden,
-        2 => {
-            let above = input.bool_u8()?;
-            let size = match input.u8()? {
-                0 => PreviewSize::Automatic,
-                1 => PreviewSize::Small,
-                2 => PreviewSize::Large,
-                _ => return Err(invalid()),
-            };
-            LinkPreview::Selected {
-                url: input.string()?,
-                layout: PreviewLayout { above, size },
-            }
-            .checked(&text, &entities)
-        }
-        _ => return Err(invalid()),
-    };
+    let preview = read_preview(&mut input, tag)?.checked(&text, &entities);
     if input.remaining() != 0 {
         return Err(invalid());
     }

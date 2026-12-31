@@ -1,48 +1,84 @@
 //! Verify the selection against current chat history before displaying or resending it.
 
+use std::sync::Arc;
+
 use super::{PendingOutgoing, Submission, TelegramClient};
 use crate::{
-    ChatId, ChatMessage, DeliveryState, MessageQuote, SelectedQuote,
-    client::{downloads, quoted_reply},
-    storage::outbox::QuoteAnchor,
+    ChatId, ChatMessage, DeliveryState, QuoteSource, ReplyExcerpt, SelectedQuote,
+    client::{DraftTarget, downloads, quoted_reply},
+    storage::outbox::{ExternalPost, QuoteAnchor},
     updates::chat_protected,
 };
 
-pub(in crate::client) enum QuoteCheck {
-    Local(QuoteAnchor),
-    External(SelectedQuote),
+fn unavailable(c: &TelegramClient, post: ExternalPost) -> ReplyExcerpt {
+    // A tap can fetch the original after a restart. Do not store the author's
+    // name or the quoted text in the outbox.
+    ReplyExcerpt {
+        text: "Open original".into(),
+        source: Some(Arc::new(QuoteSource {
+            chat: post.chat,
+            message_id: Some(post.id),
+            author: c
+                .dialogs
+                .get(&post.chat.stable_key())
+                .filter(|d| !d.title.is_empty())
+                .map_or_else(|| "Original chat".into(), |d| d.title.clone()),
+        })),
+        todo_item_id: None,
+    }
+}
+
+pub(super) fn restored_link(
+    c: &TelegramClient,
+    anchor: Option<QuoteAnchor>,
+) -> Option<ReplyExcerpt> {
+    anchor?.external.map(|post| unavailable(c, post))
 }
 
 impl Submission {
+    fn anchor(&self) -> Option<QuoteAnchor> {
+        match self {
+            Self::Text(_, _, anchor) => *anchor,
+            Self::Restored(options) => options.quote,
+            _ => None,
+        }
+    }
+
     pub(super) fn validate_quote(
         &self,
         c: &TelegramClient,
-        chat: ChatId,
+        target: DraftTarget,
         row: &ChatMessage,
-    ) -> Result<Option<MessageQuote>, &'static str> {
-        let anchor = match self {
-            Self::Text(_, _, Some(QuoteCheck::External(selection))) => {
-                quoted_reply::validate(c, chat, selection)?;
-                return Ok(None);
-            }
-            Self::Text(_, _, Some(QuoteCheck::Local(anchor))) => Some(anchor),
-            Self::Restored(options) => options.quote.as_ref(),
-            _ => None,
-        };
-        let Some(anchor) = anchor else {
+    ) -> Result<Option<quoted_reply::VerifiedQuote>, &'static str> {
+        let Some(anchor) = self.anchor() else {
             return Ok(None);
         };
-        let original = row
-            .reply_to_id
-            .and_then(|id| downloads::cloud_message(c, chat, id))
+        let (source, id) = match anchor.external {
+            Some(post) => (post.chat, i64::from(post.id)),
+            None => (
+                target.chat,
+                row.reply_to_id.ok_or("Missing original for this quote.")?,
+            ),
+        };
+        let original = downloads::cloud_message(c, source, id)
             .ok_or("Open the original message to verify this quote before retrying.")?;
-        if original.external_quote_id(chat).is_none() || chat_protected(chat, &c.chats) {
+        if original.external_quote_id(source).is_none() || chat_protected(source, &c.chats) {
             return Err("The original message is unavailable for this quote.");
         }
-        anchor
+        let quote = anchor
             .resolve(original)
-            .map(Some)
-            .ok_or("The original quote changed. Select the text again.")
+            .ok_or("The original quote changed. Select the text again.")?;
+        let verified = if let Some(post) = anchor.external {
+            let selection = SelectedQuote {
+                source,
+                message_id: post.id,
+                excerpt: quote,
+            };
+            quoted_reply::prepare(c, target.chat, selection)?
+        } else {
+            quoted_reply::VerifiedQuote::local(target.reply_header(row.reply_to_id), quote)
+        };
+        Ok(Some(verified))
     }
 }
 
@@ -64,9 +100,12 @@ pub(in crate::client) fn refresh_quotes(
         else {
             continue;
         };
-        match request.validate_quote(c, chat, row) {
-            Ok(Some(quote)) => row.reply_preview = Some(quote.text().into()),
-            Err(_) => row.reply_preview = Some("Quote unavailable".into()),
+        match request.validate_quote(c, DraftTarget::active(c, chat), row) {
+            Ok(Some(quote)) => row.reply_preview = Some(quote.excerpt),
+            Err(_) => {
+                row.reply_preview =
+                    restored_link(c, request.anchor()).or_else(|| Some("Quote unavailable".into()));
+            }
             Ok(None) => {}
         }
     }

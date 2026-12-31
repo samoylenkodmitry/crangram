@@ -1,5 +1,6 @@
 //! A text submission before the primary link is ready must leave the draft intact.
 mod document;
+mod edits;
 mod media;
 mod media_effect;
 mod quoted;
@@ -129,7 +130,7 @@ impl ClockProvider for ResumedClock {
     }
 }
 
-fn accepted() -> Reply {
+pub(super) fn accepted() -> Reply {
     Reply::Result(
         types::UpdateShortSentMessage {
             out: true,

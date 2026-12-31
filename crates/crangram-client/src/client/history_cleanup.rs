@@ -560,21 +560,25 @@ pub(super) fn apply_local_prune(
     let key = chat.stable_key();
     let max_i64 = i64::from(max_id);
     let mut removed_ids = Vec::new();
+    let matches = |id: i64, date: i32| {
+        let within_max = if max_id > 0 {
+            id <= max_i64
+        } else {
+            max_date.is_none_or(|until| date <= until)
+        };
+        match scope {
+            HistoryDeleteScope::All => within_max,
+            HistoryDeleteScope::DateRange(dates) => within_max && dates.matches(date),
+        }
+    };
+    super::interrupted_edits::forget(c, |owner, id, date| owner == chat && matches(id, date));
     let cloud_empty = if let Some(list) = c.messages.get_mut(&key) {
         list.retain(|m| {
             // A pending request has a local random ID, outside Telegram history.
             if !is_cloud_row(m) {
                 return true;
             }
-            let within_max = if max_id > 0 {
-                m.id <= max_i64
-            } else {
-                max_date.is_none_or(|until| m.date <= until)
-            };
-            let in_scope = match scope {
-                HistoryDeleteScope::All => within_max,
-                HistoryDeleteScope::DateRange(dates) => within_max && dates.matches(m.date),
-            };
+            let in_scope = matches(m.id, m.date);
             if in_scope {
                 removed_ids.push(m.id);
                 false

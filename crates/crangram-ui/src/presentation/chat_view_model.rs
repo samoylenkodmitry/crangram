@@ -483,6 +483,41 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_resume_edit(&self, message_id: i64) {
+        let state = self.ui_state.value();
+        if self.can_write_cloud_text(&state)
+            && !matches!(self.composer_mode.value(), ComposerMode::Edit { .. })
+            && let Some(edit) = state
+                .messages
+                .interrupted_edits
+                .iter()
+                .find(|e| e.message_id == message_id && !e.original_changed)
+        {
+            self.on_set_composer_mode(ComposerMode::Edit {
+                message_id,
+                original: edit.text.to_string(),
+                has_replaceable_media: false,
+            });
+        }
+    }
+
+    pub(crate) fn on_discard_edit(&self, message_id: i64) {
+        let state = self.ui_state.value();
+        if self.discussion_target.is_none()
+            && state.active_chat == Some(self.chat)
+            && state
+                .messages
+                .interrupted_edits
+                .iter()
+                .any(|e| e.message_id == message_id)
+        {
+            self.telegram.dispatch(ClientCommand::DiscardEdit {
+                chat: self.chat,
+                message_id,
+            });
+        }
+    }
+
     pub(crate) fn on_set_composer_mode(&self, mode: ComposerMode) {
         let save = matches!(mode, ComposerMode::Reply { .. });
         self.composer_mode.set(mode);
@@ -491,7 +526,7 @@ impl ChatViewModel {
         }
     }
 
-    fn can_sync_reply(&self, state: &ChatUiState) -> bool {
+    fn can_write_cloud_text(&self, state: &ChatUiState) -> bool {
         self.discussion_target.is_none()
             && !self.chat.is_secret()
             && state.active_chat == Some(self.chat)
@@ -500,7 +535,7 @@ impl ChatViewModel {
 
     fn save_reply(&self, reply: Option<crangram_client::AttachmentReply>) {
         let state = self.ui_state.value();
-        if self.can_sync_reply(&state) {
+        if self.can_write_cloud_text(&state) {
             self.telegram.dispatch(ClientCommand::SetDraftReply {
                 target: state.draft_target(self.chat),
                 reply,
@@ -519,7 +554,7 @@ impl ChatViewModel {
     }
 
     fn restore_reply(&self, state: ChatUiState) {
-        let can_sync = self.can_sync_reply(&state);
+        let can_sync = self.can_write_cloud_text(&state);
         let mode = match state.messages.active_draft_reply {
             Some(reply) if can_sync => {
                 let message_id = reply.message_id;
@@ -740,6 +775,13 @@ impl ChatViewModel {
                         return;
                     }
                 }
+            }
+            if self.discussion_target.is_none()
+                && let Some(edit) = state.messages.interrupted_edits.iter().find(|edit| {
+                    edit.message_id == id && !edit.original_changed && edit.text.as_ref() == text
+                })
+            {
+                initial = edit.preview.clone();
             }
             preview_links(&edited.text, &edited.entities)
         } else {

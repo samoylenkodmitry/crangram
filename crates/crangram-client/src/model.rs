@@ -1089,6 +1089,19 @@ pub enum DeliveryState {
     Failed,
 }
 
+/// An ordinary cloud edit that needs review after a missing receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterruptedEdit {
+    /// Original message number in the active chat.
+    pub message_id: i64,
+    /// The author's entry with its original Markdown.
+    pub text: Arc<str>,
+    /// The pending link card choice.
+    pub preview: crate::LinkPreview,
+    /// The current message differs from the one the author edited.
+    pub original_changed: bool,
+}
+
 /// An author decision after a cloud message lost its receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageRecovery {
@@ -2219,6 +2232,8 @@ pub struct AppSnapshot {
     pub composer_card: Option<crate::ComposerCard>,
     /// Same-chat reply or selected excerpt in the open composer.
     pub active_draft_reply: Option<AttachmentReply>,
+    /// Edits that lost their receipt for messages in the current history.
+    pub interrupted_edits: Arc<[InterruptedEdit]>,
     /// Info for the active secret chat, if one is open.
     pub active_secret_info: Option<SecretChatInfo>,
     /// Active or incoming VoIP call, if any.
@@ -2620,6 +2635,13 @@ pub enum ClientCommand {
     },
     /// Forwards one or more cloud messages to one or more chats with options and optional comment.
     ForwardBatch(crate::ForwardBatch),
+    /// Remove a local edit without changing the message on Telegram.
+    DiscardEdit {
+        /// Conversation that owns the edit.
+        chat: ChatId,
+        /// Original message number.
+        message_id: i64,
+    },
     /// Edits an existing outgoing cloud message.
     EditMessage {
         /// Target chat.
