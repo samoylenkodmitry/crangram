@@ -18,6 +18,27 @@ pub struct ReplyShortcut {
     pub count: usize,
 }
 
+impl ReplyShortcut {
+    /// Validates an edited name against the list currently shown to the owner.
+    #[must_use]
+    pub fn replacement_name<'a>(&self, entries: &[Self], raw: &'a str) -> Option<&'a str> {
+        let name = raw.trim();
+        let name = name.strip_prefix('/').unwrap_or(name);
+        if name.is_empty()
+            || name == self.name
+            || name.contains('/')
+            || name.contains(char::is_whitespace)
+        {
+            return None;
+        }
+        let folded = name.to_lowercase();
+        (!entries
+            .iter()
+            .any(|item| item.id != self.id && item.name.to_lowercase() == folded))
+        .then_some(name)
+    }
+}
+
 /// One message in a shortcut. Its ID belongs to Telegram's quick reply namespace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplyPart {
@@ -77,6 +98,19 @@ pub struct QuickReplies {
     pub status: QuickReplyStatus,
 }
 
+/// A change to the shortcut whose complete contents the owner reviewed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutChange {
+    /// Change the command name without changing its ID or messages.
+    Rename(String),
+    /// Swap this shortcut with its predecessor in Telegram's order.
+    MoveEarlier,
+    /// Swap this shortcut with its successor in Telegram's order.
+    MoveLater,
+    /// Delete the entire shortcut after confirmation.
+    Delete,
+}
+
 /// Explicit user actions. Only Send can address another person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuickReplyAction {
@@ -93,6 +127,13 @@ pub enum QuickReplyAction {
     },
     /// Load the full shortcut for review.
     Inspect(ShortcutId),
+    /// Apply an owner action to a current, complete review.
+    Manage {
+        /// Contents and identity displayed during confirmation.
+        review: ReplyReview,
+        /// The requested change.
+        change: ShortcutChange,
+    },
     /// Send the reviewed messages to the open private conversation.
     Send {
         /// Confirmed destination.

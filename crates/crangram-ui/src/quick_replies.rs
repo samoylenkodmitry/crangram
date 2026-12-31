@@ -1,4 +1,6 @@
 //! Account shortcuts with a review step before any delivery to a private chat.
+mod owner;
+
 use crangram_client::{
     ChatId, QuickReplyAction as Action, QuickReplyStatus as Status, ReplyReview,
 };
@@ -93,7 +95,7 @@ pub(crate) fn QuickRepliesPanel(vm: Handle<QuickRepliesViewModel>, palette: Cran
                 Status::Ready => "Choose a shortcut to review its messages.",
                 Status::Compose(_) => "Saving adds one message to this shortcut.",
                 Status::Review(_) => "Review each message below.",
-                Status::Saving => "Saving message…",
+                Status::Saving => "Saving shortcut…",
                 Status::Saved => "Shortcut saved.",
                 Status::Sending => "Sending quick reply…",
                 Status::Sent => "Quick reply sent.",
@@ -155,7 +157,14 @@ pub(crate) fn QuickRepliesPanel(vm: Handle<QuickRepliesViewModel>, palette: Cran
                         });
                     }
                 }
-                Status::Review(review) => Review(vm, review, palette),
+                Status::Review(review) => {
+                    Review(vm, review, palette);
+                    if vm.get().destination().is_none() {
+                        key(review.shortcut.id, || {
+                            owner::OwnerActions(vm, review, &state.entries, palette);
+                        });
+                    }
+                }
                 Status::Compose(checked) => {
                     Text(
                         format!("/{checked}"),

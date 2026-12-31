@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **649 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **652 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 488 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 491 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 404 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 407 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1176,7 +1176,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Business and automation
 
 <details>
-<summary>21 checks · E05 E08</summary>
+<summary>24 checks · E05 E08</summary>
 
 [Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
 
@@ -1188,7 +1188,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Show business hours and address | Eligibility | Check real business profiles, daylight saving transitions and the system map app. Business profile editing remains open. | — |
 | Create a quick reply or append text | Tested | Settings checks the [shortcut name and limits](https://core.telegram.org/method/messages.checkQuickReplyShortcut) before editing. The owner can add formatted text to a new or existing shortcut. Saving preserves the current draft. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Review and send a quick reply | Tested | The attachment menu in a private chat lists [shortcuts](https://core.telegram.org/api/business#quick-reply-shortcuts). Review shows the text and media labels. Send uses the reviewed IDs. A remote change invalidates the selection. | [Picker](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
-| Verify shortcut delivery and management | Eligibility | Check delivery of several messages with media from a Business account. Shortcut ordering and renaming remain open. The editor still needs attachment creation and removal. | — |
+| Rename a quick reply | Tested | The [name editor](https://core.telegram.org/method/messages.editQuickReplyShortcut) starts with the current command. The owner cannot reuse another shortcut name. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Reorder quick replies | Tested | Move up and Move down submit the [full shortcut order](https://core.telegram.org/method/messages.reorderQuickReplies). The order of messages inside a shortcut stays intact. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Delete a quick reply | Tested | The owner reviews the messages before [deleting a shortcut](https://core.telegram.org/method/messages.deleteQuickReplyShortcut). A second tap confirms the action. A stale review blocks deletion. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Verify shortcut delivery and management | Eligibility | Check multi-message delivery and the order across accounts and devices. The editor still needs attachment creation and removal. | — |
 | Configure greeting or away messages | Eligibility | Check audience filters and schedule boundaries. | — |
 | Open a business chat link | Tested | Both [link formats](https://core.telegram.org/api/links#business-chat-links) show the recipient and suggested message. Add to draft keeps earlier text. The sender can edit the message before sending. Closing a preview cancels late results. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
 | See business links and their view counts | Tested | Settings loads the owner's [link list](https://core.telegram.org/method/account.getBusinessChatLinks) on request. The list shows the private label and the address. Copy link uses the returned URL. Reading the list never resolves a link. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |

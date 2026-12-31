@@ -113,7 +113,7 @@ pub use in_app_browser::{
 mod quick_replies;
 pub use quick_replies::{
     QuickReplies, QuickReplyAction, QuickReplyStatus, ReplyPart, ReplyReview, ReplyShortcut,
-    ShortcutId,
+    ShortcutChange, ShortcutId,
 };
 mod business_links;
 pub use business_links::{BusinessLink, BusinessLinkChange, BusinessLinkStatus, BusinessLinks};

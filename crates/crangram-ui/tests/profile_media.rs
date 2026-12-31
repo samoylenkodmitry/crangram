@@ -792,3 +792,85 @@ fn filtering_shortcuts_preserves_server_ids_and_only_opens_a_review() {
         &[Action::Load, Action::Inspect(ShortcutId(98))]
     );
 }
+fn shortcut_review() -> (crangram_client::AppSnapshot, crangram_client::ReplyReview) {
+    use crangram_client::{QuickReplyStatus, ReplyPart, ReplyReview, ReplyShortcut, ShortcutId};
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    let state = &mut snap.self_extended_profile.quick_replies;
+    let review = ReplyReview {
+        shortcut: ReplyShortcut {
+            id: ShortcutId(5),
+            name: "hours".into(),
+            count: 1,
+        },
+        parts: vec![ReplyPart {
+            id: 7,
+            text: "Open daily".into(),
+            media: None,
+        }]
+        .into(),
+    };
+    state.entries = vec![
+        review.shortcut.clone(),
+        ReplyShortcut {
+            id: ShortcutId(4),
+            name: "returns".into(),
+            count: 1,
+        },
+    ]
+    .into();
+    state.status = QuickReplyStatus::Review(review.clone());
+    (snap, review)
+}
+
+#[test]
+fn owners_can_move_or_rename_a_shortcut_and_cancel_deletion() {
+    use crangram_client::{QuickReplyAction as Action, ShortcutChange};
+    for change in [
+        ShortcutChange::MoveLater,
+        ShortcutChange::Rename("hours_today".into()),
+        ShortcutChange::Delete,
+    ] {
+        let (snap, review) = shortcut_review();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::QuickReply(Action::Manage { review, change }) = cmd {
+                sink.borrow_mut().push((review, change));
+            }
+        });
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("settings-quick-replies").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("quick-reply-up").exists());
+        assert!(!robot.find_by_tag("quick-reply-send").exists());
+        match &change {
+            ShortcutChange::MoveEarlier | ShortcutChange::MoveLater => {
+                assert!(robot.find_by_tag("quick-reply-down").click());
+            }
+            ShortcutChange::Rename(_) => {
+                assert!(robot.find_by_tag("quick-reply-rename").click());
+                robot.wait_for_motion();
+                assert!(robot.find_by_tag("quick-reply-rename-field").click());
+                assert!(robot.shell_mut().on_paste("_today"));
+                robot.wait_for_motion();
+                assert!(robot.find_by_tag("quick-reply-rename-save").click());
+            }
+            ShortcutChange::Delete => {
+                assert!(robot.find_by_tag("quick-reply-delete").click());
+                robot.wait_for_motion();
+                assert!(robot.find_by_tag("quick-reply-manage-cancel").click());
+                robot.wait_for_motion();
+                assert!(commands.borrow().is_empty());
+                assert!(robot.find_by_tag("quick-reply-delete").click());
+                robot.wait_for_motion();
+                robot
+                    .find_by_text("Delete /hours and all its messages?")
+                    .assert_exists();
+                assert!(robot.find_by_tag("quick-reply-delete-confirm").click());
+            }
+        }
+        robot.wait_for_motion();
+        assert_eq!(commands.borrow().as_slice(), &[(review, change)]);
+    }
+}
