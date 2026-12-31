@@ -568,6 +568,156 @@ mod players {
         Some(streams.swap_remove(at))
     }
 
+    fn open_round_video(size: i64) -> (Robot, StreamOpen, coroflow::MutableStateFlow<AppSnapshot>) {
+        install_players();
+        let mut clip = film(false);
+        if let MessageAttachment::Video {
+            size_bytes,
+            is_round,
+            downloaded,
+            ..
+        } = &mut clip
+        {
+            *size_bytes = size;
+            *is_round = true;
+            *downloaded = true;
+        }
+        let snapshot = snapshot_with_message(message_with_attachment(FILM, clip), 1.0);
+        let server = coroflow::MutableStateFlow::new(snapshot.clone());
+        let mut robot = support::render_commands(
+            snapshot,
+            PreviewCommands::new(|_| {}).with_snapshots(server.as_state_flow()),
+            None,
+        );
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        let main = take_stream(size).expect("video note stream");
+        main.screen.sink.set_playback_state(PlayerState::Ready);
+        main.screen.sink.notify_rendered_first_frame();
+        robot.wait_for_motion();
+        (robot, main, server)
+    }
+
+    #[test]
+    fn round_video_controls_stay_outside_the_disc_with_full_touch_targets() {
+        let (mut robot, _main, _server) = open_round_video(FILM_BYTES + 201);
+        let disc = robot
+            .find_by_tag("round-video-active-surface")
+            .bounds()
+            .expect("disc");
+        let bar = robot
+            .find_by_tag("round-video-controls")
+            .bounds()
+            .expect("controls");
+        assert!(
+            bar.y >= disc.y + disc.height,
+            "circle clips controls {bar:?} inside {disc:?}"
+        );
+        let mut edge = bar.x;
+        for name in ["pause", "mute", "speed", "stop"] {
+            let tag = format!("round-video-{name}-btn");
+            let rect = robot.find_by_tag(&tag).bounds().expect("touch target");
+            assert!(
+                rect.width >= 44.0 && rect.height >= 44.0,
+                "{name}: {rect:?}"
+            );
+            assert!(rect.x >= edge && rect.x + rect.width <= bar.x + bar.width);
+            edge = rect.x + rect.width;
+            assert!(robot.find_by_tag(&tag).click());
+            robot.wait_for_idle();
+            if name == "speed" {
+                robot.find_by_text("1.5×").assert_exists();
+            }
+        }
+        assert!(!robot.find_by_tag("round-video-controls").exists());
+        robot.find_by_tag("video-card-45").assert_exists();
+    }
+
+    fn assert_picture_position(robot: &mut Robot) {
+        let disc = robot
+            .find_by_tag("round-video-active-surface")
+            .bounds()
+            .expect("disc");
+        let picture = robot
+            .find_by_tag("round-video-picture")
+            .bounds()
+            .expect("decoded picture");
+        assert_eq!(picture, disc);
+    }
+
+    #[test]
+    fn round_video_follows_the_listener_between_chats_without_reopening_the_stream() {
+        let size = FILM_BYTES + 202;
+        let (mut robot, main, server) = open_round_video(size);
+        let original = server.value();
+        assert_picture_position(&mut robot);
+        assert!(!robot.find_by_tag("round-video-floating").exists());
+        assert!(robot.find_by_tag("round-video-speed-btn").click());
+        robot.wait_for_idle();
+        let mut other = original.clone();
+        let next = crangram_client::ChatId::User(2002);
+        other.active_chat = Some(next);
+        other.dialogs[0].id = next;
+        other.active_messages.clear();
+        server.set(other);
+        robot.wait_for_motion();
+        assert!(
+            robot.find_by_tag("round-video-floating").exists(),
+            "inline {:?}, player {:?}, controls {:?}",
+            robot.find_by_tag("video-card-45").bounds(),
+            robot.find_by_tag("round-video-active-surface").bounds(),
+            robot.find_by_tag("round-video-controls").bounds(),
+        );
+        robot.find_by_text("1.5×").assert_exists();
+        assert_picture_position(&mut robot);
+        let before = robot
+            .find_by_tag("round-video-active-surface")
+            .center()
+            .expect("floating disc");
+        robot.drag(before.x, before.y, before.x - 90.0, before.y + 90.0);
+        robot.wait_for_idle();
+        let after = robot
+            .find_by_tag("round-video-active-surface")
+            .center()
+            .expect("moved disc");
+        assert!(
+            after.x < before.x && after.y > before.y,
+            "{before:?} -> {after:?}"
+        );
+        assert_picture_position(&mut robot);
+        server.set(original);
+        robot.wait_for_motion();
+        assert_picture_position(&mut robot);
+        assert!(!robot.find_by_tag("round-video-floating").exists());
+        robot.find_by_text("1.5×").assert_exists();
+        assert!(take_stream(size).is_none(), "the decoder reopened");
+        main.screen.sink.set_playback_state(PlayerState::Ended);
+        robot.wait_for_idle();
+        assert!(!robot.find_by_tag("round-video-controls").exists());
+    }
+
+    #[test]
+    fn round_video_stops_when_the_chat_removes_the_playing_note() {
+        let (mut robot, _main, server) = open_round_video(FILM_BYTES + 203);
+        robot.find_by_tag("round-video-controls").assert_exists();
+        let mut snapshot = server.value();
+        snapshot.active_messages.clear();
+        server.set(snapshot);
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("round-video-floating").exists());
+        assert!(!robot.find_by_tag("round-video-controls").exists());
+    }
+
+    #[test]
+    fn round_video_stops_when_the_sender_sets_a_timer() {
+        let (mut robot, _main, server) = open_round_video(FILM_BYTES + 204);
+        let mut snapshot = server.value();
+        snapshot.active_messages[0].ttl_seconds = 15;
+        server.set(snapshot);
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("round-video-controls").exists());
+    }
+
     fn open_seekable_film(size: i64) -> (Robot, StreamOpen, Rc<Cell<usize>>) {
         install_players();
         let mut clip = film(false);

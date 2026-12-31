@@ -1,9 +1,10 @@
-// Video player modal, persistent cross-chat audio bar, inline looping GIFs, and circular video notes.
+// Video player modal, persistent cross-chat audio bar and inline looping GIFs.
 
 #[cfg(feature = "video")]
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
+mod round_video;
 use coroflow::{Dispatchers, with_context};
 #[cfg(feature = "video")]
 use crangram_client::storage::sniff_media_mime;
@@ -27,7 +28,7 @@ use cranpose::{
     PlayerDisplayMode,
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Brush, Canvas, ContentFrame, Key, KeyEventType,
-        MediaPlayback, PlayMedia, PlaybackNotice, Point, Stroke, StrokeCap, UnhandledKeyEvents,
+        MediaPlayback, PlayMedia, PlaybackNotice, Stroke, StrokeCap, UnhandledKeyEvents,
         VideoPlayer, VideoPlayerSpec, mutableStateOf, rememberKeyed, rememberMuteButtonState,
         rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
         rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
@@ -44,6 +45,7 @@ use cranpose_services::{
     MediaArtwork, MediaCommand, MediaMetadata, acquire_background_work, rememberMediaCommands,
     set_media_metadata,
 };
+pub(crate) use round_video::{InlineRoundVideoSurface, NOTE_SIZE, RoundVideoHost};
 
 #[cfg(not(feature = "video"))]
 use crate::{icons::VectorIcon, widgets::format_duration};
@@ -991,222 +993,6 @@ fn GifHint(text: &'static str, palette: CrangramPalette) {
         crate::glass::pill(Modifier::empty(), palette.surface_elevated)
             .padding_symmetric(12.0, 6.0),
         text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
-    );
-}
-
-#[composable]
-pub(crate) fn InlineRoundVideoSurface(
-    round: ActiveRoundVideo,
-    thumb_bytes: Option<SharedBytes>,
-    palette: CrangramPalette,
-    on_finished: Callback,
-) {
-    #[cfg(feature = "video")]
-    {
-        let player = rememberPlayer();
-        PlayMedia(
-            player.clone(),
-            rememberStreamItem(&round.stream, &round.mime_type),
-            MediaPlayback::Once,
-        );
-        let play_pause = rememberPlayPauseButtonState(&player);
-        let mute_state = rememberMuteButtonState(&player);
-        let speed_state = rememberPlaybackSpeedState(&player);
-        let status = rememberPlaybackStatus(&player);
-        let timeline = rememberPlaybackTimeline(&player, None);
-        let playback_state = rememberPlayerState(&player).value();
-        let finish_cb = on_finished.clone();
-        LaunchedEffect((round.stream.clone(), playback_state), async move |_| {
-            if playback_state == PlayerState::Ended {
-                finish_cb.call();
-            }
-        });
-        let frac = timeline.fraction();
-        let chat = round.stream.chat();
-        let msg_id = round.stream.message_id();
-        let is_muted = mute_state.is_muted();
-        let speed = speed_state.playback_speed();
-        let next_speed = next_round_video_speed(speed);
-        let paused = play_pause.show_play();
-        let pp_click = play_pause;
-        let mute_click = mute_state;
-        let speed_click = speed_state;
-        let stop_cb = on_finished;
-        Box(
-            Modifier::empty()
-                .fill_max_size()
-                .test_tag("round-video-active-surface"),
-            BoxSpec::new().content_alignment(Alignment::CENTER),
-            move || {
-                let shutter_thumb = thumb_bytes.clone();
-                ContentFrame(
-                    player.clone(),
-                    Modifier::empty().fill_max_size(),
-                    ContentScale::Crop,
-                    move || {
-                        ThumbShutter(
-                            chat,
-                            msg_id,
-                            shutter_thumb.clone(),
-                            "Video note".to_string(),
-                            ContentScale::Crop,
-                        );
-                    },
-                );
-                PlaybackNotice(status);
-                let accent = palette.accent;
-                Canvas(Modifier::empty().fill_max_size(), move |scope| {
-                    let size = scope.size();
-                    let radius = size.width.min(size.height) * 0.5 - 3.0;
-                    if radius <= 2.0 || frac <= 0.005 {
-                        return;
-                    }
-                    scope.draw_arc(
-                        Brush::solid(accent),
-                        Point::new(size.width * 0.5, size.height * 0.5),
-                        radius,
-                        -FRAC_PI_2,
-                        frac * TAU,
-                        Stroke {
-                            width: 3.5,
-                            cap: StrokeCap::Round,
-                            ..Stroke::default()
-                        },
-                    );
-                });
-                let pp_btn = pp_click.clone();
-                let mute_btn = mute_click.clone();
-                let speed_btn = speed_click.clone();
-                let stop_btn = stop_cb.clone();
-                RoundVideoControlBar(
-                    paused,
-                    is_muted,
-                    speed,
-                    palette,
-                    Callback::new(move || pp_btn.on_click()),
-                    Callback::new(move || mute_btn.on_click()),
-                    Callback::new(move || speed_btn.update_playback_speed(next_speed)),
-                    stop_btn,
-                );
-            },
-        );
-        return;
-    }
-    #[cfg(not(feature = "video"))]
-    {
-        let paused = rememberMutableStateOf(|| false);
-        let muted = rememberMutableStateOf(|| false);
-        let speed = rememberMutableStateOf(|| 1.0_f32);
-        let chat = round.stream.chat();
-        let msg_id = round.stream.message_id();
-        Box(
-            Modifier::empty()
-                .fill_max_size()
-                .test_tag("round-video-active-surface"),
-            BoxSpec::new().content_alignment(Alignment::CENTER),
-            move || {
-                ThumbShutter(
-                    chat,
-                    msg_id,
-                    thumb_bytes.clone(),
-                    "Video note".to_string(),
-                    ContentScale::Crop,
-                );
-                RoundVideoControlBar(
-                    paused.get(),
-                    muted.get(),
-                    speed.get(),
-                    palette,
-                    Callback::new(move || paused.set(!paused.get_non_reactive())),
-                    Callback::new(move || muted.set(!muted.get_non_reactive())),
-                    Callback::new(move || {
-                        let cur = speed.get_non_reactive();
-                        speed.set(next_round_video_speed(cur));
-                    }),
-                    on_finished.clone(),
-                );
-            },
-        );
-    }
-}
-
-fn next_round_video_speed(speed: f32) -> f32 {
-    if speed < 1.25 {
-        1.5
-    } else if speed < 1.75 {
-        2.0
-    } else {
-        1.0
-    }
-}
-
-#[composable]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "round video controls need separate playback state flags and callbacks"
-)]
-fn RoundVideoControlBar(
-    paused: bool,
-    muted: bool,
-    speed: f32,
-    palette: CrangramPalette,
-    on_toggle_pause: Callback,
-    on_toggle_mute: Callback,
-    on_cycle_speed: Callback,
-    on_stop: Callback,
-) {
-    let speed_label = if (speed - 1.5).abs() < 0.1 {
-        "1.5x"
-    } else if speed >= 1.75 {
-        "2x"
-    } else {
-        "1x"
-    };
-    Row(
-        Modifier::empty()
-            .align(Alignment::BOTTOM_CENTER)
-            .padding_each(0.0, 0.0, 0.0, 10.0)
-            .rounded_corners(14.0)
-            .background(Color::rgba(0.04, 0.08, 0.14, 0.76))
-            .padding_symmetric(8.0, 4.0)
-            .test_tag("round-video-controls"),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            let pause_cb = on_toggle_pause.clone();
-            Text(
-                if paused { "Play" } else { "Pause" },
-                Modifier::empty()
-                    .test_tag("round-video-pause-btn")
-                    .clickable(move |_| pause_cb.call()),
-                text_style(11.0, FontWeight::SEMI_BOLD, palette.text_on_accent),
-            );
-            let mute_cb = on_toggle_mute.clone();
-            Text(
-                if muted { "Unmute" } else { "Mute" },
-                Modifier::empty()
-                    .test_tag("round-video-mute-btn")
-                    .clickable(move |_| mute_cb.call()),
-                text_style(11.0, FontWeight::SEMI_BOLD, palette.text_on_accent),
-            );
-            let speed_cb = on_cycle_speed.clone();
-            Text(
-                speed_label,
-                Modifier::empty()
-                    .test_tag("round-video-speed-btn")
-                    .clickable(move |_| speed_cb.call()),
-                text_style(11.0, FontWeight::SEMI_BOLD, palette.accent_text),
-            );
-            let stop_cb = on_stop.clone();
-            Text(
-                "Stop",
-                Modifier::empty()
-                    .test_tag("round-video-stop-btn")
-                    .clickable(move |_| stop_cb.call()),
-                text_style(11.0, FontWeight::SEMI_BOLD, palette.danger_red),
-            );
-        },
     );
 }
 

@@ -66,6 +66,28 @@ pub(crate) struct ActiveAudio {
 pub(crate) struct ActiveRoundVideo {
     pub(crate) stream: MediaStream,
     pub(crate) mime_type: String,
+    may_leave_chat: bool,
+    pub(crate) origin: Option<ChatId>,
+}
+
+impl ActiveRoundVideo {
+    fn still_available(
+        &self,
+        messages: &crate::data::MessagesSlice,
+        thread: Option<&crangram_client::Discussion>,
+    ) -> bool {
+        let chat = self.stream.chat();
+        let Some(message) = find_message(messages, thread, chat, self.stream.message_id()) else {
+            // Changing chats removes the old timeline. A deletion removes only its row.
+            return self.may_leave_chat && messages.source != Some(chat);
+        };
+        (!self.may_leave_chat || message.can_save_attachment())
+            && matches!(
+                message.attachment,
+                Some(MessageAttachment::Video { is_round: true, size_bytes, .. })
+                    if u64::try_from(size_bytes).ok() == Some(self.stream.size())
+            )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -291,12 +313,22 @@ impl MediaPlayerViewModel {
             updates
                 .messages()
                 .combine(updates.discussion(), move |slice, thread| {
-                    let request = waiting.value().pending?;
-                    request
-                        .resolve(slice, thread.as_deref())
-                        .map(|action| (request, action))
+                    let current = waiting.value();
+                    let expired = current
+                        .active_round
+                        .filter(|round| !round.still_available(slice, thread.as_deref()))
+                        .map(|round| round.stream);
+                    let completion = current.pending.and_then(|request| {
+                        request
+                            .resolve(slice, thread.as_deref())
+                            .map(|action| (request, action))
+                    });
+                    (expired, completion)
                 })
-                .collect(move |event| {
+                .collect(move |(expired, event)| {
+                    if let Some(stream) = expired {
+                        stop_round(&pending, &stream);
+                    }
                     let Some((request, action)) = event else {
                         return;
                     };
@@ -324,6 +356,10 @@ impl MediaPlayerViewModel {
             state,
             _scope: scope,
         }
+    }
+
+    pub(crate) fn active_chat(&self) -> StateFlow<Option<ChatId>> {
+        self.telegram.active_chat()
     }
 
     pub(crate) fn state(&self) -> StateFlow<MediaPlaybackState> {
@@ -427,7 +463,17 @@ impl MediaPlayerViewModel {
         let playing = next.active_round.take();
         if playing.is_none_or(|round| !round.stream.is_of(req.chat, req.message_id)) {
             next.active_audio = None;
+            let may_leave_chat = !req.chat.is_secret()
+                && find_message(
+                    &self.telegram.messages().value(),
+                    self.telegram.discussion().value().as_deref(),
+                    req.chat,
+                    req.message_id,
+                )
+                .is_some_and(ChatMessage::can_save_attachment);
             next.active_round = Some(ActiveRoundVideo {
+                may_leave_chat,
+                origin: self.telegram.active_chat().value(),
                 stream: self.stream(req.chat, req.message_id, req.size_bytes),
                 mime_type: playable_mime(&req.mime_type, &req.file_name),
             });
@@ -805,11 +851,8 @@ impl MediaPlayerViewModel {
         }
     }
 
-    pub(crate) fn on_stop_round(&self) {
-        let mut next = self.state.value();
-        if next.active_round.take().is_some() {
-            self.state.set(next);
-        }
+    pub(crate) fn on_stop_round(&self, stream: &MediaStream) {
+        stop_round(&self.state, stream);
     }
 
     pub(crate) fn on_close_audio(&self) {
@@ -849,6 +892,18 @@ impl MediaPlayerViewModel {
         self.telegram
             .dispatch(ClientCommand::StreamMedia(stream.clone()));
         stream
+    }
+}
+
+fn stop_round(state: &MutableStateFlow<MediaPlaybackState>, stream: &MediaStream) {
+    let mut next = state.value();
+    if next
+        .active_round
+        .as_ref()
+        .is_some_and(|round| &round.stream == stream)
+    {
+        next.active_round = None;
+        state.set(next);
     }
 }
 
