@@ -1,34 +1,32 @@
 // Liquid Glass interactive dice cards, message effect badges/bursts, animated reaction
 // bursts, and unified Dice / Effects / Custom Emoji Packs picker sheet (`C08`).
 
+mod emoji_packs;
 use std::sync::Arc;
 
 use crangram_client::{
-    ChatId, CustomEmojiPackSummary, EffectPreview, EffectsDiceEmojiState,
-    INTERACTIVE_DICE_EMOTICONS, MessageEffectItem,
+    ChatId, EffectPreview, EffectsDiceEmojiState, INTERACTIVE_DICE_EMOTICONS, MessageEffectItem,
 };
 use cranpose::{
     LottieAnimation, LottiePlaybackConfig, SemanticsWidgetRole,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, GridCells, HorizontalAlignment,
         LaunchedEffect, LazyItems, LazyListScope, LazyVerticalGrid, LazyVerticalGridSpec,
-        LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, rememberLazyGridState,
+        LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, ScrollState, Text,
+        TextFieldState, VerticalAlignment, composable, remember, rememberLazyGridState,
         rememberLottieComposition, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::CircularProgressIndicator,
+    widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
+use emoji_packs::EmojiPacksTab;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{ChatViewModel, EffectPickerViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{
-        Callback, GlassHairline, PillButton, PillButtonEnabled, glass_modal_modifier,
-        single_line_options,
-    },
+    widgets::{Callback, GlassHairline, PillButton, glass_modal_modifier},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -142,7 +140,8 @@ pub(crate) fn EffectsDiceEmojiSheet(
         EffectPickerSource::Attachment => C08Tab::Dice,
         EffectPickerSource::Send => C08Tab::Effects,
     });
-    let search_field = rememberMutableStateOf(|| TextFieldState::new(""));
+    let search_field =
+        remember(|| TextFieldState::new(&state.emoji_pack_search_query)).with(|s| *s);
     let tab = active_tab.get();
     let state_modal = Arc::clone(&state);
 
@@ -192,9 +191,11 @@ pub(crate) fn EffectsDiceEmojiSheet(
                     },
                 );
 
-                Row(
+                FlowRow(
                     Modifier::empty().fill_max_width(),
-                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                    FlowSpec::new()
+                        .main_axis_spacing(6.0)
+                        .cross_axis_spacing(6.0),
                     move || {
                         for (kind, label, tag) in [
                             (C08Tab::Dice, "Dice", "c08-tab-dice"),
@@ -252,7 +253,7 @@ pub(crate) fn EffectsDiceEmojiSheet(
                         },
                     ),
                     C08Tab::EmojiPacks => {
-                        EmojiPacksTab(Arc::clone(&state_col), search_field.get(), palette, vm);
+                        EmojiPacksTab(Arc::clone(&state_col), search_field, palette, vm);
                     }
                 }
             },
@@ -267,8 +268,11 @@ fn DicePickerTab(
     vm: Handle<ChatViewModel>,
     on_close: Callback,
 ) {
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     Column(
-        Modifier::empty().fill_max_width(),
+        Modifier::empty()
+            .fill_max_width()
+            .vertical_scroll(scroll, false),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             for (idx, &(emoticon, title)) in INTERACTIVE_DICE_EMOTICONS.iter().enumerate() {
@@ -664,182 +668,6 @@ fn EffectSticker(
                 icon,
                 text_style(size, FontWeight::NORMAL, palette.text_primary),
             );
-        },
-    );
-}
-
-#[composable]
-fn EmojiPacksTab(
-    state: Arc<EffectsDiceEmojiState>,
-    search_state: TextFieldState,
-    palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
-) {
-    let packs: Vec<CustomEmojiPackSummary> = if !state.emoji_pack_search_query.is_empty() {
-        state.searched_emoji_packs.clone()
-    } else if !state.featured_emoji_packs.is_empty() {
-        state.featured_emoji_packs.clone()
-    } else {
-        state.installed_emoji_packs.clone()
-    };
-    let matches = state.matched_custom_emojis.clone();
-    let loading = state.emoji_packs_loading;
-
-    Column(
-        Modifier::empty().fill_max_width(),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
-        move || {
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    cranpose::prelude::BasicTextField(
-                        search_state,
-                        Modifier::empty()
-                            .weight(1.0)
-                            .rounded_corners(10.0)
-                            .background(palette.surface)
-                            .padding_symmetric(10.0, 8.0)
-                            .test_tag("c08-emoji-pack-search"),
-                        text_style(13.5, FontWeight::NORMAL, palette.text_primary),
-                    );
-                    PillButtonEnabled(
-                        "Search".to_owned(),
-                        palette.accent,
-                        palette.text_on_accent,
-                        true,
-                        Modifier::empty().test_tag("c08-emoji-pack-search-btn"),
-                        move || {
-                            vm.get().on_search_custom_emoji_packs(search_state.text());
-                        },
-                    );
-                },
-            );
-
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for (idx, emoticon) in ["🔥", "❤️", "✨"].iter().enumerate() {
-                        let e = (*emoticon).to_owned();
-                        PillButton(
-                            format!("Match {emoticon}"),
-                            palette.surface_elevated,
-                            palette.text_primary,
-                            Modifier::empty().test_tag(format!("c08-emoticon-search-{idx}")),
-                            move || vm.get().on_search_custom_emoji_by_emoticon(e.clone()),
-                        );
-                    }
-                },
-            );
-
-            if !matches.is_empty() {
-                let preview: String = matches
-                    .iter()
-                    .take(8)
-                    .map(|m| m.alt.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                Text(
-                    format!("Custom emojis: {preview}"),
-                    Modifier::empty().test_tag("c08-custom-emoji-matches"),
-                    text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
-                );
-            }
-
-            if loading && packs.is_empty() {
-                Text(
-                    "Searching custom emoji packs…",
-                    Modifier::empty(),
-                    text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
-                );
-                return;
-            }
-
-            if packs.is_empty() {
-                Text(
-                    "No custom emoji packs found",
-                    Modifier::empty(),
-                    text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
-                );
-                return;
-            }
-
-            for pack in packs.iter().take(6) {
-                let id = pack.id;
-                let access_hash = pack.access_hash;
-                let short_name = pack.short_name.clone();
-                let title = pack.title.clone();
-                let count = pack.count;
-                let installed = pack.installed;
-                let samples = pack.sample_emojis.join(" ");
-                Row(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .rounded_corners(12.0)
-                        .background(palette.surface)
-                        .padding_symmetric(12.0, 8.0)
-                        .test_tag(format!("c08-emoji-pack-{id}")),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        let title_col = title.clone();
-                        let samples_col = samples.clone();
-                        Column(
-                            Modifier::empty().weight(1.0),
-                            ColumnSpec::new()
-                                .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-                            move || {
-                                TextWithOptions(
-                                    title_col.clone(),
-                                    Modifier::empty(),
-                                    text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                                    single_line_options(),
-                                );
-                                TextWithOptions(
-                                    if samples_col.is_empty() {
-                                        format!("{count} custom emojis")
-                                    } else {
-                                        format!("{samples_col} · {count} emojis")
-                                    },
-                                    Modifier::empty(),
-                                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
-                                    single_line_options(),
-                                );
-                            },
-                        );
-                        if installed {
-                            PillButton(
-                                "Remove".to_owned(),
-                                palette.surface_elevated,
-                                palette.danger_red,
-                                Modifier::empty().test_tag(format!("c08-emoji-pack-remove-{id}")),
-                                move || {
-                                    vm.get().on_uninstall_custom_emoji_pack(id, access_hash);
-                                },
-                            );
-                        } else {
-                            let sn = short_name.clone();
-                            PillButton(
-                                "Install".to_owned(),
-                                palette.accent,
-                                palette.text_on_accent,
-                                Modifier::empty().test_tag(format!("c08-emoji-pack-install-{id}")),
-                                move || {
-                                    vm.get().on_install_custom_emoji_pack(
-                                        id,
-                                        access_hash,
-                                        sn.clone(),
-                                    );
-                                },
-                            );
-                        }
-                    },
-                );
-            }
         },
     );
 }

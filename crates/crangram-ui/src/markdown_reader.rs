@@ -329,10 +329,17 @@ fn collect_links(spans: &[InlineSpan]) -> Vec<(String, String)> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReaderAccess {
+    View,
+    Copy,
+}
+
 #[composable]
 pub(crate) fn MarkdownReaderDialog(
     file_name: String,
     content: String,
+    access: ReaderAccess,
     palette: CrangramPalette,
     on_dismiss: Callback,
 ) {
@@ -382,7 +389,7 @@ pub(crate) fn MarkdownReaderDialog(
                             for (idx, block) in blocks.iter().enumerate() {
                                 let block = block.clone();
                                 key(idx, move || {
-                                    MarkdownBlockView(idx, &block, palette);
+                                    MarkdownBlockView(idx, &block, access, palette);
                                 });
                             }
                         },
@@ -437,7 +444,12 @@ fn ReaderHeader(file_name: &str, palette: CrangramPalette, on_close: Callback) {
 }
 
 #[composable]
-fn MarkdownBlockView(idx: usize, block: &MarkdownBlock, palette: CrangramPalette) {
+fn MarkdownBlockView(
+    idx: usize,
+    block: &MarkdownBlock,
+    access: ReaderAccess,
+    palette: CrangramPalette,
+) {
     match block {
         MarkdownBlock::Heading { level, spans } => {
             let size = match level {
@@ -539,7 +551,7 @@ fn MarkdownBlockView(idx: usize, block: &MarkdownBlock, palette: CrangramPalette
             InlineLinksBar(idx, &collect_links(spans), palette);
         }
         MarkdownBlock::CodeBlock { lang, code } => {
-            MarkdownCodeCard(idx, lang, code, palette);
+            MarkdownCodeCard(idx, lang, code, access, palette);
         }
         MarkdownBlock::Rule => {
             Box(
@@ -555,15 +567,19 @@ fn MarkdownBlockView(idx: usize, block: &MarkdownBlock, palette: CrangramPalette
 }
 
 #[composable]
-fn MarkdownCodeCard(idx: usize, lang: &str, code: &str, palette: CrangramPalette) {
-    let copied = rememberMutableStateOf(|| false);
+fn MarkdownCodeCard(
+    idx: usize,
+    lang: &str,
+    code: &str,
+    access: ReaderAccess,
+    palette: CrangramPalette,
+) {
     let label = if lang.is_empty() {
         "code".to_owned()
     } else {
         lang.to_owned()
     };
     let code_owned = code.to_owned();
-    let code_copy = code.to_owned();
     Column(
         Modifier::empty()
             .fill_max_width()
@@ -574,7 +590,7 @@ fn MarkdownCodeCard(idx: usize, lang: &str, code: &str, palette: CrangramPalette
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             let label_row = label.clone();
-            let copy_src = code_copy.clone();
+            let copy_src = (access == ReaderAccess::Copy).then(|| code_owned.clone());
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new()
@@ -586,17 +602,20 @@ fn MarkdownCodeCard(idx: usize, lang: &str, code: &str, palette: CrangramPalette
                         Modifier::empty(),
                         text_style(11.0, FontWeight::SEMI_BOLD, palette.text_muted),
                     );
-                    let copy_text = copy_src.clone();
-                    PillButton(
-                        if copied.get() { "Copied" } else { "Copy" }.to_owned(),
-                        palette.surface,
-                        palette.accent_text,
-                        Modifier::empty().test_tag(format!("markdown-code-copy-{idx}")),
-                        move || {
-                            clipboard_write_text(&copy_text);
-                            copied.set(true);
-                        },
-                    );
+                    if let Some(copy_text) = &copy_src {
+                        let copied = rememberMutableStateOf(|| false);
+                        let text = copy_text.clone();
+                        PillButton(
+                            if copied.get() { "Copied" } else { "Copy" }.to_owned(),
+                            palette.surface,
+                            palette.accent_text,
+                            Modifier::empty().test_tag(format!("markdown-code-copy-{idx}")),
+                            move || {
+                                clipboard_write_text(&text);
+                                copied.set(true);
+                            },
+                        );
+                    }
                 },
             );
             Text(

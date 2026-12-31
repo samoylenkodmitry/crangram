@@ -1255,8 +1255,7 @@ pub(crate) enum PendingRpc {
         seq: u64,
     },
     InstallCustomEmojiPack {
-        set_id: i64,
-        short_name: String,
+        pack: Option<crate::CustomEmojiPackSummary>,
     },
     UninstallCustomEmojiPack {
         set_id: i64,
@@ -5533,11 +5532,13 @@ impl TelegramClient {
             PendingRpc::ResolveSearchedCustomEmojis { seq } => {
                 effects_dice_emoji::on_resolved_searched_custom_emojis(self, seq, body);
             }
-            PendingRpc::InstallCustomEmojiPack { set_id, short_name } => {
-                effects_dice_emoji::on_install_custom_emoji_pack(self, set_id, &short_name);
+            PendingRpc::InstallCustomEmojiPack { pack } => {
+                effects_dice_emoji::on_install_custom_emoji_pack(self, pack, body);
             }
             PendingRpc::UninstallCustomEmojiPack { set_id } => {
-                effects_dice_emoji::on_uninstall_custom_emoji_pack(self, set_id);
+                if matches!(bool::from_bytes(body), Ok(true)) {
+                    effects_dice_emoji::on_uninstall_custom_emoji_pack(self, set_id);
+                }
             }
             PendingRpc::RequestUrlAuth { seq, target } => {
                 bot_extensions::on_request_url_auth(self, seq, target, body);
@@ -6684,6 +6685,17 @@ impl TelegramClient {
                 if !effect_playback::catalog_failed(self) {
                     effects_dice_emoji::on_rpc_error(self, &error);
                 }
+                return;
+            }
+            PendingRpc::SearchEmojiStickerSets { seq }
+                if seq != self.effects_dice_emoji.pack_search_seq =>
+            {
+                return;
+            }
+            PendingRpc::SearchCustomEmoji { seq }
+            | PendingRpc::ResolveSearchedCustomEmojis { seq }
+                if seq != self.effects_dice_emoji.custom_emoji_search_seq =>
+            {
                 return;
             }
             PendingRpc::GetEmojiStickers

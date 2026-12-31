@@ -2,6 +2,7 @@
 //! Incomplete upload parts belong to MediaQueue and resume separately.
 
 mod document;
+pub(super) use document::pending_document;
 mod parts;
 mod quote;
 pub(super) use quote::{QuoteCheck, refresh_quotes};
@@ -40,6 +41,17 @@ pub(super) struct PendingOutgoing {
 }
 
 impl PendingOutgoing {
+    fn upload_digest(&self) -> Option<&[u8; 32]> {
+        match &self.state {
+            OutgoingState::Uploading { digest, .. } => digest.as_ref(),
+            OutgoingState::Submitted(request) => match request.as_ref() {
+                Submission::RestoredDocument(file) => Some(&file.digest),
+                Submission::Upload(_, Some(source)) => Some(&source.digest),
+                _ => None,
+            },
+        }
+    }
+
     fn is_upload(&self) -> bool {
         matches!(
             self.retry(),
@@ -170,12 +182,8 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
 pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> Option<ChatId> {
     let pending = discard(c, random_id)?;
     if pending.is_upload() {
-        let digest = match pending.retry() {
-            Some(Submission::RestoredDocument(file)) => Some(&file.digest),
-            Some(Submission::Upload(_, Some(source))) if source.persisted => Some(&source.digest),
-            _ => None,
-        };
         let chat = pending.chat;
+        let digest = pending.upload_digest();
         storage::confirm_upload(&mut c.cached_media_keys, chat, random_id, real_id, digest);
         if digest.is_some()
             && let Some(row) = c.messages.get_mut(&chat.stable_key()).and_then(|rows| {
@@ -293,6 +301,13 @@ pub(super) fn recover(
         c.mark_dirty();
         return;
     }
+    let source = match pending_document(c, chat, random_id) {
+        Ok(bytes) => bytes,
+        Err(problem) => {
+            problem.report(c, chat, random_id);
+            return;
+        }
+    };
     let quote = match request.validate_quote(c, chat, &rows[index]) {
         Ok(quote) => quote,
         Err(reason) => {
@@ -329,7 +344,10 @@ pub(super) fn recover(
             )
         }
         Submission::RestoredDocument(file) => {
-            let result = document::rebuild(c, target, &rows[index], file).and_then(|req| {
+            let Some(bytes) = source else {
+                return;
+            };
+            let result = document::rebuild(c, target, &rows[index], file, &bytes).and_then(|req| {
                 let id = super::request_id(&mut c.link, &req)?;
                 resumed = Some(Submission::Upload(
                     req,

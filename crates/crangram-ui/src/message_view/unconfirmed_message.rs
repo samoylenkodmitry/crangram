@@ -1,5 +1,5 @@
 //! A lost receipt leaves delivery uncertain until Telegram supplies the message ID.
-use crangram_client::{ChatId, MessageRecovery};
+use crangram_client::{ChatId, LocalDocument, MessageRecovery};
 use cranpose::{
     prelude::{Modifier, Text, composable, rememberMutableStateOf},
     text::FontWeight,
@@ -17,6 +17,7 @@ use crate::{
 pub(super) fn UnconfirmedMessage(
     chat: ChatId,
     random_id: i64,
+    local_document: Option<LocalDocument>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
@@ -28,6 +29,7 @@ pub(super) fn UnconfirmedMessage(
         .get()
         .can_submit_message();
     let writable = state.active_chat == Some(chat) && state.dialog.is_none_or(|d| d.can_post);
+    let missing = local_document == Some(LocalDocument::Missing);
     let confirmation = rememberMutableStateOf(|| false);
     let confirming = confirmation.get();
     Text(
@@ -39,9 +41,11 @@ pub(super) fn UnconfirmedMessage(
         Modifier::empty(),
         text_style(12.0, FontWeight::MEDIUM, palette.text_primary),
     );
-    if !confirming && (!connected || !writable) {
+    if !confirming && (missing || !connected || !writable) {
         Text(
-            if !writable {
+            if missing {
+                "Telegram may still deliver this file."
+            } else if !writable {
                 "You cannot send messages here."
             } else {
                 "Reconnect to retry."
@@ -79,7 +83,7 @@ pub(super) fn UnconfirmedMessage(
                     "Retry".into(),
                     palette.sidebar_bg,
                     palette.text_primary,
-                    connected && writable,
+                    connected && writable && !missing,
                     Modifier::empty().test_tag("retry-message"),
                     move || {
                         vm.get()

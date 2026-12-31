@@ -1104,11 +1104,41 @@ pub struct ChatMessage {
     pub fact_check: Option<crate::MessageFactCheck>,
 }
 
+/// Availability of a document that has no confirmed cloud message ID yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalDocument {
+    /// The client can check the local file before retry or export.
+    Available,
+    /// The file was removed or no longer matches the original upload.
+    Missing,
+}
+
 impl ChatMessage {
+    /// The local source of an outgoing document until Telegram confirms its ID.
+    #[must_use]
+    pub fn local_document(&self) -> Option<LocalDocument> {
+        if !self.outgoing
+            || !matches!(
+                self.delivery,
+                DeliveryState::Pending | DeliveryState::Unconfirmed
+            )
+        {
+            return None;
+        }
+        match self.attachment {
+            Some(MessageAttachment::Document {
+                downloaded: true, ..
+            }) => Some(LocalDocument::Available),
+            Some(MessageAttachment::Document { .. }) => Some(LocalDocument::Missing),
+            _ => None,
+        }
+    }
+
     /// Whether this message allows saving a copy of its attachment.
     #[must_use]
     pub fn can_save_attachment(&self) -> bool {
         !self.protected
+            && self.local_document() != Some(LocalDocument::Missing)
             && self.ttl_seconds == 0
             && self.ttl_remaining_secs.is_none()
             && !matches!(

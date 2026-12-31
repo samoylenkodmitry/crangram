@@ -625,6 +625,11 @@ pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) 
 }
 
 pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if downloads::media_message(c, chat, message_id)
+        .is_some_and(|message| message.local_document().is_some())
+    {
+        return;
+    }
     let refused = if downloads::uses_document_cache(c, chat, message_id) {
         downloads::start(c, (chat, message_id), None).err()
     } else {
@@ -669,9 +674,17 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             format!("media_{message_id}.bin")
         }
     });
-    // A gallery photo has already resolved the original variant. An older
-    // message-only cache entry can be a smaller preview or a replaced photo.
+    let local = match super::outgoing::pending_document(c, chat, message_id) {
+        Ok(bytes) => bytes,
+        Err(problem) => {
+            problem.report(c, chat, message_id);
+            return;
+        }
+    };
     let data = match attachment {
+        MessageAttachment::Document { .. } if local.is_some() => Ok(local.map(SharedBytes::from)),
+        // A gallery photo has already resolved the original variant. An older
+        // message-only cache entry can be a smaller preview or a replaced photo.
         MessageAttachment::Photo {
             bytes,
             downloading: false,

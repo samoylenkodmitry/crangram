@@ -8,7 +8,7 @@ use crangram_tl::{
 use super::{DraftTarget, SendMedia, TelegramClient};
 use crate::{
     AttachmentKind, ChatMessage, MessageAttachment,
-    client::transfers,
+    client::{downloads, transfers},
     media::cloud_file,
     storage::{
         self,
@@ -83,33 +83,86 @@ pub(super) fn save(
     )
 }
 
+pub(in crate::client) enum DocumentProblem {
+    Missing,
+    Changed,
+    Unreadable,
+}
+
+impl DocumentProblem {
+    pub(in crate::client) fn report(self, c: &mut TelegramClient, chat: crate::ChatId, id: i64) {
+        // A temporary storage error should leave Retry available.
+        if !matches!(self, Self::Unreadable)
+            && let Some(row) = c
+                .messages
+                .get_mut(&chat.stable_key())
+                .and_then(|rows| rows.iter_mut().find(|row| row.id == id && row.outgoing))
+            && let Some(MessageAttachment::Document { downloaded, .. }) = &mut row.attachment
+        {
+            *downloaded = false;
+            // Keep the receipt record, but never restore a rejected cache entry as available.
+            storage::discard_upload(&mut c.cached_media_keys, chat, id);
+        }
+        c.status_banner = Some(
+            match self {
+                Self::Missing => "The original file is unavailable. Telegram may still deliver it.",
+                Self::Changed => "The original file has changed. Telegram may still deliver it.",
+                Self::Unreadable => "CranGram could not read the file. Try again.",
+            }
+            .into(),
+        );
+        c.mark_dirty_slices(crate::DirtySlices::BANNER.union(crate::DirtySlices::MESSAGES));
+    }
+}
+
+// Read once at the point of use. Export and retry must consume the same bytes they checked.
+pub(in crate::client) fn pending_document(
+    c: &TelegramClient,
+    chat: crate::ChatId,
+    id: i64,
+) -> Result<Option<Vec<u8>>, DocumentProblem> {
+    let Some(pending) = c
+        .pending_random_ids
+        .get(&id)
+        .filter(|pending| pending.chat == chat)
+    else {
+        return Ok(None);
+    };
+    let Some(MessageAttachment::Document { size_bytes, .. }) =
+        downloads::media_message(c, chat, id).and_then(|row| row.attachment.as_ref())
+    else {
+        return Ok(None);
+    };
+    let digest = pending.upload_digest().ok_or(DocumentProblem::Missing)?;
+    let key = storage::message_media_cache_key(chat, id);
+    let bytes = storage::load_media(&key)
+        .map_err(|_| DocumentProblem::Unreadable)?
+        .ok_or(DocumentProblem::Missing)?;
+    if usize::try_from(*size_bytes).ok() != Some(bytes.len())
+        || crangram_crypto::sha256(&bytes) != *digest
+    {
+        return Err(DocumentProblem::Changed);
+    }
+    Ok(Some(bytes))
+}
+
 pub(super) fn rebuild(
     c: &TelegramClient,
     target: DraftTarget,
     row: &ChatMessage,
     file: &Document,
+    bytes: &[u8],
 ) -> Result<SendMedia, String> {
     let Some(MessageAttachment::Document {
         file_name,
         mime_type,
-        size_bytes,
         ..
     }) = &row.attachment
     else {
         return Err("The pending document is unavailable.".into());
     };
-    let key = storage::message_media_cache_key(target.chat, row.id);
-    let bytes = storage::load_media(&key)
-        .ok()
-        .flatten()
-        .ok_or("The original file is unavailable. Attach it again.")?;
-    if i64::try_from(bytes.len()).ok() != Some(*size_bytes)
-        || crangram_crypto::sha256(&bytes) != file.digest
-    {
-        return Err("The original file has changed. Attach it again.".into());
-    }
     let media = transfers::plain_document_media(
-        cloud_file(file.file_id, file_name.clone(), &bytes),
+        cloud_file(file.file_id, file_name.clone(), bytes),
         file.kind,
         file_name.clone(),
         mime_type.clone(),

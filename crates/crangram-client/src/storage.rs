@@ -1677,18 +1677,26 @@ pub fn cached_blob_count() -> usize {
     })
 }
 
-/// Removes every cached `media_*` blob without touching session or Secret Chat records.
+/// Removes downloaded media while preserving files referenced by pending sends.
 pub fn clear_media_cache() -> Result<(), ClientError> {
-    clear_media_cache_except(&HashSet::new())
+    clear_media_cache_except(HashSet::new()).map(drop)
 }
 
-pub(crate) fn clear_media_cache_except(keep: &HashSet<String>) -> Result<(), ClientError> {
+pub(crate) fn clear_media_cache_except(
+    mut keep: HashSet<String>,
+) -> Result<HashSet<String>, ClientError> {
     let store = blob_store();
     let keys = store.list_keys(STORE_NAMESPACE)?;
-    let pinned = outbox::document::pinned(&keys);
+    keep.extend(outbox::document::pinned(&keys));
+    let mut remaining = HashSet::new();
     let mut removed = false;
-    for key in keys {
-        if key.starts_with(MEDIA_KEY_PREFIX) && !keep.contains(&key) && !pinned.contains(&key) {
+    for key in keys
+        .into_iter()
+        .filter(|key| key.starts_with(MEDIA_KEY_PREFIX))
+    {
+        if keep.contains(&key) {
+            remaining.insert(key);
+        } else {
             store.remove(STORE_NAMESPACE, &key)?;
             removed = true;
         }
@@ -1706,14 +1714,14 @@ pub(crate) fn clear_media_cache_except(keep: &HashSet<String>) -> Result<(), Cli
         for times_key in times_keys {
             let mut times = load_media_times_at_key(&times_key);
             let before = times.len();
-            times.retain(|key, _| keep.contains(key) || pinned.contains(key));
+            times.retain(|key, _| remaining.contains(key));
             if times.len() != before {
                 save_media_times_at_key(&times_key, &times);
             }
         }
         store.flush()?;
     }
-    Ok(())
+    Ok(remaining)
 }
 
 /// Returns the sanitized `media_*` storage key for `raw`.
