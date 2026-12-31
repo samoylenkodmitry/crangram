@@ -198,8 +198,10 @@ jobs:
           set -euo pipefail
           for apk in platform/android/app/build/outputs/apk/release/app-*-release.apk; do
             "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk" | tee -a certs.txt
-            "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" |
-              python3 scripts/release/check_android_speech.py
+            manifest="$RUNNER_TEMP/crangram-manifest.xml"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$manifest"
+            python3 scripts/release/check_android_speech.py < "$manifest"
+            python3 scripts/release/check_android_links.py < "$manifest"
           done
           grep -q "CN=CranGram" certs.txt || { echo "APK is not signed with the CranGram release key" >&2; exit 1; }
       - name: Stage Android APKs

@@ -74,6 +74,7 @@ mod header_blur;
 mod history_cleanup_dialog;
 mod icons;
 mod in_app_browser_ui;
+mod incoming_link;
 mod incoming_share_sheet;
 mod inline_button_confirm;
 mod instant_view_sheet;
