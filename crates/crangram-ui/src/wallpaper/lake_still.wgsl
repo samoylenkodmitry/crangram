@@ -252,7 +252,7 @@ fn bed(x: f32, below: f32, day: f32) -> vec4<f32> {
     }
     let lit = clamp(0.62 + 0.40 * stone.x - 0.34 * stone.y, 0.0, 1.3);
     let kind = fract(stone.z * 7.3);
-    let grey = dusk_or_day(mix(vec3<f32>(0.0080, 0.0230, 0.0240), vec3<f32>(0.0290, 0.0330, 0.0270), kind), mix(vec3<f32>(0.42, 0.57, 0.55), vec3<f32>(0.68, 0.68, 0.58), kind), day);
+    let grey = dusk_or_day(mix(vec3<f32>(0.0170, 0.0400, 0.0370), vec3<f32>(0.0700, 0.0640, 0.0400), kind), mix(vec3<f32>(0.34, 0.50, 0.48), vec3<f32>(0.66, 0.65, 0.52), kind), day);
     let gap = dusk_or_day(vec3<f32>(0.0020, 0.0085, 0.0100), vec3<f32>(0.34, 0.50, 0.50), day);
     return vec4<f32>(mix(gap, grey * lit, stone.w), 1.0);
 }

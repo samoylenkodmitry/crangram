@@ -55,10 +55,10 @@ fn clear(surface: GlassSurface, knob: GlassKnob) -> Option<f32> {
         (Knob::Brightness, Accents) => -0.16,
         (Knob::TintDark, Accents) => 0.86,
         (Knob::Brightness, _) => 0.03,
-        (Knob::TintDark, Bars) => 0.12,
-        (Knob::TintDark, Cards) => 0.56,
-        (Knob::TintDark, Bubbles) => 0.52,
-        (Knob::TintDark, Pills) => 0.26,
+        (Knob::TintDark, Bars) => 0.24,
+        (Knob::TintDark, Cards) => 0.62,
+        (Knob::TintDark, Bubbles) => 0.6,
+        (Knob::TintDark, Pills) => 0.44,
         (Knob::TintLight, Bars) => 0.3,
         (Knob::TintLight, Cards) => 0.74,
         (Knob::TintLight, Bubbles) => 0.48,
@@ -68,9 +68,12 @@ fn clear(surface: GlassSurface, knob: GlassKnob) -> Option<f32> {
         (Knob::RimSpread, _) => 1.4,
         (Knob::Glow, _) => 0.2,
         (Knob::Outline, _) => 0.22,
-        (Knob::InnerLine, Accents) => 0.36,
-        (Knob::InnerLine, Bubbles) => 0.45,
-        (Knob::InnerLine, _) => 0.6,
+        // The second line runs close to the edge.
+        (Knob::GlowDepth, Cards) => 5.5,
+        (Knob::GlowDepth, _) => 4.0,
+        (Knob::InnerLine, Accents) => 0.2,
+        (Knob::InnerLine, Bubbles) => 0.34,
+        (Knob::InnerLine, _) => 0.42,
         // The rim shines where the light on the water passes under it. A coloured button has a
         // bright face of its own.
         (Knob::Glints, Accents) => 0.3,
@@ -78,6 +81,7 @@ fn clear(surface: GlassSurface, knob: GlassKnob) -> Option<f32> {
         (Knob::Glints, Cards) => 3.2,
         (Knob::Glints, _) => 2.2,
         (Knob::Wave, Cards) => 8.0,
+        (Knob::Wave, Bubbles) => 4.0,
         (Knob::Wave, _) => 5.0,
         _ => return None,
     };

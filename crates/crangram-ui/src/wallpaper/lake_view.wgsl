@@ -10,7 +10,7 @@ const CABIN: vec2<f32> = vec2<f32>(-0.255, 0.016);
 // The light of the still land goes through eight bits. This curve leaves the dark places most of them.
 const BRIGHTEST: f32 = 1.5;
 // How many stones lie on a length of the bed.
-const BED_STONES: vec2<f32> = vec2<f32>(26.0, 21.0);
+const BED_STONES: vec2<f32> = vec2<f32>(12.0, 9.5);
 
 fn packed(light: vec3<f32>) -> vec3<f32> {
     return pow(clamp(light / BRIGHTEST, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 3.0));
