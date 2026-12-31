@@ -79,6 +79,7 @@ mod mutes;
 mod notifications;
 mod notify_settings;
 mod outgoing;
+mod paid_album;
 mod paid_recovery;
 mod passkeys;
 mod passport;
@@ -1168,6 +1169,7 @@ pub(crate) enum PendingRpc {
     RenewFileReference {
         job_id: u64,
         message_id: i64,
+        paid_item: Option<crate::PaidItem>,
     },
     GetCdnFileHashes {
         job_id: u64,
@@ -1469,6 +1471,7 @@ pub(crate) enum MediaObjectId {
     Document(i64),
     WebPagePhoto(i64),
     PaidPreview,
+    PaidAlbum,
 }
 
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
@@ -1599,6 +1602,7 @@ pub struct TelegramClient {
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
+    paid_photo: Option<crate::PaidPhoto>,
     paid_recovery: paid_recovery::PaidRecovery,
     pub(crate) message_media_ids: HashMap<(i64, i64), MediaObjectId>,
     pub(crate) cached_media_keys: HashSet<String>,
@@ -2059,6 +2063,7 @@ impl TelegramClient {
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
+            paid_photo: None,
             paid_recovery: paid_recovery::PaidRecovery::default(),
             message_media_ids: HashMap::new(),
             cached_media_keys: list_media_keys(),
@@ -2362,6 +2367,9 @@ impl TelegramClient {
                 self.history_error = None;
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
             }
+            ClientCommand::OpenPaidPhoto(request) => paid_album::open(self, request),
+            ClientCommand::ClosePaidPhoto(request) => paid_album::close(self, &request),
+            ClientCommand::PlayPaidVideo { item, stream } => paid_album::play(self, item, &stream),
             ClientCommand::RefreshPaidPreviews { chat, visible } => {
                 paid_recovery::refresh(self, chat, visible);
             }
@@ -4720,6 +4728,7 @@ impl TelegramClient {
                 archive_snooze::on_disconnect(self);
                 member_actions::on_disconnect(self);
                 reactions::on_disconnect(self);
+                paid_album::cancel(self);
                 paid_recovery::disconnect(self);
                 contact_policy::disconnect(self);
                 bot_interactions::on_disconnect(self);
@@ -5781,8 +5790,12 @@ impl TelegramClient {
                 }
             },
             PendingRpc::ResumeDownload => downloads::restore::received(self, req_msg_id, body),
-            PendingRpc::RenewFileReference { job_id, message_id } => {
-                file_reference::on_message(self, job_id, message_id, body);
+            PendingRpc::RenewFileReference {
+                job_id,
+                message_id,
+                paid_item,
+            } => {
+                file_reference::on_message(self, job_id, message_id, paid_item, body);
             }
             PendingRpc::GetCdnFileHashes { job_id } => {
                 match Vec::<types::FileHash>::from_bytes(body) {
