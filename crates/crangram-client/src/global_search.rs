@@ -131,6 +131,8 @@ pub struct GlobalSearch {
     pub filters: GlobalFilters,
     /// Public post searches pause here until the user acts.
     pub public_prompt: Option<PublicPostPrompt>,
+    /// Status of peer lookup, absent when the query only searches messages.
+    pub directory: Option<SearchPhase>,
     /// Status of the last page request.
     pub phase: SearchPhase,
     /// Unique matches in server order.

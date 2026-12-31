@@ -796,6 +796,7 @@ pub(crate) enum PendingRpc {
         batches: u8,
     },
     SearchGlobal,
+    SearchDirectory,
     CheckPublicPostSearch,
     SendText {
         preview: Option<crate::PreviewLayout>,
@@ -5463,6 +5464,7 @@ impl TelegramClient {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
             PendingRpc::SearchGlobal => global_search::receive(self, body),
+            PendingRpc::SearchDirectory => global_search::directory_result(self, body),
             PendingRpc::CheckPublicPostSearch => global_search::allowance(self, body),
             PendingRpc::SendText {
                 chat,
@@ -6552,7 +6554,7 @@ impl TelegramClient {
                 global_search::failed(self, &error.message);
                 return;
             }
-            PendingRpc::SearchContacts => {
+            PendingRpc::SearchContacts | PendingRpc::SearchDirectory => {
                 sync::directory_error(self, &pending);
                 return;
             }

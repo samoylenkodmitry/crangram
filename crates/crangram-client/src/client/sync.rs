@@ -828,6 +828,7 @@ pub(super) fn send_directory_search(
 pub(super) fn directory_error(c: &mut TelegramClient, rpc: &PendingRpc) {
     match rpc {
         PendingRpc::SearchGlobal => c.dialog_search.phase = SearchPhase::Failed,
+        PendingRpc::SearchDirectory => c.dialog_search.directory = Some(SearchPhase::Failed),
         PendingRpc::SearchContacts => c.contact_search.phase = SearchPhase::Failed,
         _ => return,
     }

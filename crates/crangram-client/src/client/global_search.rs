@@ -22,7 +22,9 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
     c.pending_rpcs.retain(|_, rpc| {
         !matches!(
             rpc,
-            PendingRpc::SearchGlobal | PendingRpc::CheckPublicPostSearch
+            PendingRpc::SearchGlobal
+                | PendingRpc::SearchDirectory
+                | PendingRpc::CheckPublicPostSearch
         )
     });
     c.dialog_search = GlobalSearch {
@@ -68,7 +70,166 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
         )
     });
 
+    // contacts.search excludes the account's own contacts, even without dialog history.
+    let peers = directory_query(&c.dialog_search).is_some();
+    if peers && matches!(filters.peers, SearchPeers::All | SearchPeers::People) {
+        for contact in &c.contacts {
+            let id = ChatId::User(contact.user_id);
+            if !c.dialogs.contains_key(&id.stable_key())
+                && (contact.name.to_lowercase().contains(&lower)
+                    || contact.username.as_deref().is_some_and(|name| {
+                        name.to_lowercase().contains(lower.trim_start_matches('@'))
+                    }))
+                && c.input_peer_for(id).is_some()
+            {
+                let mut row = directory_row(c, id);
+                row.online = contact.online;
+                c.search_results.push(row);
+            }
+        }
+    }
+
     request(c);
+    if c.dialog_search.phase == SearchPhase::Loading
+        && let Some(q) = directory_query(&c.dialog_search)
+    {
+        let request = functions::contacts::Search {
+            q: q.to_owned(),
+            limit: PAGE_SIZE,
+            broadcasts: filters.peers == SearchPeers::Channels,
+            bots: false,
+        };
+        c.dialog_search.directory = Some(sync::send_directory_search(
+            c,
+            &request,
+            PendingRpc::SearchDirectory,
+        ));
+    }
+}
+
+fn directory_query(search: &GlobalSearch) -> Option<&str> {
+    let q = search.query.trim_start_matches('@');
+    if q.is_empty()
+        || search.filters.kind != crate::SearchKind::All
+        || search.filters.folder_id().is_some()
+        || !search.filters.dates.is_empty()
+        || crate::TelegramDeepLink::is_telegram_url(q)
+        || q.starts_with('#')
+    {
+        return None;
+    }
+    Some(q)
+}
+
+fn directory_row(c: &TelegramClient, chat: ChatId) -> DialogSummary {
+    let mut row = summary(c, chat);
+    row.preview = row
+        .username
+        .as_ref()
+        .map_or_else(|| row.status_subtitle.clone(), |name| format!("@{name}"));
+    row
+}
+
+pub(super) fn directory_result(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(found) = types::contacts::Found::from_bytes(body) else {
+        sync::directory_error(c, &PendingRpc::SearchDirectory);
+        return;
+    };
+    c.dialog_search.directory = Some(SearchPhase::Ready);
+    sync::ingest_users_chats(c, &found.users, &found.chats);
+    let mut known: HashSet<_> = c.search_results.iter().map(|row| row.id).collect();
+    for peer in found.my_results.iter().chain(&found.results) {
+        let chat = crate::updates::peer_to_chat_id(peer);
+        if !known.insert(chat) {
+            continue;
+        }
+        let present = match chat {
+            ChatId::Channel(id) | ChatId::Group(id) => c
+                .chats
+                .get(&id)
+                .is_some_and(|p| p.is_channel == matches!(chat, ChatId::Channel(_))),
+            ChatId::User(id) => c.users.contains_key(&id),
+            ChatId::Secret(_) => false,
+        };
+        if !present || c.input_peer_for(chat).is_none() {
+            continue;
+        }
+        let dialog = if let Some(existing) = c.dialogs.get(&chat.stable_key()) {
+            existing.clone()
+        } else {
+            directory_row(c, chat)
+        };
+        if c.dialog_search.filters.includes_dialog(&dialog) {
+            c.search_results.push(dialog);
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+fn summary(c: &TelegramClient, chat_id: ChatId) -> DialogSummary {
+    let source = c.dialogs.get(&chat_id.stable_key());
+    let title = source.map_or_else(
+        || messaging::chat_title_for(c, chat_id),
+        |d| d.title.clone(),
+    );
+    DialogSummary {
+        id: chat_id,
+        title,
+        username: match chat_id {
+            ChatId::User(id) => c.users.get(&id).and_then(|u| u.username.clone()),
+            ChatId::Channel(id) | ChatId::Group(id) => {
+                c.chats.get(&id).and_then(|p| p.username.clone())
+            }
+            ChatId::Secret(_) => None,
+        },
+        preview: String::new(),
+        preview_thumb_bytes: None,
+        time_label: String::new(),
+        last_date: 0,
+        unread_count: 0,
+        unread_mark: false,
+        unread_mentions_count: 0,
+        unread_reactions_count: 0,
+        pinned: false,
+        muted: false,
+        online: false,
+        activity_label: None,
+        is_secret: false,
+        secret_status: None,
+        pending_secret_request: false,
+        draft: None,
+        avatar_color: (chat_id.stable_key().unsigned_abs() % 8) as u8,
+        avatar_bytes: c.avatar_cache.get(&chat_id.stable_key()).cloned(),
+        folder_id: source.map_or_else(
+            || c.dialog_search.filters.folder_id().unwrap_or_default(),
+            |d| d.folder_id,
+        ),
+        supports_calls: matches!(chat_id, ChatId::User(uid) if c.users.get(&uid).is_some_and(|u| !u.is_bot)),
+        access_hash: c.access_hash_for(chat_id),
+        is_channel: matches!(chat_id, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_broadcast)),
+        can_post: match chat_id {
+            ChatId::Channel(cid) => c.chats.get(&cid).is_some_and(|r| r.can_post),
+            _ => true,
+        },
+        verified: match chat_id {
+            ChatId::User(uid) => c.users.get(&uid).is_some_and(|u| u.verified),
+            ChatId::Channel(cid) | ChatId::Group(cid) => {
+                c.chats.get(&cid).is_some_and(|r| r.verified)
+            }
+            ChatId::Secret(_) => false,
+        },
+        status_subtitle: match chat_id {
+            ChatId::User(uid) => c.users.get(&uid).map_or_else(
+                || "cloud chat".to_owned(),
+                crate::updates::UserRecord::chat_subtitle,
+            ),
+            ChatId::Channel(cid) | ChatId::Group(cid) => c.chats.get(&cid).map_or_else(
+                || "channel".to_owned(),
+                crate::updates::format_chat_subtitle,
+            ),
+            ChatId::Secret(_) => "End-to-end encrypted".to_owned(),
+        },
+    }
 }
 
 pub(super) fn more(c: &mut TelegramClient, cursor: GlobalCursor) {
@@ -163,68 +324,16 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
         {
             let chat_id = extracted.chat;
             let chat_msg = extracted.message;
-            let source = c.dialogs.get(&chat_id.stable_key());
-            let title = source.map_or_else(
-                || messaging::chat_title_for(c, chat_id),
-                |d| d.title.clone(),
-            );
-            let dialog = DialogSummary {
-                id: chat_id,
-                title,
-                username: None,
-                preview: chat_msg
-                    .text
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| line.to_lowercase().contains(&needle))
-                    .map_or_else(|| message_preview(&chat_msg), crate::updates::preview_line),
-                preview_thumb_bytes: crate::updates::message_preview_thumb(&chat_msg),
-                time_label: chat_msg.time_label,
-                last_date: chat_msg.date,
-                unread_count: 0,
-                unread_mark: false,
-                unread_mentions_count: 0,
-                unread_reactions_count: 0,
-                pinned: false,
-                muted: false,
-                online: false,
-                activity_label: None,
-                is_secret: false,
-                secret_status: None,
-                pending_secret_request: false,
-                draft: None,
-                avatar_color: (chat_id.stable_key().unsigned_abs() % 8) as u8,
-                avatar_bytes: c.avatar_cache.get(&chat_id.stable_key()).cloned(),
-                folder_id: source.map_or_else(
-                    || c.dialog_search.filters.folder_id().unwrap_or_default(),
-                    |d| d.folder_id,
-                ),
-                supports_calls: matches!(chat_id, ChatId::User(_)),
-                access_hash: c.access_hash_for(chat_id),
-                is_channel: matches!(chat_id, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_broadcast)),
-                can_post: match chat_id {
-                    ChatId::Channel(cid) => c.chats.get(&cid).is_some_and(|r| r.can_post),
-                    _ => true,
-                },
-                verified: match chat_id {
-                    ChatId::User(uid) => c.users.get(&uid).is_some_and(|u| u.verified),
-                    ChatId::Channel(cid) | ChatId::Group(cid) => {
-                        c.chats.get(&cid).is_some_and(|r| r.verified)
-                    }
-                    ChatId::Secret(_) => false,
-                },
-                status_subtitle: match chat_id {
-                    ChatId::User(uid) => c.users.get(&uid).map_or_else(
-                        || "cloud chat".to_owned(),
-                        crate::updates::UserRecord::chat_subtitle,
-                    ),
-                    ChatId::Channel(cid) | ChatId::Group(cid) => c.chats.get(&cid).map_or_else(
-                        || "channel".to_owned(),
-                        crate::updates::format_chat_subtitle,
-                    ),
-                    ChatId::Secret(_) => "End-to-end encrypted".to_owned(),
-                },
-            };
+            let mut dialog = summary(c, chat_id);
+            dialog.preview = chat_msg
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|line| line.to_lowercase().contains(&needle))
+                .map_or_else(|| message_preview(&chat_msg), crate::updates::preview_line);
+            dialog.preview_thumb_bytes = crate::updates::message_preview_thumb(&chat_msg);
+            dialog.time_label = chat_msg.time_label;
+            dialog.last_date = chat_msg.date;
             Arc::make_mut(&mut c.dialog_search.hits).push(GlobalHit {
                 dialog,
                 message_id: chat_msg.id,

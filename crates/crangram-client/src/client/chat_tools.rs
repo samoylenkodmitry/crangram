@@ -44,6 +44,7 @@ pub(super) fn disconnect_searches(c: &mut TelegramClient) {
     super::unread_alerts::disconnect(c);
     for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
         .into_iter()
+        .chain(c.dialog_search.directory.as_mut())
         .chain(c.in_chat_search.as_mut().map(|s| &mut s.phase))
         .chain(c.member_directory.as_mut().map(|s| &mut s.phase))
     {
