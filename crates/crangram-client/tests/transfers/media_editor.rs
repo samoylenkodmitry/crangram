@@ -25,7 +25,7 @@ use crangram_tl::{
 
 use super::support::{Reply, SignedIn, blobs::lock};
 
-const PEER_USER_ID: i64 = 7_700_222;
+pub(super) const PEER_USER_ID: i64 = 7_700_222;
 const PEER_ACCESS_HASH: i64 = 88_222;
 
 fn peer_user(id: i64, access_hash: i64) -> enums::User {
@@ -145,7 +145,7 @@ fn test_rgba_png(width: u32, height: u32) -> Vec<u8> {
     encode_png(&img, 6).expect("encode test png")
 }
 
-fn edited_photo(spec: MediaEditSpec, width: u32, height: u32) -> ClientCommand {
+pub(super) fn edited_photo(spec: MediaEditSpec, width: u32, height: u32) -> ClientCommand {
     ClientCommand::SendEditedMedia {
         target: DraftTarget {
             chat: ChatId::User(PEER_USER_ID),
@@ -165,7 +165,7 @@ fn edited_photo(spec: MediaEditSpec, width: u32, height: u32) -> ClientCommand {
     }
 }
 
-fn photo_session(mut handle: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
+pub(super) fn photo_session(mut handle: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
     let mut app = SignedIn::new(move |body| {
         if let Ok(req) = GetDialogs::from_bytes(body)
             && req.folder_id != Some(1)

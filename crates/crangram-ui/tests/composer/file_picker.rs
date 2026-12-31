@@ -139,8 +139,11 @@ fn opening_an_album_captures_the_selected_quote_and_leaves_the_text_draft_intact
     robot.wait_for_motion();
     let replies = submitted.borrow();
     assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0].message_id, 1);
-    let quote = replies[0].quote.as_ref().expect("selected excerpt");
+    let crangram_client::DraftReply::Local(reply) = &replies[0] else {
+        panic!("expected a local reply")
+    };
+    assert_eq!(reply.message_id, 1);
+    let quote = reply.quote.as_ref().expect("selected excerpt");
     assert_eq!(quote.text(), "цитата");
     assert_eq!(quote.offset(), 3);
     assert_eq!(editor_text(&mut robot), DRAFT);
@@ -314,4 +317,55 @@ fn cancelling_a_private_picker_preserves_expiry_until_explicitly_cleared() {
     robot.wait_for_motion();
     assert!(robot.find_by_text("File").exists());
     assert_eq!(editor_text(&mut robot), DRAFT);
+}
+
+#[test]
+fn cross_chat_picker_preserves_the_source_and_leaves_the_text_draft_alone() {
+    set_platform_file_picker(Rc::new(PickerResult::Jpeg));
+    let _scope = PickerScope;
+    let mut snap = super::conversation();
+    let selection = crangram_client::SelectedQuote {
+        source: crangram_client::ChatId::User(2),
+        message_id: 1,
+        excerpt: super::synced_excerpt().quote.expect("quote"),
+    };
+    snap.active_draft_external = Some(selection.clone());
+    let choices = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&choices);
+    let mut robot = super::render(snap, move |cmd| match cmd {
+        ClientCommand::SendQuotedAttachment {
+            target,
+            selection: picked,
+            kind,
+            bytes,
+            ..
+        } => {
+            assert_eq!(target.chat, CHAT);
+            assert_eq!(picked, selection);
+            assert_eq!(bytes, b"original bytes");
+            sink.borrow_mut().push(kind);
+        }
+        ClientCommand::SendAttachment { .. } | ClientCommand::SendText { .. } => {
+            panic!("lost the quoted source")
+        }
+        _ => {}
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    for action in ["File", "Photo"] {
+        assert!(robot.find_by_tag("composer-attach-btn").click());
+        robot.wait_for_motion();
+        robot.find_by_tag("composer-attach-album").assert_exists();
+        robot
+            .find_by_tag("composer-attach-edit-media")
+            .assert_exists();
+        assert!(!robot.find_by_tag("composer-attach-round-video").exists());
+        assert!(robot.find_by_text(action).click());
+        robot.wait_for_motion();
+        assert_eq!(editor_text(&mut robot), DRAFT);
+    }
+    assert_eq!(
+        *choices.borrow(),
+        [AttachmentKind::File, AttachmentKind::Media]
+    );
 }

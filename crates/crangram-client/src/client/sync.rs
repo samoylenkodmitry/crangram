@@ -1128,6 +1128,11 @@ pub(crate) fn process_updates(c: &mut TelegramClient, updates: enums::Updates, n
 pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, now_ms: u64) {
     let now_secs = unix_time_secs() as i32;
     match upd {
+        enums::Update::QuickReplies(_)
+        | enums::Update::NewQuickReply(_)
+        | enums::Update::DeleteQuickReply(_)
+        | enums::Update::QuickReplyMessage(_)
+        | enums::Update::DeleteQuickReplyMessages(_) => super::quick_replies::invalidate(c),
         enums::Update::StarsBalance(update) => super::stars_balance::changed(c, &update.balance),
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);
@@ -1485,6 +1490,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 now_ms,
             );
         }
+        enums::Update::UserEmojiStatus(update) => {
+            super::emoji_status::changed(c, update.user_id, &update.emoji_status);
+        }
         enums::Update::UserStatus(u) => {
             let online = matches!(u.status, enums::UserStatus::Online(_));
             let kind = if c.users.get(&u.user_id).is_some_and(|usr| usr.is_bot) {
@@ -1820,6 +1828,13 @@ fn ingest_profiles(
         if let Some(mut rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
             let is_self = rec.is_self || self_uid == Some(uid);
+            if self_uid == Some(uid)
+                && c.users
+                    .get(&uid)
+                    .is_none_or(|previous| previous.premium != rec.premium)
+            {
+                super::account_limits::plan_changed(c, &rec);
+            }
             let mut changed = true;
             if let Some(prev) = c.users.get(&uid) {
                 rec.can_pin = prev.can_pin;

@@ -450,3 +450,586 @@ fn subscriptions_keep_the_billing_period_and_retry_only_the_failed_page() {
         [StarsPage::Latest, StarsPage::Older, StarsPage::Older]
     );
 }
+
+#[test]
+fn account_limits_follow_the_active_plan_and_only_load_on_request() {
+    use crangram_client::{AccountLimits, LimitPair};
+    for premium in [false, true] {
+        let mut snapshot = settings_snapshot(ProfileMediaState::default());
+        snapshot.profile.as_mut().expect("profile").premium = premium;
+        snapshot.self_extended_profile.account_limits = AccountLimits::Available {
+            premium: Some(premium),
+            rows: vec![
+                LimitPair::Count {
+                    name: "Chat folders",
+                    standard: 12,
+                    premium: 28,
+                },
+                LimitPair::Upload {
+                    standard: 1 << 30,
+                    premium: 2 << 30,
+                },
+            ],
+        };
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snapshot, move |cmd| sink.borrow_mut().push(cmd));
+        let requested = || {
+            commands
+                .borrow()
+                .iter()
+                .filter(|cmd| matches!(cmd, ClientCommand::LoadAccountLimits))
+                .count()
+        };
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        robot
+            .find_by_text(if premium {
+                "Premium account · View limits"
+            } else {
+                "Compare account limits"
+            })
+            .assert_exists();
+        assert_eq!(requested(), 0);
+        assert!(robot.find_by_tag("settings-account-limits").click());
+        robot.wait_for_motion();
+        assert_eq!(requested(), 1);
+        robot
+            .find_by_text(if premium {
+                "Your plan is Premium"
+            } else {
+                "Your plan is Standard"
+            })
+            .assert_exists();
+        robot
+            .find_by_text("Standard 12 · Premium 28")
+            .assert_exists();
+        robot
+            .find_by_text("Standard 1.00 GB · Premium 2.00 GB")
+            .assert_exists();
+        assert!(robot.find_by_tag("settings-hide-limits").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_text("Standard 12 · Premium 28").exists());
+        assert_eq!(requested(), 1);
+    }
+}
+
+#[test]
+fn limits_do_not_guess_the_plan_or_duplicate_pending_requests() {
+    use crangram_client::{AccountLimits, LimitPair};
+    for (state, label, expected) in [
+        (AccountLimits::Loading, "Loading limits…", 0),
+        (AccountLimits::Unavailable, "Limits unavailable · Retry", 2),
+        (
+            AccountLimits::Available {
+                premium: None,
+                rows: vec![LimitPair::Count {
+                    name: "Pinned chats",
+                    standard: 6,
+                    premium: 13,
+                }],
+            },
+            "Standard and Premium limits",
+            2,
+        ),
+    ] {
+        let mut snapshot = settings_snapshot(ProfileMediaState::default());
+        snapshot.self_extended_profile.account_limits = state;
+        let sent = Rc::new(std::cell::Cell::new(0));
+        let sink = Rc::clone(&sent);
+        let mut robot = render(snapshot, move |cmd| {
+            if matches!(cmd, ClientCommand::LoadAccountLimits) {
+                sink.set(sink.get() + 1);
+            }
+        });
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("settings-account-limits").click());
+        robot.wait_for_motion();
+        robot.find_by_text(label).assert_exists();
+        assert!(!robot.find_by_text("Your plan is Standard").exists());
+        let _ = robot.find_by_tag("settings-account-limits").click();
+        robot.wait_for_motion();
+        assert_eq!(sent.get(), expected);
+    }
+}
+
+#[test]
+fn business_settings_request_the_list_only_on_open_and_accept_a_custom_prefill() {
+    let snap = business_settings();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadBusinessLinks))
+    );
+    assert!(robot.find_by_tag("settings-business-links").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadBusinessLinks))
+    );
+    for line in ["Flowers", "21 views", "Three roses", "https://t.me/m/Book"] {
+        robot.find_by_text(line).assert_exists();
+    }
+    for (tag, input) in [
+        ("business-link-title", "Pickup"),
+        ("business-link-message", "Please reserve **two** roses"),
+    ] {
+        assert!(robot.find_by_tag(tag).click());
+        assert!(robot.shell_mut().on_paste(input));
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag("business-link-create").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(
+                |cmd| matches!(cmd,ClientCommand::CreateBusinessLink {title,message}
+        if title=="Pickup" && message=="Please reserve **two** roses")
+            )
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn business_link_recovery_requires_a_refresh_without_repeating_creation() {
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.business_links.status =
+        crangram_client::BusinessLinkStatus::RefreshRequired;
+    let calls = Rc::new(RefCell::new(0));
+    let sink = Rc::clone(&calls);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::LoadBusinessLinks => *sink.borrow_mut() += 1,
+        ClientCommand::CreateBusinessLink { .. } => panic!("no automatic retry"),
+        _ => {}
+    });
+    for tag in [
+        "open-settings-btn",
+        "settings-business-links",
+        "business-link-refresh",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(!robot.find_by_tag("business-link-create").exists());
+    assert_eq!(*calls.borrow(), 2);
+}
+
+fn business_settings() -> crangram_client::AppSnapshot {
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.business_links = crangram_client::BusinessLinks {
+        entries: vec![crangram_client::BusinessLink {
+            url: "https://t.me/m/Book".into(),
+            title: Some("Flowers".into()),
+            message: "Three roses".into(),
+            views: 21,
+        }]
+        .into(),
+        status: crangram_client::BusinessLinkStatus::Ready,
+    };
+
+    snap
+}
+
+#[test]
+fn business_link_edits_start_with_the_saved_text_and_delete_requires_confirmation() {
+    use crangram_client::BusinessLinkChange;
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let actions = Rc::clone(&changes);
+    let mut robot = render(business_settings(), move |cmd| {
+        if let ClientCommand::ChangeBusinessLink { original, change } = cmd {
+            assert_eq!(original.url, "https://t.me/m/Book");
+            actions.borrow_mut().push(change);
+        }
+    });
+    robot.set_viewport(420, 1200);
+    let click = |robot: &mut support::Robot, tag: &str| {
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    for tag in [
+        "open-settings-btn",
+        "settings-business-links",
+        "business-link-delete",
+        "business-link-cancel",
+        "business-link-edit",
+    ] {
+        click(&mut robot, tag);
+    }
+    assert!(changes.borrow().is_empty());
+    click(&mut robot, "business-edit-save");
+    assert!(
+        matches!(changes.borrow().as_slice(),[BusinessLinkChange::Edit {title,message}] if title=="Flowers" && message=="Three roses")
+    );
+    click(&mut robot, "business-link-cancel");
+    click(&mut robot, "business-link-delete");
+    assert_eq!(changes.borrow().len(), 1);
+    click(&mut robot, "business-delete-confirm");
+    assert!(matches!(
+        changes.borrow().last(),
+        Some(BusinessLinkChange::Delete)
+    ));
+}
+
+#[test]
+fn quick_replies_check_a_shortcut_before_showing_the_message_editor() {
+    use crangram_client::{QuickReplyAction as Action, QuickReplyStatus as Status};
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.quick_replies.status = Status::Ready;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::QuickReply(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    assert!(robot.find_by_tag("settings-quick-replies").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quick-reply-save").exists());
+    assert!(robot.find_by_tag("quick-reply-name").click());
+    assert!(robot.shell_mut().on_paste("/hours"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("quick-reply-new").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        &[Action::Load, Action::Prepare("/hours".into())]
+    );
+}
+
+#[test]
+fn quick_reply_editor_saves_formatted_text_without_sending_to_a_chat() {
+    use crangram_client::{QuickReplyAction as Action, QuickReplyStatus as Status};
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.quick_replies.status = Status::Compose("hours".into());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::QuickReply(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-quick-replies").click());
+    robot.wait_for_motion();
+    robot.find_by_text("/hours").assert_exists();
+    assert!(robot.find_by_tag("quick-reply-text").click());
+    assert!(robot.shell_mut().on_paste("**Open** today"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("quick-reply-save").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        &[
+            Action::Load,
+            Action::Save {
+                name: "hours".into(),
+                body: "**Open** today".into()
+            }
+        ]
+    );
+    assert!(!robot.find_by_tag("quick-reply-send").exists());
+}
+
+#[test]
+fn filtering_shortcuts_preserves_server_ids_and_only_opens_a_review() {
+    use crangram_client::{
+        QuickReplyAction as Action, QuickReplyStatus, ReplyShortcut, ShortcutId,
+    };
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    let state = &mut snap.self_extended_profile.quick_replies;
+    state.status = QuickReplyStatus::Ready;
+    state.entries = vec![
+        ReplyShortcut {
+            id: ShortcutId(24),
+            name: "hours".into(),
+            count: 2,
+        },
+        ReplyShortcut {
+            id: ShortcutId(98),
+            name: "greeting".into(),
+            count: 1,
+        },
+    ]
+    .into();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::QuickReply(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-quick-replies").click());
+    robot.wait_for_motion();
+    robot.find_by_text("/hours · 2 messages").assert_exists();
+    assert!(robot.find_by_tag("quick-reply-name").click());
+    assert!(robot.shell_mut().on_paste("/GREETING"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quick-reply-new").exists());
+    assert!(!robot.find_by_tag("quick-reply-24").exists());
+    assert!(robot.find_by_tag("quick-reply-98").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        &[Action::Load, Action::Inspect(ShortcutId(98))]
+    );
+}
+fn shortcut_review() -> (crangram_client::AppSnapshot, crangram_client::ReplyReview) {
+    use crangram_client::{QuickReplyStatus, ReplyPart, ReplyReview, ReplyShortcut, ShortcutId};
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    let state = &mut snap.self_extended_profile.quick_replies;
+    let review = ReplyReview {
+        shortcut: ReplyShortcut {
+            id: ShortcutId(5),
+            name: "hours".into(),
+            count: 1,
+        },
+        parts: vec![ReplyPart {
+            id: 7,
+            text: "Open daily".into(),
+            media: None,
+        }]
+        .into(),
+    };
+    state.entries = vec![
+        review.shortcut.clone(),
+        ReplyShortcut {
+            id: ShortcutId(4),
+            name: "returns".into(),
+            count: 1,
+        },
+    ]
+    .into();
+    state.status = QuickReplyStatus::Review(review.clone());
+    (snap, review)
+}
+
+#[test]
+fn owners_can_move_or_rename_a_shortcut_and_cancel_deletion() {
+    use crangram_client::{QuickReplyAction as Action, ShortcutChange};
+    for change in [
+        ShortcutChange::MoveLater,
+        ShortcutChange::Rename("hours_today".into()),
+        ShortcutChange::Delete,
+    ] {
+        let (snap, review) = shortcut_review();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::QuickReply(Action::Manage { review, change }) = cmd {
+                sink.borrow_mut().push((review, change));
+            }
+        });
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("settings-quick-replies").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("quick-reply-up").exists());
+        assert!(!robot.find_by_tag("quick-reply-send").exists());
+        match &change {
+            ShortcutChange::MoveEarlier | ShortcutChange::MoveLater => {
+                assert!(robot.find_by_tag("quick-reply-down").click());
+            }
+            ShortcutChange::Rename(_) => {
+                assert!(robot.find_by_tag("quick-reply-rename").click());
+                robot.wait_for_motion();
+                assert!(robot.find_by_tag("quick-reply-rename-field").click());
+                assert!(robot.shell_mut().on_paste("_today"));
+                robot.wait_for_motion();
+                assert!(robot.find_by_tag("quick-reply-rename-save").click());
+            }
+            ShortcutChange::Delete => {
+                assert!(robot.find_by_tag("quick-reply-delete").click());
+                robot.wait_for_motion();
+                assert!(robot.find_by_tag("quick-reply-manage-cancel").click());
+                robot.wait_for_motion();
+                assert!(commands.borrow().is_empty());
+                assert!(robot.find_by_tag("quick-reply-delete").click());
+                robot.wait_for_motion();
+                robot
+                    .find_by_text("Delete /hours and all its messages?")
+                    .assert_exists();
+                assert!(robot.find_by_tag("quick-reply-delete-confirm").click());
+            }
+        }
+        robot.wait_for_motion();
+        assert_eq!(commands.borrow().as_slice(), &[(review, change)]);
+    }
+}
+
+type AutomaticChanges = Rc<RefCell<Vec<crangram_client::BusinessReplyChange>>>;
+
+fn automatic_page(
+    greeting: Option<crangram_client::BusinessReply>,
+) -> (support::Robot, AutomaticChanges) {
+    let (mut snap, _) = shortcut_review();
+    let profile = &mut snap.self_extended_profile;
+    profile.loaded = true;
+    profile.quick_replies.status = crangram_client::QuickReplyStatus::Ready;
+    profile.greeting = greeting;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::UpdateBusinessReply(change) = cmd {
+            sink.borrow_mut().push(change);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-automatic-replies").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    (robot, commands)
+}
+
+fn automatic_tap(robot: &mut support::Robot, tag: &str) {
+    let area = robot.find_by_tag("automatic-list").bounds().expect("list");
+    scroll_to(robot, tag, area.y + area.height);
+    assert!(robot.find_by_tag(tag).click(), "{tag}");
+    robot.wait_for_motion();
+}
+
+#[test]
+fn automatic_greeting_uses_the_chosen_shortcut_interval_and_audience() {
+    use crangram_client::{BusinessReplyChange as Change, ReplyTiming, ShortcutId};
+    let (mut robot, commands) = automatic_page(None);
+    automatic_tap(&mut robot, "automatic-shortcuts");
+    assert!(robot.find_by_text("/returns").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("21").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-audience");
+    automatic_tap(&mut robot, "automatic-contacts");
+    assert!(commands.borrow().is_empty());
+    automatic_tap(&mut robot, "automatic-save");
+    let log = commands.borrow();
+    let [
+        Change::Save {
+            previous: None,
+            rule,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one greeting")
+    };
+    assert_eq!(rule.shortcut, ShortcutId(4));
+    assert_eq!(rule.timing, ReplyTiming::Greeting { inactive_days: 21 });
+    assert!(rule.audience.contacts && !rule.audience.exclude_selected);
+}
+
+#[test]
+fn automatic_away_rule_needs_a_complete_period_and_supports_offline_only() {
+    use crangram_client::{AwaySchedule, BusinessReplyChange as Change, ReplyTiming};
+    let (mut robot, commands) = automatic_page(None);
+    assert!(robot.find_by_text("Away").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-shortcuts");
+    assert!(robot.find_by_text("/hours").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-custom");
+    assert!(robot.find_by_tag("automatic-start").exists());
+    assert!(!robot.find_by_tag("automatic-save").exists());
+    automatic_tap(&mut robot, "automatic-always");
+    automatic_tap(&mut robot, "automatic-offline");
+    automatic_tap(&mut robot, "automatic-audience");
+    assert!(robot.find_by_text("All except").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-save");
+    let log = commands.borrow();
+    let [
+        Change::Save {
+            previous: None,
+            rule,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one away rule")
+    };
+    assert_eq!(
+        rule.timing,
+        ReplyTiming::Away {
+            schedule: AwaySchedule::Always,
+            offline_only: false
+        }
+    );
+    assert!(rule.audience.exclude_selected);
+}
+
+#[test]
+fn automatic_disable_can_be_cancelled_and_requires_the_original_rule() {
+    use crangram_client::{
+        BusinessAudience, BusinessReply, BusinessReplyChange as Change, ReplyTiming, ShortcutId,
+    };
+    let rule = BusinessReply {
+        shortcut: ShortcutId(5),
+        timing: ReplyTiming::Greeting { inactive_days: 14 },
+        audience: BusinessAudience {
+            users: vec![82],
+            exclude_selected: true,
+            ..Default::default()
+        },
+    };
+    let (mut robot, commands) = automatic_page(Some(rule.clone()));
+    for tag in ["automatic-disable", "automatic-cancel", "automatic-disable"] {
+        automatic_tap(&mut robot, tag);
+    }
+    assert!(commands.borrow().is_empty());
+    automatic_tap(&mut robot, "automatic-confirm");
+    assert_eq!(commands.borrow().as_slice(), [Change::Disable(rule)]);
+}
+
+#[test]
+fn automatic_recipients_find_private_chats_and_never_replace_an_unavailable_exception() {
+    use crangram_client::{
+        BusinessAudience, BusinessReply, BusinessReplyChange as Change, ReplyTiming, ShortcutId,
+    };
+    let previous = BusinessReply {
+        shortcut: ShortcutId(5),
+        timing: ReplyTiming::Greeting { inactive_days: 14 },
+        audience: BusinessAudience {
+            users: vec![82],
+            exclude_selected: true,
+            ..Default::default()
+        },
+    };
+    let (mut robot, commands) = automatic_page(Some(previous.clone()));
+    automatic_tap(&mut robot, "automatic-audience");
+    assert!(robot.find_by_text("Remove Unavailable chat").exists());
+    automatic_tap(&mut robot, "automatic-search");
+    assert!(robot.shell_mut().on_paste("CHAT"));
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-add");
+    assert!(robot.find_by_text("Remove Chat").exists());
+    automatic_tap(&mut robot, "automatic-save");
+    let log = commands.borrow();
+    let [
+        Change::Save {
+            previous: Some(before),
+            rule,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one edit")
+    };
+    assert_eq!(before, &previous);
+    assert!(rule.audience.exclude_selected);
+    assert_eq!(rule.audience.users, [82, 1]);
+}

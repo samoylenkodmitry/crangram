@@ -197,6 +197,8 @@ pub enum ProfileMusicAction {
 /// Extended profile slice attached to [`crate::ChatInfoView`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtendedProfileView {
+    /// Published location and hours, when available.
+    pub business: crate::BusinessProfile,
     /// Only cached details are available until Telegram supplies a full channel peer.
     pub local_preview: bool,
     /// User's birthday, when visible.
@@ -239,11 +241,46 @@ pub struct ExtendedProfileView {
     pub common_chats_has_more: bool,
 }
 
+/// The Telegram list selected in the profile status chooser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmojiStatusList {
+    /// Suggestions supplied by Telegram.
+    Suggested,
+    /// Statuses previously used by the current account.
+    Recent,
+}
+
+/// Progress and accessible labels for selectable custom emoji statuses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StatusChoices {
+    /// The user has not opened a list.
+    #[default]
+    Closed,
+    /// A list request is in flight.
+    Loading(EmojiStatusList),
+    /// The selected list and its usable documents in Telegram order.
+    Ready(EmojiStatusList, Vec<crate::CustomEmojiMatch>),
+    /// A user action can retry this list.
+    Failed(EmojiStatusList),
+}
+
 /// Settings editor state for the logged-in user's own extended profile (`D07`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfExtendedProfileState {
+    /// Account-wide quick replies for private conversations.
+    pub quick_replies: crate::QuickReplies,
+    /// Automatic response for new or returning correspondents.
+    pub greeting: Option<crate::BusinessReply>,
+    /// Automatic absence response.
+    pub away: Option<crate::BusinessReply>,
+    /// Availability of the outside-opening-hours schedule.
+    pub business_hours_set: bool,
+    /// Owner's published chat links loaded on demand.
+    pub business_links: crate::BusinessLinks,
     /// Read-only Stars balance requested for this signed-in account.
     pub stars_balance: crate::StarsBalance,
+    /// Limits supplied by the current account's Telegram configuration.
+    pub account_limits: crate::AccountLimits,
     /// Activity loaded by the current account's transaction history page.
     pub stars_history: crate::StarsHistory,
     /// Recurring Stars payments for this account.
@@ -264,6 +301,8 @@ pub struct SelfExtendedProfileState {
     pub name_color: Option<PeerColorSummary>,
     /// Current profile header color.
     pub profile_color: Option<PeerColorSummary>,
+    /// The active list in the account's emoji status picker.
+    pub status_choices: StatusChoices,
     /// Current custom emoji status.
     pub emoji_status: Option<EmojiStatusSummary>,
     /// Broadcast channels owned/postable by the user that can be linked as personal channel.

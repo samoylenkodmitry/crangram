@@ -2,6 +2,7 @@
 
 mod center_active_tab;
 mod check_pill;
+mod media_reply_banner;
 mod search_input;
 use std::{rc::Rc, time::Duration};
 
@@ -27,6 +28,7 @@ use cranpose::{
 };
 use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{CollectFlow, snapshotFlow};
+pub(crate) use media_reply_banner::MediaReplyBanner;
 pub(crate) use search_input::SearchInput;
 
 use crate::{

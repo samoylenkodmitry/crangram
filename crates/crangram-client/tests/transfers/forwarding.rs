@@ -497,6 +497,15 @@ fn quote_client(sent: Arc<Mutex<Vec<functions::messages::SendMessage>>>) -> Sign
 fn quoted_history(
     mut send: impl FnMut(functions::messages::SendMessage) -> Reply + Send + 'static,
 ) -> SignedIn {
+    quote_server(move |body| {
+        if let Ok(req) = functions::messages::SendMessage::from_bytes(body) {
+            return send(req);
+        }
+        Reply::Silence
+    })
+}
+
+fn quote_server(mut respond: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
     let mut app = SignedIn::new(move |body| {
         if let Ok(req) = functions::messages::GetDialogs::from_bytes(body)
             && req.folder_id != Some(1)
@@ -516,11 +525,8 @@ fn quoted_history(
                 .to_bytes(),
             );
         }
-        if let Ok(req) = functions::messages::SendMessage::from_bytes(body) {
-            return send(req);
-        }
         assert!(functions::messages::ForwardMessages::from_bytes(body).is_err());
-        Reply::Silence
+        respond(body)
     });
     assert!(app.tick_until(|client| {
         let snapshot = client.snapshot_ref();
@@ -851,3 +857,5 @@ fn external_reply_cannot_retry_after_deletion_but_can_be_dismissed() {
             .any(|m| m.id == random_id)
     );
 }
+
+mod attachments;

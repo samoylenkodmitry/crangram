@@ -1,7 +1,10 @@
 //! Store-scoped ViewModel driving the Telegram deep-link & private-invite preview modal (`D09`).
 
 use coroflow::{MainScope, StateFlow};
-use crangram_client::{ChatId, ClientCommand, DeepLinkPreviewState};
+use crangram_client::{
+    ChatId, ClientCommand, DeepLinkPreviewState,
+    deep_link_preview::{GiftDecision, GiftOffer},
+};
 
 use crate::data::{AppServices, DialogsSlice, TelegramRepository};
 
@@ -30,6 +33,11 @@ impl DeepLinkViewModel {
         self.dialogs.clone()
     }
 
+    pub(crate) fn on_gift_decision(&self, offer: GiftOffer, decision: GiftDecision) {
+        self.telegram
+            .dispatch(ClientCommand::DecideGift { offer, decision });
+    }
+
     pub(crate) fn on_confirm_invite(&self, hash: String) {
         self.telegram
             .dispatch(ClientCommand::ConfirmPrivateInviteJoin { hash });
@@ -53,6 +61,11 @@ impl DeepLinkViewModel {
     pub(crate) fn on_join_folder(&self, slug: String) {
         self.telegram
             .dispatch(ClientCommand::ConfirmJoinFolderInvite { slug });
+    }
+
+    pub(crate) fn on_open_business_draft(&self, preview_id: u64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenBusinessDraft { preview_id });
     }
 
     pub(crate) fn on_apply_share(&self, chat: ChatId) {

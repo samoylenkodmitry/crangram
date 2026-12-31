@@ -38,6 +38,7 @@ pub(crate) fn populate_user_extended(
     });
     let pinned_music = full.saved_music.as_ref().and_then(extract_music_track);
     ExtendedProfileView {
+        business: crate::BusinessProfile::read(full),
         local_preview: false,
         birthday: full.birthday.as_ref().and_then(ProfileBirthday::from_tl),
         personal_channel,
@@ -575,7 +576,11 @@ pub(crate) fn on_accept_suggested_profile_photo_error(c: &mut TelegramClient, er
 }
 
 pub(crate) fn handle_load_self_extended(c: &mut TelegramClient) {
-    if c.self_extended_profile.loading {
+    if c.self_extended_profile.loading
+        || c.pending_rpcs
+            .values()
+            .any(|request| matches!(request, PendingRpc::UpdateBusinessReply(_)))
+    {
         return;
     }
     refresh_eligible_channels(c);
@@ -616,6 +621,7 @@ pub(crate) fn on_self_extended_result(c: &mut TelegramClient, seq: u64, body: &[
     let full = &resp.full_user;
     let self_user = c.session.user_id.and_then(|uid| c.users.get(&uid));
     c.self_extended_profile.loaded = true;
+    super::business_reply::read(&mut c.self_extended_profile, full);
     c.self_extended_profile.birthday = full.birthday.as_ref().and_then(ProfileBirthday::from_tl);
     c.self_extended_profile.personal_channel = full.personal_channel_id.and_then(|cid| {
         c.chats.get(&cid).map(|ch| PersonalChannelSummary {
@@ -849,12 +855,19 @@ pub(crate) fn handle_update_emoji_status(
     if !guard_self_ready(c) {
         return;
     }
+    if document_id == Some(0)
+        || until.is_some_and(|end| document_id.is_none() || i64::from(end) <= crate::schedule_now())
+    {
+        c.self_extended_profile.error = Some("Choose an emoji and a future expiry.".into());
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    }
     let tl_status = match document_id {
-        Some(doc_id) if doc_id != 0 => enums::EmojiStatus::EmojiStatus(types::EmojiStatus {
+        Some(doc_id) => enums::EmojiStatus::EmojiStatus(types::EmojiStatus {
             document_id: doc_id,
             until,
         }),
-        _ => enums::EmojiStatus::Empty(types::EmojiStatusEmpty),
+        None => enums::EmojiStatus::Empty(types::EmojiStatusEmpty),
     };
     let next = extract_emoji_status(Some(&tl_status));
     c.self_extended_profile.busy = true;
@@ -903,7 +916,7 @@ pub(crate) fn on_update_emoji_status_result(
 pub(crate) fn on_self_mutation_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
     c.self_extended_profile.busy = false;
     c.self_extended_profile.error = Some(if err.message == "PREMIUM_ACCOUNT_REQUIRED" {
-        "Telegram Premium is required by Telegram for this appearance option.".into()
+        "This setting requires Telegram Premium.".into()
     } else {
         format_rpc_error(err)
     });
@@ -911,7 +924,12 @@ pub(crate) fn on_self_mutation_error(c: &mut TelegramClient, err: &RpcErrorInfo)
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    super::quick_replies::disconnected(c);
+    super::business_links::disconnected(c);
     super::stars_balance::failed(c, c.stars_balance_seq);
+    super::account_limits::finish(c, c.limits_seq, None);
+    super::business_zone::finish(c, c.business_zone_seq, None);
+    super::emoji_status::finish(c, c.status_choices_seq, None);
     super::stars_history::failed(c, c.stars_history_seq);
     super::stars_history::subscriptions_failed(c, c.stars_subscriptions_seq);
     c.common_chats_seq = c.common_chats_seq.wrapping_add(1);
@@ -943,6 +961,7 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.saved_music_seq = c.saved_music_seq.wrapping_add(1);
     c.self_extended_seq = c.self_extended_seq.wrapping_add(1);
     c.active_contact_photo_users.clear();
+    c.status_choices_seq = c.status_choices_seq.wrapping_add(1);
     c.self_extended_profile = SelfExtendedProfileState::default();
 }
 

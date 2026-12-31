@@ -419,6 +419,51 @@ impl SettingsViewModel {
         self.telegram.self_extended_profile()
     }
 
+    pub(crate) fn on_change_business_link(
+        &self,
+        original: crangram_client::BusinessLink,
+        change: crangram_client::BusinessLinkChange,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ChangeBusinessLink { original, change });
+    }
+
+    pub(crate) fn on_open_business_replies(&self) {
+        self.page.set(super::SettingsPage::BusinessReplies);
+        self.telegram
+            .dispatch(ClientCommand::LoadSelfExtendedProfile);
+        self.telegram.dispatch(ClientCommand::QuickReply(
+            crangram_client::QuickReplyAction::Load,
+        ));
+    }
+
+    pub(crate) fn business_reply_editor(
+        &self,
+        scope: MainScope,
+        kind: super::ReplyKind,
+        previous: Option<crangram_client::BusinessReply>,
+    ) -> super::BusinessReplyEditor {
+        super::BusinessReplyEditor::new(scope, self.telegram.clone(), kind, previous)
+    }
+
+    pub(crate) fn on_open_quick_replies(&self) {
+        self.page.set(super::SettingsPage::QuickReplies);
+    }
+
+    pub(crate) fn quick_replies(&self, scope: MainScope) -> super::QuickRepliesViewModel {
+        super::QuickRepliesViewModel::new(scope, self.telegram.clone(), None)
+    }
+
+    pub(crate) fn on_open_business_links(&self) {
+        self.page.set(super::SettingsPage::BusinessLinks);
+        self.telegram.dispatch(ClientCommand::LoadBusinessLinks);
+    }
+
+    pub(crate) fn on_create_business_link(&self, title: String, message: String) {
+        self.telegram
+            .dispatch(ClientCommand::CreateBusinessLink { title, message });
+    }
+
     pub(crate) fn on_open_stars_history(&self) {
         self.page.set(super::SettingsPage::StarsHistory);
         self.on_load_stars_history(crangram_client::StarsPage::Latest);
@@ -436,6 +481,10 @@ impl SettingsViewModel {
             _ => return,
         };
         self.telegram.dispatch(command);
+    }
+
+    pub(crate) fn on_load_account_limits(&self) {
+        self.telegram.dispatch(ClientCommand::LoadAccountLimits);
     }
 
     pub(crate) fn on_load_stars(&self) {

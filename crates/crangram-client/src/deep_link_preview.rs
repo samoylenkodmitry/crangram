@@ -60,6 +60,17 @@ pub enum DeepLinkPreview {
         /// Direct chat, group, or channel start mode.
         scope: BotStartScope,
     },
+    /// Suggested message for a specific business. Confirmation opens a draft.
+    BusinessChat {
+        /// Identity of this preview. A newer link invalidates previous actions.
+        preview_id: u64,
+        /// User returned by Telegram.
+        chat: ChatId,
+        /// Business profile name.
+        name: String,
+        /// Editable text with the same markup as synced drafts.
+        message: String,
+    },
     /// Share intent preview (`t.me/share/url` / `tg://msg_url`).
     ShareIntent {
         /// Optional shared URL.
@@ -96,6 +107,21 @@ pub enum DeepLinkPreview {
         installed: bool,
         /// Whether the pack contains animated/video stickers.
         animated: bool,
+    },
+    /// Premium gift details and confirmation state. This never holds the slug.
+    GiftCode {
+        /// Number of days offered by Telegram.
+        days: i32,
+        /// Sender name when supplied with the response.
+        sender: Option<String>,
+        /// The original recipient of this gift, if disclosed.
+        recipient: GiftRecipient,
+        /// Display name of the signed-in account that would receive Premium.
+        account_name: Option<String>,
+        /// Available actions and redemption result.
+        stage: GiftStage,
+        /// Whether the gift came from a giveaway.
+        giveaway: bool,
     },
     /// Shareable folder preview (`chatlists.checkChatlistInvite`).
     FolderInvite {
@@ -159,4 +185,50 @@ impl DeepLinkPreviewState {
     pub const fn is_open(&self) -> bool {
         self.loading || self.preview.is_some() || self.error.is_some()
     }
+}
+
+/// A single step for one checked gift on one account. Contains no gift code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GiftOffer {
+    /// Account that would receive Premium.
+    pub account: i64,
+    /// Unique within this client's sequence of previews and decisions.
+    pub sequence: u64,
+}
+
+/// Current step in the gift sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GiftStage {
+    /// The gift was used before this preview.
+    Used,
+    /// An unused gift is ready for review.
+    Ready(GiftOffer),
+    /// Only this step permits a final decision.
+    Confirm(GiftOffer),
+    /// Telegram has not yet confirmed the outcome.
+    Redeeming,
+    /// Telegram accepted this redemption.
+    Redeemed,
+}
+
+/// A decision made on the displayed gift sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GiftDecision {
+    /// Open the confirmation prompt.
+    Review,
+    /// Go back without using the gift.
+    Cancel,
+    /// Apply this gift to the signed-in account.
+    Redeem,
+}
+
+/// Original recipient reported by Telegram.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GiftRecipient {
+    /// Telegram specified no recipient.
+    Unspecified,
+    /// The signed-in user.
+    CurrentAccount,
+    /// A different user. Telegram may omit the display name.
+    Other(Option<String>),
 }

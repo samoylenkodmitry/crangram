@@ -70,6 +70,15 @@ impl AlbumComposerViewModel {
         self.telegram.can_send_when_online()
     }
 
+    pub(crate) fn on_clear_reply(
+        &self,
+        chat: crangram_client::ChatId,
+        reply: crangram_client::DraftReply,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ClearAlbumReply { chat, reply });
+    }
+
     pub(crate) fn on_send(&self) {
         self.telegram.dispatch(ClientCommand::SendAlbum);
     }

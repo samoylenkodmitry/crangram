@@ -6,36 +6,7 @@ use super::{
     ClientError, MAX_STORED_BYTES, MAX_STORED_ITEMS, SliceReader, read_entities, write_entities,
     write_string,
 };
-use crate::{AttachmentReply, ChatId, MessageQuote, SelectedQuote};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DraftReply {
-    Local(AttachmentReply),
-    External(SelectedQuote),
-}
-
-impl DraftReply {
-    pub(crate) fn source(&self) -> Option<ChatId> {
-        match self {
-            Self::Local(_) => None,
-            Self::External(selection) => Some(selection.source),
-        }
-    }
-
-    pub(crate) fn id(&self) -> i64 {
-        match self {
-            Self::Local(reply) => reply.message_id,
-            Self::External(selection) => selection.message_id.into(),
-        }
-    }
-
-    pub(crate) fn quote(&self) -> Option<&MessageQuote> {
-        match self {
-            Self::Local(reply) => reply.quote.as_ref(),
-            Self::External(selection) => Some(&selection.excerpt),
-        }
-    }
-}
+use crate::{AttachmentReply, DraftReply, MessageQuote, SelectedQuote};
 
 /// Last Telegram update and the status of a local edit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

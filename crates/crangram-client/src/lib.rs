@@ -110,6 +110,21 @@ pub use in_app_browser::{
     InAppBrowserState, InAppBrowserTab, browser_display_host, suggested_download_name,
     validate_browser_url,
 };
+mod business_reply;
+pub use business_reply::{
+    AwaySchedule, BusinessAudience, BusinessReply, BusinessReplyChange, ReplyTiming,
+};
+mod quick_replies;
+pub use quick_replies::{
+    QuickReplies, QuickReplyAction, QuickReplyStatus, ReplyPart, ReplyReview, ReplyShortcut,
+    ShortcutChange, ShortcutId,
+};
+mod business_links;
+pub use business_links::{BusinessLink, BusinessLinkChange, BusinessLinkStatus, BusinessLinks};
+mod business_profile;
+pub use business_profile::{
+    BusinessHours, BusinessPoint, BusinessProfile, BusinessZone, OpeningInterval,
+};
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod call_history;
@@ -223,7 +238,9 @@ pub use stars_history::{
     StarSubscription, StarTransaction, StarTransferStatus, StarsHistory, StarsList, StarsPage,
     StarsSubscriptions, SubscriptionStatus,
 };
+mod account_limits;
 mod stars_balance;
+pub use account_limits::{AccountLimits, LimitPair};
 pub use stars_balance::{StarAmount, StarsBalance};
 mod fact_check;
 pub use fact_check::MessageFactCheck;
@@ -286,10 +303,10 @@ mod media_editor_effects;
 mod video_editor;
 pub use media_editor::{
     CaptionPlacement, CropPreset, CropRect, DrawPoint, DrawStroke, DrawStrokeColor,
-    EditedMediaRequest, LivePhotoMode, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
-    MIN_CROP_PERMILLE, MediaDeliveryFormat, MediaEditError, MediaEditSpec, MediaQuality,
-    MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits, decode_png,
-    encode_png, process_media_bytes,
+    EditedGifRequest, EditedMediaRequest, LivePhotoMode, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION,
+    MAX_EDITOR_PIXELS, MIN_CROP_PERMILLE, MediaDeliveryFormat, MediaEditError, MediaEditSpec,
+    MediaQuality, MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits,
+    decode_png, encode_png, process_media_bytes,
 };
 pub use media_editor_effects::{
     CropHandle, MAX_BLUR_RADIUS, MediaOverlay, PhotoAdjustments, StickerBadgeKind,
@@ -322,7 +339,7 @@ mod reply_excerpt;
 pub use reply_excerpt::{QuoteSource, ReplyExcerpt};
 
 mod message_quote;
-pub use message_quote::{MessageQuote, SelectedQuote};
+pub use message_quote::{DraftReply, MessageQuote, SelectedQuote};
 pub mod admin_log;
 pub use admin_log::{
     AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState,
@@ -424,7 +441,7 @@ pub use contacts_manage::{
     AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
     parse_csv_contacts, parse_vcard_contacts,
 };
-pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
+pub use deep_link::{BotStartScope, GiftCode, ProxyKind, StickerPackKind};
 pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
 pub use dialog_batch::{
     DEFAULT_ARCHIVED_PIN_LIMIT, DEFAULT_MAIN_PIN_LIMIT, DialogBatchAction, DialogBatchFailure,
@@ -436,9 +453,10 @@ pub use discussion::{
 };
 pub use error::ClientError;
 pub use extended_profile::{
-    CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
+    CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusList, EmojiStatusSummary,
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
     ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
+    StatusChoices,
 };
 pub use group_moderation::{
     AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,

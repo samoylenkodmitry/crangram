@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **627 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **656 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 466 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 495 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 390 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 409 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -345,7 +345,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Selection and replies
 
 <details>
-<summary>14 checks · M03 M18 M23</summary>
+<summary>15 checks · M03 M18 M23</summary>
 
 [Replies and quotes](https://telegram.org/blog/reply-revolution) · [Threads](https://core.telegram.org/api/threads) · [Content protection](https://core.telegram.org/api/content-protection)
 
@@ -354,6 +354,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Swipe a message to reply | Tested | A left swipe opens Reply and keeps the original bubble in place. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
 | Select a word inside a bubble | Tested | The selection menu offers a quote of the selected excerpt. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Move selection from post to comment | Tested | Only the newly selected comment supplies the quote. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Draft a reply to a selected comment in another chat | Tested | Open composer preserves the discussion group, comment number and excerpt after the thread closes. Deleting the comment removes the quote. | [UI](crates/crangram-ui/tests/discussion.rs) · [Client](crates/crangram-client/tests/transfers/comments.rs) |
 | Quote from an expanded block | Tested | The range keeps its offset in the original message. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Drag selection handles through a long post | Device | Check auto-scroll and one visible toolbar near the keyboard on a phone. | [UI](crates/crangram-ui/tests/composer.rs) · [UI](crates/crangram-ui/tests/discussion.rs) |
 | Dismiss a reply while writing | Tested | The draft stays in the field. | [UI](crates/crangram-ui/tests/composer.rs) |
@@ -395,7 +396,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Drafts and delivery recovery
 
 <details>
-<summary>17 checks · M04 A12</summary>
+<summary>20 checks · M03 M04 A12</summary>
 
 [Drafts](https://core.telegram.org/api/drafts) · [Updates](https://core.telegram.org/api/updates) · [Errors](https://core.telegram.org/api/errors)
 
@@ -411,7 +412,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Hide or reposition a link preview without typing again | In v0.1.20 | The composer sends changes to the draft for the current chat or topic. Message edits leave the draft alone. | [UI](crates/crangram-ui/tests/link_previews.rs) · [Topic](crates/crangram-ui/tests/composer.rs) |
 | Receive a preview change for unchanged text | In v0.1.20 | The open composer reflects a remote change without a second save or a typing notification. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [UI](crates/crangram-ui/tests/link_previews.rs) |
 | Remove the last link in a draft | In v0.1.20 | A new link uses automatic placement after the saved draft loses its last link. | [Client](crates/crangram-client/tests/transfers/drafts.rs) |
-| Sync a quoted reply draft | Partial | Chat and topic drafts retain the original conversation, message number and formatted excerpt after restart. The composer opens the source and checks the selection before a [text reply](crates/crangram-client/tests/transfers/forwarding.rs). Deleting the original leaves the unsent text intact. Cross-chat attachments and two-device conflicts still need checks. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [Composer](crates/crangram-ui/tests/composer.rs) |
+| Sync a quoted reply draft | Partial | Chat and topic drafts retain the original conversation, message number and formatted excerpt after restart. The composer opens the source and checks the selection before a [text reply](crates/crangram-client/tests/transfers/forwarding.rs). Deleting the original leaves the unsent text intact. Two-device conflicts still need checks. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [Composer](crates/crangram-ui/tests/composer.rs) |
+| Reply to a quote from another chat with a photo or original file | Tested | Choose Reply in… and Open composer. The picker keeps the source chat and selection. Existing reply drafts block replacement. The client checks the original formatting before submission and retry. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) · [Upload](crates/crangram-client/tests/transfers/forwarding/attachments.rs) |
+| Send an edited photo with a quote from another chat | Tested | The editor keeps the caption, rotation and spoiler. A rejected quote leaves the edits open. Remove the quote to retry without it. The text draft stays intact. | [Editor](crates/crangram-ui/tests/media_editor.rs) · [Upload](crates/crangram-client/tests/transfers/forwarding/attachments/edited_and_albums.rs) |
+| Send a photo album with a quote from another chat | Tested | One quote applies to the whole album. The client checks the passage again after upload. Deleting the source blocks delivery and keeps the photos until the sender removes the quote or cancels. | [Album](crates/crangram-ui/tests/album_composer.rs) · [Upload](crates/crangram-client/tests/transfers/forwarding/attachments/edited_and_albums.rs) |
 | Restore a pending effect in a cloud draft | In v0.1.20 | Private drafts keep the effect when the text changes. The composer follows a newer effect choice from another device. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) · [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
 | Retry an offline text send | Partial | Text and [cross-chat replies](crates/crangram-client/tests/transfers/forwarding/recovery.rs) survive restart. The original link lets the user reopen a missing post. Retry checks the [selected text and formatting](crates/crangram-client/tests/transfers/offline_composer/quoted.rs) and current permissions. It keeps the request ID and newer drafts. Two-device checks remain open. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Accept a late acknowledgement | Tested | A delayed confirmation can resolve an unconfirmed send after restart. Dismissal removes only the chosen local copy. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
@@ -526,7 +530,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Stickers and GIFs
 
 <details>
-<summary>16 checks · B08 C07 C08</summary>
+<summary>17 checks · B08 C07 C08</summary>
 
 [Stickers](https://core.telegram.org/api/stickers) · [GIFs](https://core.telegram.org/api/gifs) · [Custom emoji](https://core.telegram.org/api/custom-emoji) · [Emoji categories](https://core.telegram.org/api/emoji-categories) · [GIF search](https://telegram.org/blog/communities-editor-invisible-messages)
 
@@ -547,7 +551,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Save and remove GIFs | Tested | The GIF tab dispatches both operations. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
 | Load GIF content from a previous run | Tested | The client reads cached content from the blob store. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Play a GIF as data arrives | In v0.1.20 | Cloud [MP4 animations](https://telegram.org/blog/gif-revolution) share the download. [Cranpose #4057](https://github.com/samoylenkodmitry/Cranpose/pull/4057) paces silent video so the next picture appears before the missing tail arrives. Spoilers wait for a tap. The player keeps its frame when the download finishes. Other formats still need the whole file. | [Client](crates/crangram-client/tests/transfers/downloads.rs) · [UI](crates/crangram-ui/tests/media_playback.rs) |
-| Edit an existing GIF before sending | Tested | Saved and searched GIF picker tiles include an Edit action that opens the GIF in the pre-send media editor for crop, drawing, and captions before sending. | [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
+| Edit a GIF caption or spoiler before sending | Tested | The editor sends the original Telegram animation with a formatted caption, caption position and spoiler choice. It keeps the edits if the GIF disappears from the picker before submission. Frame cropping and drawing remain unavailable. | [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) · [Editor](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
+| Choose a GIF with no preview | Tested | Saved GIFs and search results with an original document support caption edits in cloud chats. A missing thumbnail shows a notice. Inline results without a document keep their normal send action. | [Picker](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
 
 </details>
 
@@ -1088,16 +1093,24 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>42 checks · E01–E03</summary>
+<summary>50 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Inspect Premium status and higher limits | Eligibility | Check server limits for upload size, accounts, folders and pinned chats. | — |
+| Compare Standard and Premium limits | Tested | Settings requests the [account configuration](https://core.telegram.org/api/config) on demand. CranGram compares up to 22 limits, including chats per folder and stories per week. It shows the plan when known and skips incomplete or ambiguous pairs. Retry requests fresh data. | [Client](crates/crangram-client/tests/transfers/account_limits.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| See Telegram’s file size limit | Tested | The comparison converts the server’s part counts to a maximum file size using Telegram’s [largest upload part](https://core.telegram.org/api/files#uploading-files). Actual transfers also depend on the device and sender. | [Client](crates/crangram-client/tests/transfers/account_limits.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Verify Premium limits with eligible accounts | Eligibility | Check enforcement for file uploads, accounts, folders and pinned chats. | — |
 | Manage a subscription | Eligibility | Check renewal, cancellation and the storefront for the selected platform. | — |
-| Redeem or send a gift subscription | Eligibility | Check recipient identity and gift code validity. | — |
-| Set an animated emoji status | Eligibility | Check expiration and account rights. | — |
+| Preview a Premium gift code | Tested | Both [link formats](https://core.telegram.org/api/links#premium-giftcode-links) request a [read-only check](https://core.telegram.org/method/payments.checkGiftCode). The sheet shows the duration, original recipient and redemption status. The preview omits the gift code. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) |
+| Review a gift before redemption | Tested | [Gifts can change hands](https://core.telegram.org/api/giveaways). The sheet warns about a different original recipient. Cancel returns to the preview. Changing the account or preview invalidates a pending confirmation. | [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) · [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) |
+| Apply a Premium gift to the current account | Tested | A final tap sends one [redemption request](https://core.telegram.org/method/payments.applyGiftCode). An account update refreshes the profile, limits and effect picker even after the sheet closes. A disconnect requires another check. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) |
+| Redeem or send a gift subscription | Eligibility | Verify redemption and subscription dates on an eligible account. Gift purchases and delivery still need implementation. | — |
+| Choose a profile status from Telegram | Tested | Settings loads [suggestions](https://core.telegram.org/method/account.getDefaultEmojiStatuses) or [recent statuses](https://core.telegram.org/method/account.getRecentEmojiStatuses) on demand. The picker resolves emoji documents in Telegram order and ignores late results from another list. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) · [Picker](crates/crangram-ui/tests/extended_profile.rs) |
+| Set, time or clear a custom emoji status | Tested | The date and time picker sets an optional [expiry](https://core.telegram.org/constructor/emojiStatus). Set Emoji Status applies the selection. Clear removes the status. Invalid dates and zero IDs trigger no request. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
+| Refresh and expire a visible profile status | Tested | The client accepts [status updates](https://core.telegram.org/constructor/updateUserEmojiStatus) from other sessions. A virtual clock tests expiration while the profile stays open. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
+| Set an animated emoji status | Eligibility | Verify Premium access, artwork and cross-device expiration on a real account. Collectible status selection remains open. | — |
 | Preview an invoice | Partial | [Invoice cards](https://core.telegram.org/constructor/messageMediaInvoice) show the total in currency units or Stars. They identify test invoices and shipping address requests. Unpaid cards open an order review. Invoice attachments and payment submission remain incomplete. | [Prices](crates/crangram-client/tests/media_playback.rs) · [Checkout guard](crates/crangram-ui/tests/bot_interactions.rs) |
 | Review an unpaid invoice | Tested | Review order requests the [payment form](https://core.telegram.org/method/payments.getPaymentForm) for the selected message. The dialog identifies test orders and recurring payments. | [Client](crates/crangram-client/tests/transfers/checkout.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Check item prices and discounts | Tested | The client checks the sum of signed line items against the original currency and amount. A changed price requires a new review. | [Invoice checks](crates/crangram-client/tests/transfers/checkout.rs) |
@@ -1164,16 +1177,32 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Business and automation
 
 <details>
-<summary>11 checks · E05 E08</summary>
+<summary>27 checks · E05 E08</summary>
 
 [Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Show business hours and address | Eligibility | Check local time and map display. | — |
-| Create reusable quick replies | Eligibility | Check a shortcut with multiple messages and attachments. | — |
-| Configure greeting or away messages | Eligibility | Check audience filters and schedule boundaries. | — |
-| Create a business chat link | Eligibility | Check the prefilled message and tap count. | — |
+| Read a business address and open its map pin | Tested | A [published address](https://core.telegram.org/constructor/businessLocation) appears even without a valid pin. The map opens only after a tap. Invalid coordinates never reach the map handler. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) · [Map action](crates/crangram-ui/tests/extended_profile.rs) |
+| Expand weekly business hours | Tested | The profile labels the business time zone and [open state at refresh](https://core.telegram.org/constructor/businessWorkHours). It respects the clock format, keeps breaks and splits overnight periods at midnight, including Sunday into Monday. | [Intervals](crates/crangram-client/tests/transfers/extended_profile.rs) · [Profile](crates/crangram-ui/tests/extended_profile.rs) |
+| Switch to local business hours | Tested | Show my local time uses the current offsets from [Telegram](https://core.telegram.org/method/help.getTimezonesList) and the device. The original schedule stays visible if a lookup fails. The conversion applies current offsets to the whole week. | [Time zones](crates/crangram-client/tests/transfers/extended_profile.rs) · [Toggle](crates/crangram-ui/tests/extended_profile.rs) |
+| Show business hours and address | Eligibility | Check real business profiles, daylight saving transitions and the system map app. Business profile editing remains open. | — |
+| Create a quick reply or append text | Tested | Settings checks the [shortcut name and limits](https://core.telegram.org/method/messages.checkQuickReplyShortcut) before editing. The owner can add formatted text to a new or existing shortcut. Saving preserves the current draft. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Review and send a quick reply | Tested | The attachment menu in a private chat lists [shortcuts](https://core.telegram.org/api/business#quick-reply-shortcuts). Review shows the text and media labels. Send uses the reviewed IDs. A remote change invalidates the selection. | [Picker](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Rename a quick reply | Tested | The [name editor](https://core.telegram.org/method/messages.editQuickReplyShortcut) starts with the current command. The owner cannot reuse another shortcut name. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Reorder quick replies | Tested | Move up and Move down submit the [full shortcut order](https://core.telegram.org/method/messages.reorderQuickReplies). The order of messages inside a shortcut stays intact. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Delete a quick reply | Tested | The owner reviews the messages before [deleting a shortcut](https://core.telegram.org/method/messages.deleteQuickReplyShortcut). A second tap confirms the action. A stale review blocks deletion. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
+| Verify shortcut delivery and management | Eligibility | Check multi-message delivery and the order across accounts and devices. The editor still needs attachment creation and removal. | — |
+| Configure or disable [greetings](https://core.telegram.org/constructor/inputBusinessGreetingMessage) | Tested | Settings offers a saved quick reply and the four inactivity intervals. Disabling a greeting requires confirmation. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies/automatic.rs) |
+| Select [automatic reply recipients](https://core.telegram.org/constructor/inputBusinessRecipients) | Tested | Choose categories or private chats. All except inverts the selection. The client refuses to drop unresolved recipients. | [Client](crates/crangram-client/tests/transfers/quick_replies/automatic.rs) |
+| Schedule an [away reply](https://core.telegram.org/constructor/inputBusinessAwayMessage) | Tested | Choose Always, outside published hours or a custom period. The client validates the end time and sends the offline setting. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies/automatic.rs) |
+| Verify greeting and away delivery | Eligibility | Check live recipient filtering and schedule boundaries on a Business account. | — |
+| Open a business chat link | Tested | Both [link formats](https://core.telegram.org/api/links#business-chat-links) show the recipient and suggested message. Add to draft keeps earlier text. The sender can edit the message before sending. Closing a preview cancels late results. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
+| See business links and their view counts | Tested | Settings loads the owner's [link list](https://core.telegram.org/method/account.getBusinessChatLinks) on request. The list shows the private label and the address. Copy link uses the returned URL. Reading the list never resolves a link. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
+| Create a business chat link | Tested | The owner can choose a private label and formatted message. A single submission waits for the [server URL](https://core.telegram.org/method/account.createBusinessChatLink). After an uncertain response the owner must refresh before retrying. | [Form](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
+| Edit a business chat link | Tested | The form starts with the existing label and suggested message. The client checks the [updated address](https://core.telegram.org/method/account.editBusinessChatLink) before replacing the row. | [Editor](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
+| Delete a business chat link | Tested | The owner can cancel or confirm. A stale selection cannot revoke a changed link. The row stays until [Telegram confirms](https://core.telegram.org/method/account.deleteBusinessChatLink) deletion. | [Confirmation](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
+| Verify business chat links on Telegram | Eligibility | Check account access, the live view counter and the suggested message on a recipient account. Check the old URL after revocation. | — |
 | Connect a bot to selected chats | Eligibility | Check scopes, exclusion rules and revocation. | — |
 | Mention a guest bot in a conversation | Tested | Decodes `user.bot_guestchat` and `message.guestchat_via_from`, displays composer message-scope notice (`guest-bot-scope-banner`) and bubble reply attribution (`guest-bot-reply-badge-*`) in `bot_management.rs` + `message_view.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Allow communication between bots | Tested | Layer 237 `bots.setBotSettings` (`bot_to_bot_communication_mode`) toggle with explicit shared-chat exchange visibility notice in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |

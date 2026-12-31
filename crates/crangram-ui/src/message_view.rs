@@ -4681,7 +4681,20 @@ pub(crate) fn ComposerArea(
         .collectAsStateWithLifecycle()
         .get();
     let bot_chat = vm.get().bot_chat().collectAsStateWithLifecycle().get();
+    let show_quick_replies = rememberMutableStateOf(|| false);
     let can_expire = chat_id.is_other_user(owner) && !bot_chat.is_bot_chat;
+    let can_use_shortcuts = schedule_enabled
+        && can_expire
+        && matches!(composer_mode, ComposerMode::Normal)
+        && matches!(delivery_mode, SendDeliveryMode::Normal);
+    if can_use_shortcuts && show_quick_replies.get() {
+        crate::quick_replies::QuickRepliesSheet(
+            chat_id,
+            vm,
+            palette,
+            Callback::new(move || show_quick_replies.set(false)),
+        );
+    }
     let has_messages = !vm
         .get()
         .ui_state()
@@ -4875,7 +4888,7 @@ pub(crate) fn ComposerArea(
                 );
             });
             let tray_focus = composer_focus.clone();
-            AttachmentTray(!external && show_attach.get(), move || {
+            AttachmentTray(show_attach.get(), move || {
                 let tray_focus = tray_focus.clone();
                 let scroll = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
                 Column(
@@ -4897,7 +4910,7 @@ pub(crate) fn ComposerArea(
                             .ephemeral_mode()
                             .collectAsStateWithLifecycle()
                             .get();
-                        let private_chat = schedule_enabled && can_expire;
+                        let private_chat = !external && schedule_enabled && can_expire;
                         let disappearing = private_chat && expiry.is_ephemeral();
                         if !disappearing {
                             ComposerFormatStrip(
@@ -5004,6 +5017,19 @@ pub(crate) fn ComposerArea(
                                 if disappearing {
                                     return;
                                 }
+                                AttachmentAction(
+                                    IconKind::Document,
+                                    if scheduled_attachment {
+                                        "Schedule file"
+                                    } else {
+                                        "File"
+                                    },
+                                    palette,
+                                    move || {
+                                        show_attach.set(false);
+                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
+                                    },
+                                );
                                 if !chat_id.is_secret() {
                                     Box(
                                         Modifier::empty().test_tag("composer-attach-album"),
@@ -5036,19 +5062,28 @@ pub(crate) fn ComposerArea(
                                         );
                                     },
                                 );
-                                AttachmentAction(
-                                    IconKind::Document,
-                                    if scheduled_attachment {
-                                        "Schedule file"
-                                    } else {
-                                        "File"
-                                    },
-                                    palette,
-                                    move || {
-                                        show_attach.set(false);
-                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
-                                    },
-                                );
+                                // Other pickers cannot preserve a reply to another chat.
+                                if external {
+                                    return;
+                                }
+                                if !chat_id.is_secret() {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-effects-dice-btn"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            AttachmentAction(
+                                                IconKind::Emoji,
+                                                "Dice & Effects",
+                                                palette,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    effect_picker
+                                                        .set(Some(EffectPickerSource::Attachment));
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                                 Box(
                                     Modifier::empty().test_tag("composer-attach-round-video"),
                                     BoxSpec::new(),
@@ -5097,22 +5132,6 @@ pub(crate) fn ComposerArea(
                                                 move || {
                                                     show_attach.set(false);
                                                     vm.get().on_open_rich_composer(chat_id, None);
-                                                },
-                                            );
-                                        },
-                                    );
-                                    Box(
-                                        Modifier::empty().test_tag("composer-effects-dice-btn"),
-                                        BoxSpec::new(),
-                                        move || {
-                                            AttachmentAction(
-                                                IconKind::Emoji,
-                                                "Dice & Effects",
-                                                palette,
-                                                move || {
-                                                    show_attach.set(false);
-                                                    effect_picker
-                                                        .set(Some(EffectPickerSource::Attachment));
                                                 },
                                             );
                                         },
@@ -5199,6 +5218,23 @@ pub(crate) fn ComposerArea(
                                         trigger_menu_paste(&paste_click);
                                     });
                                 }
+                                if !disappearing && can_use_shortcuts {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-quick-replies"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            AttachmentAction(
+                                                IconKind::Reply,
+                                                "Quick replies",
+                                                palette,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_quick_replies.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                             },
                         );
                     },
@@ -5227,7 +5263,7 @@ pub(crate) fn ComposerArea(
                     on_up_empty: on_up_empty.clone(),
                     send_cb: send_cb.clone(),
                     can_submit: !offline && !pending,
-                    text_only: external,
+                    external_quote: external,
                     choose_effect: can_pick_effect.then(|| {
                         Callback::new(move || {
                             show_attach.set(false);
@@ -5386,7 +5422,7 @@ struct ComposerInputSlot {
     on_up_empty: Callback,
     send_cb: Callback,
     can_submit: bool,
-    text_only: bool,
+    external_quote: bool,
     choose_effect: Option<Callback>,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
@@ -5475,29 +5511,23 @@ fn ComposerInputOrRecordingSlot(
                     on_open_send_as.clone(),
                 );
             }
-            if !slot.text_only {
-                Box(
-                    Modifier::empty().test_tag("composer-attach-btn"),
-                    BoxSpec::new(),
-                    move || {
-                        VectorIconButton(
-                            if show_attach.get() {
-                                IconKind::Close
-                            } else if look.is_drop {
-                                IconKind::Line(LineIcon::Plus)
-                            } else {
-                                IconKind::Attach
-                            },
-                            IconButtonSpec::round(
-                                palette.surface,
-                                palette.text_primary,
-                                look.button,
-                            ),
-                            move || show_attach.set(!show_attach.get()),
-                        );
-                    },
-                );
-            }
+            Box(
+                Modifier::empty().test_tag("composer-attach-btn"),
+                BoxSpec::new(),
+                move || {
+                    VectorIconButton(
+                        if show_attach.get() {
+                            IconKind::Close
+                        } else if look.is_drop {
+                            IconKind::Line(LineIcon::Plus)
+                        } else {
+                            IconKind::Attach
+                        },
+                        IconButtonSpec::round(palette.surface, palette.text_primary, look.button),
+                        move || show_attach.set(!show_attach.get()),
+                    );
+                },
+            );
             let field = {
                 let send = send_cb.clone();
                 let up = on_up_empty.clone();
@@ -5526,7 +5556,7 @@ fn ComposerInputOrRecordingSlot(
                     });
                 }
             };
-            let has_emoji = !slot.text_only;
+            let has_emoji = !slot.external_quote;
             if look.is_drop {
                 Box(
                     Modifier::empty().weight(1.0),
@@ -5545,7 +5575,7 @@ fn ComposerInputOrRecordingSlot(
                 }
             }
             // Clear glass keeps the round video among the attachments.
-            if !has_text && !slot.text_only && !look.is_drop {
+            if !has_text && !slot.external_quote && !look.is_drop {
                 Box(
                     Modifier::empty().test_tag("composer-round-video-btn"),
                     BoxSpec::new(),
@@ -5567,7 +5597,7 @@ fn ComposerInputOrRecordingSlot(
                 );
             }
             let send = send_cb.clone();
-            let kind = if has_text || slot.text_only {
+            let kind = if has_text || slot.external_quote {
                 IconKind::Send
             } else {
                 IconKind::Mic
@@ -5575,7 +5605,7 @@ fn ComposerInputOrRecordingSlot(
             let enabled = if has_text {
                 slot.can_submit
             } else {
-                !slot.text_only
+                !slot.external_quote
             };
             let spec = if enabled && look.is_drop && !has_text {
                 IconButtonSpec::round(palette.surface, palette.text_primary, look.button)
@@ -5584,7 +5614,7 @@ fn ComposerInputOrRecordingSlot(
             } else {
                 IconButtonSpec::round(palette.surface, palette.text_muted, look.button)
             };
-            let mut button = Modifier::empty().test_tag(if has_text || slot.text_only {
+            let mut button = Modifier::empty().test_tag(if has_text || slot.external_quote {
                 "composer-send-btn"
             } else {
                 "composer-mic-btn"

@@ -439,10 +439,12 @@ fn album_quotes_survive_a_topic_switch_and_a_late_picker_cannot_reopen_a_closed_
     };
     let open = || ClientCommand::ComposeAlbum {
         target,
-        reply: Some(crangram_client::AttachmentReply {
-            message_id: 75,
-            quote: crangram_client::MessageQuote::selected("🦀 notes", &[], 5, 10),
-        }),
+        reply: Some(crangram_client::DraftReply::Local(
+            crangram_client::AttachmentReply {
+                message_id: 75,
+                quote: crangram_client::MessageQuote::selected("🦀 notes", &[], 5, 10),
+            },
+        )),
     };
     app.client.dispatch(open());
     app.client.tick();

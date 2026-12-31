@@ -751,3 +751,71 @@ fn sticker_pack_creation_gif_search_save_unsave_and_home_dc_migration() {
             && !c.snapshot_ref().sticker_gif_catalog.loading_discovery
     }));
 }
+
+fn edited_animation(doc_id: i64) -> ClientCommand {
+    ClientCommand::SendEditedGif {
+        target: crangram_client::client::DraftTarget {
+            chat: ChatId::User(super::media_editor::PEER_USER_ID),
+            topic_id: None,
+        },
+        request: crangram_client::EditedGifRequest {
+            doc_id,
+            caption: "**Original** animation".into(),
+            placement: crangram_client::CaptionPlacement::Above,
+            spoiler: crangram_client::MediaSpoilerMode::Spoiler,
+            reply: None,
+            delivery: crangram_client::SendDeliveryMode::Silent,
+            effect_id: None,
+        },
+    }
+}
+
+#[test]
+fn a_captioned_gif_uses_the_original_document_without_uploading_a_thumbnail() {
+    use crangram_client::client::DispatchFeedback;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&sent);
+    let mut app = super::media_editor::photo_session(move |query| {
+        if functions::messages::GetSavedGifs::from_bytes(query).is_ok() {
+            return Reply::Result(
+                types::messages::SavedGifs {
+                    hash: 1,
+                    gifs: vec![sample_gif_doc(901)],
+                }
+                .to_bytes(),
+            );
+        }
+        assert!(functions::upload::SaveFilePart::from_bytes(query).is_err());
+        if let Ok(request) = functions::messages::SendMedia::from_bytes(query) {
+            lock(&record).push(request);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadSavedGifs);
+    assert!(app.tick_until(|c| !c.snapshot_ref().expression_picker.saved_gifs.is_empty()));
+    assert_eq!(
+        app.client.dispatch_with_feedback(edited_animation(902)),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(edited_animation(901)),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|_| !lock(&sent).is_empty()));
+    let sent = lock(&sent);
+    assert_eq!(sent.len(), 1);
+    let request = &sent[0];
+    assert!(request.silent && request.invert_media && !request.clear_draft);
+    assert_eq!(request.message, "Original animation");
+    assert_eq!(request.entities.as_ref().expect("bold caption").len(), 1);
+    let enums::InputMedia::Document(media) = &request.media else {
+        panic!("expected the original animation")
+    };
+    assert!(media.spoiler);
+    let enums::InputDocument::InputDocument(doc) = &media.id else {
+        panic!("expected a document reference")
+    };
+    assert_eq!(doc.id, 901);
+    assert_eq!(doc.access_hash, 9010);
+    assert_eq!(doc.file_reference, [3, 4]);
+}

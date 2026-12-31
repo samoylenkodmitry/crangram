@@ -2684,6 +2684,13 @@ pub enum ClientCommand {
         /// Reply typed in the recipient picker.
         response: crate::RichText,
     },
+    /// Opens the destination composer with this selection and retains both text drafts.
+    ComposeQuotedReply {
+        /// Source message and exact selection.
+        selection: crate::SelectedQuote,
+        /// Writable cloud chat for the unsent reply.
+        destination: ChatId,
+    },
     /// Opens the original from a restored cross-chat quote banner.
     OpenDraftQuote {
         /// Composer that currently owns the draft.
@@ -2828,6 +2835,23 @@ pub enum ClientCommand {
     },
     /// Dismisses the open message reaction participant list.
     ClearMessageReactions,
+    /// Sends a picked photo or file in reply to a quote from another chat.
+    SendQuotedAttachment {
+        /// Destination captured before the picker opened.
+        target: crate::client::DraftTarget,
+        /// Original chat, message and selected text.
+        selection: crate::SelectedQuote,
+        /// Photo or uncompressed file.
+        kind: AttachmentKind,
+        /// Delivery mode captured with the selection.
+        delivery: SendDeliveryMode,
+        /// Original filename.
+        file_name: String,
+        /// Original MIME type.
+        mime_type: String,
+        /// Picked content.
+        bytes: Vec<u8>,
+    },
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
         /// Destination captured when the user started the upload.
@@ -2849,6 +2873,13 @@ pub enum ClientCommand {
         target: crate::client::DraftTarget,
         /// Edited media payload and edit specification.
         request: Box<crate::EditedMediaRequest>,
+    },
+    /// Sends an original Telegram animation with caption or spoiler edits.
+    SendEditedGif {
+        /// Destination captured when the editor opened.
+        target: crate::client::DraftTarget,
+        /// Options for the existing animation.
+        request: crate::EditedGifRequest,
     },
     /// Starts recording a voice note through `cranpose_audio::open_microphone`.
     StartVoiceRecording,
@@ -3634,10 +3665,22 @@ pub enum ClientCommand {
         /// Folder invite slug.
         slug: String,
     },
+    /// Adds the displayed business message to a draft without sending it.
+    OpenBusinessDraft {
+        /// Identity of the preview confirmed by the user.
+        preview_id: u64,
+    },
     /// Saves the active share-intent link/text as a draft in the chosen chat and opens it (`D09`).
     ApplyShareIntent {
         /// Destination chat chosen by the user.
         chat: ChatId,
+    },
+    /// Advances the selected Premium gift sheet by one step.
+    DecideGift {
+        /// Identifies the displayed step and account.
+        offer: crate::deep_link_preview::GiftOffer,
+        /// User intent for this step.
+        decision: crate::deep_link_preview::GiftDecision,
     },
     /// Closes the active deep-link preview modal (`D09`).
     CloseDeepLinkPreview,
@@ -3688,14 +3731,40 @@ pub enum ClientCommand {
         /// Telegram file reference bytes.
         file_reference: Vec<u8>,
     },
+    /// Manage or send Telegram Business quick replies.
+    QuickReply(crate::QuickReplyAction),
+    /// Change a greeting or away rule in the owner's Telegram Business settings.
+    UpdateBusinessReply(crate::BusinessReplyChange),
+    /// Changes an existing link if its contents still match the reviewed entry.
+    ChangeBusinessLink {
+        /// Link displayed to the owner before confirmation.
+        original: crate::BusinessLink,
+        /// Requested change.
+        change: crate::BusinessLinkChange,
+    },
+    /// Fetches the current account's business chat links and view counts.
+    LoadBusinessLinks,
+    /// Creates a public link to a suggested private message.
+    CreateBusinessLink {
+        /// Private label for the owner.
+        title: String,
+        /// Optional formatted message shown to the visitor.
+        message: String,
+    },
     /// Requests the current account's read-only Telegram Stars balance.
     LoadStarsBalance,
+    /// Retrieves Telegram's current standard and Premium limits.
+    LoadAccountLimits,
     /// Requests one page of the current account's Telegram Stars transactions.
     LoadStarsHistory(crate::StarsPage),
     /// Request the current user's Stars subscriptions without changing their renewal state.
     LoadStarsSubscriptions(crate::StarsPage),
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
+    /// Fetches Telegram's current offset for the visible business profile.
+    LoadBusinessZone(ChatId),
+    /// Requests selectable custom emoji for the profile status.
+    LoadEmojiStatuses(crate::EmojiStatusList),
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
     UpdateBirthday(Option<crate::ProfileBirthday>),
     /// Links or removes the logged-in user's personal channel (`account.updatePersonalChannel`, `D07`).
@@ -5130,7 +5199,14 @@ pub enum ClientCommand {
         /// Chat and optional topic at the time of the action.
         target: crate::client::DraftTarget,
         /// Original message or selected excerpt, independent of the text draft.
-        reply: Option<AttachmentReply>,
+        reply: Option<crate::DraftReply>,
+    },
+    /// Detaches the displayed reply while retaining the album and the chat draft.
+    ClearAlbumReply {
+        /// Destination of the open composer.
+        chat: ChatId,
+        /// Reply shown when the user chose Remove.
+        reply: crate::DraftReply,
     },
     /// Closes the album composer and discards queued items.
     CloseAlbumComposer,

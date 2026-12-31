@@ -54,24 +54,21 @@ pub(super) fn send_attachment(
     target: DraftTarget,
     mut request: messages::SendMedia,
     delivery: crate::SendDeliveryMode,
-) {
+) -> super::DispatchFeedback {
     // Uploading a large file can outlast its delivery time or a presence permission.
-    match validate_single(c, target.chat, delivery) {
-        Err(reason) => c.status_banner = Some(reason.into()),
-        Ok(date) => {
-            request.schedule_date = Some(date.wire_date());
-            request.schedule_repeat_period = delivery.repeat().map(crate::ScheduleRepeat::seconds);
-            match super::request_id(&mut c.link, &request) {
-                Ok(id) => {
-                    c.pending_rpcs
-                        .insert(id, PendingRpc::ScheduleAttachment(target, delivery));
-                    c.status_banner = Some("Scheduling attachment…".into());
-                }
-                Err(reason) => c.status_banner = Some(reason),
-            }
-        }
+    let date = match validate_single(c, target.chat, delivery) {
+        Ok(date) => date,
+        Err(reason) => return super::DispatchFeedback::rejected(c, reason.into()),
+    };
+    request.schedule_date = Some(date.wire_date());
+    request.schedule_repeat_period = delivery.repeat().map(crate::ScheduleRepeat::seconds);
+    let pending = PendingRpc::ScheduleAttachment(target, delivery);
+    if let Err(reason) = super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending) {
+        return super::DispatchFeedback::rejected(c, reason);
     }
+    c.status_banner = Some("Scheduling attachment…".into());
     c.mark_dirty_slices(DirtySlices::BANNER);
+    super::DispatchFeedback::Handled
 }
 
 pub(super) fn process_receipt(

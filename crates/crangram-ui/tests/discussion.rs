@@ -1030,8 +1030,7 @@ fn search_comments_keeps_the_channel_query_and_draft_separate() {
     )));
 }
 
-#[test]
-fn external_replies_use_the_actual_comment_instead_of_the_post_or_thread_root() {
+fn comment_for_external_quote() -> AppSnapshot {
     let mut snapshot = with_comments(DiscussionStatus::Ready);
     let thread = Arc::make_mut(snapshot.discussion.as_mut().expect("thread"));
     thread.messages[0].text = "a цитата b".into();
@@ -1041,6 +1040,50 @@ fn external_replies_use_the_actual_comment_instead_of_the_post_or_thread_root() 
     target.is_channel = false;
     target.can_post = true;
     snapshot.dialogs.push(target);
+    snapshot
+}
+
+#[test]
+fn a_selected_comment_opens_the_destination_composer_without_sending() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&commands);
+    let mut robot = render(comment_for_external_quote(), move |cmd| {
+        if matches!(
+            cmd,
+            ClientCommand::ComposeQuotedReply { .. }
+                | ClientCommand::ReplyInChat { .. }
+                | ClientCommand::SendText { .. }
+        ) {
+            record.borrow_mut().push(cmd);
+        }
+    });
+    selection::hold_message(&mut robot, "a цитата b");
+    assert!(robot.find_by_text("Reply in…").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Reading circle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("compose-quote").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quote-dialog").exists());
+    let log = commands.borrow();
+    let [
+        ClientCommand::ComposeQuotedReply {
+            destination,
+            selection,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one composer request")
+    };
+    assert_eq!(*destination, ChatId::User(88));
+    assert_eq!(selection.source, ChatId::Channel(GROUP));
+    assert_eq!(selection.message_id, 71);
+    assert_eq!(selection.excerpt.text(), "цитата");
+}
+
+#[test]
+fn external_replies_use_the_actual_comment_instead_of_the_post_or_thread_root() {
+    let snapshot = comment_for_external_quote();
     let commands = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&commands);
     let mut robot = render(snapshot, move |cmd| {

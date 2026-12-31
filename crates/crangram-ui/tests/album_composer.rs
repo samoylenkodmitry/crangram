@@ -343,3 +343,49 @@ fn album_presence_and_clear_only_change_the_album_delivery_choice() {
         assert_eq!(choices.borrow().as_slice(), &[expected]);
     }
 }
+
+#[test]
+fn the_attachment_tray_and_album_banner_keep_the_same_external_quote() {
+    use crangram_client::{DraftReply, MessageQuote, SelectedQuote};
+    let selection = SelectedQuote {
+        source: crangram_client::ChatId::User(2),
+        message_id: 1,
+        excerpt: MessageQuote::selected("🦀 blue", &[], 5, 9).expect("selected"),
+    };
+    let mut snap = conversation();
+    snap.active_draft_external = Some(selection.clone());
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let preview = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::ComposeAlbum { target, reply } => {
+            assert_eq!(target.chat, CHAT);
+            sink.borrow_mut().push(reply.expect("captured reply"));
+        }
+        ClientCommand::ClearAlbumReply { chat, reply } => {
+            assert_eq!(chat, CHAT);
+            sink.borrow_mut().push(reply);
+        }
+        ClientCommand::SetDraftReply { .. } => panic!("unexpected draft change"),
+        _ => {}
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, preview, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    for tag in ["composer-attach-btn", "composer-attach-album"] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    let mut state = album();
+    state.active_draft_external = Some(selection.clone());
+    let reply = DraftReply::External(selection);
+    assert_eq!(sent.borrow().as_slice(), std::slice::from_ref(&reply));
+    state.album_composer.reply = Some(reply.clone());
+    updates.set(state);
+    robot.wait_for_motion();
+    robot.find_by_tag("album-reply").assert_exists();
+    assert!(robot.find_by_tag("remove-media-reply").click());
+    robot.wait_for_motion();
+    assert_eq!(*sent.borrow(), [reply.clone(), reply]);
+}

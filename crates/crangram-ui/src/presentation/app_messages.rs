@@ -19,9 +19,35 @@ pub(crate) enum NewChatStart {
 
 const EVENT_BUFFER: usize = 16;
 
+/// Only the client needs the original file reference and access hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GifPreview {
+    pub(crate) doc_id: i64,
+    pub(crate) dimensions: Option<(u32, u32)>,
+    pub(crate) thumb: Option<crangram_client::SharedBytes>,
+}
+
+impl From<&crangram_client::SavedGifItem> for GifPreview {
+    fn from(gif: &crangram_client::SavedGifItem) -> Self {
+        Self {
+            doc_id: gif.doc_id,
+            dimensions: (gif.width > 0 && gif.height > 0).then_some((gif.width, gif.height)),
+            thumb: gif.thumb_bytes.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EditorTarget {
+    pub(crate) draft: DraftTarget,
+    pub(crate) reply: Option<crangram_client::DraftReply>,
+    pub(crate) delivery: crangram_client::SendDeliveryMode,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentTarget {
     Chat(DraftTarget),
+    Quoted(DraftTarget, crangram_client::SelectedQuote),
     Disappearing(ChatId, crangram_client::EphemeralMediaMode),
     ProfilePhoto(ProfilePhotoVisibility),
     ProfileVideo(ProfilePhotoVisibility),
@@ -32,7 +58,7 @@ pub(crate) enum AttachmentTarget {
     },
     Ringtone,
     Album(ChatId),
-    MediaEditor(DraftTarget),
+    MediaEditor(EditorTarget),
     RoundVideo(DraftTarget),
     ReplaceMessageMedia {
         chat: ChatId,
@@ -78,6 +104,15 @@ impl AttachmentTarget {
                     video_shape: crangram_client::EphemeralVideoShape::Standard,
                 })
             }
+            Self::Quoted(target, selection) => ClientCommand::SendQuotedAttachment {
+                target,
+                selection,
+                kind: options.kind,
+                delivery: options.delivery,
+                file_name,
+                mime_type,
+                bytes,
+            },
             Self::Chat(target) => ClientCommand::SendAttachment {
                 target,
                 options,
@@ -110,7 +145,7 @@ impl AttachmentTarget {
                 spoiler: crangram_client::AlbumSpoilerMode::Visible,
             },
             Self::MediaEditor(target) => ClientCommand::SendEditedMedia {
-                target,
+                target: target.draft,
                 request: Box::new(crangram_client::EditedMediaRequest {
                     effect_id: None,
                     file_name,
@@ -119,8 +154,8 @@ impl AttachmentTarget {
                     decoded_rgba: None,
                     caption,
                     spec: crangram_client::MediaEditSpec::default(),
-                    reply: options.reply,
-                    delivery: options.delivery,
+                    reply: target.reply,
+                    delivery: target.delivery,
                 }),
             },
             Self::RoundVideo(target) => ClientCommand::SendRoundVideo {
@@ -158,11 +193,9 @@ impl AttachmentTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
-    PickEditedMedia(DraftTarget, AttachmentOptions),
     EditGif {
-        target: DraftTarget,
-        file_name: String,
-        preview_bytes: Option<Vec<u8>>,
+        target: EditorTarget,
+        gif: GifPreview,
     },
     PickRoundVideo(DraftTarget, AttachmentOptions),
     PickContactPhoto {

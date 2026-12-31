@@ -10,6 +10,15 @@ use crate::{
     updates::chat_protected,
 };
 
+pub(super) fn validate_media(
+    c: &TelegramClient,
+    chat: ChatId,
+    request: &super::SendMedia,
+) -> Result<(), &'static str> {
+    crate::client::effects_dice_emoji::validate_media_effect(c, chat, request.effect)?;
+    quoted_reply::validate_header(c, chat, request.reply_to.as_ref())
+}
+
 fn unavailable(c: &TelegramClient, post: ExternalPost) -> ReplyExcerpt {
     // A tap can fetch the original after a restart. Do not store the author's
     // name or the quoted text in the outbox.

@@ -9,6 +9,7 @@ mod auth;
 mod blocked;
 mod bot_extensions;
 mod bot_interactions;
+mod business_zone;
 mod chat_info;
 mod chat_settings;
 mod chat_stats;
@@ -30,8 +31,10 @@ mod downloads;
 mod effect_playback;
 mod effect_previews;
 mod effects_dice_emoji;
+mod emoji_status;
 mod emoji_suggestions;
 mod ephemeral_media;
+mod gift;
 mod member_directory;
 mod payment_receipt;
 mod saved;
@@ -41,9 +44,12 @@ pub use discussion_peer::DiscussionPeer;
 mod draft_reply;
 mod draft_target;
 pub use draft_target::{DraftPreviewPreference, DraftTarget};
+mod account_limits;
 mod ai_assist;
 mod album_composer;
 mod bot_management;
+mod business_links;
+mod business_reply;
 mod calendar;
 mod call_history;
 mod channel_direct_messages;
@@ -88,6 +94,7 @@ mod polls;
 mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
+mod quick_replies;
 mod quote_jump;
 mod quoted_reply;
 mod reactions;
@@ -453,9 +460,12 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
     },
+    BusinessZone(u64),
+    StatusChoices(u64),
     GetSelfExtendedProfile {
         seq: u64,
     },
+    UpdateBusinessReply(crate::BusinessReplyChange),
     UpdateBirthday {
         birthday: Option<crate::ProfileBirthday>,
     },
@@ -534,6 +544,15 @@ pub(crate) enum PendingRpc {
         short_name: String,
         kind: crate::StickerPackKind,
     },
+    ResolveBusinessLink {
+        seq: u64,
+    },
+    CheckGiftCode {
+        seq: u64,
+    },
+    ApplyGiftCode {
+        seq: u64,
+    },
     DeepLinkCheckFolderInvite {
         seq: u64,
         slug: String,
@@ -557,7 +576,10 @@ pub(crate) enum PendingRpc {
         slug: String,
     },
     Devices(devices::Request),
+    QuickReplies(u64, quick_replies::Operation),
+    BusinessLinks(u64, business_links::Operation),
     StarsBalance(u64),
+    AccountLimits(u64),
     StarsHistory(u64),
     StarsSubscriptions(u64),
     Websites(websites::Request),
@@ -1695,11 +1717,17 @@ pub struct TelegramClient {
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
     deep_link_seq: u64,
+    checked_gift: Option<crate::GiftCode>,
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
     common_chats_seq: u64,
     saved_music_seq: u64,
+    business_zone_seq: u64,
+    status_choices_seq: u64,
     self_extended_seq: u64,
+    quick_replies_seq: u64,
+    business_links_seq: u64,
     stars_balance_seq: u64,
+    limits_seq: u64,
     stars_history_seq: u64,
     stars_subscriptions_seq: u64,
     pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
@@ -2159,11 +2187,17 @@ impl TelegramClient {
             poll_voters: None,
             poll_voters_request_seq: 0,
             deep_link_seq: 0,
+            checked_gift: None,
             deep_link_preview: crate::DeepLinkPreviewState::default(),
             common_chats_seq: 0,
             saved_music_seq: 0,
+            business_zone_seq: 0,
+            status_choices_seq: 0,
             self_extended_seq: 0,
+            quick_replies_seq: 0,
+            business_links_seq: 0,
             stars_balance_seq: 0,
+            limits_seq: 0,
             stars_history_seq: 0,
             stars_subscriptions_seq: 0,
             self_extended_profile: crate::SelfExtendedProfileState::default(),
@@ -2256,7 +2290,9 @@ impl TelegramClient {
             ClientCommand::StartAddAccount => accounts::handle_start_add_account(self),
             ClientCommand::CancelAddAccount => accounts::handle_cancel_add_account(self),
             ClientCommand::SignOutAccount(key) => accounts::handle_sign_out_account(self, key),
-            ClientCommand::SetDraftReply { target, reply } => target.set_reply(self, reply),
+            ClientCommand::SetDraftReply { target, reply } => {
+                target.set_reply(self, reply.map(crate::DraftReply::Local));
+            }
             ClientCommand::PreviewLink { target, url } => composer_card::select(self, target, url),
             ClientCommand::SetDraftPreviewPreference { target, preference } => {
                 target.set_preview_preference(self, preference);
@@ -2389,6 +2425,12 @@ impl TelegramClient {
                 global_search::open(self, chat, message_id);
             }
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
+            ClientCommand::ComposeQuotedReply {
+                selection,
+                destination,
+            } => {
+                return DraftTarget::active(self, destination).compose_quote(self, selection);
+            }
             ClientCommand::OpenDraftQuote { target, selection } => {
                 draft_reply::open(self, target, &selection);
             }
@@ -2419,9 +2461,8 @@ impl TelegramClient {
                 destination,
                 response,
             } => {
-                let id = i64::from(selection.message_id);
                 if self.active_chat != Some(selection.source)
-                    && discussion::find_message(self, selection.source, id).is_none()
+                    && !discussion::contains_quote(self, &selection)
                 {
                     return DispatchFeedback::rejected(
                         self,
@@ -2543,11 +2584,43 @@ impl TelegramClient {
                 caption,
             } => {
                 transfers::handle_send_attachment(
-                    self, target, options, file_name, mime_type, bytes, caption,
+                    self,
+                    target,
+                    transfers::UploadChoice::Local(options),
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption,
                 );
             }
+            ClientCommand::SendQuotedAttachment {
+                target,
+                selection,
+                kind,
+                delivery,
+                file_name,
+                mime_type,
+                bytes,
+            } => {
+                transfers::handle_send_attachment(
+                    self,
+                    target,
+                    transfers::UploadChoice::Quoted {
+                        selection,
+                        kind,
+                        delivery,
+                    },
+                    file_name,
+                    mime_type,
+                    bytes,
+                    String::new(),
+                );
+            }
+            ClientCommand::SendEditedGif { target, request } => {
+                return expressions::send_edited_gif(self, target, request);
+            }
             ClientCommand::SendEditedMedia { target, request } => {
-                media_editor::handle_send_edited_media(self, target, *request);
+                return media_editor::handle_send_edited_media(self, target, *request);
             }
             ClientCommand::StartVoiceRecording => voice_recorder::handle_start(self),
             ClientCommand::StopAndSendVoiceRecording { chat } => {
@@ -3106,9 +3179,13 @@ impl TelegramClient {
             ClientCommand::ConfirmJoinFolderInvite { slug } => {
                 deep_link_preview::handle_confirm_join_folder_invite(self, slug);
             }
+            ClientCommand::OpenBusinessDraft { preview_id } => {
+                deep_link_preview::open_business_draft(self, preview_id);
+            }
             ClientCommand::ApplyShareIntent { chat } => {
                 deep_link_preview::handle_apply_share_intent(self, chat);
             }
+            ClientCommand::DecideGift { offer, decision } => gift::decide(self, offer, decision),
             ClientCommand::CloseDeepLinkPreview => deep_link_preview::handle_close(self),
             ClientCommand::LoadCommonChats { chat, page } => {
                 extended_profile::handle_load_common_chats(self, chat, page);
@@ -3156,10 +3233,22 @@ impl TelegramClient {
             }
             ClientCommand::LoadStarsSubscriptions(page) => stars_history::subscriptions(self, page),
             ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
+            ClientCommand::LoadAccountLimits => account_limits::load(self),
+            ClientCommand::ChangeBusinessLink { original, change } => {
+                business_links::change(self, original, change);
+            }
+            ClientCommand::QuickReply(action) => quick_replies::dispatch(self, action),
+            ClientCommand::LoadBusinessLinks => business_links::load(self),
+            ClientCommand::CreateBusinessLink { title, message } => {
+                business_links::create(self, title, &message);
+            }
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
+            ClientCommand::LoadBusinessZone(chat) => business_zone::load(self, chat),
+            ClientCommand::LoadEmojiStatuses(list) => emoji_status::load(self, list),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
             }
+            ClientCommand::UpdateBusinessReply(change) => business_reply::update(self, change),
             ClientCommand::UpdateBirthday(birthday) => {
                 extended_profile::handle_update_birthday(self, birthday);
             }
@@ -4386,6 +4475,9 @@ impl TelegramClient {
             ClientCommand::ComposeAlbum { target, reply } => {
                 album_composer::open_composer(self, target, reply);
             }
+            ClientCommand::ClearAlbumReply { chat, reply } => {
+                album_composer::clear_reply(self, chat, &reply);
+            }
             ClientCommand::CloseAlbumComposer => {
                 album_composer::close_composer(self);
             }
@@ -5053,6 +5145,13 @@ impl TelegramClient {
                 social::on_invite_imported(self, seq, body, now_ms);
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
+            PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, Some(body)),
+            PendingRpc::QuickReplies(seq, action) => {
+                quick_replies::receive(self, seq, action, body, now_ms);
+            }
+            PendingRpc::BusinessLinks(seq, action) => {
+                business_links::receive(self, seq, action, body);
+            }
             PendingRpc::StarsBalance(seq) => stars_balance::receive(self, seq, body),
             PendingRpc::StarsSubscriptions(seq) => {
                 stars_history::receive_subscriptions(self, seq, body);
@@ -5985,6 +6084,11 @@ impl TelegramClient {
             } => {
                 deep_link_preview::on_check_sticker_pack_result(self, seq, short_name, kind, body);
             }
+            PendingRpc::ResolveBusinessLink { seq } => {
+                deep_link_preview::business_link(self, seq, body);
+            }
+            PendingRpc::CheckGiftCode { seq } => gift::checked(self, seq, body),
+            PendingRpc::ApplyGiftCode { seq } => gift::applied(self, seq, body, now_ms),
             PendingRpc::DeepLinkCheckFolderInvite { seq, slug } => {
                 deep_link_preview::on_check_folder_invite_result(self, seq, slug, body);
             }
@@ -6024,9 +6128,12 @@ impl TelegramClient {
                     self, chat, message_id, body,
                 );
             }
+            PendingRpc::BusinessZone(seq) => business_zone::finish(self, seq, Some(body)),
+            PendingRpc::StatusChoices(seq) => emoji_status::finish(self, seq, Some(body)),
             PendingRpc::GetSelfExtendedProfile { seq } => {
                 extended_profile::on_self_extended_result(self, seq, body);
             }
+            PendingRpc::UpdateBusinessReply(change) => business_reply::finish(self, change, body),
             PendingRpc::UpdateBirthday { birthday } => {
                 extended_profile::on_update_birthday_result(self, birthday, body);
             }
@@ -6438,7 +6545,10 @@ impl TelegramClient {
             | PendingRpc::GetSavedMusic { .. }
             | PendingRpc::UploadContactProfilePhoto { .. }
             | PendingRpc::AcceptSuggestedProfilePhoto { .. }
+            | PendingRpc::BusinessZone(_)
+            | PendingRpc::StatusChoices(_)
             | PendingRpc::GetSelfExtendedProfile { .. }
+            | PendingRpc::UpdateBusinessReply(_)
             | PendingRpc::SaveProfileMusic { .. }
             | PendingRpc::UpdateBirthday { .. }
             | PendingRpc::UpdatePersonalChannel { .. }
@@ -6467,11 +6577,20 @@ impl TelegramClient {
                 extended_profile::on_accept_suggested_profile_photo_error(self, &error);
                 return;
             }
+            PendingRpc::BusinessZone(seq) => {
+                business_zone::finish(self, seq, None);
+                return;
+            }
+            PendingRpc::StatusChoices(seq) => {
+                emoji_status::finish(self, seq, None);
+                return;
+            }
             PendingRpc::GetSelfExtendedProfile { seq } => {
                 extended_profile::on_self_extended_error(self, seq, &error);
                 return;
             }
-            PendingRpc::SaveProfileMusic { .. }
+            PendingRpc::UpdateBusinessReply(_)
+            | PendingRpc::SaveProfileMusic { .. }
             | PendingRpc::UpdateBirthday { .. }
             | PendingRpc::UpdatePersonalChannel { .. }
             | PendingRpc::UpdateAccountColor { .. }
@@ -6531,9 +6650,18 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::CheckGiftCode { seq } if error.migrate_dc().is_none() => {
+                gift::unavailable(self, seq);
+                return;
+            }
+            PendingRpc::ApplyGiftCode { seq } if error.migrate_dc().is_none() => {
+                gift::failed(self, seq, &error.message);
+                return;
+            }
             PendingRpc::CheckChatInvite { seq, .. }
             | PendingRpc::ResolveDeepLink { seq, .. }
             | PendingRpc::CheckStickerPack { seq, .. }
+            | PendingRpc::ResolveBusinessLink { seq }
             | PendingRpc::DeepLinkCheckFolderInvite { seq, .. }
             | PendingRpc::CheckStoryLink { seq, .. }
                 if error.migrate_dc().is_none() =>
@@ -6561,6 +6689,12 @@ impl TelegramClient {
             }
             PendingRpc::StarsHistory(seq) => {
                 stars_history::failed(self, seq);
+                return;
+            }
+            PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
+            PendingRpc::QuickReplies(seq, _) => quick_replies::failed(self, seq, &error.message),
+            PendingRpc::BusinessLinks(seq, _) => {
+                business_links::failed(self, seq, &error.message);
                 return;
             }
             PendingRpc::StarsBalance(seq) => {
@@ -7845,10 +7979,8 @@ impl TelegramClient {
                 self.cached_snapshot.active_draft_reply,
                 self.cached_snapshot.active_draft_external,
             ) = match draft {
-                Some(crate::storage::DraftReply::Local(reply)) => (Some(reply.clone()), None),
-                Some(crate::storage::DraftReply::External(selection)) => {
-                    (None, Some(selection.clone()))
-                }
+                Some(crate::DraftReply::Local(reply)) => (Some(reply.clone()), None),
+                Some(crate::DraftReply::External(selection)) => (None, Some(selection.clone())),
                 None => (None, None),
             };
             self.cached_snapshot.active_draft_preview = self

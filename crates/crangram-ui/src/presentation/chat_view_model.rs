@@ -1067,17 +1067,18 @@ impl ChatViewModel {
             Some(target) => AttachmentTarget::Discussion(target),
             None => AttachmentTarget::Chat(self.ui_state.value().draft_target(chat)),
         };
-        let reply = if chat.is_secret() {
-            None
-        } else {
-            self.composer_mode.value().into_reply()
-        };
-        let delivery = if chat.is_secret()
-            || matches!(self.composer_mode.value(), ComposerMode::Edit { .. })
-        {
+        let mode = self.composer_mode.value();
+        let delivery = if chat.is_secret() || matches!(mode, ComposerMode::Edit { .. }) {
             SendDeliveryMode::Normal
         } else {
             self.delivery_mode.value()
+        };
+        let (target, reply) = match (target, mode) {
+            (AttachmentTarget::Chat(draft), ComposerMode::External(selection)) => {
+                (AttachmentTarget::Quoted(draft, selection), None)
+            }
+            (target, _) if chat.is_secret() => (target, None),
+            (target, mode) => (target, mode.into_reply()),
         };
         (
             target,
@@ -1143,28 +1144,57 @@ impl ChatViewModel {
         ));
     }
 
-    pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {
-        let (target, options) = self.attachment(chat, AttachmentKind::Media);
-        let draft_target = match target {
-            AttachmentTarget::Chat(draft) => draft,
-            _ => self.ui_state.value().draft_target(chat),
-        };
-        self.messages
-            .send(AppEvent::PickEditedMedia(draft_target, options));
-    }
-
-    pub(crate) fn on_edit_gif(
+    fn editor_target(
         &self,
         chat: ChatId,
-        file_name: String,
-        preview_bytes: Option<Vec<u8>>,
-    ) {
-        let draft_target = self.ui_state.value().draft_target(chat);
-        self.messages.send(AppEvent::EditGif {
-            target: draft_target,
-            file_name,
-            preview_bytes,
-        });
+    ) -> Option<(
+        super::app_messages::EditorTarget,
+        crangram_client::AttachmentOptions,
+    )> {
+        let (target, mut options) = self.attachment(chat, AttachmentKind::Media);
+        let (draft, reply) = match target {
+            AttachmentTarget::Quoted(draft, selection) => (
+                draft,
+                Some(crangram_client::DraftReply::External(selection)),
+            ),
+            AttachmentTarget::Chat(draft) => (
+                draft,
+                options.reply.take().map(crangram_client::DraftReply::Local),
+            ),
+            AttachmentTarget::Discussion(_) => (
+                self.ui_state.value().draft_target(chat),
+                options.reply.take().map(crangram_client::DraftReply::Local),
+            ),
+            _ => return None,
+        };
+        let editor = super::app_messages::EditorTarget {
+            draft,
+            reply,
+            delivery: options.delivery,
+        };
+        Some((editor, options))
+    }
+
+    pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {
+        let Some((editor, options)) = self.editor_target(chat) else {
+            return;
+        };
+        self.messages.send(AppEvent::PickAttachment(
+            AttachmentTarget::MediaEditor(editor),
+            options,
+        ));
+    }
+
+    pub(crate) fn can_edit_gif(&self, chat: ChatId) -> bool {
+        !chat.is_secret() && self.discussion_target.is_none()
+    }
+
+    pub(crate) fn on_edit_gif(&self, chat: ChatId, gif: super::GifPreview) {
+        if self.can_edit_gif(chat)
+            && let Some((target, _)) = self.editor_target(chat)
+        {
+            self.messages.send(AppEvent::EditGif { target, gif });
+        }
     }
 
     pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
@@ -1639,7 +1669,14 @@ impl ChatViewModel {
         let (target, options) = self.attachment(chat, AttachmentKind::Media);
         let reply = options.reply;
         let command = match target {
-            AttachmentTarget::Chat(target) => ClientCommand::ComposeAlbum { target, reply },
+            AttachmentTarget::Chat(target) => ClientCommand::ComposeAlbum {
+                target,
+                reply: reply.map(crangram_client::DraftReply::Local),
+            },
+            AttachmentTarget::Quoted(target, selection) => ClientCommand::ComposeAlbum {
+                target,
+                reply: Some(crangram_client::DraftReply::External(selection)),
+            },
             AttachmentTarget::Discussion(thread) => {
                 ClientCommand::Discussion(thread, DiscussionAction::OpenAlbum { reply })
             }
@@ -2640,6 +2677,14 @@ impl ChatViewModel {
 
     pub(crate) fn on_load_message_effects(&self) {
         self.telegram.dispatch(ClientCommand::LoadMessageEffects);
+    }
+
+    pub(crate) fn quick_replies(
+        &self,
+        scope: MainScope,
+        chat: ChatId,
+    ) -> super::QuickRepliesViewModel {
+        super::QuickRepliesViewModel::new(scope, self.telegram.clone(), Some(chat))
     }
 
     pub(crate) fn effect_picker(&self, scope: MainScope) -> super::EffectPickerViewModel {

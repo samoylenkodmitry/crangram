@@ -12,6 +12,7 @@ mod auth_view_model;
 mod bot_extensions_view_model;
 mod bot_management_view_model;
 mod browser_view_model;
+mod business_reply_editor;
 mod calendar_view_model;
 mod call_view_model;
 mod channel_direct_messages_view_model;
@@ -26,6 +27,11 @@ mod data_usage_view_model;
 mod deep_link_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
+pub(crate) use business_reply_editor::{
+    BusinessReplyEditor, ReplyKind, Timing as ReplyEditorTiming,
+};
+mod quick_replies_view_model;
+pub(crate) use quick_replies_view_model::QuickRepliesViewModel;
 mod effect_picker_view_model;
 mod extended_profile_view_model;
 mod forward_view_model;
@@ -72,7 +78,7 @@ pub(crate) use admin_log_view_model::AdminLogViewModel;
 pub(crate) use ai_assist_view_model::AiAssistViewModel;
 pub(crate) use album_composer_view_model::AlbumComposerViewModel;
 pub(crate) use app_messages::{
-    AppEvent, AppMessages, AttachmentKind, AttachmentTarget, NewChatStart,
+    AppEvent, AppMessages, AttachmentKind, AttachmentTarget, GifPreview, NewChatStart,
 };
 pub(crate) use appearance_prefs_view_model::AppearancePrefsViewModel;
 pub(crate) use archive_settings_view_model::ArchiveSettingsViewModel;

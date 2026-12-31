@@ -54,8 +54,7 @@ fn open_extended_profile_from_settings(robot: &mut support::Robot) {
     robot.wait_for_motion();
 }
 
-#[test]
-fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_photo() {
+fn peer_profile() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.profile = Some(AccountProfile {
         premium: false,
@@ -142,10 +141,44 @@ fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_pho
         },
     });
 
+    snap
+}
+
+#[test]
+fn a_visible_profile_status_expires_without_another_account_update() {
+    use std::time::Duration;
+    let mut snap = peer_profile();
+    let now = crangram_client::schedule_now();
+    let status = snap
+        .chat_info
+        .as_mut()
+        .expect("profile")
+        .extended
+        .emoji_status
+        .as_mut()
+        .expect("status");
+    status.until = i32::try_from(now + 120).ok();
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_with_scheduler(snap, |_| {}, Some(Rc::clone(&time)));
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("info-status-collectible").assert_exists();
+    time.advance_time_by(Duration::from_secs(122));
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("info-status-collectible").exists());
+    robot.find_by_tag("info-birthday").assert_exists();
+}
+
+#[test]
+fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_photo() {
+    let snap = peer_profile();
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
+    robot.find_by_tag("info-status-collectible").assert_exists();
+    assert!(commands.borrow().iter().any(|cmd|matches!(cmd,ClientCommand::LoadInlineEmoji{chat:ChatId::User(401),documents} if documents==&[555])));
     robot.find_by_tag("info-extended-section").assert_exists();
     robot.find_by_tag("info-birthday").assert_exists();
     robot.find_by_text("May 14, 1995").assert_exists();
@@ -308,4 +341,242 @@ fn settings_extended_profile_guards_unloaded_validates_birthday_and_links_channe
             ..
         }
     )));
+}
+
+#[test]
+fn emoji_status_options_and_expiry_require_a_separate_save() {
+    use crangram_client::{CustomEmojiMatch, EmojiStatusList, StatusChoices};
+    let snap = settings_snapshot(SelfExtendedProfileState {
+        loaded: true,
+        status_choices: StatusChoices::Ready(
+            EmojiStatusList::Suggested,
+            vec![CustomEmojiMatch {
+                document_id: 911,
+                alt: "🌙".into(),
+            }],
+        ),
+        ..Default::default()
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::UpdateAccountEmojiStatus { document_id, until } = cmd {
+            sink.borrow_mut().push((document_id, until));
+        }
+    });
+    open_extended_profile_from_settings(&mut robot);
+    let dialog = robot
+        .find_by_tag("extended-profile-dialog")
+        .bounds()
+        .expect("profile");
+    let mut tap = |tag: &str| {
+        if tag.starts_with("ext-") {
+            scroll_to(&mut robot, tag, dialog.y + dialog.height - 16.0);
+        }
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    tap("ext-status-option-911");
+    let start = crangram_client::schedule_now();
+    tap("ext-status-expiry");
+    tap("schedule-next");
+    tap("schedule-apply");
+    assert!(commands.borrow().is_empty());
+    tap("ext-emoji-status-save");
+    assert!(
+        matches!(commands.borrow().as_slice(),[(Some(911),Some(until))] if i64::from(*until)>start)
+    );
+    tap("ext-status-no-expiry");
+    tap("ext-emoji-status-save");
+    tap("ext-emoji-status-clear");
+    assert_eq!(&commands.borrow()[1..], [(Some(911), None), (None, None)]);
+}
+
+#[test]
+fn failed_status_list_can_retry_or_switch_without_mutating_the_profile() {
+    use crangram_client::{EmojiStatusList, StatusChoices};
+    let snap = settings_snapshot(SelfExtendedProfileState {
+        loaded: true,
+        status_choices: StatusChoices::Failed(EmojiStatusList::Recent),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&requests);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::LoadEmojiStatuses(list) => log.borrow_mut().push(list),
+        ClientCommand::UpdateAccountEmojiStatus { .. } => panic!("unexpected profile change"),
+        _ => {}
+    });
+    open_extended_profile_from_settings(&mut robot);
+    let dialog = robot
+        .find_by_tag("extended-profile-dialog")
+        .bounds()
+        .expect("profile");
+    scroll_to(
+        &mut robot,
+        "ext-status-hint",
+        dialog.y + dialog.height - 16.0,
+    );
+    robot.find_by_text("Tap the list to retry.").assert_exists();
+    for tag in ["ext-status-recent", "ext-status-suggested"] {
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    }
+    assert_eq!(
+        *requests.borrow(),
+        [EmojiStatusList::Recent, EmojiStatusList::Suggested]
+    );
+}
+
+#[test]
+fn a_business_only_profile_opens_and_collapses_the_published_week() {
+    use crangram_client::{BusinessHours, BusinessProfile, OpeningInterval};
+    let mut snap = peer_profile();
+    let info = snap.chat_info.as_mut().expect("profile");
+    let mut days: [Vec<OpeningInterval>; 7] = Default::default();
+    days[0] = vec![
+        OpeningInterval { start: 0, end: 240 },
+        OpeningInterval {
+            start: 540,
+            end: 1080,
+        },
+    ];
+    days[3] = vec![OpeningInterval {
+        start: 0,
+        end: 1440,
+    }];
+    days[6] = vec![OpeningInterval {
+        start: 1260,
+        end: 1440,
+    }];
+    info.extended = ExtendedProfileView {
+        business: BusinessProfile {
+            address: Some("Market Square".into()),
+            location: None,
+            hours: Some(BusinessHours {
+                timezone: "Europe/Belgrade".into(),
+                zone: Default::default(),
+                open_at_load: true,
+                days,
+            }),
+        },
+        ..Default::default()
+    };
+    let requested = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requested);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::LoadBusinessZone(chat) = cmd {
+            sink.borrow_mut().push(chat);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.find_by_text("Market Square").assert_exists();
+    robot.find_by_tag("business-copy-address").assert_exists();
+    robot
+        .find_by_text("Open at last refresh · Europe/Belgrade")
+        .assert_exists();
+    assert!(!robot.find_by_text("Open in Maps").exists());
+    assert!(!robot.find_by_tag("business-day-Monday").exists());
+    assert!(robot.find_by_tag("business-hours").click());
+    robot.wait_for_motion();
+    for text in [
+        "Monday · 00:00–04:00, 09:00–18:00",
+        "Tuesday · Closed",
+        "Thursday · Open 24 hours",
+        "Sunday · 21:00–24:00",
+    ] {
+        robot.find_by_text(text).assert_exists();
+    }
+    assert!(requested.borrow().is_empty());
+    assert!(robot.find_by_tag("business-local").click());
+    robot.wait_for_motion();
+    assert_eq!(*requested.borrow(), [ChatId::User(401)]);
+    let hours = snap
+        .chat_info
+        .as_mut()
+        .expect("info")
+        .extended
+        .business
+        .hours
+        .as_mut()
+        .expect("schedule");
+    hours.zone = crangram_client::BusinessZone::Offset(
+        cranpose_services::local_utc_offset_secs_now() - 3600,
+    );
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("business-local-active").assert_exists();
+    robot
+        .find_by_text("Monday · 00:00–05:00, 10:00–19:00")
+        .assert_exists();
+    assert!(robot.find_by_tag("business-local").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Monday · 00:00–04:00, 09:00–18:00")
+        .assert_exists();
+    assert!(robot.find_by_tag("business-hours").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("business-day-Monday").exists());
+}
+
+#[test]
+fn a_business_pin_opens_only_on_request_and_hours_respect_the_selected_clock() {
+    use crangram_client::{
+        BusinessHours, BusinessPoint, BusinessProfile, ClockFormat, OpeningInterval,
+    };
+    use cranpose_services::{
+        UriHandler, UriHandlerError, clear_platform_uri_handler, set_platform_uri_handler,
+    };
+    struct Map(Rc<RefCell<Vec<String>>>);
+    impl UriHandler for Map {
+        fn open_uri(&self, url: &str) -> Result<(), UriHandlerError> {
+            self.0.borrow_mut().push(url.into());
+            Ok(())
+        }
+    }
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            clear_platform_uri_handler();
+        }
+    }
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    set_platform_uri_handler(Rc::new(Map(Rc::clone(&opened))));
+    let _clear = Clear;
+    let mut snap = peer_profile();
+    snap.localization.clock_format = ClockFormat::Hour12;
+    let mut days: [Vec<OpeningInterval>; 7] = Default::default();
+    days[1] = vec![OpeningInterval {
+        start: 810,
+        end: 1020,
+    }];
+    snap.chat_info.as_mut().expect("profile").extended = ExtendedProfileView {
+        business: BusinessProfile {
+            address: None,
+            location: BusinessPoint::new(45.12345, 21.23456),
+            hours: Some(BusinessHours {
+                timezone: "Europe/Belgrade".into(),
+                zone: Default::default(),
+                open_at_load: false,
+                days,
+            }),
+        },
+        ..Default::default()
+    };
+    let mut robot = render(snap, |_| {});
+    assert!(opened.borrow().is_empty());
+    assert!(!robot.find_by_tag("business-copy-address").exists());
+    assert!(robot.find_by_text("Open in Maps").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        opened.borrow().as_slice(),
+        ["https://maps.google.com/?q=45.12345,21.23456"]
+    );
+    assert!(robot.find_by_tag("business-hours").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Tuesday · 1:30 PM–5:00 PM")
+        .assert_exists();
 }

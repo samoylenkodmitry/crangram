@@ -1,7 +1,9 @@
 //! Liquid Glass preview & confirmation modal for private invitations and extended Telegram links (`D09`).
 
 use crangram_client::{
-    BotStartScope, ChatId, DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer, StickerPackKind,
+    BotStartScope, ChatId, DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer,
+    StickerPackKind,
+    deep_link_preview::{GiftDecision, GiftStage},
 };
 use cranpose::{
     prelude::{
@@ -142,6 +144,7 @@ fn header_title(state: &DeepLinkPreviewState) -> &'static str {
     match state.preview.as_ref() {
         Some(DeepLinkPreview::PrivateInvite { .. }) => "Invitation Preview",
         Some(DeepLinkPreview::BotStart { .. }) => "Start Bot",
+        Some(DeepLinkPreview::BusinessChat { .. }) => "Business chat",
         Some(DeepLinkPreview::ShareIntent { .. }) => "Share to Chat",
         Some(DeepLinkPreview::Proxy { .. }) => "Proxy Link",
         Some(DeepLinkPreview::StickerPack {
@@ -149,6 +152,7 @@ fn header_title(state: &DeepLinkPreviewState) -> &'static str {
             ..
         }) => "Custom Emoji Pack",
         Some(DeepLinkPreview::StickerPack { .. }) => "Sticker Pack",
+        Some(DeepLinkPreview::GiftCode { .. }) => "Telegram Premium gift",
         Some(DeepLinkPreview::FolderInvite { .. }) => "Shared Chat Folder",
         Some(DeepLinkPreview::Story { .. }) => "Telegram Story",
         Some(DeepLinkPreview::Call { .. }) => "Voice & Video Call",
@@ -175,6 +179,68 @@ fn HeaderRow(title: &'static str, palette: CrangramPalette, vm: Handle<DeepLinkV
                 move || vm.get().on_close(),
             );
         },
+    );
+}
+
+#[composable]
+fn GiftActions(
+    stage: GiftStage,
+    passed_on: bool,
+    palette: CrangramPalette,
+    vm: Handle<DeepLinkViewModel>,
+) {
+    let status = match stage {
+        GiftStage::Used => "Already redeemed",
+        GiftStage::Redeemed => "Premium activated on this account",
+        GiftStage::Redeeming => "Redeeming gift…",
+        GiftStage::Ready(offer) => {
+            PillButton(
+                "Review gift".to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-review-gift"),
+                move || vm.get().on_gift_decision(offer, GiftDecision::Review),
+            );
+            return;
+        }
+        GiftStage::Confirm(offer) => {
+            let prompt = if passed_on {
+                "The original recipient can no longer use this gift if you redeem it. Apply Premium to your signed-in account?"
+            } else {
+                "Apply Premium to your signed-in account? You can only use this gift once."
+            };
+            Text(
+                prompt,
+                Modifier::empty(),
+                text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+            );
+            PillButton(
+                "Cancel".to_owned(),
+                palette.surface_elevated,
+                palette.text_primary,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-cancel-gift"),
+                move || vm.get().on_gift_decision(offer, GiftDecision::Cancel),
+            );
+            PillButton(
+                "Redeem".to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-redeem-gift"),
+                move || vm.get().on_gift_decision(offer, GiftDecision::Redeem),
+            );
+            return;
+        }
+    };
+    Text(
+        status,
+        Modifier::empty(),
+        text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
     );
 }
 
@@ -240,6 +306,54 @@ fn PreviewContent(
                 dialogs,
                 palette,
                 vm,
+            );
+        }
+        DeepLinkPreview::BusinessChat {
+            preview_id,
+            name,
+            message,
+            ..
+        } => {
+            Column(
+                Modifier::empty()
+                    .fill_max_width()
+                    .background(palette.surface)
+                    .rounded_corners(14.0)
+                    .padding(12.0)
+                    .test_tag("deep-link-business"),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    Text(
+                        name.clone(),
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    if !message.is_empty() {
+                        Text(
+                            message.clone(),
+                            Modifier::empty().test_tag("business-prefill"),
+                            text_style(14.0, FontWeight::NORMAL, palette.text_primary),
+                        );
+                        Text(
+                            "This text will follow any existing draft. You can edit it before sending.",
+                            Modifier::empty(),
+                            text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                        );
+                    }
+                    PillButtonEnabled(
+                        if message.is_empty() {
+                            "Open chat"
+                        } else {
+                            "Add to draft"
+                        }
+                        .to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        !busy,
+                        Modifier::empty().test_tag("business-open-draft"),
+                        move || vm.get().on_open_business_draft(preview_id),
+                    );
+                },
             );
         }
         DeepLinkPreview::ShareIntent { composed, .. } => {
@@ -337,6 +451,70 @@ fn PreviewContent(
                             .test_tag("deep-link-install-pack"),
                         move || vm.get().on_install_sticker_pack(slug.clone()),
                     );
+                },
+            );
+        }
+        DeepLinkPreview::GiftCode {
+            days,
+            sender,
+            recipient,
+            account_name,
+            stage,
+            giveaway,
+        } => {
+            use crangram_client::deep_link_preview::GiftRecipient;
+            let passed_on = matches!(&recipient, GiftRecipient::Other(_));
+            let recipient = match recipient {
+                GiftRecipient::CurrentAccount => "For your account".to_owned(),
+                GiftRecipient::Unspecified => "No recipient specified".to_owned(),
+                GiftRecipient::Other(Some(name)) => format!("Originally for {name}"),
+                GiftRecipient::Other(None) => "Originally for another account".to_owned(),
+            };
+            Column(
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("deep-link-gift-code"),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    let duration = if days == 1 {
+                        "1 day of Premium".to_owned()
+                    } else {
+                        format!("{days} days of Premium")
+                    };
+                    Text(
+                        duration,
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    if let Some(from) = sender.as_deref() {
+                        Text(
+                            format!("From {from}"),
+                            Modifier::empty(),
+                            text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                        );
+                    }
+                    Text(
+                        recipient.clone(),
+                        Modifier::empty(),
+                        text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                    );
+                    if giveaway {
+                        Text(
+                            "Giveaway prize",
+                            Modifier::empty(),
+                            text_style(14.0, FontWeight::MEDIUM, palette.accent_text),
+                        );
+                    }
+                    if matches!(stage, GiftStage::Confirm(_))
+                        && let Some(name) = account_name.as_deref()
+                    {
+                        Text(
+                            format!("Signed in as {name}"),
+                            Modifier::empty().test_tag("deep-link-gift-account"),
+                            text_style(14.0, FontWeight::BOLD, palette.text_primary),
+                        );
+                    }
+                    GiftActions(stage, passed_on, palette, vm);
                 },
             );
         }

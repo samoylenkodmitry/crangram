@@ -1221,3 +1221,436 @@ fn contact_photo_guard_survives_profile_reopen_and_home_dc_migration() {
     assert_eq!(*lock(&final_parts), 1);
     assert_eq!(*lock(&final_rpcs), 1);
 }
+
+fn status_profile() -> Reply {
+    let id = super::support::ACCOUNT;
+    Reply::Result(
+        types::users::UserFull {
+            full_user: sample_user_full(id, None, None, None, None, 0),
+            chats: vec![],
+            users: vec![sample_user(id, 0, "Self", true, None, None)],
+        }
+        .to_bytes(),
+    )
+}
+
+fn status_list(ids: &[i64]) -> Vec<u8> {
+    let statuses = ids
+        .iter()
+        .map(|&document_id| {
+            enums::EmojiStatus::EmojiStatus(types::EmojiStatus {
+                document_id,
+                until: None,
+            })
+        })
+        .collect();
+    types::account::EmojiStatuses { hash: 7, statuses }.to_bytes()
+}
+
+#[test]
+fn emoji_status_picker_uses_telegram_order_and_only_saves_a_future_expiry() {
+    use crangram_client::{EmojiStatusList, StatusChoices};
+    use crangram_tl::api::functions::{
+        account::GetDefaultEmojiStatuses, messages::GetCustomEmojiDocuments,
+    };
+    let expires = i32::try_from(crangram_client::schedule_now() + 3600).expect("future timestamp");
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&updates);
+    let mut app = SignedIn::new(move |query| {
+        if GetFullUser::from_bytes(query).is_ok() {
+            return status_profile();
+        }
+        if GetDefaultEmojiStatuses::from_bytes(query).is_ok() {
+            return Reply::Result(status_list(&[911, 0, 812, 911]));
+        }
+        if let Ok(request) = GetCustomEmojiDocuments::from_bytes(query) {
+            assert_eq!(request.document_id, [911, 812]);
+            return Reply::Result(
+                vec![
+                    super::effects_dice_emoji::custom_emoji_doc(812, "🌊"),
+                    super::effects_dice_emoji::custom_emoji_doc(911, "🌙"),
+                ]
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = UpdateEmojiStatus::from_bytes(query) {
+            lock(&sent).push(req.emoji_status);
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadSelfExtendedProfile);
+    assert!(app.tick_until(|c| c.snapshot_ref().self_extended_profile.loaded));
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Suggested));
+    assert!(app.tick_until(|c|matches!(&c.snapshot_ref().self_extended_profile.status_choices,StatusChoices::Ready(_,entries) if entries.iter().all(|item|!item.alt.is_empty()))));
+    let StatusChoices::Ready(EmojiStatusList::Suggested, choices) = &app
+        .client
+        .snapshot_ref()
+        .self_extended_profile
+        .status_choices
+    else {
+        panic!("expected status choices")
+    };
+    assert_eq!(
+        choices
+            .iter()
+            .map(|item| (item.document_id, item.alt.as_str()))
+            .collect::<Vec<_>>(),
+        [(911, "🌙"), (812, "🌊")]
+    );
+    for (document_id, until) in [(Some(0), None), (Some(911), Some(1)), (None, Some(expires))] {
+        app.client
+            .dispatch(ClientCommand::UpdateAccountEmojiStatus { document_id, until });
+        app.client.tick();
+        assert!(
+            app.client
+                .snapshot_ref()
+                .self_extended_profile
+                .error
+                .is_some()
+        );
+    }
+    assert!(lock(&updates).is_empty());
+    let until = Some(expires);
+    app.client
+        .dispatch(ClientCommand::UpdateAccountEmojiStatus {
+            document_id: Some(911),
+            until,
+        });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .self_extended_profile
+            .emoji_status
+            .as_ref()
+            .is_some_and(|s| s.document_id == 911 && s.until == until)
+    }));
+    app.client
+        .dispatch(ClientCommand::UpdateAccountEmojiStatus {
+            document_id: None,
+            until: None,
+        });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .self_extended_profile
+            .emoji_status
+            .is_none()
+    }));
+    assert!(
+        matches!(lock(&updates).as_slice(),[enums::EmojiStatus::EmojiStatus(item), enums::EmojiStatus::Empty(_)] if item.document_id==911 && item.until==until)
+    );
+}
+
+#[test]
+fn recently_used_statuses_ignore_stale_results_and_accept_remote_profile_changes() {
+    use crangram_client::{EmojiStatusList, StatusChoices};
+    use crangram_tl::api::functions::{
+        account::{GetDefaultEmojiStatuses, GetRecentEmojiStatuses},
+        messages::SetTyping,
+    };
+    let held = Arc::new(Mutex::new(false));
+    let sent = Arc::clone(&held);
+    let mut requests = 0;
+    let mut app = SignedIn::new(move |data| {
+        if GetFullUser::from_bytes(data).is_ok() {
+            return status_profile();
+        }
+        if GetDefaultEmojiStatuses::from_bytes(data).is_ok() {
+            assert!(!*lock(&sent));
+            *lock(&sent) = true;
+            return Reply::Hold;
+        }
+        if GetRecentEmojiStatuses::from_bytes(data).is_ok() {
+            requests += 1;
+            return match requests {
+                1 => Reply::Error(400, "METHOD_INVALID".into()),
+                2 => Reply::Result(status_list(&[])),
+                _ => Reply::Disconnect,
+            };
+        }
+        if SetTyping::from_bytes(data).is_ok() {
+            *lock(&sent) = false;
+            return Reply::FlushOldestHeldResult(status_list(&[424]));
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadSelfExtendedProfile);
+    assert!(app.tick_until(|c| c.snapshot_ref().self_extended_profile.loaded));
+    for _ in 0..2 {
+        app.client
+            .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Suggested));
+    }
+    assert!(app.tick_until(|_| *lock(&held)));
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Recent));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().self_extended_profile.status_choices
+            == StatusChoices::Failed(EmojiStatusList::Recent))
+    );
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Recent));
+    assert!(app.tick_until(|c|matches!(&c.snapshot_ref().self_extended_profile.status_choices,StatusChoices::Ready(EmojiStatusList::Recent,choices) if choices.is_empty())));
+    app.client
+        .dispatch(ClientCommand::SendTyping(super::support::CHAT));
+    assert!(app.tick_until(|_| !*lock(&held)));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .self_extended_profile
+            .status_choices,
+        StatusChoices::Ready(EmojiStatusList::Recent, vec![])
+    );
+    for (emoji_status, expected) in [
+        (
+            enums::EmojiStatus::EmojiStatus(types::EmojiStatus {
+                document_id: 365,
+                until: None,
+            }),
+            Some(365),
+        ),
+        (enums::EmojiStatus::Empty(types::EmojiStatusEmpty), None),
+    ] {
+        app.deliver(
+            types::UpdateShort {
+                date: 0,
+                update: enums::Update::UserEmojiStatus(types::UpdateUserEmojiStatus {
+                    user_id: super::support::ACCOUNT,
+                    emoji_status,
+                }),
+            }
+            .to_bytes(),
+        );
+        assert_eq!(
+            app.client
+                .snapshot_ref()
+                .self_extended_profile
+                .emoji_status
+                .as_ref()
+                .map(|status| status.document_id),
+            expected
+        );
+    }
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Recent));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().self_extended_profile.status_choices
+            == StatusChoices::Failed(EmojiStatusList::Recent))
+    );
+}
+
+fn business_contact(
+    lat: f64,
+    hours: &[(i32, i32)],
+    address: &str,
+) -> crangram_client::BusinessProfile {
+    let id = 401;
+    let mut full = sample_user_full(id, None, None, None, None, 0);
+    full.business_location = Some(types::BusinessLocation {
+        address: address.to_owned(),
+        geo_point: Some(enums::GeoPoint::GeoPoint(Box::new(types::GeoPoint {
+            lat,
+            long: 21.234567,
+            access_hash: 0,
+            accuracy_radius: None,
+        }))),
+    });
+    full.business_work_hours = Some(types::BusinessWorkHours {
+        open_now: true,
+        timezone_id: "Europe/Belgrade".into(),
+        weekly_open: hours
+            .iter()
+            .map(|&(start_minute, end_minute)| types::BusinessWeeklyOpen {
+                start_minute,
+                end_minute,
+            })
+            .collect(),
+    });
+    let reply = types::users::UserFull {
+        full_user: full,
+        chats: vec![],
+        users: vec![sample_user(id, 1001, "Business", false, None, None)],
+    }
+    .to_bytes();
+    let mut zone_calls = 0;
+    let mut app = SignedIn::new(move |query| {
+        if crangram_tl::api::functions::help::GetTimezonesList::from_bytes(query).is_ok() {
+            zone_calls += 1;
+            match zone_calls {
+                1 => {
+                    return Reply::Result(
+                        types::help::TimezonesList {
+                            hash: 1,
+                            timezones: vec![],
+                        }
+                        .to_bytes(),
+                    );
+                }
+                2 => {
+                    return Reply::Result(
+                        types::help::TimezonesList {
+                            hash: 2,
+                            timezones: vec![types::Timezone {
+                                id: "Europe/Belgrade".into(),
+                                name: "Belgrade".into(),
+                                utc_offset: 3600,
+                            }],
+                        }
+                        .to_bytes(),
+                    );
+                }
+                _ => panic!("duplicate time zone request"),
+            }
+        }
+        if let Ok(request) = GetDialogs::from_bytes(query)
+            && request.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![sample_dialog(enums::Peer::User(types::PeerUser {
+                        user_id: id,
+                    }))],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![sample_user(id, 1001, "Business", false, None, None)],
+                    topics: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        if GetFullUser::from_bytes(query).is_ok() {
+            return Reply::Result(reply.clone());
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(id);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChatInfo(chat));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|info| !info.loading && info.title == "Business")
+    }));
+    if app
+        .client
+        .snapshot_ref()
+        .chat_info
+        .as_ref()
+        .is_some_and(|info| info.extended.business.hours.is_some())
+    {
+        use crangram_client::BusinessZone;
+        for zone in [BusinessZone::Unavailable, BusinessZone::Offset(3600)] {
+            app.client
+                .dispatch(ClientCommand::LoadBusinessZone(ChatId::User(999)));
+            app.client.dispatch(ClientCommand::LoadBusinessZone(chat));
+            app.client.dispatch(ClientCommand::LoadBusinessZone(chat));
+            assert!(app.tick_until(|c| {
+                c.snapshot_ref()
+                    .chat_info
+                    .as_ref()
+                    .and_then(|info| info.extended.business.hours.as_ref())
+                    .is_some_and(|schedule| schedule.zone == zone)
+            }));
+        }
+    }
+    app.client
+        .snapshot()
+        .chat_info
+        .expect("loaded business")
+        .extended
+        .business
+}
+
+#[test]
+fn business_hours_preserve_breaks_and_join_sunday_periods_across_midnight() {
+    use crangram_client::OpeningInterval;
+    let business = business_contact(
+        45.123456,
+        &[
+            (660, 1080),
+            (540, 720),
+            (9900, 10320),
+            (180, 270),
+            (1440, 2880),
+            (0, 45),
+            (1080, 1090),
+            (125, 125),
+            (-50, 900),
+            (3600, 19000),
+        ],
+        "  Market Square  ",
+    );
+    assert_eq!(business.address.as_deref(), Some("Market Square"));
+    assert_eq!(
+        business.location.expect("public pin").degrees(),
+        (45.123456, 21.234567)
+    );
+    let hours = business.hours.expect("published schedule");
+    assert_eq!(hours.timezone, "Europe/Belgrade");
+    assert!(hours.open_at_load);
+    assert_eq!(
+        hours.days[0],
+        [
+            OpeningInterval { start: 0, end: 270 },
+            OpeningInterval {
+                start: 540,
+                end: 1090
+            }
+        ]
+    );
+    assert_eq!(
+        hours.days[1],
+        [OpeningInterval {
+            start: 0,
+            end: 1440
+        }]
+    );
+    assert_eq!(
+        hours.days[6],
+        [OpeningInterval {
+            start: 1260,
+            end: 1440
+        }]
+    );
+    assert!(hours.days[2..6].iter().all(Vec::is_empty));
+    let shifted = hours.in_offset(-1800).expect("90 minutes earlier");
+    assert_eq!(
+        shifted[6],
+        [OpeningInterval {
+            start: 1170,
+            end: 1440
+        }]
+    );
+    assert_eq!(
+        shifted[0],
+        [
+            OpeningInterval { start: 0, end: 180 },
+            OpeningInterval {
+                start: 450,
+                end: 1000
+            },
+            OpeningInterval {
+                start: 1350,
+                end: 1440
+            }
+        ]
+    );
+    let later = hours.in_offset(5 * 3600 + 1800).expect("east");
+    assert!(later[6].is_empty());
+    assert_eq!(
+        later[0][0],
+        OpeningInterval {
+            start: 90,
+            end: 540
+        }
+    );
+}
+
+#[test]
+fn invalid_business_coordinates_or_intervals_never_create_a_map_pin_or_opening_hours() {
+    let profile = business_contact(91.0, &[(800, 400)], "Market Square");
+    assert!(profile.location.is_none() && profile.hours.is_none());
+    assert_eq!(profile.address.as_deref(), Some("Market Square"));
+    assert!(business_contact(f64::NAN, &[], "  ").is_empty());
+}

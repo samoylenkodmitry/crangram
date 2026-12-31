@@ -3,6 +3,9 @@
 pub(crate) enum SettingsPage {
     Overview,
     Downloads,
+    QuickReplies,
+    BusinessReplies,
+    BusinessLinks,
     StarsHistory,
     StarsSubscriptions,
     Storage,

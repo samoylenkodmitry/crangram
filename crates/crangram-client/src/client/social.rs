@@ -10,7 +10,7 @@ use crate::{
     model::{
         ChatId, CreateChatKind, DialogSummary, DirtySlices, TelegramDeepLink, parse_telegram_link,
     },
-    updates::{extract_chat_record, extract_user_record, peer_to_chat_id},
+    updates::{extract_chat_record, peer_to_chat_id},
 };
 
 pub(crate) fn handle_create_group(
@@ -184,6 +184,8 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
         | TelegramDeepLink::Proxy { .. }
         | TelegramDeepLink::StickerPack { .. }
         | TelegramDeepLink::Story { .. }
+        | TelegramDeepLink::BusinessChat { .. }
+        | TelegramDeepLink::GiftCode(_)
         | TelegramDeepLink::FolderInvite { .. }
         | TelegramDeepLink::Call { .. } => {
             super::deep_link_preview::open_extended_link(c, raw, link);
@@ -411,10 +413,10 @@ fn ensure_dialog_exists(c: &mut TelegramClient, chat_id: ChatId) {
         }),
         ChatId::Secret(_) => None,
     };
-    if let Some(dialog) = summary {
+    if let Some(mut dialog) = summary {
+        dialog.draft = c.drafts.texts.get(&chat_id.stable_key()).cloned();
         c.dialogs.insert(chat_id.stable_key(), dialog);
     }
-    let _ = extract_user_record;
 }
 
 pub(super) fn open_audio_source(c: &mut TelegramClient, chat: ChatId, message_id: i64) {

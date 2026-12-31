@@ -31,20 +31,14 @@ pub(crate) enum DeepLinkResolveTarget {
 }
 
 pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: TelegramDeepLink) {
-    c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
+    clear_state(c);
     let seq = c.deep_link_seq;
     let safe_raw = match &link {
-        TelegramDeepLink::Proxy { server, port, .. } => format!("proxy://{server}:{port}"),
-        _ => raw,
+        TelegramDeepLink::Proxy { server, port, .. } => Some(format!("proxy://{server}:{port}")),
+        TelegramDeepLink::GiftCode(_) => None,
+        _ => Some(raw),
     };
-    c.deep_link_preview = DeepLinkPreviewState {
-        loading: false,
-        busy: false,
-        raw_link: Some(safe_raw),
-        preview: None,
-        status_message: None,
-        error: None,
-    };
+    c.deep_link_preview.raw_link = safe_raw;
 
     match link {
         TelegramDeepLink::Invite { hash } => {
@@ -127,6 +121,35 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
                 fail_load(c, seq, err);
                 return;
             }
+        }
+        TelegramDeepLink::BusinessChat { slug } => {
+            c.deep_link_preview.loading = true;
+            let request = functions::account::ResolveBusinessChatLink { slug };
+            if let Err(reason) = tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
+                &request,
+                PendingRpc::ResolveBusinessLink { seq },
+            ) {
+                fail_load(c, seq, reason);
+                return;
+            }
+        }
+        TelegramDeepLink::GiftCode(code) => {
+            c.deep_link_preview.loading = true;
+            let request = functions::payments::CheckGiftCode { slug: code.0 };
+            if tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
+                &request,
+                PendingRpc::CheckGiftCode { seq },
+            )
+            .is_err()
+            {
+                super::gift::unavailable(c, seq);
+                return;
+            }
+            c.checked_gift = Some(crate::GiftCode(request.slug));
         }
         TelegramDeepLink::FolderInvite { slug } => {
             c.deep_link_preview.loading = true;
@@ -755,6 +778,73 @@ pub(crate) fn on_folder_invite_joined(
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 
+pub(super) fn business_link(c: &mut TelegramClient, seq: u64, body: &[u8]) {
+    if seq != c.deep_link_seq {
+        return;
+    }
+    let unavailable = "This business chat link is unavailable.";
+    let Ok(data) = types::account::ResolvedBusinessChatLinks::from_bytes(body) else {
+        return fail_load(c, seq, unavailable.into());
+    };
+    let enums::Peer::User(peer) = data.peer else {
+        return fail_load(c, seq, unavailable.into());
+    };
+    let chat = ChatId::User(peer.user_id);
+    sync::ingest_users_chats(c, &data.users, &data.chats);
+    let Some(user) = c
+        .users
+        .get(&peer.user_id)
+        .filter(|_| c.input_peer_for(chat).is_some())
+    else {
+        return fail_load(c, seq, unavailable.into());
+    };
+    let message = crate::updates::draft_markup(&data.message, data.entities.as_deref());
+    c.deep_link_preview.loading = false;
+    c.deep_link_preview.preview = Some(DeepLinkPreview::BusinessChat {
+        preview_id: seq,
+        chat,
+        name: user.display_name(),
+        message,
+    });
+    c.mark_dirty_slices(DirtySlices::DEEP_LINK);
+}
+
+pub(super) fn open_business_draft(c: &mut TelegramClient, id: u64) {
+    let Some(DeepLinkPreview::BusinessChat {
+        preview_id,
+        chat,
+        message,
+        ..
+    }) = c.deep_link_preview.preview.as_ref()
+    else {
+        return;
+    };
+    // A resolved preview can still open a local draft after disconnection.
+    // Closing or replacing the preview removes its identity.
+    if id != *preview_id {
+        return;
+    }
+    let chat = *chat;
+    let target = super::DraftTarget::active(c, chat);
+    let existing = target.text(c).unwrap_or_default();
+    // A repeated tap on the same link should not duplicate a prefill.
+    if !message.is_empty()
+        && existing != message
+        && !existing
+            .strip_suffix(message.as_str())
+            .is_some_and(|prefix| prefix.ends_with('\n'))
+    {
+        let next = if existing.is_empty() {
+            message.clone()
+        } else {
+            format!("{existing}\n{message}")
+        };
+        target.save(c, next);
+    }
+    handle_close(c);
+    social::open_destination(c, chat, social::Destination::Chat);
+}
+
 pub(crate) fn handle_apply_share_intent(c: &mut TelegramClient, chat: ChatId) {
     let Some(DeepLinkPreview::ShareIntent { composed, .. }) = c.deep_link_preview.preview.clone()
     else {
@@ -778,8 +868,7 @@ pub(crate) fn handle_apply_share_intent(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn handle_close(c: &mut TelegramClient) {
-    c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
-    c.deep_link_preview = DeepLinkPreviewState::default();
+    clear_state(c);
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 
@@ -797,6 +886,17 @@ pub(crate) fn on_action_error(c: &mut TelegramClient, seq: u64, err: &RpcErrorIn
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    if c.checked_gift.is_some()
+        || matches!(
+            c.deep_link_preview.preview,
+            Some(DeepLinkPreview::GiftCode {
+                stage: crate::deep_link_preview::GiftStage::Redeeming,
+                ..
+            })
+        )
+    {
+        super::gift::uncertain(c, c.deep_link_seq);
+    }
     c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
     if c.deep_link_preview.loading || c.deep_link_preview.busy {
         c.deep_link_preview.loading = false;
@@ -807,6 +907,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.checked_gift = None;
     c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
     c.deep_link_preview = DeepLinkPreviewState::default();
 }
