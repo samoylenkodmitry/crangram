@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **702 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **705 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 541 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 544 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -1047,12 +1047,13 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Appearance and accessibility
 
 <details>
-<summary>18 checks · X01–X04</summary>
+<summary>19 checks · X01–X04</summary>
 
 [Themes](https://core.telegram.org/api/themes) · [Wallpapers](https://core.telegram.org/api/wallpapers) · [Power saving](https://telegram.org/blog/power-saving) · [Mobile design](https://telegram.org/blog/new-design-ai-summaries) · [iOS client](https://github.com/TelegramMessenger/Telegram-iOS) · [Android client](https://github.com/TelegramMessenger/Telegram-Android) · [Desktop client](https://github.com/telegramdesktop/tdesktop)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
+| Review a private payment on a narrow screen | Tested | The composer keeps the payment controls above the bottom safe area at 320 points. | [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Change chat wallpaper or theme | Tested | The profile applies local or Telegram wallpaper settings. | [UI](crates/crangram-ui/tests/appearance_prefs.rs) |
 | Keep a shader background after restart | Tested | The Lake and Marble shaders persist across restarts. The tint also persists. | [UI](crates/crangram-ui/tests/backgrounds.rs) |
 | Switch between Clear and Tinted glass | Tested | The app remembers the chosen glass after restart. Each style retains its own slider values. | [Settings](crates/crangram-ui/tests/glass_tuning.rs) |
