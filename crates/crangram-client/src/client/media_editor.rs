@@ -30,6 +30,7 @@ pub(crate) struct EditedVideoCoverStore {
 }
 
 struct PendingLivePhoto {
+    motion: crate::VideoProbe,
     chat: ChatId,
     file_name: String,
     mime_type: String,
@@ -98,6 +99,30 @@ pub(crate) fn handle_send_edited_media(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
+    let motion = if request.spec.live_photo.is_live() {
+        let clip = request
+            .spec
+            .live_video_bytes
+            .as_ref()
+            .filter(|bytes| bytes.len() <= crate::media::MAX_FILE_BYTES)
+            .and_then(|bytes| crate::probe_video_mp4(bytes.as_slice()).map(|probe| (bytes, probe)));
+        if chat.is_secret()
+            || request.spec.delivery != MediaDeliveryFormat::CompressedPhoto
+            || !matches!(
+                request.mime_type.as_str(),
+                "image/jpeg" | "image/png" | "image/webp"
+            )
+            || clip.is_none()
+        {
+            c.status_banner =
+                Some("Choose a photo and a valid MP4 motion clip for a cloud chat.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+        clip
+    } else {
+        None
+    };
     let processed = match process_media_bytes(
         &request.bytes,
         &request.file_name,
@@ -154,14 +179,14 @@ pub(crate) fn handle_send_edited_media(
     };
     let preview = if visibility == UploadVisibility::Scheduled {
         None
-    } else if is_image && request.spec.live_photo.is_live() {
+    } else if let Some((_, probe)) = &motion {
         MessageAttachment::LivePhoto {
             bytes: Some(SharedBytes::from(processed.bytes.clone())),
             width: processed.width as i32,
             height: processed.height as i32,
             video_bytes: request.spec.live_video_bytes.clone(),
             video_mime_type: "video/mp4".to_owned(),
-            duration_secs: 2,
+            duration_secs: probe.duration_ms.div_ceil(1000) as i32,
             mode: request.spec.live_photo,
             caption: request.caption.clone(),
             downloading: false,
@@ -216,20 +241,13 @@ pub(crate) fn handle_send_edited_media(
         );
     }
 
-    if is_image
-        && request.spec.live_photo.is_live()
-        && !matches!(chat, ChatId::Secret(_))
-        && let Some(video_bytes) = request
-            .spec
-            .live_video_bytes
-            .as_ref()
-            .filter(|b| !b.is_empty())
-    {
+    if let Some((video_bytes, motion)) = motion {
         c.edited_video_covers.next_id = c.edited_video_covers.next_id.wrapping_add(1).max(1);
         let upload_id = c.edited_video_covers.next_id;
         c.edited_video_covers.pending_live_photos.insert(
             upload_id,
             PendingLivePhoto {
+                motion,
                 chat,
                 file_name: processed.file_name,
                 mime_type: processed.mime_type,
@@ -483,14 +501,11 @@ pub(crate) fn on_live_photo_video_file_uploaded(
     input_file: enums::InputFile,
     upload_id: u64,
 ) {
-    let Some(chat) = c
-        .edited_video_covers
-        .pending_live_photos
-        .get(&upload_id)
-        .map(|p| p.chat)
-    else {
+    let Some(pending) = c.edited_video_covers.pending_live_photos.get(&upload_id) else {
         return;
     };
+    let chat = pending.chat;
+    let motion = &pending.motion;
     let Some(peer) = c.input_peer_for(chat) else {
         if let Some(p) = c.edited_video_covers.pending_live_photos.remove(&upload_id) {
             mark_upload_failed(c, p.chat, p.random_id);
@@ -507,11 +522,22 @@ pub(crate) fn on_live_photo_video_file_uploaded(
             file: input_file,
             thumb: None,
             mime_type: "video/mp4".to_owned(),
-            attributes: vec![enums::DocumentAttribute::Filename(
-                types::DocumentAttributeFilename {
+            attributes: vec![
+                enums::DocumentAttribute::Video(Box::new(types::DocumentAttributeVideo {
+                    round_message: false,
+                    supports_streaming: false,
+                    nosound: !motion.has_audio,
+                    duration: f64::from(motion.duration_ms) / 1000.0,
+                    w: motion.width as i32,
+                    h: motion.height as i32,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                })),
+                enums::DocumentAttribute::Filename(types::DocumentAttributeFilename {
                     file_name: "live_photo_motion.mp4".to_owned(),
-                },
-            )],
+                }),
+            ],
             stickers: None,
             video_cover: None,
             video_timestamp: None,
@@ -529,19 +555,25 @@ pub(crate) fn on_live_photo_video_media_uploaded(
     let Some(pending) = c.edited_video_covers.pending_live_photos.remove(&upload_id) else {
         return;
     };
-    let live_video_doc = match enums::MessageMedia::from_bytes(body) {
-        Ok(enums::MessageMedia::Document(doc_media)) => match doc_media.document {
-            Some(enums::Document::Document(doc)) => {
-                Some(enums::InputDocument::InputDocument(types::InputDocument {
-                    id: doc.id,
-                    access_hash: doc.access_hash,
-                    file_reference: doc.file_reference,
-                }))
-            }
-            _ => None,
-        },
+    let document = match enums::MessageMedia::from_bytes(body) {
+        Ok(enums::MessageMedia::Document(media)) => media.document,
         _ => None,
     };
+    let Some(enums::Document::Document(doc)) = document.filter(|doc| {
+        matches!(doc,
+        enums::Document::Document(d) if d.id > 0 && d.mime_type.starts_with("video/"))
+    }) else {
+        mark_upload_failed(c, pending.chat, pending.random_id);
+        c.status_banner =
+            Some("Telegram did not accept the motion clip. The photo was not sent.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    };
+    let live_video_doc = Some(enums::InputDocument::InputDocument(types::InputDocument {
+        id: doc.id,
+        access_hash: doc.access_hash,
+        file_reference: doc.file_reference,
+    }));
     let payload = UploadPayload::EditedMedia {
         chat: pending.chat,
         file_name: pending.file_name.clone(),

@@ -106,7 +106,7 @@ pub(crate) use inactivity_editor::InactivityEditor;
 pub(crate) use instant_view_view_model::InstantViewViewModel;
 pub(crate) use localization_view_model::LocalizationViewModel;
 pub(crate) use media_editor_view_model::{
-    AdjustmentKind, MediaEditorSession, MediaEditorViewModel,
+    AdjustmentKind, MediaEditorSession, MediaEditorViewModel, MotionChoice,
     summary_badge as media_editor_summary_badge,
 };
 pub(crate) use media_player_view_model::{

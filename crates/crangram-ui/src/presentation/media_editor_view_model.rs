@@ -29,6 +29,35 @@ pub(crate) struct MediaEditorSession {
     pub(crate) preview_bytes: SharedBytes,
     pub(crate) preview_dims: Option<(u32, u32)>,
     pub(crate) error: Option<String>,
+    pub(crate) picking_motion: Option<LivePhotoMode>,
+    pub(crate) motion_error: Option<String>,
+}
+
+pub(crate) enum MotionChoice {
+    Mode(LivePhotoMode),
+    Replace,
+}
+
+impl MediaEditorSession {
+    pub(crate) fn supports_motion(&self) -> bool {
+        !self.target.chat.is_secret()
+            && matches!(
+                self.mime_type.as_str(),
+                "image/jpeg" | "image/png" | "image/webp"
+            )
+            && self.spec.delivery == MediaDeliveryFormat::CompressedPhoto
+    }
+
+    fn clear_motion(&mut self) {
+        self.spec.live_photo = LivePhotoMode::Still;
+        self.spec.live_video_bytes = None;
+        self.picking_motion = None;
+        self.motion_error = None;
+    }
+
+    pub(crate) fn can_send(&self) -> bool {
+        self.error.is_none() && self.picking_motion.is_none() && self.motion_error.is_none()
+    }
 }
 
 pub(crate) struct MediaEditorViewModel {
@@ -124,6 +153,8 @@ impl MediaEditorViewModel {
             preview_bytes: shared,
             preview_dims,
             error: None,
+            picking_motion: None,
+            motion_error: None,
         };
         self.session.set(Some(session));
     }
@@ -493,22 +524,57 @@ impl MediaEditorViewModel {
     pub(crate) fn on_toggle_delivery(&self) {
         self.mutate_spec(|session| {
             session.spec.delivery = session.spec.delivery.toggled();
+            session.clear_motion();
         });
     }
 
-    pub(crate) fn on_set_live_photo_mode(&self, mode: LivePhotoMode) {
-        self.mutate_spec(|session| {
-            if !session.mime_type.starts_with("video/") {
-                session.spec.live_photo = mode;
-                if mode.is_live() && session.spec.live_video_bytes.is_none() {
-                    // Stage a minimal companion motion payload when switching a photo to Live/Loop
-                    // if no separate video clip was picked yet.
-                    session.spec.live_video_bytes = Some(SharedBytes::from(
-                        b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41".to_vec(),
-                    ));
-                }
+    pub(crate) fn on_choose_motion(&self, choice: MotionChoice) -> bool {
+        let Some(mut session) = self.session.value() else {
+            return false;
+        };
+        if !session.supports_motion() || session.picking_motion.is_some() {
+            return false;
+        }
+        session.motion_error = None;
+        let (mode, pick) = match choice {
+            MotionChoice::Mode(mode) => (
+                mode,
+                mode.is_live() && session.spec.live_video_bytes.is_none(),
+            ),
+            MotionChoice::Replace => (session.spec.live_photo, true),
+        };
+        if pick {
+            session.picking_motion = Some(mode);
+        } else {
+            session.spec.live_photo = mode;
+            if !mode.is_live() {
+                session.spec.live_video_bytes = None;
             }
-        });
+        }
+        self.session.set(Some(session));
+        pick
+    }
+
+    pub(crate) fn on_motion_result(&self, result: Result<Option<Vec<u8>>, &'static str>) {
+        let Some(mut session) = self.session.value() else {
+            return;
+        };
+        let Some(mode) = session.picking_motion.take() else {
+            return;
+        };
+        match result {
+            Ok(Some(bytes)) if probe_video_mp4(&bytes).is_some() => {
+                session.spec.live_photo = mode;
+                session.spec.live_video_bytes = Some(SharedBytes::from(bytes));
+            }
+            Ok(Some(_)) => {
+                session.motion_error =
+                    Some("Choose an MP4 file with a playable video track.".into());
+            }
+            Ok(None) => {}
+            Err(reason) => session.motion_error = Some(reason.into()),
+        }
+        self.session.set(Some(session));
     }
 
     pub(crate) fn on_set_caption(&self, caption: String) {
@@ -522,6 +588,7 @@ impl MediaEditorViewModel {
     pub(crate) fn on_reset(&self) {
         self.effect_id.set(None);
         self.mutate_spec(|session| {
+            session.clear_motion();
             session.spec = MediaEditSpec {
                 quality: MediaQuality::Original,
                 ..MediaEditSpec::default()
@@ -539,6 +606,9 @@ impl MediaEditorViewModel {
         let Some(session) = self.session.value() else {
             return;
         };
+        if !session.can_send() {
+            return;
+        }
         let request = EditedMediaRequest {
             effect_id: self.effect_id.value(),
             file_name: session.file_name,

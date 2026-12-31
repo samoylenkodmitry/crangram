@@ -433,8 +433,7 @@ impl FilePicker for SequencePicker {
     }
 }
 
-#[test]
-fn media_editor_video_trims_recompresses_and_picks_custom_cover_frame() {
+fn sample_video() -> Vec<u8> {
     let frames: Vec<crangram_client::CapturedRgbaFrame> = (0..6)
         .map(|i| {
             crangram_client::CapturedRgbaFrame::new(
@@ -446,8 +445,128 @@ fn media_editor_video_trims_recompresses_and_picks_custom_cover_frame() {
             .expect("frame")
         })
         .collect();
-    let video_bytes = crangram_client::recompress_rgba_video(&frames, MediaQuality::Original)
-        .expect("encode test mp4");
+    crangram_client::recompress_rgba_video(&frames, MediaQuality::Original)
+        .expect("encode test mp4")
+}
+
+#[test]
+fn media_editor_hd_button_selects_hd_or_standard_without_opening_options() {
+    for (presses, quality) in [(1, MediaQuality::High), (2, MediaQuality::Standard)] {
+        set_platform_file_picker(Rc::new(PngPicker(sample_png())));
+        let _guard = PickerGuard;
+        let sent = Rc::new(RefCell::new(None));
+        let sink = Rc::clone(&sent);
+        let mut robot = render(conversation(), move |cmd| {
+            if let ClientCommand::SendEditedMedia { request, .. } = cmd {
+                sink.replace(Some(request.spec.quality));
+            }
+        });
+        robot.set_viewport(320, 568);
+        for tag in ["composer-attach-btn", "composer-attach-edit-media"] {
+            robot.wait_for_motion();
+            assert!(robot.find_by_tag(tag).click(), "{tag}");
+        }
+        for _ in 0..presses {
+            robot.wait_for_motion();
+            assert!(robot.find_by_tag("media-editor-hd").click());
+        }
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("media-editor-send-btn").click());
+        assert_eq!(*sent.borrow(), Some(quality));
+    }
+}
+
+#[test]
+fn live_photo_uses_the_clip_picked_in_the_editor_and_can_switch_to_loop() {
+    let clip = sample_video();
+    let queue = [
+        ("demo.png".to_owned(), "image/png".to_owned(), sample_png()),
+        (
+            "motion.mp4".to_owned(),
+            "video/mp4".to_owned(),
+            clip.clone(),
+        ),
+    ];
+    set_platform_file_picker(Rc::new(SequencePicker {
+        items: std::sync::Mutex::new(queue.into()),
+    }));
+    let _guard = PickerGuard;
+    let sent = Rc::new(RefCell::new(None));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(conversation(), move |cmd| {
+        if let ClientCommand::SendEditedMedia { request, .. } = cmd {
+            sink.replace(Some(request.spec));
+        }
+    });
+    robot.set_viewport(390, 844);
+    for tag in [
+        "composer-attach-btn",
+        "composer-attach-edit-media",
+        "media-editor-tab-motion",
+        "media-editor-live-motion",
+        "media-editor-live-loop",
+        "media-editor-send-btn",
+    ] {
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+    }
+    robot.wait_for_motion();
+    let spec = sent.borrow_mut().take().expect("edited photo");
+    assert_eq!(spec.live_photo, crangram_client::LivePhotoMode::Loop);
+    assert!(
+        spec.live_video_bytes
+            .is_some_and(|bytes| bytes.as_slice() == clip)
+    );
+}
+
+#[test]
+fn live_photo_rejects_an_invalid_clip_and_keeps_the_photo_for_retry() {
+    let queue = [
+        ("demo.png".to_owned(), "image/png".to_owned(), sample_png()),
+        (
+            "bad.mp4".to_owned(),
+            "video/mp4".to_owned(),
+            b"ftypisom".to_vec(),
+        ),
+    ];
+    set_platform_file_picker(Rc::new(SequencePicker {
+        items: std::sync::Mutex::new(queue.into()),
+    }));
+    let _guard = PickerGuard;
+    let sent = Rc::new(RefCell::new(None));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(conversation(), move |cmd| {
+        if let ClientCommand::SendEditedMedia { request, .. } = cmd {
+            sink.replace(Some(request.spec));
+        }
+    });
+    robot.set_viewport(390, 844);
+    for tag in [
+        "composer-attach-btn",
+        "composer-attach-edit-media",
+        "media-editor-tab-motion",
+        "media-editor-live-motion",
+    ] {
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+    }
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("media-editor-motion-error")
+        .assert_exists();
+    let _ = robot.find_by_tag("media-editor-send-btn").click();
+    assert!(sent.borrow().is_none());
+    assert!(robot.find_by_tag("media-editor-live-still").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    let spec = sent.borrow_mut().take().expect("still photo");
+    assert_eq!(spec.live_photo, crangram_client::LivePhotoMode::Still);
+    assert!(spec.live_video_bytes.is_none());
+}
+
+#[test]
+fn media_editor_video_trims_recompresses_and_picks_custom_cover_frame() {
+    let video_bytes = sample_video();
     let cover_png = sample_png();
 
     let mut queue = std::collections::VecDeque::new();

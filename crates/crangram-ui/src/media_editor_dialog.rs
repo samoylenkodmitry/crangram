@@ -24,7 +24,9 @@ use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     media_editor_tools::{AdjustmentsTool, FreeformCropControls, OverlaysTool, VideoEditTool},
-    presentation::{MediaEditorSession, MediaEditorViewModel, media_editor_summary_badge},
+    presentation::{
+        MediaEditorSession, MediaEditorViewModel, MotionChoice, media_editor_summary_badge,
+    },
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -42,6 +44,7 @@ enum EditorToolTab {
     Draw,
     Overlays,
     Options,
+    Motion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +108,9 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
             EditorMediaKind::Photo => EditorToolTab::CropRotate,
         });
         let badge = media_editor_summary_badge(&session);
+        let photo_quality = (media_kind == EditorMediaKind::Photo
+            && session.spec.delivery == MediaDeliveryFormat::CompressedPhoto)
+            .then_some(session.spec.quality);
 
         LiquidTheme(palette.liquid_theme(), move || {
             let session_inner = session.clone();
@@ -121,7 +127,7 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                 .test_tag("media-editor-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
-                    MediaEditorHeader(editor_vm, badge_inner.clone(), palette);
+                    MediaEditorHeader(editor_vm, badge_inner.clone(), photo_quality, palette);
                     GlassHairline(palette, 0.0, 0.0);
                     let session_body = session_inner.clone();
                     let session_footer = session_inner.clone();
@@ -148,7 +154,12 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                                         caption_state,
                                         palette,
                                     );
-                                    MediaEditorToolTabs(active_tab, media_kind, palette);
+                                    MediaEditorToolTabs(
+                                        active_tab,
+                                        media_kind,
+                                        session_col.supports_motion(),
+                                        palette,
+                                    );
                                     MediaEditorToolBody(
                                         editor_vm,
                                         active_tab.get(),
@@ -178,6 +189,7 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
 fn MediaEditorHeader(
     editor_vm: Handle<MediaEditorViewModel>,
     badge: String,
+    photo_quality: Option<MediaQuality>,
     palette: CrangramPalette,
 ) {
     Row(
@@ -205,6 +217,35 @@ fn MediaEditorHeader(
                     );
                 },
             );
+            if let Some(quality) = photo_quality {
+                let hd = quality == MediaQuality::High;
+                let next = if hd {
+                    MediaQuality::Standard
+                } else {
+                    MediaQuality::High
+                };
+                PillButton(
+                    if hd { "HD" } else { "Use HD" }.to_owned(),
+                    if hd {
+                        palette.accent_soft
+                    } else {
+                        palette.surface
+                    },
+                    if hd {
+                        palette.accent_text
+                    } else {
+                        palette.text_primary
+                    },
+                    Modifier::empty()
+                        .test_tag("media-editor-hd")
+                        .content_description(if hd {
+                            "Use standard photo quality"
+                        } else {
+                            "Use high photo quality"
+                        }),
+                    move || editor_vm.get().on_set_quality(next),
+                );
+            }
             VectorIconButtonWithModifier(
                 IconKind::Close,
                 IconButtonSpec::round(palette.surface, palette.text_secondary, 32.0),
@@ -426,6 +467,7 @@ fn MediaEditorPreview(
 fn MediaEditorToolTabs(
     active_tab: MutableState<EditorToolTab>,
     media_kind: EditorMediaKind,
+    supports_motion: bool,
     palette: CrangramPalette,
 ) {
     let current = active_tab.get();
@@ -461,7 +503,12 @@ fn MediaEditorToolTabs(
                     ),
                 ],
             };
-            for &(tab, label, tag) in tabs {
+            let motion = supports_motion.then_some((
+                EditorToolTab::Motion,
+                "Live Photo",
+                "media-editor-tab-motion",
+            ));
+            for &(tab, label, tag) in tabs.iter().chain(motion.iter()) {
                 let selected = tab == current;
                 PillButton(
                     label.to_owned(),
@@ -490,6 +537,7 @@ fn MediaEditorToolBody(
     session: MediaEditorSession,
     palette: CrangramPalette,
 ) {
+    let picker = crate::media_editor_tools::motion_clip_picker(editor_vm);
     match tab {
         EditorToolTab::CropRotate => CropRotateTool(editor_vm, session, palette),
         EditorToolTab::Video => VideoEditTool(editor_vm, session, palette),
@@ -497,6 +545,7 @@ fn MediaEditorToolBody(
         EditorToolTab::Draw => DrawTool(editor_vm, session, palette),
         EditorToolTab::Overlays => OverlaysTool(editor_vm, session, palette),
         EditorToolTab::Options => OptionsTool(editor_vm, session, palette),
+        EditorToolTab::Motion => MotionTool(editor_vm, session, palette, picker),
     }
 }
 
@@ -600,6 +649,90 @@ fn DrawTool(
                     palette.danger_red,
                     Modifier::empty().test_tag("media-editor-clear-strokes"),
                     move || editor_vm.get().on_clear_strokes(),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn MotionTool(
+    editor_vm: Handle<MediaEditorViewModel>,
+    session: MediaEditorSession,
+    palette: CrangramPalette,
+    choose_motion: Callback,
+) {
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            if session.supports_motion() {
+                let active_live = session.spec.live_photo;
+                let has_clip = session.spec.live_video_bytes.is_some();
+                if let Some(message) = session.motion_error.as_ref() {
+                    Text(
+                        message.clone(),
+                        Modifier::empty().test_tag("media-editor-motion-error"),
+                        text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                    );
+                }
+                Text(
+                    if session.picking_motion.is_some() {
+                        "Choosing a motion clip…".to_owned()
+                    } else if active_live.is_live() && has_clip {
+                        format!("Motion clip attached · {}", active_live.label())
+                    } else {
+                        "Live or Motion Photo".to_owned()
+                    },
+                    Modifier::empty().test_tag("media-editor-live-photo-label"),
+                    text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
+                );
+                let picker = choose_motion.clone();
+                FlowRow(
+                    Modifier::empty().fill_max_width(),
+                    FlowSpec::new()
+                        .main_axis_spacing(6.0)
+                        .cross_axis_spacing(6.0),
+                    move || {
+                        for mode in LivePhotoMode::ALL {
+                            let selected = mode == active_live;
+                            let tag = format!("media-editor-live-{}", mode.label().to_lowercase());
+                            let pick = picker.clone();
+                            PillButton(
+                                mode.label().to_owned(),
+                                if selected {
+                                    palette.accent
+                                } else {
+                                    palette.surface
+                                },
+                                if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_primary
+                                },
+                                Modifier::empty().test_tag(&tag),
+                                move || {
+                                    if editor_vm.get().on_choose_motion(MotionChoice::Mode(mode)) {
+                                        pick.call();
+                                    }
+                                },
+                            );
+                        }
+                        if has_clip {
+                            let pick = picker.clone();
+                            PillButton(
+                                "Replace clip".to_owned(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("media-editor-motion-replace"),
+                                move || {
+                                    if editor_vm.get().on_choose_motion(MotionChoice::Replace) {
+                                        pick.call();
+                                    }
+                                },
+                            );
+                        }
+                    },
                 );
             }
         },
@@ -741,49 +874,6 @@ fn OptionsTool(
                     }
                 },
             );
-            if !is_video {
-                let active_live = session.spec.live_photo;
-                let has_clip = session.spec.live_video_bytes.is_some();
-                Text(
-                    if active_live.is_live() && has_clip {
-                        format!(
-                            "Live / Motion Photo · {} (companion clip attached)",
-                            active_live.label()
-                        )
-                    } else {
-                        format!("Live / Motion Photo · {}", active_live.label())
-                    },
-                    Modifier::empty().test_tag("media-editor-live-photo-label"),
-                    text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
-                );
-                FlowRow(
-                    Modifier::empty().fill_max_width(),
-                    FlowSpec::new()
-                        .main_axis_spacing(6.0)
-                        .cross_axis_spacing(6.0),
-                    move || {
-                        for mode in LivePhotoMode::ALL {
-                            let selected = mode == active_live;
-                            let tag = format!("media-editor-live-{}", mode.label().to_lowercase());
-                            PillButton(
-                                mode.label().to_owned(),
-                                if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                Modifier::empty().test_tag(&tag),
-                                move || editor_vm.get().on_set_live_photo_mode(mode),
-                            );
-                        }
-                    },
-                );
-            }
         },
     );
 }
@@ -795,7 +885,7 @@ fn MediaEditorFooter(
     caption_state: TextFieldState,
     palette: CrangramPalette,
 ) {
-    let can_send = session.error.is_none();
+    let can_send = session.can_send();
     let action = match session.options.delivery {
         crangram_client::SendDeliveryMode::Silent => "Send silently",
         crangram_client::SendDeliveryMode::Normal => "Send Media",

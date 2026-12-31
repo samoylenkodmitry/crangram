@@ -171,19 +171,35 @@ fn external_verification_cancels_code_and_supports_qr_and_resend_fallback() {
 
 #[test]
 fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
+    let clip = super::media_editor::synthetic_multi_keyframe_mp4(8, 500, 64, 48);
+    let probe = crangram_client::probe_video_mp4(&clip).expect("motion metadata");
     let uploaded_media = Arc::new(AtomicUsize::new(0));
     let sent_live_flag = Arc::new(AtomicBool::new(false));
     let sent_video_attached = Arc::new(AtomicBool::new(false));
     let up_ref = Arc::clone(&uploaded_media);
     let live_ref = Arc::clone(&sent_live_flag);
     let vid_ref = Arc::clone(&sent_video_attached);
+    let expected_clip = clip.clone();
+    let expected_duration = f64::from(probe.duration_ms) / 1000.0;
+    let mut first_part = true;
     let now = unix_time_secs() as i32;
 
     let mut s = SignedIn::new(move |body| {
-        if functions::upload::SaveFilePart::from_bytes(body).is_ok() {
+        if let Ok(part) = functions::upload::SaveFilePart::from_bytes(body) {
+            if first_part {
+                assert_eq!(part.bytes, expected_clip);
+                first_part = false;
+            }
             return Reply::Result(bool_true_bytes());
         }
-        if functions::messages::UploadMedia::from_bytes(body).is_ok() {
+        if let Ok(req) = functions::messages::UploadMedia::from_bytes(body) {
+            let enums::InputMedia::UploadedDocument(document) = req.media else {
+                panic!("expected companion upload")
+            };
+            assert!(document.attributes.iter().any(|attr| matches!(attr,
+                enums::DocumentAttribute::Video(video) if video.w == 64 && video.h == 48
+                    && (video.duration - expected_duration).abs() < f64::EPSILON && video.nosound
+            )));
             up_ref.fetch_add(1, Ordering::SeqCst);
             let doc = enums::Document::Document(Box::new(types::Document {
                 id: 77_001,
@@ -355,7 +371,7 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
             caption: "Sunset loop".into(),
             spec: MediaEditSpec {
                 live_photo: LivePhotoMode::Loop,
-                live_video_bytes: Some(SharedBytes::from(b"ftypisom_motion_clip".to_vec())),
+                live_video_bytes: Some(SharedBytes::from(clip)),
                 ..MediaEditSpec::default()
             },
             reply: None,
@@ -363,6 +379,18 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
         }),
     });
 
+    s.client.tick();
+    assert!(
+        s.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| matches!(
+                &m.attachment,
+                Some(MessageAttachment::LivePhoto {duration_secs, mode: LivePhotoMode::Loop,..})
+                if *duration_secs as u32 == probe.duration_ms.div_ceil(1000)
+            ))
+    );
     assert!(s.tick_until(|_| {
         uploaded_media.load(Ordering::SeqCst) == 1
             && sent_live_flag.load(Ordering::SeqCst)
