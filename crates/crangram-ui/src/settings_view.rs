@@ -100,6 +100,9 @@ pub(crate) fn SettingsDialog(
         crate::presentation::SettingsPage::Websites => {
             return websites::WebsitesDialog(data.websites, vm, palette);
         }
+        crate::presentation::SettingsPage::StarsSubscriptions => {
+            return stars_history::SubscriptionsDialog(vm, palette);
+        }
         crate::presentation::SettingsPage::StarsHistory => {
             return stars_history::StarsHistoryDialog(vm, palette);
         }

@@ -3636,6 +3636,8 @@ pub enum ClientCommand {
     LoadStarsBalance,
     /// Requests one page of the current account's Telegram Stars transactions.
     LoadStarsHistory(crate::StarsPage),
+    /// Request the current user's Stars subscriptions without changing their renewal state.
+    LoadStarsSubscriptions(crate::StarsPage),
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).

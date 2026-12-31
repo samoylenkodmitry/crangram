@@ -143,7 +143,7 @@ pub use channel_feed::{
     FeedChannelVisibility, FeedInterestCategory, FeedPostEntry, FeedPostFeedback,
     HiddenFeedChannel,
 };
-pub use payment_receipt::{PaymentReceipt, ReceiptDetails, ReceiptStatus};
+pub use payment_receipt::{PaymentReceipt, ReceiptDetails, ReceiptSeller, ReceiptStatus};
 mod chat_stats;
 pub use chat_stats::{
     BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,
@@ -206,7 +206,10 @@ pub use emoji_suggestions::{
 pub mod error;
 pub mod extended_profile;
 mod stars_history;
-pub use stars_history::{StarTransaction, StarTransferStatus, StarsHistory, StarsPage};
+pub use stars_history::{
+    StarSubscription, StarTransaction, StarTransferStatus, StarsHistory, StarsList, StarsPage,
+    StarsSubscriptions, SubscriptionStatus,
+};
 mod stars_balance;
 pub use stars_balance::{StarAmount, StarsBalance};
 mod fact_check;

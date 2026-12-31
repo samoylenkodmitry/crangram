@@ -424,11 +424,18 @@ impl SettingsViewModel {
         self.on_load_stars_history(crangram_client::StarsPage::Latest);
     }
 
+    pub(crate) fn on_open_stars_subscriptions(&self) {
+        self.page.set(super::SettingsPage::StarsSubscriptions);
+        self.on_load_stars_history(crangram_client::StarsPage::Latest);
+    }
+
     pub(crate) fn on_load_stars_history(&self, page: crangram_client::StarsPage) {
-        if self.page.value() == super::SettingsPage::StarsHistory {
-            self.telegram
-                .dispatch(ClientCommand::LoadStarsHistory(page));
-        }
+        let command = match self.page.value() {
+            super::SettingsPage::StarsHistory => ClientCommand::LoadStarsHistory(page),
+            super::SettingsPage::StarsSubscriptions => ClientCommand::LoadStarsSubscriptions(page),
+            _ => return,
+        };
+        self.telegram.dispatch(command);
     }
 
     pub(crate) fn on_load_stars(&self) {

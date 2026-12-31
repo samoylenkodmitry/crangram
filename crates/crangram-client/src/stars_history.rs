@@ -7,7 +7,7 @@ use crate::{SearchPhase, StarAmount};
 /// Which part of the account's activity to request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StarsPage {
-    /// Discard the previous activity and fetch the newest transactions.
+    /// Replace the visible list once the first page loads successfully.
     Latest,
     /// Use the opaque cursor returned with the previous page.
     Older,
@@ -43,13 +43,63 @@ pub struct StarTransaction {
     pub status: StarTransferStatus,
 }
 
-/// Read-only account activity. Only the client handles the pagination cursor.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StarsHistory {
+/// One recurring payment in the account's Stars subscription list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StarSubscription {
+    /// Opaque subscription identifier.
+    pub id: String,
+    /// Bot or channel billing the user.
+    pub source: String,
+    /// Product name, if provided by Telegram.
+    pub title: Option<String>,
+    /// Price of one period.
+    pub amount: StarAmount,
+    /// Billing period in seconds.
+    pub period: std::time::Duration,
+    /// End of the current period in Unix seconds.
+    pub until_date: i32,
+    /// Renewal state reported by Telegram.
+    pub status: SubscriptionStatus,
+}
+
+/// Current renewal state. Viewing this information does not change a subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubscriptionStatus {
+    /// The subscription is set to renew.
+    Renewing,
+    /// The subscriber stopped renewal.
+    Canceled,
+    /// The bot stopped renewal.
+    CanceledByBot,
+    /// The balance could not cover renewal.
+    InsufficientBalance,
+    /// The user left a channel while its subscription was still valid.
+    CanRejoin,
+}
+
+/// One independently paged list of Stars account data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StarsList<T> {
     /// Progress for the current request.
     pub phase: SearchPhase,
-    /// Transactions in server order, newest first.
-    pub entries: Arc<Vec<StarTransaction>>,
-    /// Telegram supplied a cursor for more entries.
+    /// Items in Telegram's order.
+    pub entries: Arc<Vec<T>>,
+    /// Opaque cursor for the next page, if any.
     pub next_offset: Option<String>,
 }
+
+impl<T> Default for StarsList<T> {
+    fn default() -> Self {
+        Self {
+            phase: SearchPhase::Ready,
+            entries: Arc::default(),
+            next_offset: None,
+        }
+    }
+}
+
+/// Read-only Stars transactions.
+pub type StarsHistory = StarsList<StarTransaction>;
+
+/// Read-only Stars subscriptions. The two lists have independent cursors.
+pub type StarsSubscriptions = StarsList<StarSubscription>;

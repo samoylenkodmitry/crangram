@@ -223,6 +223,7 @@ fn the_receipt_dialog_identifies_a_test_payment_and_can_show_the_original_messag
         source: 1,
         message_id: 13,
         status: ReceiptStatus::Ready(ReceiptDetails {
+            seller: None,
             title: "Notebook".into(),
             date: 1_700_000_000,
             test: true,
@@ -236,6 +237,7 @@ fn the_receipt_dialog_identifies_a_test_payment_and_can_show_the_original_messag
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
     robot.find_by_text("Test receipt").assert_exists();
+    assert!(!robot.find_by_tag("receipt-seller").exists());
     robot.find_by_text("Tip · 0.15 USD").assert_exists();
     robot
         .find_by_text("Shipping · Parcel locker")
@@ -279,4 +281,48 @@ fn a_failed_receipt_can_retry_only_its_original_invoice() {
             source: 1
         }]
     ));
+}
+
+#[test]
+fn payment_help_opens_the_merchant_chat_without_sending_a_command_or_replacing_a_draft() {
+    use crangram_client::{ChatId, PaymentReceipt, ReceiptDetails, ReceiptSeller, ReceiptStatus};
+    for (transaction, command, total) in [
+        (Some("existing"), "/paysupport", "10 Stars"),
+        (None, "/support", "1.45 USD"),
+    ] {
+        let mut snap = conversation();
+        snap.bot_chat.receipt = Some(PaymentReceipt {
+            chat: CHAT,
+            source: 1,
+            message_id: 13,
+            status: ReceiptStatus::Ready(ReceiptDetails {
+                seller: Some(ReceiptSeller {
+                    bot_id: 901,
+                    name: "Journal Bot".into(),
+                }),
+                title: "Journal".into(),
+                date: 1_700_000_000,
+                test: false,
+                total: total.into(),
+                shipping: None,
+                tip: None,
+                transaction_id: transaction.map(str::to_owned),
+            }),
+        });
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sent);
+        let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+        robot
+            .find_by_text(&format!("send {command} to Journal Bot"))
+            .assert_exists();
+        sent.borrow_mut().clear();
+        assert!(robot.find_by_tag("receipt-seller").click());
+        assert!(matches!(
+            sent.borrow().as_slice(),
+            [
+                ClientCommand::ClosePaymentReceipt,
+                ClientCommand::OpenChat(Some(ChatId::User(901)))
+            ]
+        ));
+    }
 }

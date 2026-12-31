@@ -85,11 +85,34 @@ pub(super) fn failed(c: &mut TelegramClient, seq: u64) {
 }
 
 pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
-    let result = decode(body).map_or(ReceiptStatus::Unavailable, ReceiptStatus::Ready);
+    if seq != c.bot_store.receipt_seq
+        || !c
+            .bot_store
+            .receipt
+            .as_ref()
+            .is_some_and(|r| c.active_chat == Some(r.chat) && r.status == ReceiptStatus::Loading)
+    {
+        return;
+    }
+    let result = decode(c, body).map_or(ReceiptStatus::Unavailable, ReceiptStatus::Ready);
     finish(c, seq, result);
 }
 
-fn decode(body: &[u8]) -> Option<ReceiptDetails> {
+fn merchant(
+    c: &mut TelegramClient,
+    bot_id: i64,
+    users: &[enums::User],
+) -> Option<crate::ReceiptSeller> {
+    let seller=users.iter().find(|user| matches!(user,enums::User::User(u)
+        if u.id==bot_id && u.id>0 && u.bot && !u.deleted && !u.min && !u.fake && !u.scam && u.access_hash.is_some_and(|hash| hash!=0)))?;
+    super::sync::ingest_users_chats(c, std::slice::from_ref(seller), &[]);
+    Some(crate::ReceiptSeller {
+        bot_id,
+        name: super::sync::display_name_for_peer(c, ChatId::User(bot_id)),
+    })
+}
+
+fn decode(c: &mut TelegramClient, body: &[u8]) -> Option<ReceiptDetails> {
     use enums::payments::PaymentReceipt as Response;
     match Response::from_bytes(body).ok()? {
         Response::Stars(r) if r.currency == "XTR" && r.invoice.currency == r.currency => {
@@ -101,6 +124,7 @@ fn decode(body: &[u8]) -> Option<ReceiptDetails> {
                 transaction_id: Some(r.transaction_id),
                 shipping: None,
                 tip: None,
+                seller: merchant(c, r.bot_id, &r.users),
             })
         }
         Response::PaymentReceipt(r) if r.currency == r.invoice.currency && r.currency != "XTR" => {
@@ -116,6 +140,7 @@ fn decode(body: &[u8]) -> Option<ReceiptDetails> {
                     Some(amount) if amount != 0 => Some(invoice::price(&r.currency, amount)?),
                     _ => None,
                 },
+                seller: merchant(c, r.bot_id, &r.users),
             })
         }
         _ => None,

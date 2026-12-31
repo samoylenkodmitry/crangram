@@ -254,7 +254,12 @@ fn receipt_examples() -> [Reply; 4] {
                 currency: "USD".into(),
                 total_amount: 145,
                 credentials_title: "Private card label".into(),
-                users: vec![],
+                users: vec![sample_bot_user(
+                    321,
+                    9002,
+                    "Payment provider",
+                    "provider_bot",
+                )],
             }
             .to_bytes(),
         ),
@@ -269,7 +274,10 @@ fn receipt_examples() -> [Reply; 4] {
                 currency: "XTR".into(),
                 total_amount: 10,
                 transaction_id: "stars-transaction".into(),
-                users: vec![],
+                users: vec![
+                    sample_bot_user(321, 9002, "Payment provider", "provider_bot"),
+                    sample_bot_user(901, 9001, "Helper Bot", "helper_bot"),
+                ],
             }
             .to_bytes(),
         ),
@@ -326,9 +334,16 @@ fn check_receipts(app: &mut SignedIn, chat: ChatId) {
         };
         assert!(data.test);
         if stars {
+            let seller = data.seller.as_ref().expect("seller");
+            assert_eq!(seller.bot_id, 901);
+            assert_eq!(seller.name, "Helper Bot");
             assert_eq!(data.total, "10 Stars");
             assert_eq!(data.transaction_id.as_deref(), Some("stars-transaction"));
         } else {
+            assert!(
+                data.seller.is_none(),
+                "a provider cannot substitute for a missing merchant"
+            );
             assert_eq!(data.total, "1.45 USD");
             assert_eq!(data.tip.as_deref(), Some("0.15 USD"));
             assert_eq!(data.shipping.as_deref(), Some("Parcel locker"));
