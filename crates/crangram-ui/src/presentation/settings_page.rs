@@ -3,6 +3,7 @@
 pub(crate) enum SettingsPage {
     Overview,
     Downloads,
+    StarsHistory,
     Storage,
     Blocked,
     Websites,

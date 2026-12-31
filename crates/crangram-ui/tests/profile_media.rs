@@ -309,3 +309,91 @@ fn settings_shows_the_exact_fraction_and_blocks_a_second_request_while_loading()
         }
     }
 }
+
+#[test]
+fn my_stars_opens_a_separate_history_page_and_can_return() {
+    let snap = settings_snapshot(ProfileMediaState::default());
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("settings-stars-history").exists());
+    assert!(robot.find_by_tag("settings-stars-balance").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-stars-history").click());
+    robot.wait_for_motion();
+    robot.find_by_text("No Stars transactions").assert_exists();
+    assert!(robot.find_by_tag("stars-history-back").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("settings-stars-balance").assert_exists();
+}
+
+#[test]
+fn transactions_show_refunds_and_keep_the_current_page_on_a_failed_load() {
+    use coroflow::MutableStateFlow;
+    use crangram_client::{
+        SearchPhase, StarAmount, StarTransaction, StarTransferStatus, StarsPage,
+    };
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    snap.self_extended_profile.stars_history.phase = SearchPhase::Loading;
+    let updates = MutableStateFlow::new(snap.clone());
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::LoadStarsHistory(page) = cmd {
+            sink.borrow_mut().push(page);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-stars-balance").click());
+    robot.wait_for_motion();
+    assert!(sent.borrow().is_empty());
+    assert!(robot.find_by_tag("settings-stars-history").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Loading transactions…").assert_exists();
+    assert!(!robot.find_by_tag("stars-history-load").exists());
+    let history = &mut snap.self_extended_profile.stars_history;
+    history.phase = SearchPhase::Ready;
+    history.next_offset = Some("next".into());
+    history.entries = std::sync::Arc::new(vec![
+        StarTransaction {
+            id: "pair".into(),
+            refund: false,
+            date: 1_710_000_123,
+            source: "Test shop".into(),
+            title: Some("Journal".into()),
+            amount: StarAmount::from_parts(-3, 0).expect("amount"),
+            status: StarTransferStatus::Complete,
+        },
+        StarTransaction {
+            id: "pair".into(),
+            refund: true,
+            date: 1_710_000_124,
+            source: "Test shop".into(),
+            title: None,
+            amount: StarAmount::from_parts(3, 0).expect("amount"),
+            status: StarTransferStatus::Pending,
+        },
+    ]);
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot.find_by_text("Journal · Test shop").assert_exists();
+    robot.find_by_text("-3 Stars").assert_exists();
+    robot
+        .find_by_text("Refund · 3 Stars · Pending")
+        .assert_exists();
+    assert!(robot.find_by_text("Older transactions").click());
+    robot.wait_for_motion();
+    snap.self_extended_profile.stars_history.phase = SearchPhase::Failed;
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_text("-3 Stars").assert_exists();
+    assert!(robot.find_by_text("Retry").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        [StarsPage::Latest, StarsPage::Older, StarsPage::Older]
+    );
+}

@@ -2097,3 +2097,17 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
     };
     c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok.token });
 }
+
+pub(super) fn display_name_for_peer(c: &TelegramClient, peer: ChatId) -> String {
+    match peer {
+        ChatId::User(uid) => c.users.get(&uid).map_or_else(
+            || format!("User {uid}"),
+            super::super::updates::UserRecord::display_name,
+        ),
+        ChatId::Group(cid) | ChatId::Channel(cid) => c
+            .chats
+            .get(&cid)
+            .map_or_else(|| format!("Chat {cid}"), |r| r.title.clone()),
+        ChatId::Secret(sid) => format!("Secret {sid}"),
+    }
+}

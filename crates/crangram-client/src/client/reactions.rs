@@ -553,7 +553,7 @@ pub(crate) fn on_message_reactions_list(
             custom_ids.push(id);
         }
         let peer_id = peer_to_chat_id(&item.peer_id);
-        let display_name = display_name_for_peer(c, peer_id);
+        let display_name = sync::display_name_for_peer(c, peer_id);
         let reaction_label = kind.display_label(&c.custom_emoji_alts);
         page_entries.push(ReactionPeerView {
             peer_id,
@@ -784,20 +784,6 @@ fn refresh_custom_emoji_labels(c: &mut TelegramClient) {
                 entry.reaction_label.clone_from(alt);
             }
         }
-    }
-}
-
-fn display_name_for_peer(c: &TelegramClient, peer: ChatId) -> String {
-    match peer {
-        ChatId::User(uid) => c.users.get(&uid).map_or_else(
-            || format!("User {uid}"),
-            super::super::updates::UserRecord::display_name,
-        ),
-        ChatId::Group(cid) | ChatId::Channel(cid) => c
-            .chats
-            .get(&cid)
-            .map_or_else(|| format!("Chat {cid}"), |r| r.title.clone()),
-        ChatId::Secret(sid) => format!("Secret {sid}"),
     }
 }
 

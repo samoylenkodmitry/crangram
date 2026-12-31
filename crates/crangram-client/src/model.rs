@@ -3634,6 +3634,8 @@ pub enum ClientCommand {
     },
     /// Requests the current account's read-only Telegram Stars balance.
     LoadStarsBalance,
+    /// Requests one page of the current account's Telegram Stars transactions.
+    LoadStarsHistory(crate::StarsPage),
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
