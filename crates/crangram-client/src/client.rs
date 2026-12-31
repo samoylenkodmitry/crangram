@@ -32,6 +32,7 @@ mod effect_previews;
 mod effects_dice_emoji;
 mod emoji_suggestions;
 mod ephemeral_media;
+mod gift;
 mod member_directory;
 mod payment_receipt;
 mod saved;
@@ -536,6 +537,9 @@ pub(crate) enum PendingRpc {
         kind: crate::StickerPackKind,
     },
     CheckGiftCode {
+        seq: u64,
+    },
+    ApplyGiftCode {
         seq: u64,
     },
     DeepLinkCheckFolderInvite {
@@ -1700,6 +1704,7 @@ pub struct TelegramClient {
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
     deep_link_seq: u64,
+    checked_gift: Option<crate::GiftCode>,
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
     common_chats_seq: u64,
     saved_music_seq: u64,
@@ -2165,6 +2170,7 @@ impl TelegramClient {
             poll_voters: None,
             poll_voters_request_seq: 0,
             deep_link_seq: 0,
+            checked_gift: None,
             deep_link_preview: crate::DeepLinkPreviewState::default(),
             common_chats_seq: 0,
             saved_music_seq: 0,
@@ -3116,6 +3122,7 @@ impl TelegramClient {
             ClientCommand::ApplyShareIntent { chat } => {
                 deep_link_preview::handle_apply_share_intent(self, chat);
             }
+            ClientCommand::DecideGift { offer, decision } => gift::decide(self, offer, decision),
             ClientCommand::CloseDeepLinkPreview => deep_link_preview::handle_close(self),
             ClientCommand::LoadCommonChats { chat, page } => {
                 extended_profile::handle_load_common_chats(self, chat, page);
@@ -5994,7 +6001,8 @@ impl TelegramClient {
             } => {
                 deep_link_preview::on_check_sticker_pack_result(self, seq, short_name, kind, body);
             }
-            PendingRpc::CheckGiftCode { seq } => deep_link_preview::gift_checked(self, seq, body),
+            PendingRpc::CheckGiftCode { seq } => gift::checked(self, seq, body),
+            PendingRpc::ApplyGiftCode { seq } => gift::applied(self, seq, body, now_ms),
             PendingRpc::DeepLinkCheckFolderInvite { seq, slug } => {
                 deep_link_preview::on_check_folder_invite_result(self, seq, slug, body);
             }
@@ -6542,7 +6550,12 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::CheckGiftCode { seq } if error.migrate_dc().is_none() => {
-                deep_link_preview::gift_unavailable(self, seq);
+                gift::unavailable(self, seq);
+                return;
+            }
+            PendingRpc::ApplyGiftCode { seq } if error.migrate_dc().is_none() => {
+                gift::failed(self, seq, &error.message);
+                return;
             }
             PendingRpc::CheckChatInvite { seq, .. }
             | PendingRpc::ResolveDeepLink { seq, .. }

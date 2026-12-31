@@ -1820,6 +1820,13 @@ fn ingest_profiles(
         if let Some(mut rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
             let is_self = rec.is_self || self_uid == Some(uid);
+            if self_uid == Some(uid)
+                && c.users
+                    .get(&uid)
+                    .is_none_or(|previous| previous.premium != rec.premium)
+            {
+                super::account_limits::plan_changed(c, &rec);
+            }
             let mut changed = true;
             if let Some(prev) = c.users.get(&uid) {
                 rec.can_pin = prev.can_pin;

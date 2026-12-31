@@ -97,16 +97,18 @@ pub enum DeepLinkPreview {
         /// Whether the pack contains animated/video stickers.
         animated: bool,
     },
-    /// Result of a read-only Premium gift code check. This never holds the slug.
+    /// Premium gift details and confirmation state. This never holds the slug.
     GiftCode {
         /// Number of days offered by Telegram.
         days: i32,
         /// Sender name when supplied with the response.
         sender: Option<String>,
-        /// A named recipient, the current user, or an unrestricted gift.
+        /// The original recipient of this gift, if disclosed.
         recipient: GiftRecipient,
-        /// Whether Telegram reports that the code was used.
-        used: bool,
+        /// Display name of the signed-in account that would receive Premium.
+        account_name: Option<String>,
+        /// Available actions and redemption result.
+        stage: GiftStage,
         /// Whether the gift came from a giveaway.
         giveaway: bool,
     },
@@ -174,7 +176,42 @@ impl DeepLinkPreviewState {
     }
 }
 
-/// Telegram may restrict a gift to a particular account.
+/// A single step for one checked gift on one account. Contains no gift code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GiftOffer {
+    /// Account that would receive Premium.
+    pub account: i64,
+    /// Unique within this client's sequence of previews and decisions.
+    pub sequence: u64,
+}
+
+/// Current step in the gift sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GiftStage {
+    /// The gift was used before this preview.
+    Used,
+    /// An unused gift is ready for review.
+    Ready(GiftOffer),
+    /// Only this step permits a final decision.
+    Confirm(GiftOffer),
+    /// Telegram has not yet confirmed the outcome.
+    Redeeming,
+    /// Telegram accepted this redemption.
+    Redeemed,
+}
+
+/// A decision made on the displayed gift sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GiftDecision {
+    /// Open the confirmation prompt.
+    Review,
+    /// Go back without using the gift.
+    Cancel,
+    /// Apply this gift to the signed-in account.
+    Redeem,
+}
+
+/// Original recipient reported by Telegram.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiftRecipient {
     /// Telegram specified no recipient.
