@@ -16,6 +16,7 @@ mod chat_tools;
 mod checklists;
 mod checkout;
 mod community_discovery;
+mod contact_policy;
 mod contacts_manage;
 mod data_portability;
 mod data_usage;
@@ -420,6 +421,7 @@ pub(crate) enum PendingRpc {
     },
     GetFullUser {
         chat: ChatId,
+        hint: Option<contact_policy::ContactHint>,
     },
     GetFullChat {
         chat: ChatId,
@@ -2205,6 +2207,9 @@ impl TelegramClient {
     /// Dispatches a command and tells the composer when to keep the input for retry.
     #[must_use]
     pub fn dispatch_with_feedback(&mut self, cmd: ClientCommand) -> DispatchFeedback {
+        if contact_policy::reject_extra_send(self, &cmd) {
+            return DispatchFeedback::KeepDraft;
+        }
         match cmd {
             ClientCommand::SetApiCredentials {
                 api_id,
@@ -3905,6 +3910,7 @@ impl TelegramClient {
                 payment_receipt::open(self, chat, source);
             }
             ClientCommand::ClosePaymentReceipt => payment_receipt::close(self),
+            ClientCommand::RefreshContactPolicy(chat) => contact_policy::refresh(self, chat),
             ClientCommand::ReviewInvoice { chat, source } => checkout::open(self, chat, source),
             ClientCommand::CloseCheckout(session) => checkout::close(self, session),
             ClientCommand::CheckOrder { session, details } => {
@@ -4707,6 +4713,7 @@ impl TelegramClient {
                 archive_snooze::on_disconnect(self);
                 member_actions::on_disconnect(self);
                 reactions::on_disconnect(self);
+                contact_policy::disconnect(self);
                 bot_interactions::on_disconnect(self);
                 bot_extensions::on_disconnect(self);
                 emoji_suggestions::on_disconnect(self);
@@ -4964,7 +4971,14 @@ impl TelegramClient {
                 kind,
                 step,
             } => unread_alerts::on_read_all_result(self, chat, topic_id, kind, step, body),
-            PendingRpc::GetFullUser { chat } => chat_info::on_full_user(self, chat, body),
+            PendingRpc::GetFullUser { chat, hint } => {
+                if hint == contact_policy::hint(self, chat) {
+                    chat_info::on_full_user(self, chat, body);
+                } else {
+                    // A newer user update has invalidated the price or contact status.
+                    contact_policy::request(self, chat);
+                }
+            }
             PendingRpc::GetFullChat { chat } => chat_info::on_full_chat(self, chat, body),
             PendingRpc::GetFullChannelInfo { chat } => chat_info::on_full_channel(self, chat, body),
             PendingRpc::GetChannelParticipants { chat } => {
@@ -6388,9 +6402,12 @@ impl TelegramClient {
                 unread_alerts::on_read_all_error(self, chat, topic_id, kind, &error);
                 return;
             }
-            PendingRpc::GetFullUser { chat }
-            | PendingRpc::GetFullChat { chat }
-            | PendingRpc::GetFullChannelInfo { chat } => {
+            PendingRpc::GetFullUser { chat, .. } => {
+                contact_policy::failed(self, chat);
+                chat_info::finish_info_loading(self, chat);
+                return;
+            }
+            PendingRpc::GetFullChat { chat } | PendingRpc::GetFullChannelInfo { chat } => {
                 chat_info::finish_info_loading(self, chat);
                 return;
             }
@@ -7876,6 +7893,10 @@ impl TelegramClient {
                 self.group_ephemeral
                     .snapshot_for(self.active_chat, self.session.user_id, now_secs);
             self.cached_snapshot.forum_topic_layout = self.forum_topic_layout;
+            self.cached_snapshot.active_contact_policy =
+                self.active_chat.map_or(crate::ContactPolicy::Free, |chat| {
+                    contact_policy::policy(self, chat)
+                });
             self.cached_snapshot.active_private_no_forwards = self
                 .active_chat
                 .filter(|chat| matches!(chat, ChatId::User(_)))
@@ -8223,6 +8244,7 @@ fn empty_snapshot() -> AppSnapshot {
         default_folder_id: None,
         forum_topic_layout: crate::ForumTopicLayout::VerticalList,
         active_private_no_forwards: None,
+        active_contact_policy: crate::ContactPolicy::Free,
         interactive_emoji: None,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),

@@ -14,7 +14,7 @@ use crate::{
     ChannelMembershipAction, ChatId, CommunityCollapseState, CommunityDetailView,
     CommunityDiscoveryState, CommunityDiscoveryTab, CommunityLinkedPeer, CommunitySummary,
     DirtySlices, LinkedCommunityRef, RecommendedChannelSummary,
-    updates::{extract_chat_record, extract_user_record, peer_display_name, peer_to_chat_id},
+    updates::{extract_chat_record, peer_display_name, peer_to_chat_id},
 };
 
 #[derive(Default)]
@@ -412,13 +412,7 @@ pub(crate) fn on_community_full(c: &mut TelegramClient, community_id: i64, seq: 
             resp_chats.insert(rec.id, rec);
         }
     }
-    let mut resp_users = HashMap::new();
-    for u in &full.users {
-        if let Some(rec) = extract_user_record(u, 0) {
-            c.users.insert(rec.id, rec.clone());
-            resp_users.insert(rec.id, rec);
-        }
-    }
+    super::sync::ingest_users_chats(c, &full.users, &[]);
 
     let enums::ChatFull::CommunityFull(cf) = full.full_chat else {
         if let Some(detail) = &mut c.community_discovery.state.active_community
@@ -434,29 +428,7 @@ pub(crate) fn on_community_full(c: &mut TelegramClient, community_id: i64, seq: 
     let mut linked_peers = Vec::new();
     for lp in cf.linked_peers {
         let chat_id = peer_to_chat_id(&lp.peer);
-        let title = match &lp.peer {
-            enums::Peer::Channel(p) => resp_chats
-                .get(&p.channel_id)
-                .or_else(|| c.chats.get(&p.channel_id))
-                .map_or_else(
-                    || peer_display_name(&resp_users, &resp_chats, &lp.peer),
-                    |r| r.title.clone(),
-                ),
-            enums::Peer::Chat(p) => resp_chats
-                .get(&p.chat_id)
-                .or_else(|| c.chats.get(&p.chat_id))
-                .map_or_else(
-                    || peer_display_name(&resp_users, &resp_chats, &lp.peer),
-                    |r| r.title.clone(),
-                ),
-            enums::Peer::User(p) => resp_users
-                .get(&p.user_id)
-                .or_else(|| c.users.get(&p.user_id))
-                .map_or_else(
-                    || peer_display_name(&resp_users, &resp_chats, &lp.peer),
-                    crate::updates::UserRecord::display_name,
-                ),
-        };
+        let title = peer_display_name(&c.users, &c.chats, &lp.peer);
         let (username, subscribers_count, is_broadcast, joined) = match chat_id {
             ChatId::Channel(cid) | ChatId::Group(cid) => {
                 let rec = resp_chats.get(&cid).or_else(|| c.chats.get(&cid));
@@ -471,7 +443,7 @@ pub(crate) fn on_community_full(c: &mut TelegramClient, community_id: i64, seq: 
                 )
             }
             ChatId::User(uid) => {
-                let rec = resp_users.get(&uid).or_else(|| c.users.get(&uid));
+                let rec = c.users.get(&uid);
                 (
                     rec.and_then(|u| u.username.clone())
                         .filter(|u| !u.is_empty()),

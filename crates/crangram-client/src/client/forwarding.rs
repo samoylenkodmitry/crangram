@@ -76,6 +76,13 @@ fn source_rows<'a>(c: &'a TelegramClient, batch: &ForwardBatch) -> &'a [crate::C
 }
 
 pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
+    if batch
+        .destinations
+        .iter()
+        .any(|chat| super::contact_policy::reject(c, *chat))
+    {
+        return;
+    }
     if !c.link.is_ready() {
         c.status_banner = Some("Reconnect before forwarding".into());
         c.mark_dirty();

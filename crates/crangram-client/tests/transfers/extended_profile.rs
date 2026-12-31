@@ -26,6 +26,10 @@ use crangram_tl::{
 
 use super::support::{Reply, SignedIn, blobs::lock};
 
+pub(super) fn other_user(id: i64, access_hash: i64) -> enums::User {
+    sample_user(id, access_hash, "Recipient", false, None, None)
+}
+
 fn sample_user(
     id: i64,
     access_hash: i64,
@@ -333,7 +337,7 @@ fn sample_photo(id: i64) -> enums::Photo {
     }))
 }
 
-fn sample_user_full(
+pub(super) fn sample_user_full(
     id: i64,
     birthday: Option<types::Birthday>,
     personal_channel_id: Option<i64>,

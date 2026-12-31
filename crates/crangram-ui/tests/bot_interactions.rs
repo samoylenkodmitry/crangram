@@ -580,3 +580,59 @@ fn the_complete_shipping_form_scrolls_to_the_review_action() {
     robot.wait_for_motion();
     robot.find_by_tag("order-validate").assert_exists();
 }
+
+#[test]
+fn private_contact_restrictions_retry_and_restore_the_same_draft() {
+    use crangram_client::ContactPolicy;
+    let mut snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    assert!(robot.find_by_tag("composer").click());
+    assert!(robot.shell_mut().on_paste("preserve this text"));
+    robot.wait_for_motion();
+    for (policy, notice) in [
+        (ContactPolicy::Checking, "Checking message permissions…"),
+        (
+            ContactPolicy::Unavailable,
+            "Could not check message permissions.",
+        ),
+        (
+            ContactPolicy::Stars(17),
+            "17 Stars per message. Paid sending is unavailable.",
+        ),
+        (
+            ContactPolicy::Stars(1),
+            "1 Star per message. Paid sending is unavailable.",
+        ),
+        (
+            ContactPolicy::Premium,
+            "Telegram Premium is required to message this person.",
+        ),
+    ] {
+        snap.active_contact_policy = policy;
+        updates.set(snap.clone());
+        robot.wait_for_motion();
+        robot.find_by_text(notice).assert_exists();
+        assert!(!robot.find_by_tag("composer").exists());
+        if policy == ContactPolicy::Checking {
+            assert!(!robot.find_by_tag("contact-policy-retry").exists());
+        } else {
+            sent.borrow_mut().clear();
+            assert!(robot.find_by_tag("contact-policy-retry").click());
+            assert!(matches!(
+                sent.borrow().as_slice(),
+                [ClientCommand::RefreshContactPolicy(CHAT)]
+            ));
+        }
+    }
+    snap.active_contact_policy = ContactPolicy::Exempt;
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("contact-policy").exists());
+    robot.find_by_tag("composer").assert_exists();
+    robot.find_by_text("preserve this text").assert_exists();
+}

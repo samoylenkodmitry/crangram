@@ -66,6 +66,10 @@ impl SyncState {
 /// Cached minimal Telegram user metadata indexed by user ID.
 #[derive(Clone, Debug)]
 pub struct UserRecord {
+    /// Public price and Premium requirement before account-specific exceptions.
+    pub(crate) contact_hint: (Option<i64>, bool),
+    /// Result of a full profile lookup, scoped to the account's user cache.
+    pub(crate) contact_policy: Option<crate::ContactPolicy>,
     /// Telegram user ID.
     pub id: i64,
     /// Access hash for RPC calls.
@@ -637,6 +641,8 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
             .map(|entry| entry.username.clone())
     });
     Some(UserRecord {
+        contact_hint: (u.send_paid_messages_stars, u.contact_require_premium),
+        contact_policy: None,
         id: u.id,
         access_hash: u.access_hash.unwrap_or(0),
         first_name: u.first_name.clone().unwrap_or_default(),

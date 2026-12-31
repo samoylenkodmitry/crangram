@@ -2259,6 +2259,8 @@ pub struct AppSnapshot {
     pub forum_topic_layout: ForumTopicLayout,
     /// Private 1:1 chat sharing restriction state for the currently open chat, if applicable (`L166`).
     pub active_private_no_forwards: Option<PrivateNoForwardsState>,
+    /// Current private chat restrictions after Telegram resolves exceptions.
+    pub active_contact_policy: crate::ContactPolicy,
     /// Latest synchronized interactive emoji playback in the active chat (`L506`).
     pub interactive_emoji: Option<InteractiveEmojiPlayback>,
     /// The chats of the active folder, sorted.
@@ -4591,6 +4593,8 @@ pub enum ClientCommand {
     },
     /// Discard the visible receipt and ignore any late response.
     ClosePaymentReceipt,
+    /// Recheck the active recipient after a failed lookup or changed restriction.
+    RefreshContactPolicy(ChatId),
     /// Fetch a form for an unpaid invoice after an explicit tap.
     ReviewInvoice {
         /// Invoice conversation.

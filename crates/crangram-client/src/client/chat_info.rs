@@ -137,16 +137,8 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 
     match chat {
-        ChatId::User(uid) => {
-            if let Some(rec) = c.users.get(&uid) {
-                let req = functions::users::GetFullUser {
-                    id: enums::InputUser::InputUser(types::InputUser {
-                        user_id: uid,
-                        access_hash: rec.access_hash,
-                    }),
-                };
-                c.send_rpc_tracked(&req, PendingRpc::GetFullUser { chat });
-            }
+        ChatId::User(_) => {
+            super::contact_policy::request(c, chat);
             fetch_shared_media(c, chat, SharedMediaTab::Media, None);
         }
         ChatId::Group(cid) => {
@@ -221,10 +213,14 @@ pub(crate) fn handle_close_chat_info(c: &mut TelegramClient) {
 
 pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     let Ok(resp) = types::users::UserFull::from_bytes(body) else {
-        finish_info_loading(c, chat);
-        return;
+        super::contact_policy::failed(c, chat);
+        return finish_info_loading(c, chat);
     };
-    sync::ingest_users_chats(c, &resp.users, &resp.chats);
+    if ChatId::User(resp.full_user.id) != chat {
+        super::contact_policy::failed(c, chat);
+        return finish_info_loading(c, chat);
+    }
+    sync::ingest_full_profile(c, &resp);
     super::history_cleanup::record_peer_ttl(c, chat, resp.full_user.ttl_period);
     c.transcribe_translate.set_peer_translations_state(
         chat,

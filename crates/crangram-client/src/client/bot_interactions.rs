@@ -263,21 +263,9 @@ pub(crate) fn on_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
             .bot_store
             .commands_by_chat
             .contains_key(&ChatId::User(uid).stable_key())
-        && let Some(user) = c.users.get(&uid)
         && c.link.is_ready()
     {
-        let req = functions::users::GetFullUser {
-            id: enums::InputUser::InputUser(types::InputUser {
-                user_id: uid,
-                access_hash: user.access_hash,
-            }),
-        };
-        c.send_rpc_tracked(
-            &req,
-            PendingRpc::GetFullUser {
-                chat: ChatId::User(uid),
-            },
-        );
+        super::contact_policy::request(c, ChatId::User(uid));
     }
 }
 
