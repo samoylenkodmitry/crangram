@@ -85,7 +85,7 @@ pub(super) fn label(c: &TelegramClient, id: i64) -> String {
     }
 }
 
-fn audience(c: &TelegramClient, r: types::BusinessBotRecipients) -> String {
+fn audience(c: &TelegramClient, r: &types::BusinessBotRecipients) -> String {
     let mut selected: Vec<String> = [
         (r.existing_chats, "existing chats"),
         (r.new_chats, "new chats"),
@@ -96,9 +96,8 @@ fn audience(c: &TelegramClient, r: types::BusinessBotRecipients) -> String {
     .filter(|(yes, _)| *yes)
     .map(|(_, s)| s.to_owned())
     .collect();
-    let names = |list: Option<Vec<i64>>| list.into_iter().flatten().map(|id| label(c, id));
-    selected.extend(names(r.users));
-    let exceptions = names(r.exclude_users);
+    selected.extend(r.users.iter().flatten().map(|&id| label(c, id)));
+    let exceptions = r.exclude_users.iter().flatten().map(|&id| label(c, id));
     if r.exclude_selected {
         selected.extend(exceptions);
         if selected.is_empty() {
@@ -157,11 +156,33 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64
         .into_iter()
         .map(|b| {
             let id = b.bot_id;
+            let r = b.recipients;
+            let audience = audience(c, &r);
+            let permissions = crate::BusinessBotPermission::selected(&b.rights);
             BusinessBot {
                 id,
                 name: label(c, id),
-                audience: audience(c, b.recipients),
-                permissions: crate::BusinessBotPermission::granted(&b.rights),
+                audience,
+                permissions: permissions.iter().map(|right| right.label()).collect(),
+                grant: crate::BusinessBotGrant {
+                    bot: id,
+                    revision: seq,
+                    audience: crate::BusinessAudience {
+                        existing_chats: r.existing_chats,
+                        new_chats: r.new_chats,
+                        contacts: r.contacts,
+                        non_contacts: r.non_contacts,
+                        exclude_selected: r.exclude_selected,
+                        users: r.users.unwrap_or_default(),
+                    },
+                    permissions,
+                },
+                exceptions: r
+                    .exclude_users
+                    .into_iter()
+                    .flatten()
+                    .map(|user| (user, label(c, user)))
+                    .collect(),
                 can_disconnect: c.users.get(&id).is_some_and(|u| u.is_bot && !u.is_self)
                     && c.input_user_for(id).is_some(),
             }
@@ -239,6 +260,41 @@ pub(super) fn connect(c: &mut TelegramClient, grant: crate::BusinessBotGrant) {
     {
         return;
     }
+    save(c, grant, None);
+}
+
+pub(super) fn update(c: &mut TelegramClient, grant: crate::BusinessBotGrant) {
+    let page = &c.self_extended_profile.business_bots;
+    if page.status != Status::Ready || page.revision != grant.revision || grant.audience.is_empty()
+    {
+        return;
+    }
+    let Some(row) = page
+        .entries
+        .iter()
+        .find(|bot| bot.id == grant.bot && bot.can_disconnect)
+    else {
+        return;
+    };
+    if row.grant == grant {
+        return;
+    }
+    // A missing peer must never widen an edited grant.
+    let mut exceptions = Vec::with_capacity(row.exceptions.len());
+    for &(id, _) in &row.exceptions {
+        let Some(user @ enums::InputUser::InputUser(_)) = c.input_user_for(id) else {
+            return publish(c, Status::RefreshRequired);
+        };
+        exceptions.push(user);
+    }
+    save(c, grant, (!exceptions.is_empty()).then_some(exceptions));
+}
+
+fn save(
+    c: &mut TelegramClient,
+    grant: crate::BusinessBotGrant,
+    exclude_users: Option<Vec<enums::InputUser>>,
+) {
     let Some(bot @ enums::InputUser::InputUser(_)) = c.input_user_for(grant.bot) else {
         return publish(c, Status::RefreshRequired);
     };
@@ -252,7 +308,7 @@ pub(super) fn connect(c: &mut TelegramClient, grant: crate::BusinessBotGrant) {
         non_contacts: filter.non_contacts,
         exclude_selected: filter.exclude_selected,
         users: filter.users,
-        exclude_users: None,
+        exclude_users,
     };
     let rights = crate::BusinessBotPermission::rights(&grant.permissions);
     begin(

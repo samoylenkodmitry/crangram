@@ -1871,7 +1871,14 @@ pub(crate) fn MessagePane(
                 } else if let Some(title) = &paid_title
                     && matches!(composer_mode_col, ComposerMode::Normal)
                 {
-                    crate::paid_text::PrivateTextBar(draft, title, private_text, palette, vm);
+                    crate::paid_text::PrivateTextBar(
+                        draft,
+                        title,
+                        private_text,
+                        safe_bottom,
+                        palette,
+                        vm,
+                    );
                 } else if !contact_policy.can_send() {
                     ContactBar(contact_policy, palette, vm);
                 } else if !can_post && !pending_secret {

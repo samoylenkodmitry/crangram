@@ -411,3 +411,108 @@ fn the_user_returned_for_the_requested_name_must_be_the_eligible_bot() {
     ));
     assert!(state(&app).candidate.is_none());
 }
+
+#[test]
+fn editing_a_business_bot_preserves_exclusions_and_updates_only_the_current_connection() {
+    use crangram_client::BusinessBotPermission as Right;
+    let writes = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&writes);
+    let mut app = SignedIn::new(move |wire| {
+        if account::GetConnectedBots::from_bytes(wire).is_ok() {
+            return list(false);
+        }
+        if let Ok(change) = account::UpdateConnectedBot::from_bytes(wire) {
+            assert_eq!(count.fetch_add(1, Ordering::SeqCst), 0);
+            assert!(!change.deleted);
+            assert!(
+                matches!(change.bot,enums::InputUser::InputUser(b) if b.user_id==BOT && b.access_hash==197)
+            );
+            let rights = change.rights.expect("reviewed permissions");
+            assert!(
+                rights.reply
+                    && rights.read_messages
+                    && !rights.transfer_stars
+                    && !rights.delete_received_messages
+            );
+            let audience = change.recipients;
+            assert!(audience.new_chats && audience.contacts && !audience.exclude_selected);
+            assert!(
+                matches!(audience.exclude_users.as_deref(),Some([enums::InputUser::InputUser(u)]) if u.user_id==304 && u.access_hash==191)
+            );
+            return Reply::Result(
+                types::Updates {
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                    date: 0,
+                    seq: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    let old = load(&mut app);
+    let revision = load(&mut app);
+    let row = &state(&app).entries[0];
+    assert_eq!(row.exceptions, vec![(304, "Bob (@bob)".into())]);
+    let mut grant = row.grant.clone();
+    app.client
+        .dispatch(ClientCommand::UpdateBusinessBot(grant.clone()));
+    assert!(grant.permissions.remove(&Right::TransferStars));
+    grant.audience.contacts = true;
+    app.client.dispatch(ClientCommand::UpdateBusinessBot(
+        crangram_client::BusinessBotGrant {
+            revision: old,
+            ..grant.clone()
+        },
+    ));
+    app.client.dispatch(ClientCommand::UpdateBusinessBot(
+        crangram_client::BusinessBotGrant {
+            bot: 304,
+            ..grant.clone()
+        },
+    ));
+    app.client
+        .dispatch(ClientCommand::ConnectBusinessBot(grant.clone()));
+    app.client.tick();
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    app.client
+        .dispatch(ClientCommand::UpdateBusinessBot(grant.clone()));
+    app.client.dispatch(ClientCommand::UpdateBusinessBot(grant));
+    assert!(app.tick_until(|c| {
+        let page = &c.snapshot_ref().self_extended_profile.business_bots;
+        page.status == Status::Ready && page.revision != revision
+    }));
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    // The authoritative response still has the old permissions.
+    assert!(
+        state(&app).entries[0]
+            .grant
+            .permissions
+            .contains(&Right::TransferStars)
+    );
+}
+
+#[test]
+fn editing_access_never_omits_an_excluded_chat_that_cannot_be_resolved() {
+    let mut app = SignedIn::new(|wire| {
+        if account::GetConnectedBots::from_bytes(wire).is_ok() {
+            let Reply::Result(bytes) = list(false) else {
+                unreachable!()
+            };
+            let mut page = types::account::ConnectedBots::from_bytes(&bytes).expect("list");
+            page.users.truncate(1);
+            return Reply::Result(page.to_bytes());
+        }
+        assert!(account::UpdateConnectedBot::from_bytes(wire).is_err());
+        Reply::Silence
+    });
+    load(&mut app);
+    let mut grant = state(&app).entries[0].grant.clone();
+    grant.permissions.clear();
+    app.client.dispatch(ClientCommand::UpdateBusinessBot(grant));
+    app.client.tick();
+    assert_eq!(state(&app).status, Status::RefreshRequired);
+    assert!(!state(&app).entries[0].grant.permissions.is_empty());
+}

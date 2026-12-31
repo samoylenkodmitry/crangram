@@ -64,6 +64,7 @@ pub(crate) fn PrivateTextBar(
     draft: TextFieldState,
     recipient: &str,
     state: PrivateTextState,
+    bottom: f32,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
@@ -101,7 +102,7 @@ pub(crate) fn PrivateTextBar(
     Column(
         Modifier::empty()
             .fill_max_width()
-            .padding_symmetric(12.0, 6.0)
+            .padding_each(12.0, 6.0, 12.0, bottom + 6.0)
             .test_tag("contact-policy"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {

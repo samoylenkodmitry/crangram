@@ -41,6 +41,7 @@ pub(super) fn BusinessBotsPage(vm: Handle<SettingsViewModel>, palette: CrangramP
                         Status::Unavailable => {
                             "Enter the username of a bot that supports business connections."
                         }
+                        Status::Connecting if !page.entries.is_empty() => "Updating bot access…",
                         Status::Connecting => "Connecting business bot…",
                         Status::Disconnecting => "Disconnecting bot…",
                         Status::RefreshRequired => {
@@ -90,7 +91,17 @@ fn BotCard(
     vm: Handle<SettingsViewModel>,
     palette: CrangramPalette,
 ) {
+    let editing = rememberMutableStateOf(|| false);
     let confirm = rememberMutableStateOf(|| false);
+    if editing.get() {
+        super::business_grant::EditGrant(
+            vm,
+            bot,
+            palette,
+            crate::widgets::Callback::new(move || editing.set(false)),
+        );
+        return;
+    }
     let row = bot.clone();
     Column(
         glass_modal_modifier(Modifier::empty().fill_max_width(), 18.0, palette).padding(12.0),
@@ -157,6 +168,15 @@ fn BotCard(
                     move || confirm.set(false),
                 );
             } else {
+                PillButton(
+                    "Edit access".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(format!("business-bot-edit-{id}")),
+                    move || editing.set(true),
+                );
                 PillButton(
                     "Disconnect".into(),
                     palette.danger_soft,

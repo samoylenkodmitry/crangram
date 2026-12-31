@@ -48,10 +48,41 @@ pub(super) fn Grant(vm: Handle<SettingsViewModel>, page: &BusinessBots, p: Crang
     key((bot, revision), move || {
         ViewModelStoreOwner(move || {
             let editor = viewModel("bot-grant", move |scope| {
-                vm.get().business_grant_editor(scope, bot, revision)
+                vm.get().business_grant_editor(scope, bot, revision, None)
             });
-            Editor(vm, editor, &name, p);
+            Editor(vm, editor, &name, p, None);
         });
+    });
+}
+
+#[composable]
+pub(super) fn EditGrant(
+    vm: Handle<SettingsViewModel>,
+    bot: &crangram_client::BusinessBot,
+    palette: CrangramPalette,
+    cancel: Callback,
+) {
+    let initial = bot.grant.clone();
+    let name = bot.name.clone();
+    let excluded = bot
+        .exceptions
+        .iter()
+        .map(|(_, label)| label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    ViewModelStoreOwner(move || {
+        let seed = initial.clone();
+        let editor = viewModel("bot-edit", move |scope| {
+            vm.get()
+                .business_grant_editor(scope, seed.bot, seed.revision, Some(seed))
+        });
+        Editor(
+            vm,
+            editor,
+            &name,
+            palette,
+            Some((cancel.clone(), &excluded)),
+        );
     });
 }
 
@@ -61,11 +92,26 @@ fn Editor(
     editor: Handle<BusinessGrantEditor>,
     name: &str,
     p: CrangramPalette,
+    edit: Option<(Callback, &str)>,
 ) {
+    let editing = edit.is_some();
     let form = editor.get().form().collectAsStateWithLifecycle().get();
     let permissions = rememberMutableStateOf(|| false);
     let review = rememberMutableStateOf(|| None::<BusinessBotGrant>);
-    Hint(format!("Connect {name}"), p);
+    Hint(
+        if editing {
+            format!("Edit access for {name}")
+        } else {
+            format!("Connect {name}")
+        },
+        p,
+    );
+    let exceptions = edit.as_ref().and_then(|(_, names)| {
+        (!names.is_empty()).then(|| format!("The bot cannot access {names}."))
+    });
+    if let Some(line) = &exceptions {
+        Hint(line.clone(), p);
+    }
     Hint(
         "The bot will receive messages in the selected private chats.",
         p,
@@ -98,16 +144,30 @@ fn Editor(
         "Review access".into(),
         p.accent,
         p.text_on_accent,
-        !form.audience.is_empty(),
+        editor.get().changed(&form),
         Modifier::empty().test_tag("bot-grant-review"),
         move || review.set(Some(form.clone())),
     );
     PillButton(
-        "Choose another bot".into(),
+        if editing {
+            "Cancel changes"
+        } else {
+            "Choose another bot"
+        }
+        .into(),
         p.surface,
         p.accent_text,
         Modifier::empty().test_tag("bot-grant-reset"),
-        move || vm.get().on_open_business_bots(),
+        {
+            let close = edit.map(|(callback, _)| callback);
+            move || {
+                if let Some(callback) = &close {
+                    callback.call();
+                } else {
+                    vm.get().on_open_business_bots();
+                }
+            }
+        },
     );
     if let Some(selection) = review.get() {
         let name = name.to_owned();
@@ -116,11 +176,26 @@ fn Editor(
             p,
             Callback::new(move || review.set(None)),
             move || {
-                Hint(format!("Grant access to {name}?"), p);
+                Hint(
+                    if editing {
+                        format!("Update access for {name}?")
+                    } else {
+                        format!("Grant access to {name}?")
+                    },
+                    p,
+                );
+                if let Some(line) = &exceptions {
+                    Hint(line.clone(), p);
+                }
                 let valid = Summary(vm, &selection, p);
                 let request = selection.clone();
                 PillButtonEnabled(
-                    "Connect bot".into(),
+                    if editing {
+                        "Save changes"
+                    } else {
+                        "Connect bot"
+                    }
+                    .into(),
                     p.accent,
                     p.text_on_accent,
                     valid,

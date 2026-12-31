@@ -3797,6 +3797,8 @@ pub enum ClientCommand {
     },
     /// Submit the reviewed bot identity, audience and additional permissions.
     ConnectBusinessBot(crate::BusinessBotGrant),
+    /// Changes the reviewed audience and permissions of an existing connection.
+    UpdateBusinessBot(crate::BusinessBotGrant),
     /// Retrieve the bots with business access to this account.
     LoadBusinessBots,
     /// Remove a connection after reviewing the latest permission list.

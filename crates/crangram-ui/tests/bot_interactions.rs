@@ -853,3 +853,38 @@ fn private_text_requires_one_review_and_retains_a_newer_draft() {
     robot.wait_for_motion();
     robot.find_by_tag("paid-text-body").assert_exists();
 }
+
+#[test]
+fn a_narrow_private_message_review_respects_the_bottom_safe_area() {
+    let mut snap = conversation();
+    snap.active_contact_policy = crangram_client::ContactPolicy::Stars(3);
+    snap.private_text.quote = Some(crangram_client::PrivateTextQuote {
+        sender: crangram_client::ChatId::User(5),
+        recipient: CHAT,
+        stars: std::num::NonZeroU64::new(3).expect("price"),
+        revision: 18,
+    });
+    let insets = cranpose::prelude::EdgeInsets::from_components(0.0, 47.0, 0.0, 34.0);
+    let mut robot =
+        support::render_with_insets(snap, crangram_ui::PreviewCommands::default(), None, insets);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    let safe = robot.viewport_size().1 as f32 - insets.bottom;
+    for tag in [
+        "private-text-input",
+        "private-text-review",
+        "contact-policy-retry",
+    ] {
+        let rect = robot.find_by_tag(tag).bounds().expect("paid composer");
+        assert!(
+            rect.y + rect.height <= safe,
+            "{tag} bottom {} exceeds {safe}",
+            rect.y + rect.height
+        );
+    }
+    assert!(robot.find_by_tag("private-text-review").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Send to Chat for 3 Stars?")
+        .assert_exists();
+}
