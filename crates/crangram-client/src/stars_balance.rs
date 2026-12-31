@@ -9,6 +9,13 @@ pub struct StarAmount(i128);
 impl StarAmount {
     const SCALE: i128 = 1_000_000_000;
 
+    pub(crate) fn from_wire(amount: &crangram_tl::api::enums::StarsAmount) -> Option<Self> {
+        let crangram_tl::api::enums::StarsAmount::StarsAmount(stars) = amount else {
+            return None;
+        };
+        Self::from_parts(stars.amount, stars.nanos)
+    }
+
     /// Combine signed whole Stars and a fractional amount of less than a billion nanostars.
     #[must_use]
     pub fn from_parts(amount: i64, nanos: i32) -> Option<Self> {
@@ -17,22 +24,28 @@ impl StarAmount {
     }
 }
 
+pub(crate) fn write_nano_amount(f: &mut fmt::Formatter<'_>, amount: i128) -> fmt::Result {
+    if amount < 0 {
+        f.write_str("-")?;
+    }
+    let value = amount.abs();
+    write!(f, "{}", value / StarAmount::SCALE)?;
+    let mut fraction = value % StarAmount::SCALE;
+    if fraction != 0 {
+        let mut places = 9;
+        while fraction % 10 == 0 {
+            fraction /= 10;
+            places -= 1;
+        }
+        write!(f, ".{fraction:0places$}")?;
+    }
+    Ok(())
+}
+
 impl fmt::Display for StarAmount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0 < 0 {
-            f.write_str("-")?;
-        }
+        write_nano_amount(f, self.0)?;
         let value = self.0.abs();
-        write!(f, "{}", value / Self::SCALE)?;
-        let mut fraction = value % Self::SCALE;
-        if fraction != 0 {
-            let mut places = 9;
-            while fraction % 10 == 0 {
-                fraction /= 10;
-                places -= 1;
-            }
-            write!(f, ".{fraction:0places$}")?;
-        }
         if value == Self::SCALE {
             f.write_str(" Star")
         } else {

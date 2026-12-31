@@ -217,6 +217,8 @@ pub struct TopGroupInviter {
 /// Decoded broadcast channel statistics (`stats.broadcastStats`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BroadcastStatsSummary {
+    /// Optional owner-only revenue balances.
+    pub revenue: std::sync::Arc<crate::ChannelRevenue>,
     /// Reporting date window.
     pub period: StatsDateRange,
     /// Subscriber count and growth.

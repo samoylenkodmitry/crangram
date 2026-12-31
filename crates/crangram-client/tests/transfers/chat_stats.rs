@@ -269,20 +269,137 @@ fn forward_message(
     })
 }
 
+fn revenue_status(amount: i64) -> types::StarsRevenueStatus {
+    let stars =
+        |amount, nanos| enums::StarsAmount::StarsAmount(types::StarsAmount { amount, nanos });
+    types::StarsRevenueStatus {
+        withdrawal_enabled: true,
+        current_balance: stars(amount, 750_000_000),
+        available_balance: stars(2, 0),
+        overall_revenue: stars(200, 0),
+        next_withdrawal_at: Some(1_900_000_000),
+    }
+}
+
+fn revenue_of(client: &crangram_client::TelegramClient) -> crangram_client::ChannelRevenue {
+    let Some(ChatStatsPayload::Broadcast(summary)) = &client.snapshot_ref().chat_stats.payload
+    else {
+        panic!("missing broadcast view");
+    };
+    *summary.revenue
+}
+
 #[test]
-fn broadcast_stats_decodes_metrics_async_graphs_and_paginated_public_forwards() {
+fn owner_revenue_requires_a_request_and_tracks_permissions_and_matching_updates() {
     let channel_id = 7701;
-    let chat = ChatId::Channel(channel_id);
-
-    let parsed = parse_stats_graph_json(
-        r#"{"columns":[["x",100,200],["y0",12,48],["y1",3,9]],"names":{"y0":"Views","y1":"Shares"}}"#,
+    let mut app = broadcast_overview(channel_id);
+    use crangram_client::{ChannelRevenue, RevenueUnit};
+    let personal = app
+        .client
+        .snapshot_ref()
+        .self_extended_profile
+        .stars_balance;
+    let request =
+        || ClientCommand::LoadChannelRevenue(ChatId::Channel(channel_id), RevenueUnit::Stars);
+    assert_eq!(revenue_of(&app.client), ChannelRevenue::Unloaded);
+    app.client.dispatch(ClientCommand::LoadChannelRevenue(
+        ChatId::Channel(channel_id + 1),
+        RevenueUnit::Stars,
+    ));
+    app.client.tick();
+    assert_eq!(revenue_of(&app.client), ChannelRevenue::Unloaded);
+    app.client.dispatch(request());
+    app.client.dispatch(request());
+    assert!(app.tick_until(|c| revenue_of(c) == ChannelRevenue::Failed(RevenueUnit::Stars)));
+    app.client.dispatch(request());
+    assert!(app.tick_until(|c| matches!(revenue_of(c), ChannelRevenue::Ready(_))));
+    let ChannelRevenue::Ready(balances) = revenue_of(&app.client) else {
+        panic!("balances")
+    };
+    assert_eq!(balances.overall.to_string(), "200 Stars");
+    assert_eq!(balances.available.to_string(), "2 Stars");
+    assert_eq!(balances.current.to_string(), "15.75 Stars");
+    assert_eq!(balances.next_withdrawal_at, Some(1_900_000_000));
+    assert!(balances.withdrawal_enabled);
+    for (peer, expected) in [(channel_id + 1, "15.75 Stars"), (channel_id, "22.75 Stars")] {
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::StarsRevenueStatus(types::UpdateStarsRevenueStatus {
+                    peer: enums::Peer::Channel(types::PeerChannel { channel_id: peer }),
+                    status: revenue_status(22),
+                }),
+                date: 1,
+            }
+            .to_bytes(),
+        );
+        app.client.tick();
+        let ChannelRevenue::Ready(updated) = revenue_of(&app.client) else {
+            panic!("update")
+        };
+        assert_eq!(updated.current.to_string(), expected);
+        assert_eq!(
+            app.client
+                .snapshot_ref()
+                .self_extended_profile
+                .stars_balance,
+            personal
+        );
+    }
+    app.client.dispatch(ClientCommand::LoadChannelRevenue(
+        ChatId::Channel(channel_id),
+        RevenueUnit::Ton,
+    ));
+    assert!(app.tick_until(|c| {
+        matches!(revenue_of(c), ChannelRevenue::Ready(values) if values.overall.unit() == RevenueUnit::Ton)
+    }));
+    let ChannelRevenue::Ready(ton) = revenue_of(&app.client) else {
+        panic!("TON balances")
+    };
+    assert_eq!(ton.current.to_string(), "12.000000001 TON");
+    assert_eq!(ton.available.to_string(), "1 TON");
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::StarsRevenueStatus(types::UpdateStarsRevenueStatus {
+                peer: enums::Peer::Channel(types::PeerChannel { channel_id }),
+                status: revenue_status(81),
+            }),
+            date: 2,
+        }
+        .to_bytes(),
     );
-    assert_eq!(parsed.len(), 2);
-    assert_eq!(parsed[0].label, "Views");
-    assert_eq!(parsed[0].values, vec![12.0, 48.0]);
-    assert_eq!(parsed[1].label, "Shares");
-    assert_eq!(parsed[1].values, vec![3.0, 9.0]);
+    app.client.tick();
+    assert_eq!(revenue_of(&app.client), ChannelRevenue::Ready(ton));
 
+    let mut channel = sample_channel(
+        channel_id,
+        88_123,
+        "Daily Engineering",
+        Some("daily_eng"),
+        true,
+    );
+    let enums::Chat::Channel(row) = &mut channel else {
+        panic!("channel")
+    };
+    row.creator = false;
+    app.deliver(
+        types::Updates {
+            updates: vec![],
+            chats: vec![channel],
+            users: vec![],
+            date: 2,
+            seq: 1,
+        }
+        .to_bytes(),
+    );
+    app.client.tick();
+    assert_eq!(revenue_of(&app.client), ChannelRevenue::Hidden);
+    app.client.dispatch(request());
+    app.client.tick();
+    assert_eq!(revenue_of(&app.client), ChannelRevenue::Hidden);
+}
+
+fn broadcast_overview(channel_id: i64) -> SignedIn {
+    let chat = ChatId::Channel(channel_id);
     let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
         dialogs: vec![channel_dialog(channel_id, 401)],
         messages: vec![],
@@ -297,11 +414,53 @@ fn broadcast_stats_decodes_metrics_async_graphs_and_paginated_public_forwards() 
         users: vec![],
     }));
 
+    let mut requests = 0;
     let mut app = SignedIn::new(move |data| {
         if let Ok(req) = GetDialogs::from_bytes(data)
             && req.folder_id != Some(1)
         {
             return Reply::Result(dialogs.to_bytes());
+        }
+        if let Ok(req) =
+            crangram_tl::api::functions::payments::GetStarsRevenueStats::from_bytes(data)
+        {
+            assert!(
+                matches!(req.peer,enums::InputPeer::Channel(ch) if ch.channel_id==channel_id && ch.access_hash==88_123)
+            );
+            requests += 1;
+            if req.ton {
+                assert_eq!(requests, 3);
+                let amount =
+                    |amount| enums::StarsAmount::StarsTonAmount(types::StarsTonAmount { amount });
+                return Reply::Result(
+                    types::payments::StarsRevenueStats {
+                        top_hours_graph: None,
+                        revenue_graph: ready_graph("{}"),
+                        usd_rate: 0.,
+                        status: types::StarsRevenueStatus {
+                            current_balance: amount(12_000_000_001),
+                            available_balance: amount(1_000_000_000),
+                            overall_revenue: amount(212_000_000_000),
+                            withdrawal_enabled: false,
+                            next_withdrawal_at: None,
+                        },
+                    }
+                    .to_bytes(),
+                );
+            }
+            if requests == 1 {
+                return Reply::Error(400, "CHAT_ADMIN_REQUIRED".into());
+            }
+            assert_eq!(requests, 2);
+            return Reply::Result(
+                types::payments::StarsRevenueStats {
+                    top_hours_graph: None,
+                    revenue_graph: ready_graph("{}"),
+                    status: revenue_status(15),
+                    usd_rate: 0.,
+                }
+                .to_bytes(),
+            );
         }
         if let Ok(req) = GetBroadcastStats::from_bytes(data) {
             assert!(matches!(
@@ -422,6 +581,24 @@ fn broadcast_stats_decodes_metrics_async_graphs_and_paginated_public_forwards() 
         !s.loading && s.payload.is_some()
     }));
 
+    app
+}
+
+#[test]
+fn broadcast_stats_decodes_metrics_async_graphs_and_paginated_public_forwards() {
+    let channel_id = 7701;
+    let chat = ChatId::Channel(channel_id);
+
+    let parsed = parse_stats_graph_json(
+        r#"{"columns":[["x",100,200],["y0",12,48],["y1",3,9]],"names":{"y0":"Views","y1":"Shares"}}"#,
+    );
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].label, "Views");
+    assert_eq!(parsed[0].values, vec![12.0, 48.0]);
+    assert_eq!(parsed[1].label, "Shares");
+    assert_eq!(parsed[1].values, vec![3.0, 9.0]);
+
+    let mut app = broadcast_overview(channel_id);
     {
         let stats = &app.client.snapshot_ref().chat_stats;
         assert!(stats.open);

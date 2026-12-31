@@ -10,6 +10,7 @@ mod blocked;
 mod bot_extensions;
 mod bot_interactions;
 mod business_zone;
+mod channel_revenue;
 mod chat_info;
 mod chat_settings;
 mod chat_stats;
@@ -950,6 +951,10 @@ pub(crate) enum PendingRpc {
         generation: u64,
     },
     GetAdminLog(Box<admin_log::AdminLogQueryPending>),
+    ChannelRevenue {
+        chat: ChatId,
+        seq: u64,
+    },
     GetBroadcastStats {
         chat: ChatId,
         seq: u64,
@@ -3699,6 +3704,9 @@ impl TelegramClient {
             } => admin_log::handle_open_or_filter(self, chat, query, filter, admin_ids),
             ClientCommand::LoadMoreAdminLog { chat } => admin_log::handle_load_more(self, chat),
             ClientCommand::CloseAdminLog => admin_log::handle_close(self),
+            ClientCommand::LoadChannelRevenue(chat, unit) => {
+                channel_revenue::load(self, chat, unit);
+            }
             ClientCommand::OpenChatStats { chat } => {
                 chat_stats::handle_open_chat_stats(self, chat);
             }
@@ -5625,6 +5633,9 @@ impl TelegramClient {
             PendingRpc::GetAdminLog(pending) => {
                 admin_log::on_admin_log_result(self, *pending, body);
             }
+            PendingRpc::ChannelRevenue { chat, seq } => {
+                channel_revenue::finish(self, chat, seq, Some(body));
+            }
             PendingRpc::GetBroadcastStats { chat, seq } => {
                 chat_stats::on_broadcast_stats(self, chat, seq, body);
             }
@@ -6973,6 +6984,10 @@ impl TelegramClient {
             }
             PendingRpc::GetAdminLog(pending) => {
                 admin_log::on_load_error(self, pending.chat, pending.generation, &error);
+                return;
+            }
+            PendingRpc::ChannelRevenue { chat, seq } => {
+                channel_revenue::finish(self, chat, seq, None);
                 return;
             }
             PendingRpc::GetBroadcastStats { chat, seq }

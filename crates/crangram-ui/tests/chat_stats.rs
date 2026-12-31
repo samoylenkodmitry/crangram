@@ -46,6 +46,74 @@ fn channel_info(chat: ChatId) -> ChatInfoView {
     }
 }
 
+fn check_revenue_views(base: &crangram_client::AppSnapshot) {
+    use crangram_client::{
+        ChannelBalances, ChannelRevenue as Revenue, RevenueAmount, RevenueUnit, StarAmount,
+    };
+    let ready = Revenue::Ready(ChannelBalances {
+        overall: RevenueAmount::Stars(StarAmount::from_parts(250, 0).expect("total")),
+        available: RevenueAmount::Stars(StarAmount::from_parts(1, 0).expect("available")),
+        current: RevenueAmount::Stars(StarAmount::from_parts(12, 250_000_000).expect("current")),
+        withdrawal_enabled: false,
+        next_withdrawal_at: None,
+    });
+    for state in [
+        Revenue::Hidden,
+        Revenue::Loading(RevenueUnit::Stars),
+        Revenue::Failed(RevenueUnit::Stars),
+        ready,
+    ] {
+        let mut snapshot = base.clone();
+        let Some(ChatStatsPayload::Broadcast(summary)) = &mut snapshot.chat_stats.payload else {
+            panic!("broadcast")
+        };
+        summary.revenue = state.into();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let record = Rc::clone(&commands);
+        let mut robot = render(snapshot, move |cmd| record.borrow_mut().push(cmd));
+        robot.set_viewport(320, 568);
+        robot.wait_for_motion();
+        for tag in ["chat-stats-close", "chat-stats-refresh", "stats-revenue"] {
+            if let Some(bounds) = robot.find_by_tag(tag).bounds() {
+                assert!(
+                    bounds.x >= 0. && bounds.x + bounds.width <= 320.,
+                    "{tag} {bounds:?}"
+                );
+            }
+        }
+        assert_eq!(
+            robot.find_by_tag("stats-revenue").exists(),
+            matches!(state, Revenue::Failed(_) | Revenue::Ready(_))
+        );
+        assert_eq!(
+            robot.find_by_tag("stats-revenue-loading").exists(),
+            state == Revenue::Loading(RevenueUnit::Stars)
+        );
+        assert_eq!(
+            robot.find_by_tag("stats-revenue-error").exists(),
+            state == Revenue::Failed(RevenueUnit::Stars)
+        );
+        if state == ready {
+            robot
+                .find_by_text("Total earned · 250 Stars")
+                .assert_exists();
+            robot
+                .find_by_text("Current balance · 12.25 Stars")
+                .assert_exists();
+            robot.find_by_text("Available · 1 Star").assert_exists();
+            robot
+                .find_by_text("Withdrawals unavailable")
+                .assert_exists();
+            assert!(robot.find_by_tag("stats-revenue-switch").click());
+            robot.wait_for_motion();
+            assert!(commands.borrow().iter().any(|cmd| matches!(
+                cmd, ClientCommand::LoadChannelRevenue(chat, RevenueUnit::Ton)
+                    if Some(*chat) == base.chat_stats.chat
+            )));
+        }
+    }
+}
+
 #[test]
 fn chat_info_opens_statistics_and_broadcast_modal_dispatches_async_graph_and_post_stats() {
     let channel = ChatId::Channel(7701);
@@ -73,6 +141,7 @@ fn chat_info_opens_statistics_and_broadcast_modal_dispatches_async_graph_and_pos
         loading: false,
         error: None,
         payload: Some(ChatStatsPayload::Broadcast(BroadcastStatsSummary {
+            revenue: crangram_client::ChannelRevenue::Unloaded.into(),
             period: StatsDateRange {
                 min_date: 1_700_000_000,
                 max_date: 1_700_604_800,
@@ -120,9 +189,23 @@ fn chat_info_opens_statistics_and_broadcast_modal_dispatches_async_graph_and_pos
 
     let cmds = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&cmds);
+    check_revenue_views(&snap);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
     robot.find_by_tag("chat-stats-dialog").assert_exists();
+    assert!(
+        !cmds
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadChannelRevenue(..)))
+    );
+    assert!(robot.find_by_tag("stats-revenue").click());
+    robot.wait_for_motion();
+    assert!(
+        cmds.borrow()
+            .iter()
+            .any(|cmd| matches!(cmd,ClientCommand::LoadChannelRevenue(chat,crangram_client::RevenueUnit::Stars) if *chat==channel))
+    );
     robot.find_by_tag("stats-kpi-followers").assert_exists();
     robot.find_by_tag("stats-notifications-bar").assert_exists();
     robot.find_by_tag("stats-graph-0").assert_exists();

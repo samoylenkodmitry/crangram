@@ -29,6 +29,7 @@ pub(crate) enum ForwardsPageMode {
 pub(crate) struct ChatStatsStore {
     pub(crate) state: ChatStatsState,
     pub(crate) overview_seq: u64,
+    pub(crate) revenue_seq: u64,
     pub(crate) message_seq: u64,
 }
 
@@ -42,6 +43,15 @@ impl ChatStatsStore {
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     let mut changed = false;
+    if let Some(ChatStatsPayload::Broadcast(summary)) = &mut c.chat_stats.state.payload
+        && matches!(
+            *summary.revenue,
+            crate::ChannelRevenue::Loading(_) | crate::ChannelRevenue::Ready(_)
+        )
+    {
+        summary.revenue = crate::ChannelRevenue::Unloaded.into();
+        changed = true;
+    }
     if c.chat_stats.state.loading {
         c.chat_stats.state.loading = false;
         c.chat_stats.state.error = Some("Disconnected before statistics loaded".to_owned());
@@ -239,6 +249,7 @@ pub(crate) fn on_broadcast_stats(c: &mut TelegramClient, chat: ChatId, seq: u64,
         .collect();
 
     c.chat_stats.state.payload = Some(ChatStatsPayload::Broadcast(BroadcastStatsSummary {
+        revenue: super::channel_revenue::initial(c, chat).into(),
         period: StatsDateRange {
             min_date: stats.period.min_date,
             max_date: stats.period.max_date,
