@@ -1610,7 +1610,7 @@ fn build_poll_annotated(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) -> AnnotatedString {
-    let mut links: Vec<(usize, usize, LinkAnnotation)> = entities
+    let links: Vec<(usize, usize, LinkAnnotation)> = entities
         .iter()
         .filter_map(|span| {
             let end = span.end.min(text.len());
@@ -1640,6 +1640,15 @@ fn build_poll_annotated(
             }
         })
         .collect();
+    annotated_body(text, entities, palette, links)
+}
+
+pub(crate) fn annotated_body(
+    text: &str,
+    entities: &[TextSpan],
+    palette: CrangramPalette,
+    mut links: Vec<(usize, usize, LinkAnnotation)>,
+) -> AnnotatedString {
     links.sort_by_key(|(start, _, _)| *start);
 
     let mut builder = AnnotatedString::builder();

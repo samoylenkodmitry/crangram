@@ -942,7 +942,9 @@ fn DiscussionPane(
                                     }) => {
                                         CenteredPillDivider(label, palette);
                                     }
-                                    DiscussionEntry::Timeline(TimelineItem::UnreadDivider) => {}
+                                    DiscussionEntry::Timeline(
+                                        TimelineItem::UnreadDivider | TimelineItem::Sponsored(_),
+                                    ) => {}
                                     DiscussionEntry::Timeline(TimelineItem::Album {
                                         start_index,
                                         count,

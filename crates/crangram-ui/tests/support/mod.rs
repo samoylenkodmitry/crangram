@@ -139,6 +139,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         jump_media_time: None,
         chat_info: None,
         report_flow: None,
+        sponsored: None,
         inactivity: Default::default(),
         account_lifecycle: Default::default(),
         chat_settings: crangram_client::ChatSettingsState::default(),

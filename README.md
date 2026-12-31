@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **682 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **685 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 521 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 524 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 416 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 420 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1167,7 +1167,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>17 checks · E04 E06</summary>
+<summary>20 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1187,7 +1187,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Transfer a collectible | Eligibility | Verify the destination and transfer fees. | — |
 | Apply a boost to a channel | Eligibility | Distinguish read-only status from an actual allocation. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Start a giveaway | Eligibility | Check admin rights, eligibility rules and results. | — |
-| Identify and report sponsored content | Eligibility | Check the disclosure and the report menu. | — |
+| Identify a sponsored channel post or bot banner | Tested | A swipe past the last channel post reveals the card. A bot banner sits above history. The card distinguishes recommendations and shows the sponsor and additional terms on request. | [Cards](crates/crangram-ui/tests/reporting/sponsored.rs) |
+| Open a sponsored destination | Tested | Telegram links use the app router. External links open the browser chooser. The client caches each conversation’s offers for five minutes and ignores duplicate views. | [Chooser](crates/crangram-ui/tests/reporting/sponsored.rs) · [Client](crates/crangram-client/tests/transfers/sponsored.rs) |
+| Report an eligible sponsored message | Tested | Telegram supplies the [report choices](https://core.telegram.org/api/sponsored-messages). The client rejects stale options and distinguishes a submitted report from hiding ads. An expired offer disappears. A Premium requirement leaves the card available. | [Report flow](crates/crangram-client/tests/transfers/sponsored.rs) · [Report controls](crates/crangram-ui/tests/reporting/sponsored.rs) |
+| Verify sponsored delivery and placement | Eligibility | Check real impression accounting and placement with eligible accounts. Search placements, full video playback and additional placements within long histories still need work. | — |
 | View channel [Star and TON revenue](https://core.telegram.org/method/payments.getStarsRevenueStats) | Tested | The owner can switch currencies in Statistics. The view shows lifetime earnings and current and available balances. Ownership changes hide the amounts. | [UI](crates/crangram-ui/tests/chat_stats.rs) · [Client](crates/crangram-client/tests/transfers/chat_stats.rs) |
 | Verify creator revenue with Telegram | Eligibility | Check actual channel rights and payout status. The viewer cannot withdraw funds. | — |
 

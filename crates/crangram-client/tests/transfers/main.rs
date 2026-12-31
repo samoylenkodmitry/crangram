@@ -30,6 +30,7 @@ mod reporting;
 mod search_dates;
 mod search_filters;
 mod shared_media;
+mod sponsored;
 mod streams;
 mod support;
 mod tags;

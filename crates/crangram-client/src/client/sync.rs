@@ -160,6 +160,7 @@ pub(super) fn open_chat(
 ) {
     if c.active_chat != chat {
         super::paid_album::cancel(c);
+        super::sponsored::leave(c);
         super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
         super::payment_receipt::close(c);
@@ -205,6 +206,7 @@ pub(super) fn open_chat(
         super::contact_policy::ensure(c, chat);
     }
     super::bot_interactions::on_open_chat(c, chat);
+    super::sponsored::on_open(c, chat);
     c.mark_dirty_slices(DirtySlices::ACTIVE_CHAT.union(DirtySlices::MESSAGES));
 }
 

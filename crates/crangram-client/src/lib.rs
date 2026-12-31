@@ -369,7 +369,9 @@ pub use proxy_diagnostics::{
 };
 pub mod qr;
 mod reporting;
+mod sponsored;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
+pub use sponsored::{SponsoredAction, SponsoredCard, SponsoredKey, SponsoredTarget};
 mod reactions;
 pub use reactions::{
     AllowedReactions, CUSTOM_EMOJI_FALLBACK, DEFAULT_QUICK_REACTIONS, MessageReactionsListView,

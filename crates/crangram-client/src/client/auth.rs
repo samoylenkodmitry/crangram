@@ -483,6 +483,8 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     super::media_editor::clear_state(c);
     super::channel_direct_messages::clear_state(c);
     super::group_ephemeral::clear_state(c);
+    super::sponsored::leave(c);
+    c.sponsored = super::sponsored::Offers::default();
     super::location_contact::clear_state(c);
     c.active_chat = None;
     c.peek_chat = None;

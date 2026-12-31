@@ -1253,6 +1253,50 @@ impl ChatViewModel {
             .dispatch(ClientCommand::DeleteMessage { chat, message_id });
     }
 
+    pub(crate) fn on_sponsored(
+        &self,
+        key: &crangram_client::SponsoredKey,
+        action: crangram_client::SponsoredAction,
+    ) {
+        if self.chat == key.chat
+            && self.discussion_target.is_none()
+            && self
+                .telegram
+                .messages()
+                .value()
+                .sponsored
+                .as_ref()
+                .is_some_and(|s| s.key == *key)
+        {
+            self.telegram
+                .dispatch(ClientCommand::Sponsored(key.clone(), action));
+        }
+    }
+
+    pub(crate) fn on_sponsored_link(
+        &self,
+        card: &crangram_client::SponsoredCard,
+        url: &str,
+        target: crangram_client::SponsoredTarget,
+    ) {
+        if self.chat != card.key.chat
+            || self.discussion_target.is_some()
+            || self.telegram.messages().value().sponsored.as_deref() != Some(card)
+        {
+            return;
+        }
+        let internal = crangram_client::parse_telegram_link(url).is_some();
+        if !internal && crangram_client::validate_browser_url(url).is_none() {
+            return;
+        }
+        self.on_sponsored(&card.key, crangram_client::SponsoredAction::Open(target));
+        if internal {
+            self.on_open_telegram_link(url.to_owned());
+        } else {
+            self.on_open_external_link(url.to_owned(), self.chat, card.title.clone());
+        }
+    }
+
     pub(crate) fn on_report_messages(&self, chat: ChatId, message_ids: Vec<i32>) {
         self.telegram
             .dispatch(ClientCommand::StartMessageReport { chat, message_ids });
