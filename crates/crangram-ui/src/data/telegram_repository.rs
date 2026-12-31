@@ -35,6 +35,7 @@ pub(crate) struct AuthSlice {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DialogsSlice {
     pub(crate) folders: Arc<[FolderTab]>,
+    pub(crate) folder_tags: super::FolderTags,
     pub(crate) folder_rules: Arc<[FolderRule]>,
     pub(crate) folder_editor: FolderEditorState,
     pub(crate) shared_folders: Arc<crangram_client::SharedFoldersState>,
@@ -143,6 +144,7 @@ fn auth_slice_from(snap: &AppSnapshot) -> AuthSlice {
 fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
     DialogsSlice {
         folders: Arc::from(snap.folders.as_slice()),
+        folder_tags: super::FolderTags::from_snapshot(snap),
         folder_rules: Arc::from(snap.folder_rules.as_slice()),
         folder_editor: snap.folder_editor.clone(),
         shared_folders: Arc::new(snap.shared_folders.clone()),

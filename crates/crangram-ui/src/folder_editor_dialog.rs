@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crangram_client::{ChatId, DialogSummary, FolderRule, MAX_FOLDER_TITLE_CHARS};
+use crangram_client::{ChatId, DialogSummary, FolderRule, FolderTagColor, MAX_FOLDER_TITLE_CHARS};
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
@@ -35,6 +35,16 @@ enum PeerBucket {
 #[composable]
 pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
     let dialogs_slice = vm.get().dialogs().collectAsStateWithLifecycle().get();
+    let premium = vm
+        .get()
+        .ui_state()
+        .collectAsStateWithLifecycle()
+        .read(|state| {
+            state
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.premium)
+        });
     let rules = dialogs_slice.folder_rules;
     let editor = dialogs_slice.folder_editor;
     let all_dialogs = dialogs_slice.dialogs;
@@ -145,6 +155,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                     draft,
                                     Arc::clone(&dialogs_col),
                                     editor_col.busy,
+                                    premium && editor_col.tags_enabled,
                                     palette,
                                     move || editing.set(None),
                                     move |saved| {
@@ -153,6 +164,24 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                     },
                                 );
                             } else {
+                                if premium {
+                                    let enabled = editor_col.tags_enabled;
+                                    PillButtonEnabled(
+                                        if enabled {
+                                            "Hide folder tags"
+                                        } else {
+                                            "Show folder tags"
+                                        }
+                                        .into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        !editor_col.busy,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("folder-tags-toggle"),
+                                        move || vm.get().on_folder_tags_enabled(!enabled),
+                                    );
+                                }
                                 FolderListSection(
                                     Arc::clone(&rules_col),
                                     editor_col.busy,
@@ -438,10 +467,59 @@ fn FolderIcon(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalett
 }
 
 #[composable]
+fn TagColors(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalette) {
+    use FolderTagColor::{Blue, Cyan, Green, Hidden, Orange, Pink, Red, Violet};
+    let selection = draft.read(|rule| rule.appearance.tag().unwrap_or(Hidden));
+    Text(
+        "Folder tag color",
+        Modifier::empty(),
+        text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+    );
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(6.0),
+        move || {
+            for tag in FolderTagColor::ALL {
+                let name = match tag {
+                    Hidden => "No tag",
+                    Red => "Red",
+                    Orange => "Orange",
+                    Violet => "Violet",
+                    Green => "Green",
+                    Cyan => "Cyan",
+                    Blue => "Blue",
+                    Pink => "Pink",
+                };
+                let active = selection == tag;
+                let tint = tag
+                    .accent_index()
+                    .map_or(palette.surface, crate::theme::avatar_color);
+                let background = if tag == Hidden {
+                    palette.surface
+                } else {
+                    tint.with_alpha(if active { 0.54 } else { 0.25 })
+                };
+                crate::widgets::CheckPill(
+                    name.to_owned(),
+                    active,
+                    background,
+                    palette.text_primary,
+                    Modifier::empty().test_tag(format!("folder-color-{tag:?}")),
+                    move || draft.update(|rule| rule.appearance.select_tag(tag)),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
 fn FolderEditorForm(
     initial: FolderRule,
     dialogs: Arc<[DialogSummary]>,
     busy: bool,
+    colors_enabled: bool,
     palette: CrangramPalette,
     on_cancel: impl Fn() + 'static,
     on_save: impl Fn(FolderRule) + 'static,
@@ -473,6 +551,9 @@ fn FolderEditorForm(
     );
 
     FolderIcon(draft, palette);
+    if colors_enabled {
+        TagColors(draft, palette);
+    }
     if !current.is_chatlist {
         Text(
             "Include chat types",

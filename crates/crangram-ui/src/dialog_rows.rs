@@ -27,7 +27,7 @@ use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
     chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
-    data::ChatSwipeAction,
+    data::{ChatSwipeAction, FolderLabel, FolderTags},
     drop_handler::{dropped_text_payload, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     message_view::MessagePaneDrop,
@@ -138,6 +138,7 @@ impl NestedScrollConnection for ArchivePullConnection {
 /// What one list shows.
 #[derive(Clone, PartialEq)]
 pub(crate) struct DialogRowsSpec {
+    pub(crate) folder_tags: FolderTags,
     pub(crate) list: ChatList,
     pub(crate) chats: Arc<[DialogSummary]>,
     pub(crate) hits: Arc<Vec<crangram_client::GlobalHit>>,
@@ -367,6 +368,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                         let hit_keys = Arc::clone(&hits);
                         let searching = spec.list == ChatList::Search;
                         let keys = Arc::clone(&spec.chats);
+                        let tags = spec.folder_tags.clone();
                         let chats = Arc::clone(&spec.chats);
                         scope.items(
                             LazyItems::new(end + usize::from(spec.loading))
@@ -421,6 +423,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                     key((hit.dialog.id, hit.message_id), || {
                                         ChatRow(
                                             hit.dialog.clone(),
+                                            None,
                                             Some(hit.message_id),
                                             searching,
                                             idx,
@@ -431,7 +434,8 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                 } else {
                                     let chat = chats[idx - above].clone();
                                     key(chat.id, || {
-                                        ChatRow(chat, None, searching, idx, order, ctx);
+                                        let labels = tags.labels(chat.id);
+                                        ChatRow(chat, labels, None, searching, idx, order, ctx);
                                     });
                                 }
                                 if idx + 1 < end {
@@ -461,6 +465,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
 #[composable]
 fn ChatRow(
     chat: DialogSummary,
+    tags: Option<Arc<Vec<FolderLabel>>>,
     message_id: Option<i64>,
     searching: bool,
     index: usize,
@@ -483,6 +488,7 @@ fn ChatRow(
     let menu_chat = message_id.is_none().then(|| chat.clone());
     DialogRow(
         chat,
+        tags,
         DialogRowContext {
             message_id,
             index,
@@ -740,6 +746,7 @@ struct DialogRowContext {
 #[composable]
 fn DialogRow(
     dialog: DialogSummary,
+    tags: Option<Arc<Vec<FolderLabel>>>,
     ctx: DialogRowContext,
     on_click: impl Fn(ChatId) + 'static,
     on_menu: impl Fn() + 'static,
@@ -904,17 +911,24 @@ fn DialogRow(
             spec,
             || {},
             move || {
-                DialogRowContent(row_dialog.clone(), ctx, row_modifier.clone(), colors);
+                DialogRowContent(
+                    row_dialog.clone(),
+                    tags.clone(),
+                    ctx,
+                    row_modifier.clone(),
+                    colors,
+                );
             },
         );
     } else {
-        DialogRowContent(dialog, ctx, row_modifier, colors);
+        DialogRowContent(dialog, tags, ctx, row_modifier, colors);
     }
 }
 
 #[composable]
 fn DialogRowContent(
     dialog: DialogSummary,
+    tags: Option<Arc<Vec<FolderLabel>>>,
     ctx: DialogRowContext,
     row_modifier: Modifier,
     colors: DialogRowColors,
@@ -937,6 +951,7 @@ fn DialogRowContent(
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let dlg = dialog.clone();
+            let tags = tags.clone();
             if let Some(checked) = ctx.selection_box {
                 Box(
                     Modifier::empty()
@@ -1198,6 +1213,9 @@ fn DialogRowContent(
                             }
                         },
                     );
+                    if let Some(labels) = &tags {
+                        FolderLabels(dlg.id, Arc::clone(labels), palette);
+                    }
                 },
             );
             if drop_hover {
@@ -1214,6 +1232,32 @@ fn DialogRowContent(
                             text_style(11.0, FontWeight::BOLD, palette.text_on_accent),
                         );
                     },
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn FolderLabels(chat: ChatId, labels: Arc<Vec<FolderLabel>>, palette: CrangramPalette) {
+    use cranpose::widgets::{FlowRow, FlowSpec};
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(4.0)
+            .cross_axis_spacing(3.0),
+        move || {
+            for label in labels.iter() {
+                let color = crate::theme::avatar_color(label.accent);
+                TextWithOptions(
+                    label.title.to_string(),
+                    Modifier::empty()
+                        .test_tag(format!("folder-tag-{}-{}", chat.stable_key(), label.id))
+                        .background(color.with_alpha(0.26))
+                        .rounded_corners(6.0)
+                        .padding_symmetric(6.0, 2.0),
+                    text_style(11.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                    single_line_options(),
                 );
             }
         },

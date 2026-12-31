@@ -394,6 +394,7 @@ pub(crate) fn DialogListPane(
 
 fn found_chats(state: &DialogListUiState) -> DialogRowsSpec {
     DialogRowsSpec {
+        folder_tags: state.folder_tags.clone(),
         list: ChatList::Search,
         chats: Arc::clone(&state.visible_dialogs),
         archive: None,
@@ -440,6 +441,7 @@ fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsConte
                 ..rows
             };
             let spec = DialogRowsSpec {
+                folder_tags: state.folder_tags.clone(),
                 list: ChatList::Folder(folder),
                 chats: state.chats_of(folder),
                 hits: Arc::default(),

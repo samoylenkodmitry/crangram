@@ -166,3 +166,157 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
                 && rule.pinned_peers == vec![CHAT, peer_25]
     )));
 }
+
+fn labeled_folders(premium: bool, enabled: bool) -> crangram_client::AppSnapshot {
+    use crangram_client::{AccountProfile, FolderTagColor, model::FolderPage};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.profile = Some(AccountProfile {
+        user_id: 12,
+        premium,
+        ..Default::default()
+    });
+    snap.folder_editor.tags_enabled = enabled;
+    snap.folder_rules.clear();
+    snap.folder_pages.clear();
+    snap.folders = vec![FolderTab {
+        id: 0,
+        title: "All Chats".into(),
+        unread_count: 0,
+    }];
+    snap.folder_pages.push(FolderPage {
+        folder_id: 0,
+        dialogs: snap.dialogs.clone().into(),
+    });
+    for (id, title, color) in [
+        (2, "Work", FolderTagColor::Red),
+        (3, "Team", FolderTagColor::Hidden),
+        (4, "Travel", FolderTagColor::Violet),
+    ] {
+        let mut folder = FolderRule {
+            id,
+            title: title.into(),
+            groups: true,
+            ..Default::default()
+        };
+        folder.appearance.select_tag(color);
+        snap.folder_rules.push(folder);
+        snap.folders.push(FolderTab {
+            id,
+            title: title.into(),
+            unread_count: 0,
+        });
+        snap.folder_pages.push(FolderPage {
+            folder_id: id,
+            dialogs: snap.dialogs.clone().into(),
+        });
+    }
+    snap
+}
+
+#[test]
+fn dialog_tags_follow_confirmed_membership_order_and_visibility() {
+    let snap = labeled_folders(true, true);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    robot.shell_mut().set_buffer_size(320, 568);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    let label = |id| format!("folder-tag-{}-{id}", CHAT.stable_key());
+    let work = robot
+        .find_by_tag(&label(2))
+        .bounds()
+        .expect("visible work tag");
+    let travel = robot
+        .find_by_tag(&label(4))
+        .bounds()
+        .expect("visible travel tag");
+    assert!(work.x < travel.x || work.y < travel.y);
+    assert!(!robot.find_by_tag(&label(0)).exists());
+    assert!(!robot.find_by_tag(&label(3)).exists());
+    let mut next = updates.value();
+    next.active_folder_id = 4;
+    next.folder_pages
+        .retain(|page| !matches!(page.folder_id, 2 | 4));
+    updates.set(next);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag(&label(2)).exists());
+    robot.find_by_tag(&label(4)).assert_exists();
+    let mut next = updates.value();
+    next.folder_editor.tags_enabled = false;
+    updates.set(next);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag(&label(4)).exists());
+}
+
+#[test]
+fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
+    use crangram_client::FolderTagColor;
+    for (premium, enabled) in [(false, true), (true, false), (true, true)] {
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&commands);
+        let mut robot = render(labeled_folders(premium, enabled), move |cmd| {
+            log.borrow_mut().push(cmd);
+        });
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        scroll_to(&mut robot, "settings-folders", 600.0);
+        assert!(robot.find_by_tag("settings-folders").click());
+        robot.wait_for_motion();
+        assert_eq!(robot.find_by_tag("folder-tags-toggle").exists(), premium);
+        if !enabled {
+            assert!(robot.find_by_tag("folder-tags-toggle").click());
+            robot.wait_for_motion();
+            assert!(commands.borrow().iter().any(|cmd| matches!(
+                cmd,
+                ClientCommand::SetFolderTags(crangram_client::FolderTagVisibility::Show)
+            )));
+        }
+        scroll_to(&mut robot, "folder-edit-2", 640.);
+        assert!(robot.find_by_tag("folder-edit-2").click());
+        robot.wait_for_motion();
+        if !premium || !enabled {
+            assert!(!robot.find_by_tag("folder-color-Red").exists());
+            continue;
+        }
+        assert_checkbox(
+            &mut robot,
+            "folder-color-Red",
+            Check {
+                checked: true,
+                enabled: true,
+            },
+        );
+        scroll_to(&mut robot, "folder-color-Blue", 640.);
+        assert!(robot.find_by_tag("folder-color-Blue").click());
+        robot.wait_for_motion();
+        assert_checkbox(
+            &mut robot,
+            "folder-color-Blue",
+            Check {
+                checked: true,
+                enabled: true,
+            },
+        );
+        assert_checkbox(
+            &mut robot,
+            "folder-color-Red",
+            Check {
+                checked: false,
+                enabled: true,
+            },
+        );
+        scroll_to(&mut robot, "folder-editor-save", 680.);
+        assert!(robot.find_by_tag("folder-editor-save").click());
+        robot.wait_for_motion();
+        assert!(commands.borrow().iter().any(|cmd| matches!(
+            cmd, ClientCommand::SaveFolder(rule)
+                if rule.id == 2 && rule.appearance.tag() == Some(FolderTagColor::Blue)
+        )));
+    }
+}

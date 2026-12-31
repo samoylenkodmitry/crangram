@@ -205,7 +205,10 @@ pub mod extended_profile;
 mod fact_check;
 pub use fact_check::MessageFactCheck;
 mod folders;
-pub use folders::{FolderAppearance, FolderEditorState, FolderRule, MAX_FOLDER_TITLE_CHARS};
+pub use folders::{
+    FolderAppearance, FolderEditorState, FolderRule, FolderTagColor, FolderTagVisibility,
+    MAX_FOLDER_TITLE_CHARS,
+};
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};

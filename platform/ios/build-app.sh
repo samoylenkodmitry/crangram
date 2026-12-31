@@ -9,7 +9,12 @@ APP_NAME="CranGram"
 
 case "$PROFILE" in
   release) PROFILE_FLAG="--release" ;;
-  debug)   PROFILE_FLAG="" ;;
+  debug)
+    # Match the release panic strategy. Unwinding the debug app exceeds
+    # the Darwin compact unwind table's 24-bit offset range.
+    export CARGO_PROFILE_DEV_PANIC=abort
+    PROFILE_FLAG=""
+    ;;
   *) echo "PROFILE must be 'debug' or 'release', got '$PROFILE'" >&2; exit 1 ;;
 esac
 

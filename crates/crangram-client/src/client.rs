@@ -252,6 +252,7 @@ pub(crate) enum PendingRpc {
     DialogMark(dialog_mark::Request),
     SaveDraft(draft_target::Write),
     GetDialogFilters,
+    ToggleDialogFilterTags(crate::FolderTagVisibility),
     UpdateDialogFilter {
         id: i32,
         saved: Option<Box<crate::FolderRule>>,
@@ -2292,6 +2293,7 @@ impl TelegramClient {
                 message_id,
                 emoticon,
             } => messaging::handle_trigger_interactive_emoji(self, chat, message_id, emoticon),
+            ClientCommand::SetFolderTags(visibility) => folders::toggle_tags(self, visibility),
             ClientCommand::SaveFolder(rule) => folders::handle_save_folder(self, rule),
             ClientCommand::DeleteFolder(id) => folders::handle_delete_folder(self, id),
             ClientCommand::ReorderFolders(order) => folders::handle_reorder_folders(self, order),
@@ -4728,6 +4730,9 @@ impl TelegramClient {
             PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
+            PendingRpc::ToggleDialogFilterTags(visibility) => {
+                folders::on_tags_toggled(self, visibility, body);
+            }
             PendingRpc::UpdateDialogFilter { id, saved } => {
                 folders::on_folder_updated(self, id, saved, body);
             }
@@ -7093,7 +7098,9 @@ impl TelegramClient {
                 fact_check::on_fact_check_error(self, chat, &requests, &error);
                 return;
             }
-            PendingRpc::UpdateDialogFilter { .. } | PendingRpc::UpdateDialogFiltersOrder { .. } => {
+            PendingRpc::ToggleDialogFilterTags(_)
+            | PendingRpc::UpdateDialogFilter { .. }
+            | PendingRpc::UpdateDialogFiltersOrder { .. } => {
                 folders::on_folder_rpc_error(self, &error);
                 return;
             }

@@ -17,10 +17,7 @@ use crangram_tl::{
 
 use super::{
     forum::message,
-    support::{
-        ACCOUNT, CHAT, Reply, SignedIn,
-        user::{UserRole, user_peer},
-    },
+    support::{CHAT, Reply, SignedIn, user::account},
 };
 
 const WEEK: i32 = 7 * 86_400;
@@ -42,27 +39,6 @@ fn queued(at: i32, period: Option<i32>) -> Reply {
                 message: row,
             }),
             date: at,
-        }
-        .to_bytes(),
-    )
-}
-
-fn account(premium: bool) -> Reply {
-    Reply::Result(
-        types::messages::Dialogs {
-            dialogs: vec![],
-            messages: vec![],
-            chats: vec![],
-            topics: None,
-            users: vec![user_peer(
-                ACCOUNT,
-                111,
-                if premium {
-                    UserRole::PremiumAccount
-                } else {
-                    UserRole::FreeAccount
-                },
-            )],
         }
         .to_bytes(),
     )

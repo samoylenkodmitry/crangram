@@ -81,7 +81,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | --- | --- | --- | --- |
 | Recognize an effect before sending | In v0.1.20 | The grid shows emoji and access labels. Supported animated stickers use a visible tile preview. A broken sticker or reduced motion leaves the emoji available. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [#137](https://github.com/samoylenkodmitry/crangram/pull/137) |
 | Browse the complete effects catalog | In v0.1.20 | The grid scrolls past ten entries. The narrow layout test selects item 18 and checks Premium restrictions. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
-| See a moving GIF inside a bubble | Partial | The muted player keeps the thumbnail until the first frame. A [native macOS test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8221087209) showed motion from a cached clip. A [physical Android test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8225753951) showed motion from a cold cache and a full loop. The [partial download](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8226120188) also played before the last part arrived. The iOS check remains open. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/media_playback.rs) |
+| See a moving GIF inside a bubble | Partial | The muted player keeps the thumbnail until the first frame. A [native macOS test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8221087209) showed motion from a cached clip. A [physical Android test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8225753951) showed motion from a cold cache and a full loop. The [partial download](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8226120188) also played before the last part arrived. An [iOS 27.2 simulator run](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8248878817) matched all 48 frames of a cached test clip across three loops. A physical iPhone still needs a check. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Recover from a failed GIF frame | In v0.1.20 | Retry reopens an interrupted stream inside the muted bubble. The client reuses cached parts. A local clip retries its decoder. Phone network changes still need a check. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Read the first chat below Frequent | In v0.1.20 | Empty Search shows frequent contacts above recent searches. The home list reserves no row for suggestions. A query hides the strip. | [#134](https://github.com/samoylenkodmitry/crangram/pull/134) · [UI](crates/crangram-ui/tests/top_peers.rs) |
 | Reach the last folder on a narrow screen | In v0.1.20 | The selected tab stays in view after a badge change or rotation at 130% text size. | [#139](https://github.com/samoylenkodmitry/crangram/pull/139) · [UI](crates/crangram-ui/tests/chat_list.rs) |
@@ -228,7 +228,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Preview a shared folder | Tested | The preview lets a user join selected chats. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
 | Manage folder invitation links | Tested | The shared folder panel handles sharing and revocation. | [UI](crates/crangram-ui/tests/shared_folders.rs) · [Client](crates/crangram-client/tests/transfers/shared_folders.rs) |
 | Review additions to a shared list | Tested | The banner offers updates and selective leave. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
-| Assign a folder icon and color | Partial | The editor adds, replaces or clears an emoji. Regular and shared folders retain tag colors and custom emoji when the title changes. The [account rules for tag colors](https://core.telegram.org/api/folders) still need a color picker. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
+| Assign a folder icon and color | Tested | The editor adds, replaces or clears an emoji. Eligible accounts can enable [folder tags](https://core.telegram.org/api/folders#folder-tags) and choose a color or hide a label. The chat list shows confirmed folder memberships below the message preview. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
 | Choose the default folder at launch | Tested | Persists the chosen launch folder per account in Settings -> Chat folders, restores it automatically on startup once folders load, and falls back to All Chats if deleted. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>
@@ -1169,4 +1169,11 @@ just fmt-check
 just ast-grep
 just clippy
 just check-targets
+```
+
+The [iOS launch test](platform/ios/tests/CranGramLaunchTests.swift) opens a simulator build on a new device. It checks the sign-in screen after a cold start and after a return from the Home Screen. It uses the XCTest runner from the pinned Cranpose checkout. It requires Xcode with an installed iOS simulator runtime.
+
+```sh
+platform/ios/build-app.sh aarch64-apple-ios-sim
+python3 -B platform/ios/test-launch.py target/aarch64-apple-ios-sim/debug/CranGram.app
 ```

@@ -276,6 +276,15 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::SetDefaultLaunchFolder(folder_id));
     }
 
+    pub(crate) fn on_folder_tags_enabled(&self, enabled: bool) {
+        self.telegram
+            .dispatch(ClientCommand::SetFolderTags(if enabled {
+                crangram_client::FolderTagVisibility::Show
+            } else {
+                crangram_client::FolderTagVisibility::Hide
+            }));
+    }
+
     pub(crate) fn on_save_folder(&self, rule: crangram_client::FolderRule) {
         self.telegram.dispatch(ClientCommand::SaveFolder(rule));
     }

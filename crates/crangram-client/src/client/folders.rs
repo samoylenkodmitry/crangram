@@ -9,12 +9,57 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, format_rpc_error, sync};
 use crate::{
-    ChatId, DirtySlices, FolderEditorState, FolderRule, MAX_FOLDER_TITLE_CHARS,
-    updates::extract_dialog_filter_rule,
+    ChatId, DirtySlices, FolderRule, MAX_FOLDER_TITLE_CHARS, updates::extract_dialog_filter_rule,
 };
 
 const MIN_CUSTOM_FOLDER_ID: i32 = 2;
 const MAX_CUSTOM_FOLDER_ID: i32 = 255;
+
+fn begin(c: &mut TelegramClient) {
+    c.folder_editor.busy = true;
+    c.folder_editor.error = None;
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+pub(super) fn toggle_tags(c: &mut TelegramClient, visibility: crate::FolderTagVisibility) {
+    let enabled = visibility == crate::FolderTagVisibility::Show;
+    if c.folder_editor.busy || c.folder_editor.tags_enabled == enabled {
+        return;
+    }
+    if !c.is_premium() {
+        set_error(c, "Folder tags require Telegram Premium");
+        return;
+    }
+    if !c.link.is_ready() {
+        set_error(c, "Reconnect before changing folder tags");
+        return;
+    }
+    let request = functions::messages::ToggleDialogFilterTags { enabled };
+    match super::tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &request,
+        PendingRpc::ToggleDialogFilterTags(visibility),
+    ) {
+        Ok(_) => begin(c),
+        Err(reason) => set_error(c, reason),
+    }
+}
+
+pub(super) fn on_tags_toggled(
+    c: &mut TelegramClient,
+    visibility: crate::FolderTagVisibility,
+    body: &[u8],
+) {
+    if !matches!(bool::from_bytes(body), Ok(true)) {
+        set_error(c, "Telegram rejected the folder tag change");
+        return;
+    }
+    c.folder_editor.busy = false;
+    c.folder_editor.error = None;
+    c.folder_editor.tags_enabled = visibility == crate::FolderTagVisibility::Show;
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
 
 pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
     rule.normalize();
@@ -52,12 +97,23 @@ pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
         rule.id
     };
     rule.id = id;
+    // An unchanged form must preserve newer metadata from another session.
+    let tag = rule.appearance.pending_tag.take();
+    if tag.is_some() && (!c.is_premium() || !c.folder_editor.tags_enabled) {
+        set_error(c, "Folder colors require Premium and enabled folder tags");
+        return;
+    }
     if let Some(existing) = c.dialog_filters.iter().find(|f| f.id() == id) {
         rule.preserve_appearance(existing);
         rule.is_chatlist = matches!(existing, crate::updates::DialogFilterRule::Chatlist { .. });
         rule.normalize();
+    } else {
+        rule.appearance.tag_color = None;
     }
 
+    if let Some(tag) = tag {
+        rule.appearance.tag_color = Some(tag.wire());
+    }
     let tl_filter = match rule.to_tl(|chat| resolve_folder_peer(c, chat)) {
         Ok(filter) => filter,
         Err(missing) => {
@@ -71,11 +127,7 @@ pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
             return;
         }
     };
-    c.folder_editor = FolderEditorState {
-        busy: true,
-        error: None,
-    };
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
+    begin(c);
 
     let req = functions::messages::UpdateDialogFilter {
         id,
@@ -99,11 +151,7 @@ pub(crate) fn handle_delete_folder(c: &mut TelegramClient, id: i32) {
         set_error(c, "Reconnect before deleting a chat folder");
         return;
     }
-    c.folder_editor = FolderEditorState {
-        busy: true,
-        error: None,
-    };
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
+    begin(c);
 
     let req = functions::messages::UpdateDialogFilter { id, filter: None };
     c.send_rpc_tracked(&req, PendingRpc::UpdateDialogFilter { id, saved: None });
@@ -132,11 +180,7 @@ pub(crate) fn handle_reorder_folders(c: &mut TelegramClient, requested: Vec<i32>
         set_error(c, "Reconnect before reordering chat folders");
         return;
     }
-    c.folder_editor = FolderEditorState {
-        busy: true,
-        error: None,
-    };
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
+    begin(c);
 
     let req = functions::messages::UpdateDialogFiltersOrder {
         order: order.clone(),
@@ -184,11 +228,7 @@ pub(crate) fn on_folders_reordered(c: &mut TelegramClient, order: Vec<i32>, body
 }
 
 pub(crate) fn on_folder_rpc_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
-    c.folder_editor = FolderEditorState {
-        busy: false,
-        error: Some(format_rpc_error(err)),
-    };
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
+    set_error(c, format_rpc_error(err));
 }
 
 pub(crate) fn remember_filter_peers(c: &mut TelegramClient, filter: &enums::DialogFilter) {
@@ -258,7 +298,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
-    c.folder_editor = FolderEditorState::default();
+    c.folder_editor = crate::FolderEditorState::default();
     c.folder_peer_cache.clear();
 }
 
@@ -367,9 +407,7 @@ fn rebuild_folder_tabs(c: &mut TelegramClient) {
 }
 
 fn set_error(c: &mut TelegramClient, message: impl Into<String>) {
-    c.folder_editor = FolderEditorState {
-        busy: false,
-        error: Some(message.into()),
-    };
+    c.folder_editor.busy = false;
+    c.folder_editor.error = Some(message.into());
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }

@@ -655,6 +655,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
     let Ok(resp) = types::messages::DialogFilters::from_bytes(body) else {
         return;
     };
+    c.folder_editor.tags_enabled = resp.tags_enabled;
     c.dialog_filters.clear();
     let mut tabs = vec![FolderTab {
         id: 0,

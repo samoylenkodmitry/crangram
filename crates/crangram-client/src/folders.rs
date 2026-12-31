@@ -7,15 +7,96 @@ use crate::{ChatId, updates::DialogFilterRule};
 /// Maximum Telegram chat folder title length in Unicode scalar characters.
 pub const MAX_FOLDER_TITLE_CHARS: usize = 12;
 
+/// Requested account-wide visibility of chat folder tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderTagVisibility {
+    /// Show enabled folder labels below chat previews.
+    Show,
+    /// Hide every label without clearing the saved colors.
+    Hide,
+}
+
+/// Telegram's seven folder label colors and the per-folder visibility choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderTagColor {
+    /// Omit this folder from dialog rows.
+    Hidden,
+    /// Red.
+    Red,
+    /// Orange.
+    Orange,
+    /// Violet.
+    Violet,
+    /// Green.
+    Green,
+    /// Cyan.
+    Cyan,
+    /// Blue.
+    Blue,
+    /// Pink.
+    Pink,
+}
+
+impl FolderTagColor {
+    /// All label choices in server order, including the option to hide the tag.
+    pub const ALL: [Self; 8] = [
+        Self::Hidden,
+        Self::Red,
+        Self::Orange,
+        Self::Violet,
+        Self::Green,
+        Self::Cyan,
+        Self::Blue,
+        Self::Pink,
+    ];
+
+    /// Telegram uses the same accent colors as the fallback avatars.
+    #[must_use]
+    pub fn accent_index(self) -> Option<u8> {
+        u8::try_from(self.wire()).ok()
+    }
+
+    pub(crate) fn wire(self) -> i32 {
+        match self {
+            Self::Hidden => -1,
+            Self::Red => 0,
+            Self::Orange => 1,
+            Self::Violet => 2,
+            Self::Green => 3,
+            Self::Cyan => 4,
+            Self::Blue => 5,
+            Self::Pink => 6,
+        }
+    }
+}
+
 /// Presentation options supplied by Telegram for ordinary and shared folders.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderAppearance {
     /// Optional emoji shown before the name. It does not count toward the title limit.
     pub icon: Option<String>,
     pub(crate) tag_color: Option<i32>,
+    pub(crate) pending_tag: Option<FolderTagColor>,
     pub(crate) title_noanimate: bool,
     pub(crate) title_entities: Vec<crate::model::TextSpan>,
     pub(crate) has_my_invites: bool,
+}
+
+impl FolderAppearance {
+    /// Returns the chosen color or the known server value. Unknown values survive other edits.
+    #[must_use]
+    pub fn tag(&self) -> Option<FolderTagColor> {
+        self.pending_tag.or_else(|| {
+            FolderTagColor::ALL
+                .into_iter()
+                .find(|c| Some(c.wire()) == self.tag_color)
+        })
+    }
+
+    /// Stages a label change for the next folder save.
+    pub fn select_tag(&mut self, tag: FolderTagColor) {
+        self.pending_tag = Some(tag);
+    }
 }
 
 pub(crate) fn tab_title(title: &str, icon: Option<&str>) -> String {
@@ -259,6 +340,8 @@ impl FolderRule {
 /// Async status of folder create/edit/delete/reorder requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderEditorState {
+    /// Confirmed account setting from Telegram. A pending toggle leaves it unchanged.
+    pub tags_enabled: bool,
     /// Whether a folder mutation or reorder RPC is currently in flight.
     pub busy: bool,
     /// Latest validation or Telegram RPC error message.
