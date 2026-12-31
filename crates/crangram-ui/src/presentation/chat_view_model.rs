@@ -1139,7 +1139,13 @@ impl ChatViewModel {
         ));
     }
 
-    pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {
+    fn editor_target(
+        &self,
+        chat: ChatId,
+    ) -> Option<(
+        super::app_messages::EditorTarget,
+        crangram_client::AttachmentOptions,
+    )> {
         let (target, mut options) = self.attachment(chat, AttachmentKind::Media);
         let (draft, reply) = match target {
             AttachmentTarget::Quoted(draft, selection) => (
@@ -1154,12 +1160,19 @@ impl ChatViewModel {
                 self.ui_state.value().draft_target(chat),
                 options.reply.take().map(crangram_client::DraftReply::Local),
             ),
-            _ => return,
+            _ => return None,
         };
         let editor = super::app_messages::EditorTarget {
             draft,
             reply,
             delivery: options.delivery,
+        };
+        Some((editor, options))
+    }
+
+    pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {
+        let Some((editor, options)) = self.editor_target(chat) else {
+            return;
         };
         self.messages.send(AppEvent::PickAttachment(
             AttachmentTarget::MediaEditor(editor),
@@ -1167,18 +1180,16 @@ impl ChatViewModel {
         ));
     }
 
-    pub(crate) fn on_edit_gif(
-        &self,
-        chat: ChatId,
-        file_name: String,
-        preview_bytes: Option<Vec<u8>>,
-    ) {
-        let draft_target = self.ui_state.value().draft_target(chat);
-        self.messages.send(AppEvent::EditGif {
-            target: draft_target,
-            file_name,
-            preview_bytes,
-        });
+    pub(crate) fn can_edit_gif(&self, chat: ChatId) -> bool {
+        !chat.is_secret() && self.discussion_target.is_none()
+    }
+
+    pub(crate) fn on_edit_gif(&self, chat: ChatId, gif: super::GifPreview) {
+        if self.can_edit_gif(chat)
+            && let Some((target, _)) = self.editor_target(chat)
+        {
+            self.messages.send(AppEvent::EditGif { target, gif });
+        }
     }
 
     pub(crate) fn on_pick_round_video(&self, chat: ChatId) {

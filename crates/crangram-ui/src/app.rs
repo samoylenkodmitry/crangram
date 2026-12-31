@@ -519,14 +519,8 @@ fn AuthorizedShell(
                 }),
             });
         }
-        AppEvent::EditGif {
-            target,
-            file_name,
-            preview_bytes,
-        } => {
-            media_editor_vm
-                .get()
-                .on_open_gif_editor(target, file_name, preview_bytes);
+        AppEvent::EditGif { target, gif } => {
+            media_editor_vm.get().on_open_gif_editor(target, gif);
         }
         AppEvent::PickRoundVideo(draft_target, options) => {
             if attachment.is_in_flight() {

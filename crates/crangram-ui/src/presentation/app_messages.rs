@@ -19,6 +19,24 @@ pub(crate) enum NewChatStart {
 
 const EVENT_BUFFER: usize = 16;
 
+/// Only the client needs the original file reference and access hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GifPreview {
+    pub(crate) doc_id: i64,
+    pub(crate) dimensions: Option<(u32, u32)>,
+    pub(crate) thumb: Option<crangram_client::SharedBytes>,
+}
+
+impl From<&crangram_client::SavedGifItem> for GifPreview {
+    fn from(gif: &crangram_client::SavedGifItem) -> Self {
+        Self {
+            doc_id: gif.doc_id,
+            dimensions: (gif.width > 0 && gif.height > 0).then_some((gif.width, gif.height)),
+            thumb: gif.thumb_bytes.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EditorTarget {
     pub(crate) draft: DraftTarget,
@@ -176,9 +194,8 @@ impl AttachmentTarget {
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
     EditGif {
-        target: DraftTarget,
-        file_name: String,
-        preview_bytes: Option<Vec<u8>>,
+        target: EditorTarget,
+        gif: GifPreview,
     },
     PickRoundVideo(DraftTarget, AttachmentOptions),
     PickContactPhoto {

@@ -6,19 +6,29 @@ use crangram_client::{
     DrawStrokeColor, EditedMediaRequest, LivePhotoMode, MAX_BLUR_RADIUS, MediaDeliveryFormat,
     MediaEditSpec, MediaOverlay, MediaQuality, MediaRotation, MediaSpoilerMode, PhotoAdjustments,
     RgbaImage, StickerBadgeKind, VideoCoverSelection, VideoProbe, VideoTrimRange, adjust_crop_rect,
-    client::DraftTarget, decode_png, model::SharedBytes, probe_video_mp4, process_media_bytes,
+    decode_png, model::SharedBytes, probe_video_mp4, process_media_bytes,
 };
 
 use super::app_messages::EditorTarget;
 use crate::data::TelegramRepository;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum EditorSource {
+    Upload {
+        file_name: String,
+        mime_type: String,
+        bytes: SharedBytes,
+    },
+    Gif {
+        doc_id: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MediaEditorSession {
     pub(crate) target: EditorTarget,
     pub(crate) send_error: Option<String>,
-    pub(crate) file_name: String,
-    pub(crate) mime_type: String,
-    pub(crate) original_bytes: SharedBytes,
+    source: EditorSource,
     pub(crate) decoded_rgba: Option<RgbaImage>,
     pub(crate) video_probe: Option<VideoProbe>,
     pub(crate) spec: MediaEditSpec,
@@ -26,7 +36,7 @@ pub(crate) struct MediaEditorSession {
     pub(crate) active_color: DrawStrokeColor,
     pub(crate) brush_radius_permille: u16,
     pub(crate) selected_overlay: Option<usize>,
-    pub(crate) preview_bytes: SharedBytes,
+    pub(crate) preview_bytes: Option<SharedBytes>,
     pub(crate) preview_dims: Option<(u32, u32)>,
     pub(crate) error: Option<String>,
     pub(crate) picking_motion: Option<LivePhotoMode>,
@@ -39,12 +49,25 @@ pub(crate) enum MotionChoice {
 }
 
 impl MediaEditorSession {
+    pub(crate) fn original(&self) -> Option<&SharedBytes> {
+        match &self.source {
+            EditorSource::Upload { bytes, .. } => Some(bytes),
+            EditorSource::Gif { .. } => None,
+        }
+    }
+
+    pub(crate) fn is_gif(&self) -> bool {
+        matches!(self.source, EditorSource::Gif { .. })
+    }
+
+    pub(crate) fn is_video(&self) -> bool {
+        matches!(&self.source, EditorSource::Upload { mime_type, .. } if mime_type.starts_with("video/"))
+    }
+
     pub(crate) fn supports_motion(&self) -> bool {
         !self.target.draft.chat.is_secret()
-            && matches!(
-                self.mime_type.as_str(),
-                "image/jpeg" | "image/png" | "image/webp"
-            )
+            && matches!(&self.source, EditorSource::Upload { mime_type, .. }
+                if matches!(mime_type.as_str(), "image/jpeg" | "image/png" | "image/webp"))
             && self.spec.delivery == MediaDeliveryFormat::CompressedPhoto
     }
 
@@ -95,26 +118,14 @@ impl MediaEditorViewModel {
         self.telegram.profile()
     }
 
-    pub(crate) fn on_open_gif_editor(
-        &self,
-        target: DraftTarget,
-        file_name: String,
-        preview_bytes: Option<Vec<u8>>,
-    ) {
-        let bytes = preview_bytes.filter(|b| !b.is_empty()).unwrap_or_else(|| {
-            let fallback = RgbaImage::new(4, 4, [48, 128, 224, 255].repeat(16))
-                .expect("4x4 fallback GIF editor preview");
-            crangram_client::encode_png(&fallback, 6).unwrap_or_default()
-        });
-        self.on_open(
-            EditorTarget {
-                draft: target,
-                reply: None,
-                delivery: crangram_client::SendDeliveryMode::Normal,
-            },
-            file_name,
-            "image/png".to_owned(),
-            bytes,
+    pub(crate) fn on_open_gif_editor(&self, target: EditorTarget, gif: super::GifPreview) {
+        self.open_session(
+            target,
+            EditorSource::Gif { doc_id: gif.doc_id },
+            gif.thumb,
+            gif.dimensions,
+            None,
+            None,
         );
     }
 
@@ -125,7 +136,6 @@ impl MediaEditorViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
-        self.effect_id.set(None);
         let decoded_rgba = decode_png(&bytes).ok();
         let video_probe = mime_type
             .starts_with("video/")
@@ -136,12 +146,34 @@ impl MediaEditorViewModel {
             .map(|img| (img.width, img.height))
             .or_else(|| video_probe.as_ref().map(|p| (p.width, p.height)));
         let shared = SharedBytes::from(bytes);
+        self.open_session(
+            target,
+            EditorSource::Upload {
+                file_name,
+                mime_type,
+                bytes: shared.clone(),
+            },
+            Some(shared),
+            preview_dims,
+            decoded_rgba,
+            video_probe,
+        );
+    }
+
+    fn open_session(
+        &self,
+        target: EditorTarget,
+        source: EditorSource,
+        preview_bytes: Option<SharedBytes>,
+        preview_dims: Option<(u32, u32)>,
+        decoded_rgba: Option<RgbaImage>,
+        video_probe: Option<VideoProbe>,
+    ) {
+        self.effect_id.set(None);
         let session = MediaEditorSession {
             target,
             send_error: None,
-            file_name,
-            mime_type,
-            original_bytes: shared.clone(),
+            source,
             decoded_rgba,
             video_probe,
             spec: MediaEditSpec {
@@ -152,7 +184,7 @@ impl MediaEditorViewModel {
             active_color: DrawStrokeColor::Crimson,
             brush_radius_permille: 24,
             selected_overlay: None,
-            preview_bytes: shared,
+            preview_bytes,
             preview_dims,
             error: None,
             picking_motion: None,
@@ -322,7 +354,7 @@ impl MediaEditorViewModel {
 
     pub(crate) fn on_toggle_muted_gif(&self) {
         self.mutate_spec(|session| {
-            if session.mime_type.starts_with("video/") {
+            if session.is_video() {
                 session.spec.delivery = session.spec.delivery.toggled_muted_gif();
             }
         });
@@ -619,23 +651,41 @@ impl MediaEditorViewModel {
         if !session.can_send() {
             return;
         }
-        let request = EditedMediaRequest {
-            effect_id: self.effect_id.value(),
-            file_name: session.file_name,
-            mime_type: session.mime_type,
-            bytes: session.original_bytes.as_slice().to_vec(),
-            decoded_rgba: session.decoded_rgba,
-            caption: session.caption,
-            spec: session.spec,
-            reply: session.target.reply,
-            delivery: session.target.delivery,
+        let target = session.target.draft;
+        let effect_id = self.effect_id.value();
+        let command = match session.source {
+            EditorSource::Gif { doc_id } => ClientCommand::SendEditedGif {
+                target,
+                request: crangram_client::EditedGifRequest {
+                    doc_id,
+                    caption: session.caption,
+                    placement: session.spec.caption_placement,
+                    spoiler: session.spec.spoiler,
+                    reply: session.target.reply,
+                    delivery: session.target.delivery,
+                    effect_id,
+                },
+            },
+            EditorSource::Upload {
+                file_name,
+                mime_type,
+                bytes,
+            } => ClientCommand::SendEditedMedia {
+                target,
+                request: Box::new(EditedMediaRequest {
+                    effect_id,
+                    file_name,
+                    mime_type,
+                    bytes: bytes.as_slice().to_vec(),
+                    decoded_rgba: session.decoded_rgba,
+                    caption: session.caption,
+                    spec: session.spec,
+                    reply: session.target.reply,
+                    delivery: session.target.delivery,
+                }),
+            },
         };
-        let feedback = self
-            .telegram
-            .dispatch_with_feedback(ClientCommand::SendEditedMedia {
-                target: session.target.draft,
-                request: Box::new(request),
-            });
+        let feedback = self.telegram.dispatch_with_feedback(command);
         match feedback {
             crangram_client::client::DispatchFeedback::Handled => self.on_close(),
             crangram_client::client::DispatchFeedback::KeepDraft => {
@@ -661,15 +711,23 @@ impl MediaEditorViewModel {
 }
 
 fn recompute_preview(session: &mut MediaEditorSession) {
+    let EditorSource::Upload {
+        bytes,
+        file_name,
+        mime_type,
+    } = &session.source
+    else {
+        return;
+    };
     match process_media_bytes(
-        session.original_bytes.as_slice(),
-        &session.file_name,
-        &session.mime_type,
+        bytes.as_slice(),
+        file_name,
+        mime_type,
         session.decoded_rgba.as_ref(),
         &session.spec,
     ) {
         Ok(processed) => {
-            session.preview_bytes = SharedBytes::from(processed.bytes);
+            session.preview_bytes = Some(SharedBytes::from(processed.bytes));
             if processed.width > 0 && processed.height > 0 {
                 session.preview_dims = Some((processed.width, processed.height));
             }
@@ -686,8 +744,12 @@ pub(crate) fn summary_badge(session: &MediaEditorSession) -> String {
     if let Some((w, h)) = session.preview_dims {
         parts.push(format!("{w}x{h}"));
     }
-    let kb = (session.preview_bytes.len() / 1024).max(1);
-    parts.push(format!("{kb} KB"));
+    if session.is_gif() {
+        parts.push("Original GIF".into());
+    } else if let Some(bytes) = &session.preview_bytes {
+        let kb = (bytes.len() / 1024).max(1);
+        parts.push(format!("{kb} KB"));
+    }
     if session.spec.rotation != MediaRotation::Deg0 {
         parts.push(format!("{} deg", session.spec.rotation.degrees()));
     }
@@ -727,6 +789,9 @@ pub(crate) fn summary_badge(session: &MediaEditorSession) -> String {
         VideoCoverSelection::CustomImage { .. } => {
             parts.push("Custom cover".to_owned());
         }
+    }
+    if session.is_gif() {
+        return parts.join(" · ");
     }
     match session.spec.delivery {
         MediaDeliveryFormat::OriginalFile => parts.push("As file".to_owned()),

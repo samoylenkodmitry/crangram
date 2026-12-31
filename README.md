@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **641 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **642 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 480 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 481 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -529,7 +529,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Stickers and GIFs
 
 <details>
-<summary>16 checks · B08 C07 C08</summary>
+<summary>17 checks · B08 C07 C08</summary>
 
 [Stickers](https://core.telegram.org/api/stickers) · [GIFs](https://core.telegram.org/api/gifs) · [Custom emoji](https://core.telegram.org/api/custom-emoji) · [Emoji categories](https://core.telegram.org/api/emoji-categories) · [GIF search](https://telegram.org/blog/communities-editor-invisible-messages)
 
@@ -550,7 +550,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Save and remove GIFs | Tested | The GIF tab dispatches both operations. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
 | Load GIF content from a previous run | Tested | The client reads cached content from the blob store. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Play a GIF as data arrives | In v0.1.20 | Cloud [MP4 animations](https://telegram.org/blog/gif-revolution) share the download. [Cranpose #4057](https://github.com/samoylenkodmitry/Cranpose/pull/4057) paces silent video so the next picture appears before the missing tail arrives. Spoilers wait for a tap. The player keeps its frame when the download finishes. Other formats still need the whole file. | [Client](crates/crangram-client/tests/transfers/downloads.rs) · [UI](crates/crangram-ui/tests/media_playback.rs) |
-| Edit an existing GIF before sending | Tested | Saved and searched GIF picker tiles include an Edit action that opens the GIF in the pre-send media editor for crop, drawing, and captions before sending. | [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
+| Edit a GIF caption or spoiler before sending | Tested | The editor sends the original Telegram animation with a formatted caption, caption position and spoiler choice. It keeps the edits if the GIF disappears from the picker before submission. Frame cropping and drawing remain unavailable. | [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) · [Editor](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
+| Choose a GIF with no preview | Tested | Saved GIFs and search results with an original document support caption edits in cloud chats. A missing thumbnail shows a notice. Inline results without a document keep their normal send action. | [Picker](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
 
 </details>
 

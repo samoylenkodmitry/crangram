@@ -316,3 +316,95 @@ fn gif_tab_supports_unsave_inline_search_save_pagination_and_send() {
         } if *chat == CHAT && query == "cat" && offset == "page2"
     )));
 }
+
+#[test]
+fn saved_gif_edits_keep_the_animation_without_a_thumbnail() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(populated_snapshot(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(360, 740);
+    for tag in ["composer-emoji-btn", "expr-tab-gifs", "gif-edit-9002"] {
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+    }
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("media-editor-gif-no-preview")
+        .assert_exists();
+    for tag in [
+        "media-editor-rotate-btn",
+        "media-editor-delivery-toggle",
+        "media-editor-mute-gif-toggle",
+    ] {
+        assert!(!robot.find_by_tag(tag).exists(), "{tag}");
+    }
+    for tag in [
+        "media-editor-spoiler-toggle",
+        "media-editor-caption-placement-toggle",
+        "media-editor-caption-input",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(robot.shell_mut().on_paste("Jump"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("media-editor-dialog").exists());
+    let commands = commands.borrow();
+    let mut sends = commands.iter().filter_map(|cmd| match cmd {
+        ClientCommand::SendEditedGif { target, request } => {
+            assert_eq!(target.chat, CHAT);
+            Some(request)
+        }
+        ClientCommand::SendEditedMedia { .. }
+        | ClientCommand::SendExistingDocument { .. }
+        | ClientCommand::SendInlineGif { .. } => panic!("unexpected send"),
+        _ => None,
+    });
+    let request = sends.next().expect("GIF send");
+    assert!(sends.next().is_none());
+    assert_eq!(request.doc_id, 9002);
+    assert_eq!(request.caption, "Jump");
+    assert_eq!(request.spoiler, crangram_client::MediaSpoilerMode::Spoiler);
+    assert_eq!(request.placement, crangram_client::CaptionPlacement::Above);
+}
+
+#[test]
+fn search_offers_edits_only_for_original_documents() {
+    let mut snap = populated_snapshot();
+    let mut gif = snap.expression_picker.saved_gifs.pop().expect("GIF");
+    gif.thumb_bytes = Some(crangram_client::SharedBytes::from(vec![1, 2, 3]));
+    snap.sticker_gif_catalog.gif_query_id = Some(22);
+    snap.sticker_gif_catalog.gif_search_results = [("cat", Some(gif)), ("link", None)]
+        .into_iter()
+        .map(|(id, doc)| GifSearchResultItem {
+            id: id.into(),
+            title: id.into(),
+            width: 320,
+            height: 240,
+            thumb_bytes: None,
+            doc,
+        })
+        .collect();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::SendEditedGif { request, .. } => sink.borrow_mut().push(request.doc_id),
+        ClientCommand::SendEditedMedia { .. } | ClientCommand::SendInlineGif { .. } => {
+            panic!("unexpected send")
+        }
+        _ => {}
+    });
+    for tag in ["composer-emoji-btn", "expr-tab-gifs"] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("gif-search-tile-link").assert_exists();
+    assert!(!robot.find_by_tag("gif-search-edit-link").exists());
+    assert!(robot.find_by_tag("gif-search-edit-cat").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+    assert_eq!(*sent.borrow(), [9002]);
+}

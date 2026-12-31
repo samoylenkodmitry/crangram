@@ -292,10 +292,10 @@ mod media_editor_effects;
 mod video_editor;
 pub use media_editor::{
     CaptionPlacement, CropPreset, CropRect, DrawPoint, DrawStroke, DrawStrokeColor,
-    EditedMediaRequest, LivePhotoMode, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
-    MIN_CROP_PERMILLE, MediaDeliveryFormat, MediaEditError, MediaEditSpec, MediaQuality,
-    MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits, decode_png,
-    encode_png, process_media_bytes,
+    EditedGifRequest, EditedMediaRequest, LivePhotoMode, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION,
+    MAX_EDITOR_PIXELS, MIN_CROP_PERMILLE, MediaDeliveryFormat, MediaEditError, MediaEditSpec,
+    MediaQuality, MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits,
+    decode_png, encode_png, process_media_bytes,
 };
 pub use media_editor_effects::{
     CropHandle, MAX_BLUR_RADIUS, MediaOverlay, PhotoAdjustments, StickerBadgeKind,
