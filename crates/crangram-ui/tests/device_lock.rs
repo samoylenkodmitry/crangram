@@ -78,6 +78,43 @@ fn tap(robot: &mut Robot, tag: &str) {
     robot.wait_for_motion();
 }
 
+// This shares the system prompt and the lifecycle with the restart scenario.
+fn verify_interrupted_edit_lock(phone: &Phone) {
+    let mut snapshot = conversation();
+    let text = "Revised time";
+    snapshot.interrupted_edits = vec![crangram_client::InterruptedEdit {
+        message_id: 1,
+        text: text.into(),
+        preview: crangram_client::LinkPreview::Automatic,
+        original_changed: false,
+    }]
+    .into();
+    let mut robot = render_commands(
+        snapshot,
+        PreviewCommands::default().with_app_lock(AppLock::restore()),
+        None,
+    );
+    let assert_locked = |robot: &mut Robot| {
+        robot.find_by_tag("app-locked").assert_exists();
+        assert!(!robot.find_by_text(text).exists());
+        assert!(!robot.find_by_tag("resume-edit").exists());
+        assert!(!robot.find_by_tag("discard-edit").exists());
+    };
+    assert_locked(&mut robot);
+    tap(&mut robot, "unlock-device");
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    robot.find_by_text(text).assert_exists();
+    robot.find_by_tag("resume-edit").assert_exists();
+    dispatch_lifecycle_state(LifecycleState::Paused);
+    dispatch_lifecycle_state(LifecycleState::Stopped);
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    robot.wait_for_motion();
+    assert_locked(&mut robot);
+    tap(&mut robot, "unlock-device");
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    robot.find_by_text(text).assert_exists();
+}
+
 #[test]
 fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     let mut preview = support::render(conversation(), |_| {});
@@ -116,6 +153,7 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     robot.find_by_tag("unlock-device").assert_exists();
     assert!(!robot.find_by_tag("open-settings-btn").exists());
     drop(robot);
+    verify_interrupted_edit_lock(&phone);
     let mut robot = launch();
     robot.find_by_tag("app-locked").assert_exists();
     tap(&mut robot, "unlock-device");
