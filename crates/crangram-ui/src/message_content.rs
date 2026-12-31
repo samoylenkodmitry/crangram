@@ -1545,8 +1545,18 @@ pub(crate) fn AttachmentView(
         MessageAttachment::PaidAlbum(album) => {
             crate::media_gallery::PaidAlbumCard(album, ctx.max_width, palette, vm);
         }
-        MessageAttachment::PaidPreview { price, items } => {
-            PaidPreviewCard(price, items, palette);
+        MessageAttachment::PaidPreview {
+            price,
+            items,
+            stars,
+        } => {
+            let review = (stars > 0
+                && !ctx.outgoing
+                && !items.is_empty()
+                && ctx.message_id > 0
+                && vm.get().can_review_post(ctx.chat))
+            .then(|| Callback::new(move || vm.get().on_review_invoice(ctx.message_id)));
+            PaidPreviewCard(price, items, review, palette);
         }
         MessageAttachment::InfoCard {
             badge,
@@ -1606,6 +1616,7 @@ struct PhotoViewData {
 fn PaidPreviewCard(
     price: String,
     items: Vec<crangram_client::PaidPreviewItem>,
+    review: Option<Callback>,
     palette: CrangramPalette,
 ) {
     Column(
@@ -1673,6 +1684,15 @@ fn PaidPreviewCard(
                             text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
                         );
                     },
+                );
+            }
+            if let Some(action) = review.clone() {
+                crate::widgets::PillButton(
+                    "Review purchase".into(),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty().test_tag("paid-preview-review"),
+                    move || action.call(),
                 );
             }
         },

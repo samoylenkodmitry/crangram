@@ -77,6 +77,7 @@ pub(crate) fn summary(post: &MessageMediaPaidMedia) -> MessageAttachment {
     };
     if let Some(items) = previews(items) {
         return MessageAttachment::PaidPreview {
+            stars: post.stars_amount,
             price: price(),
             items,
         };
