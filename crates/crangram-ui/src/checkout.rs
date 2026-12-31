@@ -41,7 +41,7 @@ pub(crate) fn ReviewDialog(chat: ChatId, vm: Handle<ChatViewModel>, palette: Cra
 fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
     let session = view.session;
     let source = view.source;
-    let test = matches!(&view.status,CheckoutStatus::Review(order) if order.offer.test);
+    let test = matches!(&view.status,CheckoutStatus::Review(order) | CheckoutStatus::StarsReview(order) | CheckoutStatus::ConfirmStars(order) if order.offer.test);
     Text(
         if test { "Test order" } else { "Review order" },
         Modifier::empty(),
@@ -61,6 +61,64 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
                 button("order-retry"),
                 move || vm.get().on_review_invoice(source),
             );
+        }
+        CheckoutStatus::StarsReview(order) | CheckoutStatus::ConfirmStars(order) => {
+            let confirm = matches!(view.status, CheckoutStatus::ConfirmStars(_));
+            Detail(order.title.clone(), palette);
+            Detail(format!("Seller · {}", order.seller), palette);
+            PriceLines(&order.lines, palette);
+            Detail(format!("Total · {}", order.subtotal), palette);
+            if confirm {
+                let prefix = if test { "Confirm test payment" } else { "Pay" };
+                Detail(
+                    format!("{} will receive {}.", order.seller, order.subtotal),
+                    palette,
+                );
+                PillButton(
+                    "Cancel".into(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    button("stars-cancel"),
+                    move || vm.get().on_close_checkout(session),
+                );
+                PillButton(
+                    format!("{prefix} · {}", order.subtotal),
+                    palette.accent,
+                    palette.text_on_accent,
+                    button("stars-confirm"),
+                    move || vm.get().on_confirm_star_payment(session),
+                );
+                return;
+            }
+            PillButton(
+                "Review payment".into(),
+                palette.accent,
+                palette.text_on_accent,
+                button("stars-review"),
+                move || vm.get().on_review_star_payment(session),
+            );
+        }
+        CheckoutStatus::Payment(state) => {
+            use crangram_client::StarPayment;
+            let message = match state {
+                StarPayment::Sending => {
+                    "Payment submitted. Closing this window will not cancel it."
+                }
+                StarPayment::Paid => "Telegram confirmed your payment.",
+                StarPayment::RefreshRequired => {
+                    "This invoice changed or expired. Reopen it to review the current price."
+                }
+                StarPayment::LowBalance => {
+                    "You do not have enough Stars. Check your balance in Settings."
+                }
+                StarPayment::Offline => {
+                    "The payment did not start. Reconnect and reopen this invoice."
+                }
+                StarPayment::Unconfirmed => {
+                    "Payment status unknown. Check your Stars history before trying again."
+                }
+            };
+            Detail(message.into(), palette);
         }
         CheckoutStatus::Review(order) => {
             Detail(format!("{} · {}", order.title, order.seller), palette);

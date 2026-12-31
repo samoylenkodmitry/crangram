@@ -683,3 +683,96 @@ fn a_star_gift_renders_as_a_receipt_instead_of_a_payment_prompt() {
     assert!(!robot.find_by_text("Service message").exists());
     assert!(!robot.find_by_text("private-reference").exists());
 }
+
+#[test]
+fn stars_payment_requires_a_second_step_with_the_recipient_and_amount() {
+    use std::sync::Arc;
+
+    use crangram_client::{CheckoutStatus, OrderQuote, PriceLine, StarPayment};
+    let mut snap = conversation();
+    let mut view = review_order(OrderQuote::Editing);
+    let CheckoutStatus::Review(mut details) = view.status else {
+        panic!("review")
+    };
+    let item = Arc::make_mut(&mut details);
+    item.offer.currency = "XTR".into();
+    item.offer.shipping = false;
+    item.flexible = false;
+    item.fields.clear();
+    item.provider_fields.clear();
+    item.subtotal = "125 Stars".into();
+    item.lines = vec![PriceLine {
+        label: "Guide".into(),
+        price: item.subtotal.clone(),
+    }];
+    view.status = CheckoutStatus::StarsReview(Arc::clone(&details));
+    snap.bot_chat.checkout = Some(view.clone());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let out = Rc::clone(&events);
+    let changes = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| out.borrow_mut().push(cmd))
+        .with_snapshots(changes.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    events.borrow_mut().clear();
+    robot.find_by_text("Seller · @books_bot").assert_exists();
+    robot.find_by_text("Total · 125 Stars").assert_exists();
+    assert!(!robot.find_by_tag("stars-confirm").exists());
+    assert!(robot.find_by_tag("stars-review").click());
+    assert!(matches!(
+        &events.borrow()[..],
+        [ClientCommand::ReviewStarPayment(54)]
+    ));
+    view.status = CheckoutStatus::ConfirmStars(details);
+    for (token, button) in [(55, "stars-cancel"), (57, "stars-confirm")] {
+        view.session = token;
+        snap.bot_chat.checkout = Some(view.clone());
+        changes.set(snap.clone());
+        robot.wait_for_motion();
+        robot
+            .find_by_text("Confirm test payment · 125 Stars")
+            .assert_exists();
+        robot.find_by_text("Seller · @books_bot").assert_exists();
+        events.borrow_mut().clear();
+        let action = robot.find_by_tag(button).bounds().expect("payment control");
+        assert!(
+            action.x >= 0.0
+                && action.x + action.width <= 320.0
+                && action.y >= 0.0
+                && action.y + action.height <= 568.0,
+            "{action:?}"
+        );
+        assert!(robot.find_by_tag(button).click());
+        if token == 55 {
+            assert!(matches!(
+                &events.borrow()[..],
+                [ClientCommand::CloseCheckout(55)]
+            ));
+        } else {
+            assert!(matches!(
+                &events.borrow()[..],
+                [ClientCommand::ConfirmStarPayment(57)]
+            ));
+        }
+    }
+    for (state, label) in [
+        (
+            StarPayment::Sending,
+            "Payment submitted. Closing this window will not cancel it.",
+        ),
+        (
+            StarPayment::Unconfirmed,
+            "Payment status unknown. Check your Stars history before trying again.",
+        ),
+        (StarPayment::Paid, "Telegram confirmed your payment."),
+    ] {
+        view.status = CheckoutStatus::Payment(state);
+        snap.bot_chat.checkout = Some(view.clone());
+        changes.set(snap.clone());
+        robot.wait_for_motion();
+        robot.find_by_text(label).assert_exists();
+        assert!(!robot.find_by_tag("stars-confirm").exists());
+        assert!(!robot.find_by_tag("stars-review").exists());
+    }
+}

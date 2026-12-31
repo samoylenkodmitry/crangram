@@ -1743,6 +1743,16 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::EditOrder(session));
     }
 
+    pub(crate) fn on_review_star_payment(&self, session: u64) {
+        self.telegram
+            .dispatch(ClientCommand::ReviewStarPayment(session));
+    }
+
+    pub(crate) fn on_confirm_star_payment(&self, session: u64) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmStarPayment(session));
+    }
+
     pub(crate) fn on_close_checkout(&self, session: u64) {
         self.telegram
             .dispatch(ClientCommand::CloseCheckout(session));

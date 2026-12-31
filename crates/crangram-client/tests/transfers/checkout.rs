@@ -327,6 +327,11 @@ fn stars_review_does_not_offer_a_shipping_request_or_submit_a_payment() {
         .expect("review")
         .session;
     validate(&mut app, session, "RS");
+    app.client
+        .dispatch(ClientCommand::ReviewStarPayment(session));
+    app.client
+        .dispatch(ClientCommand::ConfirmStarPayment(session));
+    app.client.tick();
     assert_eq!(ready(&app).quote, OrderQuote::Editing);
     app.client.dispatch(ClientCommand::CloseCheckout(session));
     app.client.tick();
@@ -421,3 +426,5 @@ fn overflowing_shipping_prices_and_ambiguous_option_ids_can_never_be_selected() 
         assert!(matches!(ready(&app).quote, OrderQuote::Failed(_)));
     }
 }
+
+mod stars;

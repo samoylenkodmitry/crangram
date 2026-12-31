@@ -1361,6 +1361,11 @@ pub(crate) enum PendingRpc {
     },
     PaymentReceipt(u64),
     Checkout(u64),
+    StarPayment {
+        chat: ChatId,
+        source: i64,
+        session: u64,
+    },
     BotCallbackAnswer {
         seq: u64,
         chat: ChatId,
@@ -4044,6 +4049,12 @@ impl TelegramClient {
             ClientCommand::ClosePaymentReceipt => payment_receipt::close(self),
             ClientCommand::RefreshContactPolicy(chat) => contact_policy::refresh(self, chat),
             ClientCommand::ReviewInvoice { chat, source } => checkout::open(self, chat, source),
+            ClientCommand::ReviewStarPayment(session) => {
+                checkout::stars::review(self, session);
+            }
+            ClientCommand::ConfirmStarPayment(session) => {
+                checkout::stars::confirm(self, session);
+            }
             ClientCommand::CloseCheckout(session) => checkout::close(self, session),
             ClientCommand::CheckOrder { session, details } => {
                 checkout::validate(self, session, details);
@@ -6231,6 +6242,13 @@ impl TelegramClient {
                 bot_interactions::on_bot_started(self, seq, body, now_ms);
             }
             PendingRpc::PaymentReceipt(seq) => payment_receipt::receive(self, seq, body),
+            PendingRpc::StarPayment {
+                chat,
+                source,
+                session,
+            } => {
+                checkout::stars::receive(self, (chat, source), session, body, now_ms);
+            }
             PendingRpc::Checkout(seq) => checkout::receive(self, seq, body),
             PendingRpc::BotCallbackAnswer {
                 seq,
@@ -7541,6 +7559,14 @@ impl TelegramClient {
             PendingRpc::TogglePeerTranslations { .. } if error.migrate_dc().is_none() => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
+            PendingRpc::StarPayment {
+                chat,
+                source,
+                session,
+            } => {
+                checkout::stars::failed(self, (chat, source), session, &error.message);
                 return;
             }
             PendingRpc::Checkout(seq) => {

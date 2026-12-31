@@ -4736,7 +4736,11 @@ pub enum ClientCommand {
     },
     /// Clear a quote before changing order information.
     EditOrder(u64),
-    /// Dismiss an invoice review without submitting a payment.
+    /// Show the final confirmation for a reviewed one-time Stars invoice.
+    ReviewStarPayment(u64),
+    /// Authorize the displayed Stars total for this confirmation session only.
+    ConfirmStarPayment(u64),
+    /// Dismiss the invoice. Closing cannot cancel a submitted payment.
     CloseCheckout(u64),
     /// Dismisses the active custom reply keyboard for the given chat.
     DismissReplyKeyboard {

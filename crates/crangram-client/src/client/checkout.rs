@@ -1,5 +1,6 @@
-//! Invoice review and voluntary order validation. No purchase RPCs.
+//! Invoice review, voluntary order validation and explicit one-time Stars checkout.
 mod review;
+pub(super) mod stars;
 
 use std::sync::Arc;
 
@@ -67,7 +68,18 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId, source: i64) {
         return;
     }
     super::payment_receipt::close(c);
+    c.bot_store.stars_form = None;
     let session = next(c);
+    if let Some(&(_, result)) = c.bot_store.star_payments.get(&(chat, source)) {
+        c.bot_store.checkout = Some(Checkout {
+            chat,
+            source,
+            session,
+            status: CheckoutStatus::Payment(result),
+        });
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
     c.bot_store.checkout = Some(Checkout {
         chat,
         source,
@@ -88,6 +100,7 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId, source: i64) {
 }
 
 pub(super) fn dismiss(c: &mut TelegramClient) {
+    c.bot_store.stars_form = None;
     if c.bot_store.checkout.take().is_some() {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
@@ -205,9 +218,14 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
     };
     match &view.status {
         CheckoutStatus::Loading => {
-            let status = review::form(body, offer).map_or(CheckoutStatus::Unavailable, |review| {
-                CheckoutStatus::Review(Arc::new(review))
-            });
+            let (status, form_id) = match review::form(body, offer) {
+                Some((review, Some(id))) => {
+                    (CheckoutStatus::StarsReview(Arc::new(review)), Some(id))
+                }
+                Some((review, None)) => (CheckoutStatus::Review(Arc::new(review)), None),
+                None => (CheckoutStatus::Unavailable, None),
+            };
+            c.bot_store.stars_form = form_id;
             if let Some(view) = c.bot_store.checkout.as_mut() {
                 view.status = status;
             }
