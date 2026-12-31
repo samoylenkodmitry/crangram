@@ -6,9 +6,10 @@ use std::{
     time::Duration,
 };
 
+use coroflow::{MutableStateFlow, StateFlow};
 use cranpose_services::{MediaByteSource, ProgressiveMedia};
 
-use crate::{model::ChatId, storage::load_media};
+use crate::{VideoQuality, model::ChatId, storage::load_media};
 
 /// A video or an audio file of a chat that plays before all of it is here.
 ///
@@ -17,11 +18,25 @@ use crate::{model::ChatId, storage::load_media};
 #[derive(Clone)]
 pub struct MediaStream(Arc<Shared>);
 
+/// The optional app configuration query may outlive the player. A pending
+/// reply must not retain a reader or its progressive download.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingVideo(std::sync::Weak<Shared>);
+
+impl PendingVideo {
+    pub(crate) fn reader(&self) -> Option<MediaStream> {
+        self.0.upgrade().map(MediaStream)
+    }
+}
+
 struct Shared {
     chat: ChatId,
     message_id: i64,
     size: u64,
     source: Mutex<Source>,
+    qualities: MutableStateFlow<Arc<[VideoQuality]>>,
+    selection: Option<(i64, VideoQuality)>,
+    primary_id: std::sync::OnceLock<i64>,
     found: Condvar,
 }
 
@@ -67,8 +82,73 @@ impl MediaStream {
             message_id,
             size,
             source: Mutex::default(),
+            qualities: MutableStateFlow::new(Arc::from([])),
+            primary_id: std::sync::OnceLock::new(),
+            selection: None,
             found: Condvar::new(),
         }))
+    }
+
+    pub(crate) fn pending_video(&self) -> PendingVideo {
+        PendingVideo(Arc::downgrade(&self.0))
+    }
+
+    /// Available resolutions, with the original file first. An empty list means
+    /// the source offers no manual quality switch.
+    pub fn video_qualities(&self) -> StateFlow<Arc<[VideoQuality]>> {
+        self.0.qualities.as_state_flow()
+    }
+
+    /// Supplies a verified set of files for an open primary video. Playback
+    /// sources call this once after checking the application configuration.
+    pub fn offer_video_qualities(&self, original: i64, choices: Arc<[VideoQuality]>) {
+        if choices.len() > 1
+            && choices[0].size == self.size()
+            && self.0.primary_id.set(original).is_ok()
+        {
+            self.0.qualities.set(choices);
+        }
+    }
+
+    /// The size of the original file, independent of manual quality switches.
+    #[must_use]
+    pub fn original_size(&self) -> u64 {
+        self.0
+            .qualities
+            .value()
+            .first()
+            .map_or_else(|| self.size(), |q| q.size)
+    }
+
+    /// Returns the active manual choice, or no value for a new stream.
+    #[must_use]
+    pub fn video_quality(&self) -> Option<VideoQuality> {
+        self.0.selection.map(|(_, selection)| selection)
+    }
+
+    pub(crate) fn selection(&self) -> Option<(i64, VideoQuality)> {
+        self.0.selection
+    }
+
+    /// Creates a reader for another file offered with this exact message.
+    /// The client checks the source again when it handles StreamMedia.
+    #[must_use]
+    pub fn with_video_quality(&self, choice: VideoQuality) -> Option<Self> {
+        let primary = *self.0.primary_id.get()?;
+        let qualities = self.0.qualities.value();
+        if !qualities.contains(&choice) || choice == self.video_quality().unwrap_or(qualities[0]) {
+            return None;
+        }
+        Some(Self(Arc::new(Shared {
+            chat: self.chat(),
+            message_id: self.message_id(),
+            size: choice.size,
+            source: Mutex::default(),
+            found: Condvar::new(),
+            qualities: self.0.qualities.clone(),
+            primary_id: std::sync::OnceLock::from(primary),
+            selection: Some((primary, choice)),
+        })))
     }
 
     /// The chat of the message.

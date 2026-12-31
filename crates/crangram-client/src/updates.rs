@@ -2576,6 +2576,7 @@ pub(crate) fn extract_ephemeral_media(
                 };
                 let eph_dl = if !outgoing && lifecycle == crate::EphemeralMediaLifecycle::Unopened {
                     Some(DownloadTarget::CloudDocument {
+                        alternatives: Default::default(),
                         chat,
                         message_id,
                         doc_id: doc.id,
@@ -2682,6 +2683,7 @@ pub(crate) fn extract_media(
                     })
                     .unwrap_or_default();
                 let motion = DownloadTarget::CloudDocument {
+                    alternatives: Default::default(),
                     chat,
                     message_id,
                     doc_id: doc.id,
@@ -3319,6 +3321,7 @@ fn extract_document_media(
             ogg_bytes: None,
         };
         let download = Some(DownloadTarget::CloudDocument {
+            alternatives: Default::default(),
             chat,
             message_id,
             doc_id: doc.id,
@@ -3343,6 +3346,7 @@ fn extract_document_media(
             !is_animated_sticker && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
         let auto_dl = if (is_static_image || is_tgs || is_webm) && doc.size <= 512 * 1024 {
             Some(DownloadTarget::CloudDocument {
+                alternatives: Default::default(),
                 chat,
                 message_id,
                 doc_id: doc.id,
@@ -3403,6 +3407,11 @@ fn extract_document_media(
             spoiler: media.spoiler,
         };
         let deferred = Some(DownloadTarget::CloudDocument {
+            alternatives: if animated || is_round {
+                Default::default()
+            } else {
+                crate::VideoAlternatives::from_media(media, doc)
+            },
             chat,
             message_id,
             doc_id: doc.id,
@@ -3438,6 +3447,7 @@ fn extract_document_media(
             downloading: false,
         };
         let deferred = Some(DownloadTarget::CloudDocument {
+            alternatives: Default::default(),
             chat,
             message_id,
             doc_id: doc.id,
@@ -3463,6 +3473,7 @@ fn extract_document_media(
         downloading: false,
     };
     let deferred = (doc.size <= 64 * 1024 * 1024).then(|| DownloadTarget::CloudDocument {
+        alternatives: Default::default(),
         chat,
         message_id,
         doc_id: doc.id,

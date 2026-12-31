@@ -157,7 +157,7 @@ pub(super) fn open(
     open_target(c.media_cache.as_ref(), &mut c.media, target, size, reader)
 }
 
-fn open_target(
+pub(super) fn open_target(
     cache: Option<&MediaCache>,
     queue: &mut MediaQueue,
     target: &DownloadTarget,

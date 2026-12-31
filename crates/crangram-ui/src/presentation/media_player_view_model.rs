@@ -44,7 +44,7 @@ pub(crate) struct AudioPlayRequest {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ActiveVideo {
-    pub(crate) start: Duration,
+    pub(crate) cursor: VideoCursor,
     pub(crate) stream: MediaStream,
     pub(crate) title: String,
     pub(crate) mime_type: String,
@@ -128,47 +128,10 @@ impl VideoRotation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum VideoQualityPreset {
-    #[default]
-    Auto,
-    High1080p,
-    Standard720p,
-    Compact480p,
-    DataSaver360p,
-}
-
-impl VideoQualityPreset {
-    pub(crate) const fn next(self) -> Self {
-        match self {
-            Self::Auto => Self::High1080p,
-            Self::High1080p => Self::Standard720p,
-            Self::Standard720p => Self::Compact480p,
-            Self::Compact480p => Self::DataSaver360p,
-            Self::DataSaver360p => Self::Auto,
-        }
-    }
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "Auto",
-            Self::High1080p => "1080p",
-            Self::Standard720p => "720p",
-            Self::Compact480p => "480p",
-            Self::DataSaver360p => "360p",
-        }
-    }
-
-    #[cfg(feature = "video")]
-    pub(crate) const fn cap(self) -> Option<(u32, u32, u32)> {
-        match self {
-            Self::Auto => None,
-            Self::High1080p => Some((1920, 1080, 6_000_000)),
-            Self::Standard720p => Some((1280, 720, 2_500_000)),
-            Self::Compact480p => Some((854, 480, 1_200_000)),
-            Self::DataSaver360p => Some((640, 360, 600_000)),
-        }
-    }
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct VideoCursor {
+    pub(crate) position: Duration,
+    pub(crate) playing: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,8 +157,6 @@ pub(crate) struct MediaPlaybackState {
     pub(crate) video_rotation: VideoRotation,
     // Whether subtitle/caption tracks are enabled for video playback (`C05`).
     pub(crate) video_captions_enabled: bool,
-    // Preferred maximum video quality preset (`C05`).
-    pub(crate) video_quality: VideoQualityPreset,
     // Full-screen modal vs floating Picture-in-Picture mini-player (`C05`).
     pub(crate) video_display_mode: VideoDisplayMode,
 }
@@ -212,7 +173,6 @@ impl Default for MediaPlaybackState {
             audio_queue_open: false,
             video_rotation: VideoRotation::Deg0,
             video_captions_enabled: true,
-            video_quality: VideoQualityPreset::Auto,
             video_display_mode: VideoDisplayMode::FullScreen,
         }
     }
@@ -492,7 +452,10 @@ impl MediaPlayerViewModel {
             .or_else(|| self.positions.borrow_mut().remove(&key))
             .unwrap_or_default();
         let video = ActiveVideo {
-            start,
+            cursor: VideoCursor {
+                position: start,
+                playing: true,
+            },
             stream,
             mime_type: playable_mime(&req.mime_type, &req.file_name),
             title: req.file_name,
@@ -505,7 +468,6 @@ impl MediaPlayerViewModel {
             active_video: Some(video),
             audio_queue: prev.audio_queue,
             video_captions_enabled: prev.video_captions_enabled,
-            video_quality: prev.video_quality,
             ..Default::default()
         });
     }
@@ -524,9 +486,24 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
-    pub(crate) fn on_cycle_video_quality(&self) {
+    #[cfg(feature = "video")]
+    pub(crate) fn on_video_quality(
+        &self,
+        source: &MediaStream,
+        choice: crangram_client::VideoQuality,
+        cursor: VideoCursor,
+    ) {
         let mut next = self.state.value();
-        next.video_quality = next.video_quality.next();
+        let Some(video) = next.active_video.as_mut().filter(|v| &v.stream == source) else {
+            return;
+        };
+        let Some(stream) = source.with_video_quality(choice) else {
+            return;
+        };
+        video.cursor = cursor;
+        self.telegram
+            .dispatch(ClientCommand::StreamMedia(stream.clone()));
+        video.stream = stream;
         self.state.set(next);
     }
 
@@ -824,7 +801,7 @@ impl MediaPlayerViewModel {
     pub(crate) fn on_video_position(&self, stream: &MediaStream, seconds: i32, position: Duration) {
         let chat = stream.chat();
         let id = stream.message_id();
-        let key = (chat, id, stream.size(), seconds);
+        let key = (chat, id, stream.original_size(), seconds);
         let mut positions = self.positions.borrow_mut();
         if matches!(
             self.telegram.auth().value().auth,

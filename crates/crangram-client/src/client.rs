@@ -241,6 +241,10 @@ pub(crate) enum PendingRpc {
         dc_id: i16,
     },
     GetConfig,
+    VideoQualities {
+        stream: crate::media_stream::PendingVideo,
+        original: i64,
+    },
     LogOut,
     Inactivity(inactivity::Request),
     GetState,
@@ -4756,6 +4760,11 @@ impl TelegramClient {
                 transfers::on_exported_authorization(self, dc_id, body);
             }
             PendingRpc::GetConfig => transfers::on_config(self, body),
+            PendingRpc::VideoQualities { stream, original } => {
+                if let Some(reader) = stream.reader() {
+                    messaging::on_video_qualities(self, &reader, original, body);
+                }
+            }
             PendingRpc::Inactivity(request) => request.receive(self, body),
             PendingRpc::LogOut => {
                 if self.accounts.active_account.is_none() {
@@ -6184,6 +6193,8 @@ impl TelegramClient {
                 self.media.fail_download(job_id);
                 return;
             }
+            // A failed optional capability query leaves the primary file playing.
+            PendingRpc::VideoQualities { .. } => return,
             PendingRpc::GetConfig => {
                 transfers::on_config_error(self, &error);
                 return;

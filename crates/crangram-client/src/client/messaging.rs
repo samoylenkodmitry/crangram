@@ -622,9 +622,70 @@ pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32
     }
 }
 
+pub(super) fn on_video_qualities(
+    c: &TelegramClient,
+    stream: &MediaStream,
+    original: i64,
+    body: &[u8],
+) {
+    use crangram_tl::api::enums::{JsonValue, help::AppConfig};
+    let Ok(AppConfig::AppConfig(config)) = AppConfig::from_bytes(body) else {
+        return;
+    };
+    let JsonValue::JsonObject(object) = config.config else {
+        return;
+    };
+    if object.value.iter().any(|item| {
+        item.key == "video_ignore_alt_documents"
+            && matches!(&item.value,JsonValue::JsonBool(flag) if flag.value)
+    }) {
+        return;
+    }
+    let key = (stream.chat().stable_key(), stream.message_id());
+    if let Some(files) = c
+        .pending_doc_downloads
+        .get(&key)
+        .and_then(crate::media::DownloadTarget::alternatives)
+        && files.primary() == Some(original)
+    {
+        stream.offer_video_qualities(original, files.qualities());
+    }
+}
+
 /// Tells the stream of a player where its bytes are. The missing ones load for the player.
 pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) {
     let message = (stream.chat(), stream.message_id());
+    let key = (stream.chat().stable_key(), stream.message_id());
+    let current = c.pending_doc_downloads.get(&key);
+    if let Some((original, choice)) = stream.selection() {
+        let Some(target) = current.and_then(|target| target.selected_file(original, choice)) else {
+            stream.fail("The selected video is no longer available.");
+            return;
+        };
+        match downloads::open_target(
+            c.media_cache.as_ref(),
+            &mut c.media,
+            &target,
+            stream.size(),
+            PartsFor::Playback,
+        ) {
+            Ok((media, _)) => stream.play_parts(media),
+            Err(reason) => stream.fail(reason),
+        }
+        return;
+    }
+    if let Some(original) = current
+        .and_then(crate::media::DownloadTarget::alternatives)
+        .and_then(crate::VideoAlternatives::primary)
+    {
+        c.send_rpc_tracked(
+            &functions::help::GetAppConfig { hash: 0 },
+            PendingRpc::VideoQualities {
+                stream: stream.pending_video(),
+                original,
+            },
+        );
+    }
     let stored = message_media_cache_key(stream.chat(), stream.message_id());
     if !downloads::uses_document_cache(c, stream.chat(), stream.message_id())
         && c.cached_media_keys.contains(&media_blob_key(&stored))

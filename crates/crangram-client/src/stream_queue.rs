@@ -185,8 +185,8 @@ impl StreamQueue {
         let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
             return;
         };
-        if job.target.is_same_document(&target) {
-            job.target = target;
+        if let Some(renewed) = job.target.renewed_file(target) {
+            job.target = renewed;
             job.reference = Reference::Valid;
         } else {
             job.demand.fail("the message has another file now");

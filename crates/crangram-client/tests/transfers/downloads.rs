@@ -639,6 +639,7 @@ fn a_player_gets_its_parts_before_a_download() {
     let mut queue = MediaQueue::new();
     let bring = |queue: &mut MediaQueue, media: &ProgressiveMedia, doc_id, reader| {
         let target = DownloadTarget::CloudDocument {
+            alternatives: Default::default(),
             chat: CHAT,
             message_id: doc_id,
             doc_id,

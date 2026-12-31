@@ -718,6 +718,96 @@ mod players {
         assert!(!robot.find_by_tag("round-video-controls").exists());
     }
 
+    #[test]
+    fn video_quality_switches_to_an_offered_file_at_the_current_position() {
+        use crangram_client::VideoQuality;
+        install_players();
+        let original = FILM_BYTES + 321;
+        let compact = FILM_BYTES / 2 + 321;
+        let mut clip = film(false);
+        if let MessageAttachment::Video { size_bytes, .. } = &mut clip {
+            *size_bytes = original;
+        }
+        let snap = snapshot_with_message(message_with_attachment(FILM, clip), 1.0);
+        let offers = Rc::new(RefCell::new(None));
+        let setup = Rc::clone(&offers);
+        let mut robot = render(snap, move |command| {
+            if let ClientCommand::StreamMedia(stream) = command
+                && stream.video_quality().is_none()
+            {
+                setup.replace(Some(stream));
+            }
+        });
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        let main = take_stream(original).expect("primary");
+        assert!(!robot.find_by_tag("video-quality-btn").exists());
+        let source = offers.borrow_mut().take().expect("player opened");
+        source.offer_video_qualities(
+            FILM,
+            Arc::from([
+                VideoQuality {
+                    pixels: 1080,
+                    size: original as u64,
+                },
+                VideoQuality {
+                    pixels: 432,
+                    size: compact as u64,
+                },
+            ]),
+        );
+        main.screen.sink.set_media_properties(MediaProperties {
+            duration: Some(Duration::from_secs(200)),
+            is_live: false,
+            is_seekable: true,
+        });
+        main.screen.sink.set_playback_state(PlayerState::Ready);
+        main.screen
+            .sink
+            .set_progress(Duration::from_secs(37), Duration::from_secs(80));
+        main.screen.sink.notify_rendered_first_frame();
+        robot.wait_for_motion();
+        robot.find_by_text("Quality: 1080p").assert_exists();
+        assert!(robot.find_by_tag("video-quality-btn").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("video-quality-720").exists());
+        assert!(robot.find_by_tag("video-quality-432").click());
+        robot.wait_for_idle();
+        let selected = take_stream(compact).expect("compact source");
+        assert_eq!(selected.start.as_secs(), 37);
+        assert!(
+            take_stream(compact).is_none(),
+            "quality change opened the file twice"
+        );
+        robot.find_by_text("Quality: 432p").assert_exists();
+        selected.screen.sink.set_playback_state(PlayerState::Ready);
+        selected.screen.sink.notify_rendered_first_frame();
+        selected
+            .screen
+            .sink
+            .set_progress(Duration::from_secs(68), Duration::from_secs(90));
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("video-pip-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("video-pip-expand-btn").click());
+        robot.wait_for_motion();
+        assert!(
+            take_stream(compact).is_none(),
+            "PiP reopened the selected file"
+        );
+        robot.find_by_text("Quality: 432p").assert_exists();
+        assert!(robot.find_by_tag("video-quality-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("video-quality-1080").click());
+        robot.wait_for_idle();
+        let restored = take_stream(original).expect("original reader");
+        restored.screen.sink.set_playback_state(PlayerState::Ready);
+        restored.screen.sink.notify_rendered_first_frame();
+        robot.wait_for_motion();
+        assert_eq!(restored.start.as_secs(), 68);
+        robot.find_by_text("Quality: 1080p").assert_exists();
+    }
+
     fn open_seekable_film(size: i64) -> (Robot, StreamOpen, Rc<Cell<usize>>) {
         install_players();
         let mut clip = film(false);
@@ -945,6 +1035,7 @@ mod players {
             .read_at(0, &mut [0; 1], Duration::ZERO)
             .expect_err("a part that is not here");
         let target = DownloadTarget::CloudDocument {
+            alternatives: Default::default(),
             chat: stream.chat(),
             message_id: stream.message_id(),
             doc_id: 1,
