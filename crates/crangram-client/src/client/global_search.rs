@@ -1,4 +1,5 @@
 //! Global message search keeps local matches while each remote page loads.
+pub(super) mod promotions;
 mod public_posts;
 use std::{collections::HashSet, sync::Arc};
 
@@ -19,11 +20,19 @@ use crate::{
 const PAGE_SIZE: i32 = 20;
 
 pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilters) {
+    if let Some(crate::ReportTarget::Sponsored(key)) =
+        c.report_flow.as_ref().map(|flow| &flow.target)
+        && promotions::current(c, key)
+    {
+        super::reporting::close(c);
+    }
+    c.placements = promotions::Placements::default();
     c.pending_rpcs.retain(|_, rpc| {
         !matches!(
             rpc,
             PendingRpc::SearchGlobal
                 | PendingRpc::SearchDirectory
+                | PendingRpc::SearchPlacements
                 | PendingRpc::CheckPublicPostSearch
         )
     });
@@ -104,6 +113,10 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
             &request,
             PendingRpc::SearchDirectory,
         ));
+        if c.dialog_search.directory == Some(SearchPhase::Loading) {
+            let ad_request = functions::contacts::GetSponsoredPeers { q: request.q };
+            let _ = sync::send_directory_search(c, &ad_request, PendingRpc::SearchPlacements);
+        }
     }
 }
 
@@ -138,20 +151,20 @@ pub(super) fn directory_result(c: &mut TelegramClient, body: &[u8]) {
     c.dialog_search.directory = Some(SearchPhase::Ready);
     sync::ingest_users_chats(c, &found.users, &found.chats);
     let mut known: HashSet<_> = c.search_results.iter().map(|row| row.id).collect();
-    for peer in found.my_results.iter().chain(&found.results) {
+    append(c, &found.my_results, &mut known);
+    let personal = c.search_results.len();
+    append(c, &found.results, &mut known);
+    promotions::directory_ready(c, personal);
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+fn append(c: &mut TelegramClient, peers: &[enums::Peer], known: &mut HashSet<ChatId>) {
+    for peer in peers {
         let chat = crate::updates::peer_to_chat_id(peer);
         if !known.insert(chat) {
             continue;
         }
-        let present = match chat {
-            ChatId::Channel(id) | ChatId::Group(id) => c
-                .chats
-                .get(&id)
-                .is_some_and(|p| p.is_channel == matches!(chat, ChatId::Channel(_))),
-            ChatId::User(id) => c.users.contains_key(&id),
-            ChatId::Secret(_) => false,
-        };
-        if !present || c.input_peer_for(chat).is_none() {
+        if !known_peer(c, chat) {
             continue;
         }
         let dialog = if let Some(existing) = c.dialogs.get(&chat.stable_key()) {
@@ -163,7 +176,18 @@ pub(super) fn directory_result(c: &mut TelegramClient, body: &[u8]) {
             c.search_results.push(dialog);
         }
     }
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+fn known_peer(c: &TelegramClient, chat: ChatId) -> bool {
+    let present = match chat {
+        ChatId::Channel(id) | ChatId::Group(id) => c
+            .chats
+            .get(&id)
+            .is_some_and(|p| p.is_channel == matches!(chat, ChatId::Channel(_))),
+        ChatId::User(id) => c.users.contains_key(&id),
+        ChatId::Secret(_) => false,
+    };
+    present && c.input_peer_for(chat).is_some()
 }
 
 fn summary(c: &TelegramClient, chat_id: ChatId) -> DialogSummary {

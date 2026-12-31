@@ -797,6 +797,7 @@ pub(crate) enum PendingRpc {
     },
     SearchGlobal,
     SearchDirectory,
+    SearchPlacements,
     CheckPublicPostSearch,
     SendText {
         preview: Option<crate::PreviewLayout>,
@@ -1578,6 +1579,7 @@ pub struct TelegramClient {
     pub(crate) report_flow: Option<crate::ReportFlow>,
     pub(crate) report_history: Vec<crate::ReportStep>,
     sponsored: sponsored::Offers,
+    placements: global_search::promotions::Placements,
     pub(crate) peer_history_ttl: HashMap<i64, i32>,
     pub(crate) default_history_ttl: crate::DefaultHistoryTtlState,
     inactivity: crate::AccountInactivity,
@@ -2044,6 +2046,7 @@ impl TelegramClient {
             report_flow: None,
             report_history: Vec::new(),
             sponsored: sponsored::Offers::default(),
+            placements: Default::default(),
             peer_history_ttl: HashMap::new(),
             default_history_ttl: crate::DefaultHistoryTtlState::default(),
             inactivity: Default::default(),
@@ -5465,6 +5468,7 @@ impl TelegramClient {
             }
             PendingRpc::SearchGlobal => global_search::receive(self, body),
             PendingRpc::SearchDirectory => global_search::directory_result(self, body),
+            PendingRpc::SearchPlacements => global_search::promotions::receive(self, body),
             PendingRpc::CheckPublicPostSearch => global_search::allowance(self, body),
             PendingRpc::SendText {
                 chat,
@@ -6783,7 +6787,7 @@ impl TelegramClient {
             }
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
             // Optional placements cannot turn a healthy chat into a failed channel.
-            PendingRpc::SponsoredList(_) => return,
+            PendingRpc::SponsoredList(_) | PendingRpc::SearchPlacements => return,
             PendingRpc::SponsoredReport(ref key) => {
                 sponsored::failure(self, key, &error.message);
                 return;

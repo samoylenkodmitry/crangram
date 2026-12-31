@@ -19,7 +19,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{PillButton, content_image_key},
+    widgets::{Callback, PillButton, content_image_key},
 };
 
 pub(crate) struct Reveal {
@@ -116,17 +116,7 @@ pub(crate) fn Sponsor(
 ) {
     key(card.key.clone(), || {
         let text = rememberMutableStateOf(|| Rect::EMPTY);
-        let details = rememberMutableStateOf(|| false);
-        let frame = area.pane.get();
-        let bounds = text.get();
-        let visible = area.visible
-            && bounds.height > 0.
-            && bounds.width > 0.
-            && bounds.y >= frame.y + area.top
-            && bounds.y + bounds.height <= frame.y + frame.height - area.bottom
-            && bounds.x >= frame.x
-            && bounds.x + bounds.width <= frame.x + frame.width;
-        if visible {
+        if area.contains(text.get()) {
             let viewed = card.key.clone();
             LaunchedEffect(viewed.clone(), async move |_| {
                 vm.get().on_sponsored(&viewed, Action::Viewed);
@@ -140,36 +130,6 @@ pub(crate) fn Sponsor(
         } else {
             "Sponsored"
         };
-        let has_info = card.sponsor.is_some() || card.additional.is_some();
-        if details.get() {
-            let info = Arc::clone(&card);
-            crate::list_actions::QuickMenu(
-                "Sponsor info".into(),
-                palette,
-                crate::widgets::Callback::new(move || details.set(false)),
-                move || {
-                    for line in [info.sponsor.as_ref(), info.additional.as_ref()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        Text(
-                            line.clone(),
-                            Modifier::empty().padding(10.),
-                            text_style(14., FontWeight::NORMAL, palette.text_primary),
-                        );
-                    }
-                    PillButton(
-                        "Done".into(),
-                        palette.surface,
-                        palette.accent_text,
-                        Modifier::empty()
-                            .fill_max_width()
-                            .test_tag("sponsored-info-close"),
-                        move || details.set(false),
-                    );
-                },
-            );
-        }
         let link = Arc::clone(&card);
         let place = Modifier::empty()
             .fill_max_width()
@@ -252,35 +212,93 @@ pub(crate) fn Sponsor(
                         },
                     );
                 }
-                if has_info || card.can_report {
-                    let report = Arc::clone(&card);
-                    Row(
-                        Modifier::empty().fill_max_width(),
-                        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.)),
-                        move || {
-                            if has_info {
-                                PillButton(
-                                    "Sponsor info".into(),
-                                    palette.surface,
-                                    palette.text_primary,
-                                    Modifier::empty().weight(1.).test_tag("sponsored-info"),
-                                    move || details.set(true),
-                                );
-                            }
-                            if report.can_report {
-                                let target = report.key.clone();
-                                PillButton(
-                                    "Report".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty().weight(1.).test_tag("sponsored-report"),
-                                    move || vm.get().on_sponsored(&target, Action::Report),
-                                );
-                            }
-                        },
+                let report = card.can_report.then(|| {
+                    let target = card.key.clone();
+                    Callback::new(move || vm.get().on_sponsored(&target, Action::Report))
+                });
+                SponsorControls(
+                    card.sponsor.as_ref(),
+                    card.additional.as_ref(),
+                    palette,
+                    report,
+                );
+            },
+        );
+    });
+}
+
+impl Viewport {
+    pub(crate) fn contains(self, bounds: Rect) -> bool {
+        let frame = self.pane.get();
+        self.visible
+            && bounds.height > 0.
+            && bounds.width > 0.
+            && bounds.y >= frame.y + self.top
+            && bounds.y + bounds.height <= frame.y + frame.height - self.bottom
+            && bounds.x >= frame.x
+            && bounds.x + bounds.width <= frame.x + frame.width
+    }
+}
+
+#[composable]
+pub(crate) fn SponsorControls(
+    sponsor: Option<&String>,
+    additional: Option<&String>,
+    palette: CrangramPalette,
+    report: Option<Callback>,
+) {
+    let details = rememberMutableStateOf(|| false);
+    let has_info = sponsor.is_some() || additional.is_some();
+    if details.get() {
+        let lines = [sponsor.cloned(), additional.cloned()];
+        crate::list_actions::QuickMenu(
+            "Sponsor info".into(),
+            palette,
+            Callback::new(move || details.set(false)),
+            move || {
+                for line in lines.iter().flatten() {
+                    Text(
+                        line.clone(),
+                        Modifier::empty().padding(10.),
+                        text_style(14., FontWeight::NORMAL, palette.text_primary),
+                    );
+                }
+                PillButton(
+                    "Done".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("sponsored-info-close"),
+                    move || details.set(false),
+                );
+            },
+        );
+    }
+    if has_info || report.is_some() {
+        Row(
+            Modifier::empty().fill_max_width(),
+            RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.)),
+            move || {
+                if has_info {
+                    PillButton(
+                        "Sponsor info".into(),
+                        palette.surface,
+                        palette.text_primary,
+                        Modifier::empty().weight(1.).test_tag("sponsored-info"),
+                        move || details.set(true),
+                    );
+                }
+                if let Some(target) = report.clone() {
+                    PillButton(
+                        "Report".into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty().weight(1.).test_tag("sponsored-report"),
+                        move || target.call(),
                     );
                 }
             },
         );
-    });
+    }
 }

@@ -145,6 +145,7 @@ pub(crate) struct DialogRowsSpec {
     pub(crate) folder_tags: FolderTags,
     pub(crate) list: ChatList,
     pub(crate) chats: Arc<[DialogSummary]>,
+    pub(crate) placements: Arc<Vec<crangram_client::SponsoredPeer>>,
     pub(crate) hits: Arc<Vec<crangram_client::GlobalHit>>,
     pub(crate) next: Option<crangram_client::GlobalCursor>,
     /// The archive has a row over the other chats.
@@ -348,8 +349,20 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
     };
     let pull_archive = spec.archive.clone();
     let pulled = archive_pull_dp.get();
+    let pane = rememberMutableStateOf(|| cranpose::prelude::Rect::EMPTY);
+    let area = crate::sponsored::Viewport {
+        pane,
+        top: ctx.top,
+        bottom: ctx.bottom,
+        visible: spec.list == ChatList::Search,
+    };
+    let surface = Modifier::empty().fill_max_size();
     Box(
-        Modifier::empty().fill_max_size(),
+        if spec.list == ChatList::Search {
+            surface.report_window_rect_state(pane)
+        } else {
+            surface
+        },
         BoxSpec::new(),
         move || {
             let spec = spec.clone();
@@ -376,6 +389,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                         let keys = Arc::clone(&spec.chats);
                         let tags = spec.folder_tags.clone();
                         let chats = Arc::clone(&spec.chats);
+                        let placements = Arc::clone(&spec.placements);
                         scope.items(
                             LazyItems::new(end + usize::from(spec.loading))
                                 .key(move |idx| {
@@ -441,7 +455,13 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                     let chat = chats[idx - above].clone();
                                     key(chat.id, || {
                                         let labels = tags.labels(chat.id);
-                                        ChatRow(chat, labels, None, searching, idx, order, ctx);
+                                        if let Some(placement) =
+                                            placements.iter().find(|p| p.key.chat == chat.id)
+                                        {
+                                            PlacedRow(chat, placement, idx, order, ctx, area);
+                                        } else {
+                                            ChatRow(chat, labels, None, searching, idx, order, ctx);
+                                        }
                                     });
                                 }
                                 if idx + 1 < end {
@@ -472,6 +492,57 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
             );
         },
     );
+}
+
+#[composable]
+fn PlacedRow(
+    chat: DialogSummary,
+    placement: &crangram_client::SponsoredPeer,
+    index: usize,
+    order: RowOrder,
+    ctx: DialogRowsContext,
+    area: crate::sponsored::Viewport,
+) {
+    use crangram_client::SponsoredAction;
+    use cranpose::prelude::{LaunchedEffect, Rect};
+    let vm = ctx.vm;
+    let palette = ctx.palette;
+    key(placement.key.clone(), || {
+        let bounds = rememberMutableStateOf(|| Rect::EMPTY);
+        if area.contains(bounds.get()) {
+            let viewed = placement.key.clone();
+            LaunchedEffect(viewed.clone(), async move |_| {
+                vm.get().on_placement(&viewed, SponsoredAction::Viewed);
+            });
+        }
+        let peer = placement.clone();
+        Column(
+            Modifier::empty()
+                .fill_max_width()
+                .report_window_rect_state(bounds)
+                .test_tag("sponsored-peer"),
+            ColumnSpec::new(),
+            move || {
+                Text(
+                    "Sponsored",
+                    Modifier::empty()
+                        .padding_symmetric(16., 4.)
+                        .test_tag("sponsored-label"),
+                    text_style(13., FontWeight::BOLD, palette.accent_text),
+                );
+                ChatRow(chat.clone(), None, None, true, index, order, ctx);
+                let target = peer.key.clone();
+                crate::sponsored::SponsorControls(
+                    peer.sponsor.as_ref(),
+                    peer.additional.as_ref(),
+                    palette,
+                    Some(crate::widgets::Callback::new(move || {
+                        vm.get().on_placement(&target, SponsoredAction::Report);
+                    })),
+                );
+            },
+        );
+    });
 }
 
 #[composable]

@@ -39,6 +39,7 @@ pub(crate) struct DialogListUiState {
     pub(crate) active_folder_id: i32,
     /// The chats of the active folder or the results of the search.
     pub(crate) visible_dialogs: Arc<[DialogSummary]>,
+    pub(crate) placements: Arc<Vec<crangram_client::SponsoredPeer>>,
     /// Visible labels for every chat, in folder order.
     pub(crate) folder_tags: crate::data::FolderTags,
     /// The chats of the other folders.
@@ -153,6 +154,11 @@ fn build_dialog_list_state(
         shared_folders: Arc::clone(&dialogs.shared_folders),
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
+        placements: if current && showing_search && link.is_none() {
+            Arc::clone(&dialogs.dialog_search.placements)
+        } else {
+            Arc::default()
+        },
         recent_searches: Arc::clone(&dialogs.recent_searches),
         folder_tags: dialogs.folder_tags.clone(),
         folder_pages: Arc::clone(&dialogs.folder_pages),
@@ -401,7 +407,36 @@ impl DialogListViewModel {
         }
     }
 
+    pub(crate) fn on_placement(
+        &self,
+        key: &crangram_client::SponsoredKey,
+        action: crangram_client::SponsoredAction,
+    ) {
+        if self
+            .ui_state
+            .value()
+            .placements
+            .iter()
+            .any(|placement| placement.key == *key)
+        {
+            self.telegram
+                .dispatch(ClientCommand::Sponsored(key.clone(), action));
+        }
+    }
+
     pub(crate) fn on_open_search_chat(&self, chat: ChatId) {
+        if let Some(placement) = self
+            .ui_state
+            .value()
+            .placements
+            .iter()
+            .find(|p| p.key.chat == chat)
+        {
+            self.on_placement(
+                &placement.key,
+                crangram_client::SponsoredAction::Open(crangram_client::SponsoredTarget::Link),
+            );
+        }
         self.telegram.dispatch(ClientCommand::OpenSearchChat(chat));
     }
 

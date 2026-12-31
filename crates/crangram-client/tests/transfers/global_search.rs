@@ -617,3 +617,185 @@ fn a_saved_contact_without_a_chat_stays_available_when_directory_lookup_fails() 
         .dispatch(ClientCommand::OpenSearchChat(ChatId::User(333)));
     assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(ChatId::User(333))));
 }
+
+fn peer_search(wire: &[u8]) -> Option<Reply> {
+    use crangram_tl::api::functions::contacts::{GetSponsoredPeers, Search};
+
+    use super::{
+        bot_interactions::sample_bot_user,
+        support::channel::{ChannelKind, channel},
+    };
+    let named = |id| enums::Peer::Channel(types::PeerChannel { channel_id: id });
+    if let Ok(query) = GetSponsoredPeers::from_bytes(wire) {
+        assert_eq!(query.q, "studio");
+        return Some(Reply::Result(
+            types::contacts::SponsoredPeers {
+                peers: vec![
+                    types::SponsoredPeer {
+                        random_id: vec![1],
+                        peer: enums::Peer::User(types::PeerUser { user_id: 777 }),
+                        sponsor_info: None,
+                        additional_info: None,
+                    },
+                    types::SponsoredPeer {
+                        random_id: vec![0, 12],
+                        peer: named(222),
+                        sponsor_info: Some("Exhibitors".into()),
+                        additional_info: Some("Weekend".into()),
+                    },
+                ],
+                chats: vec![channel(222, "Studio Fair", ChannelKind::Broadcast)],
+                users: vec![],
+            }
+            .to_bytes(),
+        ));
+    }
+    if Search::from_bytes(wire).is_ok() {
+        return Some(Reply::Result(
+            types::contacts::Found {
+                my_results: vec![enums::Peer::User(types::PeerUser { user_id: 777 })],
+                results: vec![named(111), named(222)],
+                chats: vec![
+                    channel(111, "Studio News", ChannelKind::Broadcast),
+                    channel(222, "Studio Fair", ChannelKind::Broadcast),
+                ],
+                users: vec![sample_bot_user(777, 10, "My Studio", "mystudio")],
+            }
+            .to_bytes(),
+        ));
+    }
+    if SearchGlobal::from_bytes(wire).is_ok() {
+        return Some(page(&[], None, 0));
+    }
+    None
+}
+
+#[test]
+fn a_search_placement_follows_personal_results_and_never_duplicates_a_public_peer() {
+    let mut app = SignedIn::new(|wire| peer_search(wire).unwrap_or(Reply::Silence));
+    app.client.dispatch(ClientCommand::Search("@studio".into()));
+    assert!(app.tick_until(|c| {
+        let s = c.snapshot_ref();
+        s.dialog_search.phase == SearchPhase::Ready
+            && s.dialog_search.directory == Some(SearchPhase::Ready)
+    }));
+    let s = app.client.snapshot_ref();
+    let ids: Vec<_> = s.search_results.iter().map(|row| row.id).collect();
+    assert_eq!(
+        ids,
+        [
+            ChatId::User(777),
+            ChatId::Channel(222),
+            ChatId::Channel(111)
+        ]
+    );
+}
+
+#[test]
+fn search_views_clicks_and_reports_use_the_placement_id_without_a_conversation() {
+    use crangram_client::{ReportStep, SponsoredAction as Action, SponsoredTarget};
+    use crangram_tl::api::functions::messages;
+
+    use super::sponsored::{at, choose, options};
+    let mut views = 0;
+    let mut clicks = 0;
+    let mut app = SignedIn::new(move |wire| {
+        if let Some(reply) = peer_search(wire) {
+            return reply;
+        }
+        if let Ok(view) = messages::ViewSponsoredMessage::from_bytes(wire) {
+            assert_eq!(view.random_id, [0, 12]);
+            views += 1;
+        }
+        if let Ok(click) = messages::ClickSponsoredMessage::from_bytes(wire) {
+            assert_eq!(click.random_id, [0, 12]);
+            assert!(!click.media && !click.fullscreen);
+            clicks += 1;
+        }
+        if let Ok(report) = messages::ReportSponsoredMessage::from_bytes(wire) {
+            assert_eq!((views, clicks), (1, 1));
+            assert_eq!(report.random_id, [0, 12]);
+            if report.option.is_empty() {
+                return options("Search result", 10);
+            }
+            assert_eq!(report.option, [0, 10]);
+            return Reply::Result(types::channels::SponsoredMessageReportResultReported.to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.dispatch(ClientCommand::Search("studio".into()));
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialog_search.placements.is_empty()));
+    let placements = &app.client.snapshot_ref().dialog_search.placements;
+    assert_eq!(placements.len(), 1);
+    let placement = &placements[0];
+    assert_eq!(placement.sponsor.as_deref(), Some("Exhibitors"));
+    assert_eq!(placement.additional.as_deref(), Some("Weekend"));
+    let key = placement.key.clone();
+    for action in [
+        Action::Viewed,
+        Action::Viewed,
+        Action::Open(SponsoredTarget::Media),
+        Action::Open(SponsoredTarget::Link),
+        Action::Report,
+    ] {
+        app.client
+            .dispatch(ClientCommand::Sponsored(key.clone(), action));
+    }
+    at(&mut app, "Search result");
+    app.client.dispatch(choose(11));
+    app.client.dispatch(choose(10));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .report_flow
+            .as_ref()
+            .is_some_and(|r| matches!(r.step, ReportStep::Submitted { .. }))
+    }));
+    let s = app.client.snapshot_ref();
+    assert!(s.dialog_search.placements.is_empty());
+    assert_eq!(s.search_results.len(), 2);
+    assert!(s.search_results.iter().all(|d| d.id != key.chat));
+    assert!(s.active_chat.is_none());
+    app.client.dispatch(ClientCommand::CloseReport);
+    app.client
+        .dispatch(ClientCommand::Sponsored(key, Action::Report));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().report_flow.is_none());
+}
+
+#[test]
+fn placements_from_a_previous_query_cannot_relabel_an_ordinary_result() {
+    use crangram_tl::api::functions::contacts::GetSponsoredPeers;
+    let mut earlier = None;
+    let mut app = SignedIn::new(move |wire| {
+        if let Ok(search) = GetSponsoredPeers::from_bytes(wire) {
+            if search.q == "studio" {
+                earlier = peer_search(wire);
+                return Reply::Hold;
+            }
+            return Reply::Result(types::contacts::SponsoredPeersEmpty.to_bytes());
+        }
+        if let Ok(search) = SearchGlobal::from_bytes(wire)
+            && search.q == "fair"
+        {
+            let Some(Reply::Result(bytes)) = earlier.take() else {
+                panic!("first placement request was never sent");
+            };
+            return Reply::FlushOldestHeldResult(bytes);
+        }
+        peer_search(wire).unwrap_or(Reply::Silence)
+    });
+    app.client.dispatch(ClientCommand::Search("studio".into()));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().dialog_search.directory == Some(SearchPhase::Ready))
+    );
+    app.client.dispatch(ClientCommand::Search("fair".into()));
+    assert!(app.tick_until(|c| {
+        let search = &c.snapshot_ref().dialog_search;
+        search.query == "fair" && search.directory == Some(SearchPhase::Ready)
+    }));
+    let s = app.client.snapshot_ref();
+    assert!(s.dialog_search.placements.is_empty());
+    assert_eq!(s.search_results[1].id, ChatId::Channel(111));
+    assert_eq!(s.search_results[2].id, ChatId::Channel(222));
+}
