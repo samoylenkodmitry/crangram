@@ -1008,6 +1008,13 @@ pub enum MessageAttachment {
         /// Whether the request expired before acceptance.
         expired: bool,
     },
+    /// Paid post with server-supplied previews only. No original media is available.
+    PaidPreview {
+        /// Total price for the post.
+        price: String,
+        /// Public previews in Telegram order.
+        items: Vec<crate::PaidPreviewItem>,
+    },
     /// Structured summary card for specialized Telegram media (ToDo, Story, Giveaway, Game, Invoice, PaidMedia).
     InfoCard {
         /// Short category badge label (e.g. `"TODO"`, `"STORY"`, `"GIVEAWAY"`).

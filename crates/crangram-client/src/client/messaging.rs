@@ -1763,6 +1763,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         | MessageAttachment::Unsupported
         | MessageAttachment::SuggestedProfilePhoto { .. }
         | MessageAttachment::NoForwardsRequest { .. }
+        | MessageAttachment::PaidPreview { .. }
         | MessageAttachment::InfoCard { .. }
         | MessageAttachment::EphemeralMedia(_)
         | MessageAttachment::Dice { .. } => None,

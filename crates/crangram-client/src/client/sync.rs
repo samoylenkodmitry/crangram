@@ -1652,6 +1652,32 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
     if c.message_media_ids.get(&key) != Some(&super::MediaObjectId::PaidPreview) {
         return;
     }
+    let Some(list) = c.messages.get_mut(&key.0) else {
+        return;
+    };
+    let Some(index) = list.iter().position(|message| {
+        message.id == id && message.protected
+            && matches!(&message.attachment, Some(crate::MessageAttachment::PaidPreview { items, .. })
+                if items.len() == update.extended_media.len())
+    }) else {
+        return;
+    };
+    if let Some(items) = crate::paid_media::previews(&update.extended_media) {
+        if let Some(crate::MessageAttachment::PaidPreview { items: current, .. }) =
+            &mut list[index].attachment
+        {
+            *current = items;
+        }
+        if c.discussion.is_some() {
+            let attachment = list[index].attachment.clone();
+            super::discussion::for_message_mut(c, chat, id, |message| {
+                message.attachment.clone_from(&attachment);
+                message.protected = true;
+            });
+        }
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
     let Some(media) = crate::paid_media::single(&update.extended_media) else {
         return;
     };
@@ -1660,12 +1686,6 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
     };
     let (attachment, auto_download, deferred_download) =
         crate::updates::extract_media(chat, id, media, &c.users, &c.chats);
-    let Some(list) = c.messages.get_mut(&key.0) else {
-        return;
-    };
-    let Some(index) = list.iter().position(|m| m.id == id && m.protected) else {
-        return;
-    };
     // Register the new targets with the same cache and transfer rules as history.
     let mut extracted = crate::updates::ExtractedMessage {
         chat,
@@ -1950,10 +1970,11 @@ pub(crate) fn register_extracted_media(
 pub(crate) fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<super::MediaObjectId> {
     let media = match media {
         Some(enums::MessageMedia::PaidMedia(post))
-            if matches!(
-                post.extended_media.as_slice(),
-                [enums::MessageExtendedMedia::Preview(_)]
-            ) =>
+            if !post.extended_media.is_empty()
+                && post
+                    .extended_media
+                    .iter()
+                    .all(|item| matches!(item, enums::MessageExtendedMedia::Preview(_))) =>
         {
             return Some(super::MediaObjectId::PaidPreview);
         }

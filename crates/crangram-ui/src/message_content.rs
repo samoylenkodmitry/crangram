@@ -1553,6 +1553,9 @@ pub(crate) fn AttachmentView(
             palette,
             vm,
         ),
+        MessageAttachment::PaidPreview { price, items } => {
+            PaidPreviewCard(price, items, palette);
+        }
         MessageAttachment::InfoCard {
             badge,
             title,
@@ -1605,6 +1608,83 @@ struct PhotoViewData {
     downloading: bool,
     spoiler: bool,
     max_width: f32,
+}
+
+#[composable]
+fn PaidPreviewCard(
+    price: String,
+    items: Vec<crangram_client::PaidPreviewItem>,
+    palette: CrangramPalette,
+) {
+    Column(
+        crate::glass::panel(
+            Modifier::empty().width_in(190.0, 300.0),
+            12.0,
+            palette.surface,
+        )
+        .padding(10.0)
+        .test_tag("paid-preview"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            Row(
+                Modifier::empty(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    VectorIcon(IconKind::Lock, palette.accent_text, 16.0);
+                    Text(
+                        "LOCKED",
+                        Modifier::empty(),
+                        text_style(11.0, FontWeight::BOLD, palette.accent_text),
+                    );
+                },
+            );
+            Text(
+                price.clone(),
+                Modifier::empty(),
+                text_style(15.0, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+            for (index, item) in items.iter().enumerate() {
+                let detail = item.description.clone();
+                let request = item.thumbnail.as_ref().map(|bytes| {
+                    ImageRequest::bytes(
+                        crate::widgets::content_image_key("paid-preview", bytes),
+                        bytes.to_arc(),
+                    )
+                });
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(format!("paid-preview-item-{index}")),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        if let Some(image) = request.clone() {
+                            AsyncImage(
+                                image,
+                                Some(detail.clone()),
+                                Modifier::empty()
+                                    .size_points(64.0, 48.0)
+                                    .rounded_corners(8.0)
+                                    .clip_to_bounds()
+                                    .test_tag(format!("paid-preview-thumb-{index}")),
+                                ContentScale::Crop,
+                                || {},
+                                |_| {},
+                            );
+                        }
+                        Text(
+                            detail.clone(),
+                            Modifier::empty().weight(1.0),
+                            text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                        );
+                    },
+                );
+            }
+        },
+    );
 }
 
 #[composable]
