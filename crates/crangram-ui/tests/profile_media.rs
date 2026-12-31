@@ -874,3 +874,162 @@ fn owners_can_move_or_rename_a_shortcut_and_cancel_deletion() {
         assert_eq!(commands.borrow().as_slice(), &[(review, change)]);
     }
 }
+
+type AutomaticChanges = Rc<RefCell<Vec<crangram_client::BusinessReplyChange>>>;
+
+fn automatic_page(
+    greeting: Option<crangram_client::BusinessReply>,
+) -> (support::Robot, AutomaticChanges) {
+    let (mut snap, _) = shortcut_review();
+    let profile = &mut snap.self_extended_profile;
+    profile.loaded = true;
+    profile.quick_replies.status = crangram_client::QuickReplyStatus::Ready;
+    profile.greeting = greeting;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::UpdateBusinessReply(change) = cmd {
+            sink.borrow_mut().push(change);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-automatic-replies").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    (robot, commands)
+}
+
+fn automatic_tap(robot: &mut support::Robot, tag: &str) {
+    let area = robot.find_by_tag("automatic-list").bounds().expect("list");
+    scroll_to(robot, tag, area.y + area.height);
+    assert!(robot.find_by_tag(tag).click(), "{tag}");
+    robot.wait_for_motion();
+}
+
+#[test]
+fn automatic_greeting_uses_the_chosen_shortcut_interval_and_audience() {
+    use crangram_client::{BusinessReplyChange as Change, ReplyTiming, ShortcutId};
+    let (mut robot, commands) = automatic_page(None);
+    automatic_tap(&mut robot, "automatic-shortcuts");
+    assert!(robot.find_by_text("/returns").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("21").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-audience");
+    automatic_tap(&mut robot, "automatic-contacts");
+    assert!(commands.borrow().is_empty());
+    automatic_tap(&mut robot, "automatic-save");
+    let log = commands.borrow();
+    let [
+        Change::Save {
+            previous: None,
+            rule,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one greeting")
+    };
+    assert_eq!(rule.shortcut, ShortcutId(4));
+    assert_eq!(rule.timing, ReplyTiming::Greeting { inactive_days: 21 });
+    assert!(rule.audience.contacts && !rule.audience.exclude_selected);
+}
+
+#[test]
+fn automatic_away_rule_needs_a_complete_period_and_supports_offline_only() {
+    use crangram_client::{AwaySchedule, BusinessReplyChange as Change, ReplyTiming};
+    let (mut robot, commands) = automatic_page(None);
+    assert!(robot.find_by_text("Away").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-shortcuts");
+    assert!(robot.find_by_text("/hours").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-custom");
+    assert!(robot.find_by_tag("automatic-start").exists());
+    assert!(!robot.find_by_tag("automatic-save").exists());
+    automatic_tap(&mut robot, "automatic-always");
+    automatic_tap(&mut robot, "automatic-offline");
+    automatic_tap(&mut robot, "automatic-audience");
+    assert!(robot.find_by_text("All except").click());
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-save");
+    let log = commands.borrow();
+    let [
+        Change::Save {
+            previous: None,
+            rule,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one away rule")
+    };
+    assert_eq!(
+        rule.timing,
+        ReplyTiming::Away {
+            schedule: AwaySchedule::Always,
+            offline_only: false
+        }
+    );
+    assert!(rule.audience.exclude_selected);
+}
+
+#[test]
+fn automatic_disable_can_be_cancelled_and_requires_the_original_rule() {
+    use crangram_client::{
+        BusinessAudience, BusinessReply, BusinessReplyChange as Change, ReplyTiming, ShortcutId,
+    };
+    let rule = BusinessReply {
+        shortcut: ShortcutId(5),
+        timing: ReplyTiming::Greeting { inactive_days: 14 },
+        audience: BusinessAudience {
+            users: vec![82],
+            exclude_selected: true,
+            ..Default::default()
+        },
+    };
+    let (mut robot, commands) = automatic_page(Some(rule.clone()));
+    for tag in ["automatic-disable", "automatic-cancel", "automatic-disable"] {
+        automatic_tap(&mut robot, tag);
+    }
+    assert!(commands.borrow().is_empty());
+    automatic_tap(&mut robot, "automatic-confirm");
+    assert_eq!(commands.borrow().as_slice(), [Change::Disable(rule)]);
+}
+
+#[test]
+fn automatic_recipients_find_private_chats_and_never_replace_an_unavailable_exception() {
+    use crangram_client::{
+        BusinessAudience, BusinessReply, BusinessReplyChange as Change, ReplyTiming, ShortcutId,
+    };
+    let previous = BusinessReply {
+        shortcut: ShortcutId(5),
+        timing: ReplyTiming::Greeting { inactive_days: 14 },
+        audience: BusinessAudience {
+            users: vec![82],
+            exclude_selected: true,
+            ..Default::default()
+        },
+    };
+    let (mut robot, commands) = automatic_page(Some(previous.clone()));
+    automatic_tap(&mut robot, "automatic-audience");
+    assert!(robot.find_by_text("Remove Unavailable chat").exists());
+    automatic_tap(&mut robot, "automatic-search");
+    assert!(robot.shell_mut().on_paste("CHAT"));
+    robot.wait_for_motion();
+    automatic_tap(&mut robot, "automatic-add");
+    assert!(robot.find_by_text("Remove Chat").exists());
+    automatic_tap(&mut robot, "automatic-save");
+    let log = commands.borrow();
+    let [
+        Change::Save {
+            previous: Some(before),
+            rule,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one edit")
+    };
+    assert_eq!(before, &previous);
+    assert!(rule.audience.exclude_selected);
+    assert_eq!(rule.audience.users, [82, 1]);
+}

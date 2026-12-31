@@ -8,6 +8,7 @@ pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
 mod business_links;
+mod business_replies;
 mod data_portability;
 mod data_usage;
 mod downloads;
@@ -102,6 +103,9 @@ pub(crate) fn SettingsDialog(
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
             return websites::WebsitesDialog(data.websites, vm, palette);
+        }
+        crate::presentation::SettingsPage::BusinessReplies => {
+            return business_replies::BusinessRepliesPage(vm, palette);
         }
         crate::presentation::SettingsPage::QuickReplies => {
             return AccountPage(
@@ -403,6 +407,15 @@ pub(crate) fn SettingsDialog(
                                         .fill_max_width()
                                         .test_tag("settings-business-links"),
                                     move || vm.get().on_open_business_links(),
+                                );
+                                PillButton(
+                                    "Automatic replies".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-automatic-replies"),
+                                    move || vm.get().on_open_business_replies(),
                                 );
                                 PillButton(
                                     "Accounts".to_string(),

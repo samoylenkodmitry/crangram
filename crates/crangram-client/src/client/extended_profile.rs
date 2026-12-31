@@ -576,7 +576,11 @@ pub(crate) fn on_accept_suggested_profile_photo_error(c: &mut TelegramClient, er
 }
 
 pub(crate) fn handle_load_self_extended(c: &mut TelegramClient) {
-    if c.self_extended_profile.loading {
+    if c.self_extended_profile.loading
+        || c.pending_rpcs
+            .values()
+            .any(|request| matches!(request, PendingRpc::UpdateBusinessReply(_)))
+    {
         return;
     }
     refresh_eligible_channels(c);
@@ -617,6 +621,7 @@ pub(crate) fn on_self_extended_result(c: &mut TelegramClient, seq: u64, body: &[
     let full = &resp.full_user;
     let self_user = c.session.user_id.and_then(|uid| c.users.get(&uid));
     c.self_extended_profile.loaded = true;
+    super::business_reply::read(&mut c.self_extended_profile, full);
     c.self_extended_profile.birthday = full.birthday.as_ref().and_then(ProfileBirthday::from_tl);
     c.self_extended_profile.personal_channel = full.personal_channel_id.and_then(|cid| {
         c.chats.get(&cid).map(|ch| PersonalChannelSummary {
@@ -911,7 +916,7 @@ pub(crate) fn on_update_emoji_status_result(
 pub(crate) fn on_self_mutation_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
     c.self_extended_profile.busy = false;
     c.self_extended_profile.error = Some(if err.message == "PREMIUM_ACCOUNT_REQUIRED" {
-        "Telegram Premium is required by Telegram for this appearance option.".into()
+        "This setting requires Telegram Premium.".into()
     } else {
         format_rpc_error(err)
     });
