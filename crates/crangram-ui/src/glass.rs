@@ -3,10 +3,7 @@
 use std::rc::Rc;
 
 use cranpose::{
-    liquid::{
-        Glass, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
-        LiquidScrollEdgeEffectStyle, LiquidShape,
-    },
+    liquid::{LiquidScrollEdge, LiquidScrollEdgeEffect, LiquidScrollEdgeEffectStyle, LiquidShape},
     prelude::*,
     widgets::{DialogSpec, DialogWithFadingScrim, DismissReason},
 };
@@ -14,7 +11,7 @@ use cranpose_animation::animate_float_as_state_with_initial;
 
 use crate::{
     data::GlassSurface,
-    live_glass::{button_surface, material},
+    live_glass::material,
     motion::{Entrance, colour_shift, entering},
     theme::CrangramPalette,
 };
@@ -68,9 +65,8 @@ impl BubbleLayout {
         } else {
             RoundedCornerShape::new(top, OUTER, OUTER, JOIN)
         };
-        let glass = material(GlassSurface::Bubbles).glass(LiquidShape::Corners(shape), tint);
-        let surface = Modifier::empty()
-            .glass_effect(glass)
+        let surface = material(GlassSurface::Bubbles)
+            .lay(Modifier::empty(), LiquidShape::Corners(shape), tint)
             .rounded_corner_shape(shape);
         if ring.3 > 0.01 {
             surface.border(2.0, Brush::solid(ring), shape)
@@ -89,12 +85,8 @@ struct Pane {
 }
 
 impl Pane {
-    fn glass(self) -> Glass {
-        material(self.surface).glass(self.shape, self.tint)
-    }
-
     fn lay(self, modifier: Modifier) -> Modifier {
-        modifier.glass_effect(self.glass())
+        material(self.surface).lay(modifier, self.shape, self.tint)
     }
 
     fn panel(radius: f32, tint: Color) -> Self {
@@ -134,10 +126,30 @@ pub(crate) fn card(modifier: Modifier, radius: f32, palette: CrangramPalette) ->
     .lay(modifier)
 }
 
+/// A drop of clear glass over a round picture of `size`. It bends the edge of the picture and wears
+/// a bright rim. The other glass leaves the picture alone.
+#[composable]
+pub(crate) fn Bubble(size: f32, palette: CrangramPalette) {
+    if !crate::live_glass::is_clear() {
+        return;
+    }
+    let drop = Pane {
+        surface: GlassSurface::Bubbles,
+        shape: LiquidShape::Circle,
+        tint: palette.surface.with_alpha(0.0),
+    };
+    Box(
+        drop.lay(Modifier::empty().size_points(size, size))
+            .hide_from_accessibility(),
+        BoxSpec::new(),
+        || {},
+    );
+}
+
 /// The glass of a button with a label.
 pub(crate) fn pill(modifier: Modifier, tint: Color) -> Modifier {
     Pane {
-        surface: button_surface(tint),
+        surface: GlassSurface::Pills,
         shape: LiquidShape::Capsule,
         tint,
     }
@@ -147,7 +159,7 @@ pub(crate) fn pill(modifier: Modifier, tint: Color) -> Modifier {
 /// The glass of a row that acts as a button.
 pub(crate) fn row(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
     Pane {
-        surface: button_surface(tint),
+        surface: GlassSurface::Pills,
         shape: LiquidShape::RoundedRect(radius),
         tint,
     }
@@ -162,8 +174,12 @@ fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
     )
 }
 
-/// A veil over the wallpaper, from edge to edge, that keeps the rows of a list readable.
+/// A veil over the wallpaper, from edge to edge, that keeps the rows of a list readable. Clear
+/// glass has a pane under the rows instead.
 pub(crate) fn list_veil(modifier: Modifier, palette: CrangramPalette) -> Modifier {
+    if crate::live_glass::is_clear() {
+        return modifier;
+    }
     let strength = if crate::live_glass::is_transparency_reduced() {
         if palette.is_dark { 0.92 } else { 0.90 }
     } else if palette.is_dark {

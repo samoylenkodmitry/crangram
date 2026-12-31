@@ -26,6 +26,7 @@ use crate::{
 const DYE: usize = 20;
 // A small picture of a material stands still at this turn of the drift.
 const POSE: f32 = 0.6;
+const NOISE: &str = include_str!("wallpaper/noise.wgsl");
 
 fn source(backdrop: Backdrop) -> Arc<str> {
     static SOURCES: [OnceLock<Arc<str>>; Backdrop::ALL.len()] =
@@ -48,12 +49,31 @@ fn source(backdrop: Backdrop) -> Arc<str> {
             Backdrop::Mosaic => include_str!("wallpaper/mosaic.wgsl"),
             Backdrop::Snow => include_str!("wallpaper/snow.wgsl"),
             Backdrop::Christmas => include_str!("wallpaper/christmas.wgsl"),
-            Backdrop::Lake => include_str!("wallpaper/lake.wgsl"),
+            Backdrop::Lake => concat!(
+                include_str!("wallpaper/lake_view.wgsl"),
+                include_str!("wallpaper/lake.wgsl")
+            ),
         };
         let tide = include_str!("wallpaper/tide.wgsl");
-        Arc::from(format!("{RUNTIME_SHADER_PRELUDE_WGSL}{tide}{surface}"))
+        Arc::from(format!(
+            "{RUNTIME_SHADER_PRELUDE_WGSL}{NOISE}{tide}{surface}"
+        ))
     });
     Arc::clone(source)
+}
+
+// The land around the lake and the stones on its bed. They stand still and take long to draw, so a
+// shader of their own draws them once for the shader that moves the water.
+fn still_lake(palette: CrangramPalette) -> RuntimeShader {
+    static SOURCE: OnceLock<Arc<str>> = OnceLock::new();
+    let source = SOURCE.get_or_init(|| {
+        let view = include_str!("wallpaper/lake_view.wgsl");
+        let still = include_str!("wallpaper/lake_still.wgsl");
+        Arc::from(format!("{RUNTIME_SHADER_PRELUDE_WGSL}{NOISE}{view}{still}"))
+    });
+    let mut shader = RuntimeShader::from_shared_source(Arc::clone(source));
+    shader.set_float(0, if palette.is_dark { 0.0 } else { 1.0 });
+    shader
 }
 
 fn shader(backdrop: Backdrop) -> RuntimeShader {
@@ -113,7 +133,10 @@ pub(crate) fn Wallpaper(palette: CrangramPalette) {
 
 #[composable]
 fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
-    remember(move || request_shader_warm_ups([shader(backdrop)]));
+    remember(move || {
+        let still = (backdrop == Backdrop::Lake).then(|| still_lake(palette));
+        request_shader_warm_ups(std::iter::once(shader(backdrop)).chain(still));
+    });
     let tide = local_tide();
     let day = animateFloatAsState(
         if palette.is_dark { 0.0 } else { 1.0 },
@@ -130,7 +153,7 @@ fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
             painted(backdrop, palette.silk, day.get(), frame)
         }),
         BoxSpec::new(),
-        move || Sheet(backdrop),
+        move || Sheet(backdrop, palette),
     );
 }
 
@@ -181,14 +204,30 @@ pub(crate) fn ChatWallpaperBackdrop(
     }
 }
 
-/// The pictures that the shader of the painted tiles lays on the wall. The other materials need
-/// none.
+/// What the shader of a material reads. Most of them need nothing.
 #[composable]
-fn Sheet(backdrop: Backdrop) {
-    static PICTURES: &[u8] = include_bytes!("wallpaper/tiles.jpg");
-    if backdrop != Backdrop::Tiles {
-        return;
+fn Sheet(backdrop: Backdrop, palette: CrangramPalette) {
+    match backdrop {
+        Backdrop::Tiles => TilePictures(),
+        Backdrop::Lake => {
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .graphics_layer(move || GraphicsLayer {
+                        render_effect: Some(RenderEffect::runtime_shader(still_lake(palette))),
+                        ..Default::default()
+                    }),
+                BoxSpec::new(),
+                || {},
+            );
+        }
+        _ => {}
     }
+}
+
+#[composable]
+fn TilePictures() {
+    static PICTURES: &[u8] = include_bytes!("wallpaper/tiles.jpg");
     let request = remember(|| ImageRequest::bytes("wallpaper-tiles", PICTURES));
     let sheet = rememberAsyncImage(request.with(ImageRequest::clone)).get();
     if let ImageLoadState::Ready(sheet) = sheet {
@@ -212,6 +251,6 @@ pub(crate) fn MaterialPicture(backdrop: Backdrop, palette: CrangramPalette, modi
         modifier
             .graphics_layer(move || painted(backdrop, palette.silk, day, TideFrame::still(POSE))),
         BoxSpec::new(),
-        move || Sheet(backdrop),
+        move || Sheet(backdrop, palette),
     );
 }

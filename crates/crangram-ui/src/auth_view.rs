@@ -26,7 +26,8 @@ use cranpose_services::{
 
 use crate::{
     data::AppServices,
-    icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{BrandMark, IconButtonSpec, IconKind, PaperPlane, VectorIcon, VectorIconButton},
+    live_glass::is_clear,
     presentation::AuthViewModel,
     theme::{CrangramPalette, centered_text_style, link_style, text_style},
     widgets::{
@@ -73,10 +74,9 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
             let s = state.clone();
             let return_name = return_account_name.clone();
             Column(
-                crate::glass::panel(
+                sign_in_sheet(
                     Modifier::empty().width_in(280.0, 420.0).fill_max_width(),
-                    30.0,
-                    palette.sidebar_bg,
+                    palette,
                 )
                 .vertical_scroll(scroll, false)
                 .padding(24.0),
@@ -187,6 +187,15 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
     );
 }
 
+// The ground of the form. Clear glass leaves it out, so the form stands on the wallpaper itself.
+fn sign_in_sheet(modifier: Modifier, palette: CrangramPalette) -> Modifier {
+    if is_clear() {
+        modifier
+    } else {
+        crate::glass::panel(modifier, 30.0, palette.sidebar_bg)
+    }
+}
+
 #[composable]
 fn AuthHeader(connection: ConnectionStatus, conn_label: &'static str, palette: CrangramPalette) {
     Column(
@@ -196,11 +205,17 @@ fn AuthHeader(connection: ConnectionStatus, conn_label: &'static str, palette: C
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             let conn = connection.clone();
-            BrandMark(68.0);
+            let name_size = if is_clear() {
+                PaperPlane(112.0);
+                36.0
+            } else {
+                BrandMark(68.0);
+                22.0
+            };
             Text(
                 "CranGram",
                 Modifier::empty(),
-                text_style(22.0, FontWeight::BOLD, palette.text_primary),
+                text_style(name_size, FontWeight::BOLD, palette.text_primary),
             );
             Row(
                 Modifier::empty(),

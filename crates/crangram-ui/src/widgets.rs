@@ -439,6 +439,7 @@ pub(crate) fn PillButton(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
+    let fg = crate::live_glass::label_ink(fg);
     Box(
         crate::glass::pill(modifier.height_in(44.0, f32::INFINITY), bg)
             .clickable(move |_: Point| on_click())
@@ -469,6 +470,7 @@ pub(crate) fn PillButtonEnabled(
     } else {
         Color(bg.0, bg.1, bg.2, bg.3 * 0.55)
     };
+    let fg = crate::live_glass::label_ink(fg);
     let eff_fg = animateColorAsState(
         if enabled {
             fg

@@ -27,6 +27,8 @@ use crate::{
     admin_log_dialog::AdminLogDialog,
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    list_pane::ListPane,
+    live_glass::is_clear,
     media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     member_actions_dialog::MemberActionsDialog,
     presentation::{
@@ -325,6 +327,10 @@ fn ChatInfoContents(
             } else {
                 list_mod
             };
+            // The members and the files lie on one pane. A gallery has none under its pictures.
+            if active_mode == InfoTabMode::Members || !(shared_items.is_empty() || gallery_active) {
+                ListPane(list, shared_header_offset, palette);
+            }
             LazyColumn(
                 list_mod,
                 list,
@@ -398,6 +404,7 @@ fn ChatInfoContents(
                                                 },
                                                 palette,
                                             );
+                                            crate::glass::Bubble(avatar_size, palette);
                                         });
 
                                         let label = if verified {
@@ -1818,6 +1825,9 @@ fn ProfileSegmentTab(
 }
 
 fn grouped_row_modifier(position: GroupRowPosition, palette: CrangramPalette) -> Modifier {
+    if is_clear() {
+        return Modifier::empty().fill_max_width();
+    }
     let top = position.top_radius();
     let bottom = position.bottom_radius();
     let shape = RoundedCornerShape::new(top, top, bottom, bottom);

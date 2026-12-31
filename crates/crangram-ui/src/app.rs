@@ -15,8 +15,8 @@ use cranpose::{
         Alignment, AppBadgeCount, BackHandler, Box, BoxSpec, CollectEvents, Color, Column,
         ColumnSpec, CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key,
         KeyEvent, KeyEventType, LinearArrangement, Modifier, ProtectScreenCapture, Row, RowSpec,
-        Size, Text, UnhandledKeyEvents, VerticalAlignment, composable, key, local_indication,
-        local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
+        Size, Text, UnhandledKeyEvents, VerticalAlignment, composable, derivedStateOf, key,
+        local_indication, local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
         rememberOpenFileLauncher, window_insets,
     },
     text::FontWeight,
@@ -32,7 +32,7 @@ use crate::{
     call_view::CallOverlaySlot,
     chat_info_view::ChatInfoSlot,
     comment_thread_view::DiscussionSlot,
-    data::{AppServices, TelegramRepository},
+    data::{AppServices, GlassStyle, TelegramRepository},
     deep_link_sheet::DeepLinkSlot,
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
@@ -195,6 +195,14 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
     });
     let colors = palette(effective_dark, look)
         .with_accent_and_scale(appearance_prefs.accent_theme, text_scale);
+    let glass = glass_vm.get().glass().collectAsState();
+    let has_clear_glass =
+        derivedStateOf(move || glass.with(|tuning| tuning.style() == GlassStyle::Clear)).get();
+    let colors = if has_clear_glass && !appearance_prefs.reduce_transparency {
+        colors.on_clear_glass()
+    } else {
+        colors
+    };
     ApplySystemBars(colors.is_dark);
     let locked = lock_state.is_some_and(|state| !state.admits_content());
     ProtectScreenCapture(locked);
@@ -206,7 +214,7 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         LiquidTheme(colors.liquid_theme(), move || {
             let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
             let live = LiveGlass {
-                tuning: glass_vm.get().glass().collectAsState(),
+                tuning: glass,
                 is_dark: colors.is_dark,
                 reduce_transparency: appearance_prefs.reduce_transparency,
             };

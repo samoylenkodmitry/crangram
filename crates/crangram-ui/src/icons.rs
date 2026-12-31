@@ -162,56 +162,70 @@ pub(crate) fn BrandMark(size: f32) {
             radii,
             Stroke::new((s * 0.025).clamp(0.8, 1.8)),
         );
-
-        // Origami paper airplane upper wing
-        let mut upper = Path::new();
-        upper.move_to(pt(s, 0.17, 0.49));
-        upper.line_to(pt(s, 0.81, 0.23));
-        upper.line_to(pt(s, 0.39, 0.59));
-        upper.close();
-        scope.draw_path(
-            &upper,
-            Brush::solid(Color::from_rgb_u8(255, 255, 255)),
-            DrawStyle::Fill,
-        );
-
-        // Lower right wing
-        let mut right_wing = Path::new();
-        right_wing.move_to(pt(s, 0.81, 0.23));
-        right_wing.line_to(pt(s, 0.63, 0.77));
-        right_wing.line_to(pt(s, 0.45, 0.63));
-        right_wing.close();
-        scope.draw_path(
-            &right_wing,
-            Brush::solid(Color::from_rgb_u8(240, 248, 255)),
-            DrawStyle::Fill,
-        );
-
-        // Shaded inner fold
-        let mut fold = Path::new();
-        fold.move_to(pt(s, 0.39, 0.59));
-        fold.line_to(pt(s, 0.45, 0.63));
-        fold.line_to(pt(s, 0.38, 0.77));
-        fold.close();
-        scope.draw_path(
-            &fold,
-            Brush::solid(Color::from_rgb_u8(184, 218, 248)),
-            DrawStyle::Fill,
-        );
-
-        // Signature copper/amber Rust accent crease
-        let mut crease = Path::new();
-        crease.move_to(pt(s, 0.81, 0.23));
-        crease.line_to(pt(s, 0.45, 0.63));
-        crease.line_to(pt(s, 0.38, 0.77));
-        crease.line_to(pt(s, 0.39, 0.59));
-        crease.close();
-        scope.draw_path(
-            &crease,
-            Brush::solid(Color::from_rgb_u8(0xD9, 0x5A, 0x1B)),
-            DrawStyle::Fill,
-        );
+        draw_plane(scope, s);
     });
+}
+
+/// The plane of the brand mark alone.
+#[composable]
+pub(crate) fn PaperPlane(size: f32) {
+    Canvas(Modifier::empty().size_points(size, size), move |scope| {
+        let side = scope.size().width.min(scope.size().height);
+        if side > 0.0 {
+            draw_plane(scope, side);
+        }
+    });
+}
+
+fn draw_plane(scope: &mut dyn DrawScope, s: f32) {
+    // Origami paper airplane upper wing
+    let mut upper = Path::new();
+    upper.move_to(pt(s, 0.17, 0.49));
+    upper.line_to(pt(s, 0.81, 0.23));
+    upper.line_to(pt(s, 0.39, 0.59));
+    upper.close();
+    scope.draw_path(
+        &upper,
+        Brush::solid(Color::from_rgb_u8(255, 255, 255)),
+        DrawStyle::Fill,
+    );
+
+    // Lower right wing
+    let mut right_wing = Path::new();
+    right_wing.move_to(pt(s, 0.81, 0.23));
+    right_wing.line_to(pt(s, 0.63, 0.77));
+    right_wing.line_to(pt(s, 0.45, 0.63));
+    right_wing.close();
+    scope.draw_path(
+        &right_wing,
+        Brush::solid(Color::from_rgb_u8(240, 248, 255)),
+        DrawStyle::Fill,
+    );
+
+    // Shaded inner fold
+    let mut fold = Path::new();
+    fold.move_to(pt(s, 0.39, 0.59));
+    fold.line_to(pt(s, 0.45, 0.63));
+    fold.line_to(pt(s, 0.38, 0.77));
+    fold.close();
+    scope.draw_path(
+        &fold,
+        Brush::solid(Color::from_rgb_u8(184, 218, 248)),
+        DrawStyle::Fill,
+    );
+
+    // Signature copper/amber Rust accent crease
+    let mut crease = Path::new();
+    crease.move_to(pt(s, 0.81, 0.23));
+    crease.line_to(pt(s, 0.45, 0.63));
+    crease.line_to(pt(s, 0.38, 0.77));
+    crease.line_to(pt(s, 0.39, 0.59));
+    crease.close();
+    scope.draw_path(
+        &crease,
+        Brush::solid(Color::from_rgb_u8(0xD9, 0x5A, 0x1B)),
+        DrawStyle::Fill,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq)]

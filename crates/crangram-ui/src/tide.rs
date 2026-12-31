@@ -8,11 +8,15 @@ use std::{
     time::Duration,
 };
 
-use cranpose::{FrameEffect, prelude::*};
+use cranpose::{FrameEffect, liquid::GlassRipple, prelude::*};
 
 const RINGS: usize = 3;
 // The drift angle turns once in this time while nobody touches the app.
 const DRIFT_PERIOD: f32 = 52.0;
+// The waves on the edges of the glass turn once in this time while nobody touches the app.
+const WAVE_PERIOD: f32 = 16.0;
+// The length of these waves in dp.
+const WAVE_LENGTH: f32 = 210.0;
 const RING_LIFE: f32 = 1.15;
 const RING_SPEED: f32 = 1.25;
 // The drift slows down to a stop after this time without input, so a forgotten window costs
@@ -89,6 +93,8 @@ fn square_at(at: Point, size: Size) -> Option<usize> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TideFrame {
     drift: f32,
+    // The phase of the waves on the edges of the glass.
+    wave: f32,
     energy: f32,
     surge: f32,
     light: [f32; 3],
@@ -102,6 +108,16 @@ impl TideFrame {
         Self {
             drift,
             ..Self::default()
+        }
+    }
+
+    /// The waves on the edge of a glass. They are `height` dp high in still water and rise with it.
+    pub(crate) fn ripple(&self, height: f32) -> GlassRipple {
+        let stir = 1.0 + 1.4 * self.energy + (24.0 * self.surge.abs()).min(1.0);
+        GlassRipple {
+            height_dp: height * stir,
+            length_dp: WAVE_LENGTH,
+            phase: self.wave,
         }
     }
 
@@ -181,6 +197,7 @@ impl Motion {
         let drift = 1.0 - ((self.quiet_for - REST_AFTER) / REST_FADE).clamp(0.0, 1.0);
         let speed = TAU / DRIFT_PERIOD * drift * (1.0 + 4.0 * frame.energy);
         frame.drift = (frame.drift + speed * seconds) % TAU;
+        frame.wave = (frame.wave + speed * seconds * DRIFT_PERIOD / WAVE_PERIOD) % TAU;
         frame.energy *= (-seconds / 1.1).exp();
 
         let follow = 1.0 - (-seconds / 0.09).exp();

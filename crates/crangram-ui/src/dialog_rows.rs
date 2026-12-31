@@ -30,6 +30,7 @@ use crate::{
     data::{ChatSwipeAction, FolderLabel, FolderTags},
     drop_handler::{dropped_text_payload, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    list_pane::{ListPane, list_inset, pane_room},
     message_view::MessagePaneDrop,
     motion::{
         CountBadge, Entrance, RowOrder, TypingDots, entering, gliding, rememberPresence,
@@ -349,13 +350,16 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
             let spec = spec.clone();
             let visible_archive = visible_archive.clone();
             let pull_conn_for_list = Rc::clone(&pull_conn) as Rc<dyn NestedScrollConnection>;
+            ListPane(list, 0, palette);
             NestedScroll(pull_conn_for_list, move || {
                 LazyColumn(
-                    Modifier::empty().fill_max_size(),
+                    Modifier::empty()
+                        .fill_max_size()
+                        .padding_symmetric(list_inset(), 0.0),
                     list,
                     LazyColumnSpec::new().content_padding(PaddingValues::new(
                         0.0,
-                        ctx.top + 2.0,
+                        ctx.top + 2.0 + pane_room(),
                         0.0,
                         ctx.bottom + 8.0,
                     )),

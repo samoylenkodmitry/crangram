@@ -257,6 +257,20 @@ impl CrangramPalette {
         self
     }
 
+    /// The colours over clear glass. The small text there comes closer to the main text, since the
+    /// background shows through.
+    pub(crate) fn on_clear_glass(mut self) -> Self {
+        let ink = self.text_primary;
+        for (text, share) in [
+            (&mut self.text_secondary, 0.35),
+            (&mut self.text_muted, 0.45),
+            (&mut self.bubble_out_meta, 0.6),
+        ] {
+            *text = crate::glass::mix(*text, ink, share);
+        }
+        self
+    }
+
     // The colour of a wallpaper by night and by day: its mean, darker by night and lighter by day,
     // so text over it stays readable.
     const fn ground(backdrop: Backdrop) -> [Color; 2] {

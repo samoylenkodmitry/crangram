@@ -12,7 +12,7 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, CornerRadii, LazyColumn,
         LazyColumnSpec, LazyItems, LazyListScope, LazyListState, LazyRow, LazyRowSpec,
-        LinearArrangement, Modifier, Point, Row, RowSpec, SemanticsWidgetRole, Text,
+        LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec, SemanticsWidgetRole, Text,
         TextWithOptions, VerticalAlignment, composable, rememberLazyListState,
         rememberMutableStateOf,
     },
@@ -28,6 +28,7 @@ use crate::{
     },
     icons::{IconKind, VectorIcon},
     list_actions::{ActionChip, QuickMenu, QuickMenuItem, context_actions},
+    list_pane::{ListPane, list_inset, pane_room},
     motion::{CountBadge, Entrance, entering, rememberTouch},
     presentation::ChatViewModel,
     theme::{CrangramPalette, avatar_color, text_style},
@@ -336,10 +337,18 @@ pub(crate) fn ForumTopicsPage(
                 BoxSpec::new(),
                 move || {
                     let topics = Arc::clone(&topics);
+                    ListPane(list, 0, palette);
                     LazyColumn(
-                        Modifier::empty().fill_max_size(),
+                        Modifier::empty()
+                            .fill_max_size()
+                            .padding_symmetric(list_inset(), 0.0),
                         list,
-                        LazyColumnSpec::new().content_padding(padding),
+                        LazyColumnSpec::new().content_padding(PaddingValues::new(
+                            padding.start,
+                            padding.top + pane_room(),
+                            padding.end,
+                            padding.bottom,
+                        )),
                         move |scope| {
                             let count = topics.len() + 1;
                             let keys = Arc::clone(&topics);

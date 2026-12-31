@@ -16,6 +16,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     dialog_rows::DialogRowsContext,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    list_pane::ListPane,
     presentation::DialogListViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -39,6 +40,9 @@ pub(crate) fn RecentSearches(
         BoxSpec::new(),
         move || {
             let rows = Arc::clone(&peers);
+            if !rows.is_empty() {
+                ListPane(list, usize::from(frequent.is_some()), palette);
+            }
             LazyColumn(
                 Modifier::empty().fill_max_size(),
                 list,

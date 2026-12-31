@@ -7,14 +7,20 @@ use std::{
 
 use cranpose::{
     liquid::{
-        Glass, GlassContourHighlight, GlassShadow, GlassSpecularHighlight, GlassTouch, LiquidShape,
+        Glass, GlassContourHighlight, GlassDynamics, GlassInnerRim, GlassShadow,
+        GlassSpecularHighlight, GlassTouch, LiquidModifierExt, LiquidShape,
     },
     prelude::*,
 };
 
-use crate::data::{GlassKnob, GlassLook, GlassStyle, GlassSurface, GlassTuning};
+use crate::{
+    data::{GlassKnob, GlassLook, GlassStyle, GlassSurface, GlassTuning},
+    tide::local_tide,
+};
 
 const OUTLINE_DP: f32 = 0.34;
+// The light on the inner line comes from the upper left, and returns from the lower right.
+const INNER_LIGHT: f32 = -2.3;
 
 /// The glass of the app under this part of the UI.
 #[derive(Clone, Copy, PartialEq)]
@@ -55,19 +61,28 @@ pub(crate) fn is_transparency_reduced() -> bool {
         .is_some_and(|live| live.reduce_transparency)
 }
 
-/// The surface of a button in `tint`. Clear glass keeps the colour of a coloured button, so the
-/// label stays readable.
-pub(crate) fn button_surface(tint: Color) -> GlassSurface {
-    let style = local_live_glass()
+/// The colour of a label on a button. Clear glass lets the day through, where a light label is hard
+/// to read, so it takes dark ink.
+pub(crate) fn label_ink(label: Color) -> Color {
+    const INK: Color = Color::from_rgb_u8(0x0B, 0x24, 0x30);
+    let is_day = local_live_glass()
         .current()
-        .map_or_else(GlassStyle::default, |live| {
-            live.tuning.with(GlassTuning::style)
-        });
-    if style == GlassStyle::Clear && is_coloured(tint) {
-        GlassSurface::Accents
+        .is_some_and(|live| !live.is_dark);
+    if is_day && is_clear() && luma(label) > 0.8 {
+        INK.with_alpha(label.3)
     } else {
-        GlassSurface::Pills
+        label
     }
+}
+
+/// Whether the surfaces are clear glass.
+pub(crate) fn is_clear() -> bool {
+    local_live_glass().current().is_some_and(|live| {
+        !live.reduce_transparency
+            && live
+                .tuning
+                .with(|tuning| tuning.style() == GlassStyle::Clear)
+    })
 }
 
 /// The material of `surface`. A part rendered alone gets the shipped one.
@@ -89,6 +104,19 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
 impl Material {
     fn value(&self, knob: GlassKnob) -> f32 {
         self.look.value(knob)
+    }
+
+    /// Lays the glass on `modifier`. The water behind the app moves its edge.
+    pub(crate) fn lay(&self, modifier: Modifier, shape: LiquidShape, tint: Color) -> Modifier {
+        let glass = self.glass(shape, tint);
+        let height = self.value(GlassKnob::Wave);
+        match local_tide().filter(|_| height > 0.0 && !self.reduce_transparency) {
+            Some(tide) => modifier.glass_effect_with(glass, move || GlassDynamics {
+                ripple: Some(tide.frame().ripple(height)),
+                ..GlassDynamics::default()
+            }),
+            None => modifier.glass_effect(glass),
+        }
     }
 
     /// The glass of `surface` over `tint`.
@@ -144,6 +172,14 @@ impl Material {
             .touch(GlassTouch::Lift);
         glass.adaptive_frost = self.value(GlassKnob::Frost);
         glass.specular_highlight = Some(self.rim());
+        let line = self.value(GlassKnob::InnerLine);
+        let glint = self.value(GlassKnob::Glints);
+        glass.inner_rim = (line > 0.0 || glint > 0.0).then(|| GlassInnerRim {
+            depth_dp: self.value(GlassKnob::GlowDepth),
+            amount: line,
+            angle_radians: INNER_LIGHT,
+            glint,
+        });
         glass.contour_highlight = Some(GlassContourHighlight {
             height_dp: OUTLINE_DP,
             offset_dp: -OUTLINE_DP,
@@ -189,10 +225,6 @@ impl Material {
         });
         Color(tint.0, tint.1, tint.2, tint.3.min(most))
     }
-}
-
-fn is_coloured(Color(red, green, blue, _): Color) -> bool {
-    red.max(green).max(blue) - red.min(green).min(blue) > 0.35
 }
 
 fn luma(color: Color) -> f32 {

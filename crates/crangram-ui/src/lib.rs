@@ -80,6 +80,7 @@ mod instant_view_sheet;
 mod invite_links_dialog;
 mod keyboard_nav;
 mod list_actions;
+mod list_pane;
 mod live_glass;
 mod live_location_effects;
 mod live_photo_view;
