@@ -32,6 +32,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         default_folder_id: None,
         forum_topic_layout: crangram_client::ForumTopicLayout::VerticalList,
         active_private_no_forwards: None,
+        active_contact_policy: crangram_client::ContactPolicy::Free,
         interactive_emoji: None,
         dialogs: vec![DialogSummary {
             id: CHAT,

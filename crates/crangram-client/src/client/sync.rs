@@ -200,6 +200,9 @@ pub(super) fn open_chat(
             fetch_history(c, chat_id, 0);
         }
     }
+    if let Some(chat) = chat {
+        super::contact_policy::ensure(c, chat);
+    }
     super::bot_interactions::on_open_chat(c, chat);
     c.mark_dirty_slices(DirtySlices::ACTIVE_CHAT.union(DirtySlices::MESSAGES));
 }
@@ -1763,18 +1766,48 @@ pub(crate) fn ingest_users_chats(
     users: &[enums::User],
     chats: &[enums::Chat],
 ) {
+    ingest_profiles(c, users, chats, None);
+}
+
+pub(super) fn ingest_full_profile(c: &mut TelegramClient, response: &types::users::UserFull) {
+    let chat = ChatId::User(response.full_user.id);
+    ingest_profiles(c, &response.users, &response.chats, Some(chat));
+    super::contact_policy::resolve(c, chat, &response.full_user);
+}
+
+fn ingest_profiles(
+    c: &mut TelegramClient,
+    users: &[enums::User],
+    chats: &[enums::Chat],
+    resolving: Option<ChatId>,
+) {
     let now_secs = unix_time_secs() as i32;
     let self_uid = c.session.user_id;
     for user in users {
         if let Some(mut rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
             let is_self = rec.is_self || self_uid == Some(uid);
+            let mut changed = true;
             if let Some(prev) = c.users.get(&uid) {
                 rec.can_pin = prev.can_pin;
+                if matches!(user, enums::User::User(u) if u.min) {
+                    rec.is_contact = prev.is_contact;
+                    rec.contact_hint = prev.contact_hint;
+                    rec.access_hash = prev.access_hash;
+                }
+                changed =
+                    rec.contact_hint != prev.contact_hint || rec.is_contact != prev.is_contact;
+                if !changed {
+                    rec.contact_policy = prev.contact_policy;
+                }
             }
             super::bot_management::record_special_bot_user(c, &rec);
             c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
+            if changed && resolving != Some(chat) && c.active_chat == Some(chat) {
+                super::contact_policy::ensure(c, chat);
+                c.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
             if is_self || c.dialogs.contains_key(&chat.stable_key()) || c.active_chat == Some(chat)
             {
                 queue_peer_avatar(c, chat);

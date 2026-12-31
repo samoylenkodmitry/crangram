@@ -92,6 +92,14 @@ pub(crate) struct ChatUiState {
 }
 
 impl ChatUiState {
+    pub(crate) fn contact_policy(&self, chat: ChatId) -> crangram_client::ContactPolicy {
+        if self.active_chat == Some(chat) && matches!(chat, ChatId::User(_)) {
+            self.messages.active_contact_policy
+        } else {
+            crangram_client::ContactPolicy::Free
+        }
+    }
+
     pub(crate) fn draft_target(&self, chat: ChatId) -> DraftTarget {
         let topic_id = self
             .messages
@@ -830,8 +838,14 @@ impl ChatViewModel {
         }
     }
 
+    pub(crate) fn on_refresh_contact_policy(&self) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshContactPolicy(self.chat));
+    }
+
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
         if !self.connection().value().can_submit_message()
+            || !self.ui_state.value().contact_policy(chat).can_send()
             || self.scheduled_send().value() == ScheduledSend::Pending
             || self.pending_text.borrow().is_some()
         {

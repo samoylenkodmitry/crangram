@@ -553,6 +553,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::shared_folders::on_disconnect(c);
     super::two_step::on_disconnect(c);
     super::profile_media::on_disconnect(c);
+    super::contact_policy::disconnect(c);
     super::bot_interactions::on_disconnect(c);
     super::bot_extensions::on_disconnect(c);
     super::emoji_suggestions::on_disconnect(c);

@@ -131,6 +131,8 @@ mod cdn;
 mod channel_direct_messages;
 mod channel_feed;
 pub mod chat_settings;
+mod contact_policy;
+pub use contact_policy::ContactPolicy;
 mod checkout;
 pub use checkout::{
     Checkout, CheckoutStatus, ContactField, InvoiceOffer, InvoiceReview, OrderDetails, OrderQuote,

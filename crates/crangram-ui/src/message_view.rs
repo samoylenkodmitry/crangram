@@ -517,6 +517,7 @@ pub(crate) fn MessagePane(
         DraftEffects(target, field, vm);
         field
     });
+    let contact_policy = state.contact_policy(chat_id);
     let dialog = state.dialog;
     // Editing must never change the draft, its selection or its undo history.
     let composer_state = match &composer_mode {
@@ -598,7 +599,7 @@ pub(crate) fn MessagePane(
         && (!state.messages.forum_topics.is_empty()
             || forum_paging != crangram_client::ForumPaging::Complete);
     let topics_open = in_forum && forum_page == ForumPage::Topics;
-    let can_post = dialog.as_ref().is_none_or(|d| d.can_post);
+    let can_post = contact_policy.can_send() && dialog.as_ref().is_none_or(|d| d.can_post);
     // A rich paste can send an attachment immediately, even without a focused editor.
     let accepts_paste =
         is_active && can_post && conversation_visible && !topics_open && !search_open;
@@ -1704,6 +1705,8 @@ pub(crate) fn MessagePane(
                         },
                         palette,
                     );
+                } else if !contact_policy.can_send() {
+                    ContactBar(contact_policy, palette, vm);
                 } else if !can_post && !pending_secret {
                     Unfolding(is_muted, move || UnmuteBar(chat_id, palette, vm));
                 } else {
@@ -1992,6 +1995,54 @@ fn ScrollToBottomFab(
                             text_style(10.5, FontWeight::BOLD, palette.text_on_accent),
                         );
                     },
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn ContactBar(
+    policy: crangram_client::ContactPolicy,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    use crangram_client::ContactPolicy;
+    let Some(reason) = policy.restriction() else {
+        return;
+    };
+    let bottom = window_insets().safe_area.bottom;
+    Row(
+        crate::glass::panel(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_each(12.0, 6.0, 12.0, bottom + 8.0),
+            23.0,
+            palette.surface,
+        )
+        .test_tag("contact-policy")
+        .padding_symmetric(14.0, 10.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Text(
+                reason.clone(),
+                Modifier::empty().weight(1.0),
+                text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+            if policy != ContactPolicy::Checking {
+                let label = if policy == ContactPolicy::Unavailable {
+                    "Retry"
+                } else {
+                    "Check again"
+                };
+                PillButton(
+                    label.to_string(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    Modifier::empty().test_tag("contact-policy-retry"),
+                    move || vm.get().on_refresh_contact_policy(),
                 );
             }
         },

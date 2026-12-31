@@ -5,6 +5,7 @@ mod link_previews;
 mod quotes;
 
 mod comments;
+mod contact_policy;
 mod downloads;
 mod fact_check;
 mod forwarding;
