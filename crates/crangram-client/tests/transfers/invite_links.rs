@@ -565,3 +565,154 @@ fn invite_links_cursor_pagination_loads_second_pages_with_exact_cursors() {
         vec![(0, None), (1_700_000_111, Some((901, 901_777)))]
     );
 }
+
+fn requester_page(user_id: i64, date: i32) -> Vec<u8> {
+    types::messages::ChatInviteImporters {
+        count: 2,
+        importers: vec![types::ChatInviteImporter {
+            requested: true,
+            via_chatlist: false,
+            user_id,
+            date,
+            about: None,
+            approved_by: None,
+        }],
+        users: vec![sample_user(user_id, "Requester", user_id * 10)],
+    }
+    .to_bytes()
+}
+
+#[test]
+fn request_search_paginates_with_the_server_query_and_discards_superseded_replies() {
+    let chat = ChatId::Group(951);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&calls);
+    let mut app = SignedIn::new(move |data| {
+        if GetExportedChatInvites::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::messages::ExportedChatInvites {
+                    count: 0,
+                    invites: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetChatInviteImporters::from_bytes(data) {
+            assert!(req.requested && req.link.is_none());
+            let cursor = match req.offset_user {
+                enums::InputUser::InputUser(user) => Some((user.user_id, user.access_hash)),
+                enums::InputUser::Empty(_) => None,
+                _ => panic!("unexpected cursor"),
+            };
+            lock(&observed).push((req.q.clone(), req.offset_date, cursor));
+            return match req.q.as_deref() {
+                None => Reply::Result(requester_page(910, 10)),
+                Some("Ада") if cursor.is_none() => Reply::Result(requester_page(911, 11)),
+                Some("Ада") => Reply::Result(requester_page(912, 12)),
+                Some("old") => Reply::Hold,
+                Some("next") => Reply::FlushOldestHeldResult(requester_page(913, 13)),
+                _ => panic!("unexpected search"),
+            };
+        }
+        assert!(
+            HideAllChatJoinRequests::from_bytes(data).is_err(),
+            "bulk decision escaped the filter"
+        );
+        assert!(
+            HideChatJoinRequest::from_bytes(data).is_err(),
+            "decision for a stale row"
+        );
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    let search = |query: &str| ClientCommand::SearchJoinRequests {
+        chat,
+        query: query.into(),
+    };
+    app.client.dispatch(search("old"));
+    app.client.tick();
+    app.client.dispatch(search(" Ада "));
+    app.client.tick();
+    app.client.dispatch(search("Ада"));
+    app.client
+        .dispatch(ClientCommand::LoadMoreJoinRequests { chat });
+    app.client.tick();
+    let state = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("filtered");
+    assert_eq!(state.request_query, "Ада");
+    assert_eq!(
+        state
+            .pending_requests
+            .iter()
+            .map(|row| row.user_id)
+            .collect::<Vec<_>>(),
+        [911, 912]
+    );
+    assert!(!state.has_more_requests && !state.loading && !state.loading_more);
+    app.client.dispatch(ClientCommand::DecideAllJoinRequests {
+        chat,
+        link: None,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.dispatch(ClientCommand::DecideJoinRequest {
+        chat,
+        user_id: 910,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.tick();
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    let refreshed = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("refresh");
+    assert_eq!(refreshed.request_query, "Ада");
+    assert_eq!(refreshed.pending_requests.len(), 1);
+    assert_eq!(refreshed.pending_requests[0].user_id, 911);
+    assert!(refreshed.has_more_requests);
+
+    app.client.dispatch(search("next"));
+    app.client.tick();
+    let state = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("new query");
+    assert_eq!(state.request_query, "next");
+    assert!(state.loading && state.pending_requests.is_empty());
+    app.client.dispatch(search("  "));
+    app.client.tick();
+    let state = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("cleared");
+    assert!(state.request_query.is_empty() && !state.loading);
+    assert_eq!(state.pending_requests[0].user_id, 910);
+    app.client.dispatch(ClientCommand::CloseChatInvites);
+    app.client.dispatch(search("old"));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().chat_invites.is_none());
+    assert_eq!(
+        *lock(&calls),
+        [
+            (None, 0, None),
+            (Some("old".into()), 0, None),
+            (Some("Ада".into()), 0, None),
+            (Some("Ада".into()), 11, Some((911, 9110))),
+            (Some("Ада".into()), 0, None),
+            (Some("next".into()), 0, None),
+            (None, 0, None),
+        ]
+    );
+}

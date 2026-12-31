@@ -70,6 +70,7 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
             request_needed: false,
         }],
         revoked_links: vec![],
+        request_query: String::new(),
         pending_requests: vec![PendingJoinRequestView {
             user_id: 801,
             name: "Ada Lovelace".into(),
@@ -170,4 +171,79 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
         cmd,
         ClientCommand::LoadMoreJoinRequests { chat } if *chat == group
     )));
+}
+
+#[test]
+fn join_request_search_hides_old_results_and_bulk_actions_while_filtering() {
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let group = ChatId::Group(414);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(group));
+    let mut invites = ChatInvitesState::for_chat(group);
+    invites.pending_requests.push(PendingJoinRequestView {
+        user_id: 809,
+        name: "Unfiltered".into(),
+        username: None,
+        about: None,
+        date: 1_700_000_000,
+        via_chatlist: false,
+    });
+    invites.pending_requests_total = 1;
+    snap.chat_invites = Some(invites.clone());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&events);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let preview = crangram_ui::PreviewCommands::new(move |cmd| log.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), preview, Some(Rc::clone(&time)));
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("invites-tab-requests").click());
+    time.run_current();
+    robot.wait_for_idle();
+    assert!(robot.find_by_tag("join-request-approve-809").exists());
+    assert!(robot.find_by_tag("join-requests-approve-all").click());
+    robot.wait_for_idle();
+    assert!(robot.find_by_tag("join-request-search").click());
+    assert!(robot.shell_mut().on_paste(" Ада "));
+    time.run_current();
+    robot.wait_for_idle();
+    assert!(!robot.find_by_tag("join-request-approve-809").exists());
+    assert!(!robot.find_by_text("Confirm Approve All").exists());
+    assert!(!events.borrow().iter().any(
+        |cmd| matches!(cmd, ClientCommand::SearchJoinRequests { query, .. } if !query.is_empty())
+    ));
+    time.advance_until_idle();
+    robot.wait_for_idle();
+    assert!(events.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SearchJoinRequests { chat, query } if *chat == group && query == "Ада"
+    )));
+    let original = invites.clone();
+    invites.request_query = "Ада".into();
+    invites.pending_requests[0].name = "Ада".into();
+    invites.pending_requests[0].user_id = 810;
+    snap.chat_invites = Some(invites);
+    updates.set(snap.clone());
+    time.run_current();
+    robot.wait_for_idle();
+    assert!(!robot.find_by_tag("join-requests-approve-all").exists());
+    assert!(!robot.find_by_tag("join-requests-decline-all").exists());
+    assert!(robot.find_by_tag("join-request-approve-810").click());
+    assert!(events.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::DecideJoinRequest { chat, user_id: 810, decision: JoinRequestDecision::Approve } if *chat == group
+    )));
+    events.borrow_mut().clear();
+    assert!(robot.find_by_tag("clear-search").click());
+    time.run_current();
+    robot.wait_for_idle();
+    assert!(!robot.find_by_tag("join-request-approve-810").exists());
+    assert!(events.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SearchJoinRequests { chat, query } if *chat == group && query.is_empty()
+    )));
+    snap.chat_invites = Some(original);
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_idle();
+    assert!(robot.find_by_tag("join-requests-approve-all").exists());
+    assert!(!robot.find_by_text("Confirm Approve All").exists());
 }

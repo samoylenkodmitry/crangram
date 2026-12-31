@@ -9,21 +9,21 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, ImeAction, LinearArrangement, Modifier, Row,
         RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
-        remember, rememberMutableStateOf,
+        remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{DialogSpec, FlowRow, FlowSpec},
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 use cranpose_services::unix_time_secs;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    presentation::ChatInvitesViewModel,
+    presentation::{ChatInvitesViewModel, search_queries},
     theme::{CrangramPalette, text_style},
     widgets::{
-        ConfirmActionRow, CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField,
-        glass_modal_modifier, single_line_options,
+        Callback, ConfirmActionRow, CrangramVerticalScrollbar, InputFieldSpec, PillButton,
+        SearchInput, StyledSearchField, StyledTextField, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -126,7 +126,7 @@ pub(crate) fn ChatInvitesDialog(
     let request_needed = rememberMutableStateOf(|| false);
     let confirm_revoke = rememberMutableStateOf(|| None::<String>);
     let confirm_delete = rememberMutableStateOf(|| None::<String>);
-    let confirm_bulk = rememberMutableStateOf(|| None::<JoinRequestDecision>);
+    let search = rememberKeyed(state.chat, |_| SearchInput::new(&state.request_query));
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     let chat = state.chat;
@@ -164,7 +164,7 @@ pub(crate) fn ChatInvitesDialog(
                                 move || {
                                     Text(
                                         "Invite Links & Requests",
-                                        Modifier::empty(),
+                                        Modifier::empty().weight(1.0),
                                         text_style(17.0, FontWeight::BOLD, palette.text_primary),
                                     );
                                     Row(
@@ -280,7 +280,7 @@ pub(crate) fn ChatInvitesDialog(
                                     );
                                 }
                                 InvitesTab::Requests => {
-                                    JoinRequestsSection(chat, &s, confirm_bulk, vm, palette);
+                                    JoinRequestsSection(chat, &s, search, vm, palette);
                                 }
                             }
                         },
@@ -726,15 +726,48 @@ fn InviteLinkRow(
 fn JoinRequestsSection(
     chat: ChatId,
     state: &ChatInvitesState,
-    confirm_bulk: cranpose::MutableState<Option<JoinRequestDecision>>,
+    search: SearchInput,
     vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
     let busy = state.busy;
     let loading_more = state.loading_more;
-    if state.pending_requests.is_empty() {
+    CollectFlow(
+        chat,
+        search_queries(snapshotFlow(move || search.field.text())),
+        move |query| vm.get().on_search_requests(chat, query),
+    );
+    StyledSearchField(
+        search,
+        "Search requests".into(),
+        None,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("join-request-search"),
+        palette,
+        Some(Callback::new(move || {
+            search.field.set_text("");
+        })),
+        Some(Callback::new(move || {
+            vm.get().on_search_requests(chat, search.field.text());
+        })),
+    );
+    let waiting = search
+        .field
+        .with_text(|text| text.trim() != state.request_query);
+    let filtered = !state.request_query.is_empty();
+    if waiting || state.pending_requests.is_empty() {
+        let message = if waiting || state.loading {
+            "Loading requests…"
+        } else if state.error.is_some() {
+            return;
+        } else if filtered {
+            "No matching requests."
+        } else {
+            "No pending join requests."
+        };
         Text(
-            "No pending join requests.",
+            message,
             Modifier::empty()
                 .padding_vertical(12.0)
                 .test_tag("join-requests-empty"),
@@ -743,6 +776,46 @@ fn JoinRequestsSection(
         return;
     }
 
+    if !filtered && !state.loading {
+        BulkJoinActions(chat, busy, vm, palette);
+    }
+
+    for req in state.pending_requests.iter().cloned() {
+        JoinRequestRow(chat, req, busy, vm, palette);
+    }
+
+    if state.has_more_requests {
+        PillButton(
+            if loading_more {
+                "Loading more…"
+            } else {
+                "Load more requests"
+            }
+            .to_owned(),
+            palette.surface,
+            palette.accent_text,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("invites-load-more-requests"),
+            move || {
+                if !loading_more {
+                    vm.get().on_load_more_requests(chat);
+                }
+            },
+        );
+    }
+}
+
+#[composable]
+fn BulkJoinActions(
+    chat: ChatId,
+    busy: bool,
+    vm: Handle<ChatInvitesViewModel>,
+    palette: CrangramPalette,
+) {
+    let confirm_bulk = rememberKeyed(chat, |_| {
+        cranpose::prelude::mutableStateOf(None::<JoinRequestDecision>)
+    });
     if let Some(decision) = confirm_bulk.get() {
         let (prompt, button) = match decision {
             JoinRequestDecision::Approve => {
@@ -793,31 +866,6 @@ fn JoinRequestsSection(
                         }
                     },
                 );
-            },
-        );
-    }
-
-    for req in state.pending_requests.iter().cloned() {
-        JoinRequestRow(chat, req, busy, vm, palette);
-    }
-
-    if state.has_more_requests {
-        PillButton(
-            if loading_more {
-                "Loading more…"
-            } else {
-                "Load more requests"
-            }
-            .to_owned(),
-            palette.surface,
-            palette.accent_text,
-            Modifier::empty()
-                .fill_max_width()
-                .test_tag("invites-load-more-requests"),
-            move || {
-                if !loading_more {
-                    vm.get().on_load_more_requests(chat);
-                }
             },
         );
     }
