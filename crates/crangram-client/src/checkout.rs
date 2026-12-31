@@ -39,6 +39,29 @@ pub enum CheckoutStatus {
     Unavailable,
     /// The validated form contains no payment credentials.
     Review(std::sync::Arc<InvoiceReview>),
+    /// Verified one-time Stars invoice, before any authorization.
+    StarsReview(std::sync::Arc<InvoiceReview>),
+    /// The buyer must approve the displayed recipient and amount for this session.
+    ConfirmStars(std::sync::Arc<InvoiceReview>),
+    /// State after explicit payment confirmation.
+    Payment(StarPayment),
+}
+
+/// The server's response determines whether another attempt is appropriate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StarPayment {
+    /// The request has been submitted exactly once.
+    Sending,
+    /// Telegram returned a successful payment result.
+    Paid,
+    /// The balance is too low for this invoice.
+    LowBalance,
+    /// Telegram rejected this form. Fetch and review a new one.
+    RefreshRequired,
+    /// The connection was not available at the point of submission.
+    Offline,
+    /// Telegram did not establish whether the charge succeeded.
+    Unconfirmed,
 }
 
 /// One item in a price breakdown.

@@ -50,14 +50,14 @@ fn contacts(invoice: &types::Invoice) -> (Vec<ContactField>, Vec<ContactField>) 
     (fields, provider)
 }
 
-pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<InvoiceReview> {
+pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<(InvoiceReview, Option<i64>)> {
     use enums::payments::PaymentForm;
-    let (invoice, title, bot, users) = match PaymentForm::from_bytes(bytes).ok()? {
+    let (invoice, title, bot, users, mut form_id) = match PaymentForm::from_bytes(bytes).ok()? {
         PaymentForm::PaymentForm(f) if f.invoice.currency != "XTR" => {
-            (f.invoice, f.title, f.bot_id, f.users)
+            (f.invoice, f.title, f.bot_id, f.users, None)
         }
         PaymentForm::Stars(f) if f.invoice.currency == "XTR" => {
-            (f.invoice, f.title, f.bot_id, f.users)
+            (f.invoice, f.title, f.bot_id, f.users, Some(f.form_id))
         }
         _ => return None,
     };
@@ -96,18 +96,35 @@ pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<InvoiceReview> 
     if seller.is_none() && !fields.is_empty() {
         return None;
     }
-    Some(InvoiceReview {
-        offer: offer.clone(),
-        title,
-        seller: seller.unwrap_or_else(|| format!("Bot {bot}")),
-        lines,
-        subtotal: price(&offer.currency, total)?,
-        fields,
-        provider_fields,
-        recurring: invoice.recurring || invoice.subscription_period.is_some(),
-        flexible: invoice.flexible,
-        quote: OrderQuote::Editing,
-    })
+    let recurring = invoice.recurring || invoice.subscription_period.is_some();
+    // Other checkout types require additional consent or provider support.
+    if form_id == Some(0)
+        || seller.is_none()
+        || title.trim().is_empty()
+        || !fields.is_empty()
+        || recurring
+        || invoice.terms_url.is_some()
+        || invoice.max_tip_amount.is_some()
+        || invoice.email_to_provider
+        || invoice.phone_to_provider
+    {
+        form_id = None;
+    }
+    Some((
+        InvoiceReview {
+            offer: offer.clone(),
+            title,
+            seller: seller.unwrap_or_else(|| format!("Bot {bot}")),
+            lines,
+            subtotal: price(&offer.currency, total)?,
+            fields,
+            provider_fields,
+            recurring,
+            flexible: invoice.flexible,
+            quote: OrderQuote::Editing,
+        },
+        form_id,
+    ))
 }
 
 pub(super) fn delivery(bytes: &[u8], review: &InvoiceReview) -> Option<OrderQuote> {

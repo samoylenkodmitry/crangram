@@ -153,7 +153,7 @@ pub use contact_policy::ContactPolicy;
 mod checkout;
 pub use checkout::{
     Checkout, CheckoutStatus, ContactField, InvoiceOffer, InvoiceReview, OrderDetails, OrderQuote,
-    PriceLine, ShippingChoice,
+    PriceLine, ShippingChoice, StarPayment,
 };
 mod invoice;
 mod paid_album;
