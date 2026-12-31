@@ -39,10 +39,7 @@ pub(super) fn load(c: &mut TelegramClient) {
 }
 
 fn decode(amount: &enums::StarsAmount) -> Option<StarsBalance> {
-    let enums::StarsAmount::StarsAmount(stars) = amount else {
-        return None;
-    };
-    StarAmount::from_parts(stars.amount, stars.nanos).map(StarsBalance::Available)
+    StarAmount::from_wire(amount).map(StarsBalance::Available)
 }
 
 fn waiting(c: &TelegramClient, seq: u64) -> bool {

@@ -177,6 +177,11 @@ fn StatsHeader(
         None => None,
     };
     let refresh_chat = state.chat;
+    let can_load_revenue = matches!(
+        &state.payload,
+        Some(ChatStatsPayload::Broadcast(summary))
+            if *summary.revenue == crangram_client::ChannelRevenue::Unloaded
+    );
 
     Row(
         Modifier::empty().fill_max_width(),
@@ -225,6 +230,18 @@ fn StatsHeader(
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     if let Some(chat) = refresh_chat {
+                        if can_load_revenue {
+                            PillButton(
+                                "Revenue".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("stats-revenue"),
+                                move || {
+                                    vm.get()
+                                        .on_revenue(chat, crangram_client::RevenueUnit::Stars);
+                                },
+                            );
+                        }
                         VectorIconButtonWithModifier(
                             IconKind::Refresh,
                             IconButtonSpec::round(palette.surface, palette.text_secondary, 32.0),
@@ -274,6 +291,7 @@ fn BroadcastStatsBody(
     vm: Handle<ChatStatsViewModel>,
     palette: CrangramPalette,
 ) {
+    ChannelRevenuePanel(chat, *summary.revenue, vm, palette);
     let kpis = [
         ("Followers", summary.followers, "stats-kpi-followers"),
         ("Views / post", summary.views_per_post, "stats-kpi-views"),
@@ -322,6 +340,86 @@ fn BroadcastStatsBody(
             });
         }
     }
+}
+
+#[composable]
+fn ChannelRevenuePanel(
+    chat: ChatId,
+    revenue: crangram_client::ChannelRevenue,
+    vm: Handle<ChatStatsViewModel>,
+    palette: CrangramPalette,
+) {
+    use crangram_client::{ChannelRevenue, RevenueUnit};
+    let (label, unit) = match revenue {
+        ChannelRevenue::Hidden | ChannelRevenue::Unloaded => return,
+        ChannelRevenue::Loading(_) => {
+            return StatsLoadingRow("Loading revenue…", "stats-revenue-loading", palette);
+        }
+        ChannelRevenue::Failed(unit) => {
+            Text(
+                "Channel revenue is unavailable. Check your access or retry.",
+                Modifier::empty().test_tag("stats-revenue-error"),
+                text_style(13., FontWeight::NORMAL, palette.text_secondary),
+            );
+            ("Retry revenue", unit)
+        }
+        ChannelRevenue::Ready(values) => {
+            SectionHeading(
+                match values.overall.unit() {
+                    RevenueUnit::Stars => "Channel Star revenue",
+                    RevenueUnit::Ton => "Channel ad revenue in TON",
+                },
+                palette,
+            );
+            for (name, value) in [
+                ("Total earned", values.overall),
+                ("Current balance", values.current),
+                ("Available", values.available),
+            ] {
+                Text(
+                    format!("{name} · {value}"),
+                    Modifier::empty(),
+                    text_style(15., FontWeight::MEDIUM, palette.text_primary),
+                );
+            }
+            let hint = if values.withdrawal_enabled {
+                "Withdrawals enabled".into()
+            } else if let Some(at) = values.next_withdrawal_at {
+                format!(
+                    "Next withdrawal · {}",
+                    crate::schedule_picker::delivery_label(at)
+                )
+            } else {
+                "Withdrawals unavailable".into()
+            };
+            Text(
+                hint,
+                Modifier::empty().test_tag("stats-revenue-availability"),
+                text_style(13., FontWeight::NORMAL, palette.text_secondary),
+            );
+            ("Refresh revenue", values.overall.unit())
+        }
+    };
+    PillButton(
+        label.into(),
+        palette.surface,
+        palette.accent_text,
+        Modifier::empty().fill_max_width().test_tag("stats-revenue"),
+        move || vm.get().on_revenue(chat, unit),
+    );
+    let (switch, other) = match unit {
+        RevenueUnit::Stars => ("View ad revenue in TON", RevenueUnit::Ton),
+        RevenueUnit::Ton => ("View Star revenue", RevenueUnit::Stars),
+    };
+    PillButton(
+        switch.into(),
+        palette.surface,
+        palette.accent_text,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("stats-revenue-switch"),
+        move || vm.get().on_revenue(chat, other),
+    );
 }
 
 #[composable]

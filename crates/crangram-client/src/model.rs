@@ -4306,6 +4306,8 @@ pub enum ClientCommand {
         /// Target broadcast channel or supergroup.
         chat: ChatId,
     },
+    /// Request read-only revenue balances for the open channel.
+    LoadChannelRevenue(ChatId, crate::RevenueUnit),
     /// Closes the channel/supergroup statistics modal.
     CloseChatStats,
     /// Resolves a deferred statistics graph token (`stats.loadAsyncGraph`, `G10`).
