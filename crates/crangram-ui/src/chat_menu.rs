@@ -40,6 +40,7 @@ pub(crate) struct ChatMenu {
     pub(crate) is_muted: bool,
     pub(crate) translations_disabled: bool,
     pub(crate) history: bool,
+    pub(crate) topics: bool,
     pub(crate) pinned: bool,
     pub(crate) discussion: Option<i64>,
     pub(crate) security: bool,
@@ -125,6 +126,12 @@ fn ChatMenuCard(
                         vm.get().on_open_secret_sheet();
                     },
                 );
+            }
+            if menu.topics {
+                ChatMenuRow(IconKind::Menu, "Topic layout", palette, move || {
+                    close();
+                    vm.get().on_open_topic_layouts();
+                });
             }
             if menu.pinned {
                 ChatMenuRow(IconKind::Pin, "Pinned messages", palette, move || {

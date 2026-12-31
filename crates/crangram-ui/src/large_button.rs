@@ -17,6 +17,8 @@ pub(crate) struct LargeButtonSpec {
     leading: Option<IconKind>,
     trailing: Option<IconKind>,
     is_main: bool,
+    fills_width: bool,
+    height: f32,
 }
 
 impl LargeButtonSpec {
@@ -26,6 +28,8 @@ impl LargeButtonSpec {
             leading: None,
             trailing: Some(trailing),
             is_main: true,
+            fills_width: true,
+            height: 84.0,
         }
     }
 
@@ -35,6 +39,17 @@ impl LargeButtonSpec {
             leading: Some(leading),
             trailing: None,
             is_main: false,
+            fills_width: true,
+            height: 64.0,
+        }
+    }
+
+    /// A button over the end of a list, as wide as its label.
+    pub(crate) fn floating(label: impl Into<String>, leading: IconKind) -> Self {
+        Self {
+            fills_width: false,
+            height: 72.0,
+            ..Self::with_icon(label, leading)
         }
     }
 
@@ -57,17 +72,17 @@ pub(crate) fn LargeButton(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
-    const MAIN_HEIGHT: f32 = 84.0;
-    const HEIGHT: f32 = 64.0;
     let (glass, ink) = spec.colours(palette);
     let ink = if enabled { ink } else { ink.with_alpha(0.55) };
-    let height = if spec.is_main { MAIN_HEIGHT } else { HEIGHT };
-    let mut surface = crate::glass::pill(
-        modifier.fill_max_width().height_in(height, f32::INFINITY),
-        glass,
-    )
+    let place = modifier.height_in(spec.height, f32::INFINITY);
+    let place = if spec.fills_width {
+        place.fill_max_width()
+    } else {
+        place
+    };
+    let mut surface = crate::glass::pill(place, glass)
     .semantics(move |config| {
-        config.role = Some(cranpose::SemanticsWidgetRole::Button);
+        config.role = Some(SemanticsWidgetRole::Button);
         config.enabled = enabled;
     });
     if enabled {
@@ -82,19 +97,21 @@ pub(crate) fn LargeButton(
                 leading,
                 trailing,
                 is_main,
+                fills_width,
+                ..
             } = spec.clone();
             Row(
                 Modifier::empty(),
                 RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(if is_main {
-                        10.0
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(if is_main || !fills_width {
+                        12.0
                     } else {
                         20.0
                     }))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     if let Some(icon) = leading {
-                        VectorIcon(icon, ink, 32.0);
+                        VectorIcon(icon, ink, if fills_width { 32.0 } else { 26.0 });
                     }
                     TextWithOptions(
                         label.clone(),

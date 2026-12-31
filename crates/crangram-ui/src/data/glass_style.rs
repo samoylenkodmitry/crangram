@@ -56,7 +56,7 @@ fn clear(surface: GlassSurface, knob: GlassKnob) -> Option<f32> {
         (Knob::TintDark, Accents) => 0.86,
         (Knob::Brightness, _) => 0.03,
         (Knob::TintDark, Bars) => 0.24,
-        (Knob::TintDark, Cards) => 0.62,
+        (Knob::TintDark, Cards) => 0.42,
         (Knob::TintDark, Bubbles) => 0.6,
         (Knob::TintDark, Pills) => 0.36,
         (Knob::TintLight, Bars) => 0.3,

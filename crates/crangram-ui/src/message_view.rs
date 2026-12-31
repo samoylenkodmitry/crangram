@@ -67,6 +67,7 @@ use crate::{
         VectorIconButtonWithModifier,
     },
     list_actions::ActionChip,
+    live_glass::is_clear,
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     media_gallery::{MediaGalleryDialog, collect_gallery_items},
     message_content::{
@@ -89,6 +90,7 @@ use crate::{
     reply_trail::{JumpOrigin, ReplyTrail, rememberReplyTrail},
     theme::{CrangramPalette, text_style},
     tide::{Splash, local_tide},
+    topic_layout_sheet::TopicLayoutSheet,
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, GlassHairline,
         GlassVerticalDivider, IdCallback, InputFieldSpec, PillButton, PillButtonEnabled, PulseDot,
@@ -763,24 +765,13 @@ pub(crate) fn MessagePane(
             move |chosen| vm.get().on_jump_to_day(chat_id, chosen),
         );
     }
-    if topics_open && let crangram_client::ForumPaging::More { after_topic } = forum_paging {
-        // Index zero is All messages. The last topic therefore has index forum_topics.len().
-        let last = forum_topics.len();
-        CollectFlow(
-            (chat_id, after_topic, last),
-            snapshotFlow(move || {
-                topic_list
-                    .with_layout_info(|info| {
-                        info.visible_items_info
-                            .last()
-                            .is_some_and(|row| row.index >= last)
-                    })
-                    .unwrap_or_default()
-            })
-            .filter(|visible| *visible)
-            .take(1),
-            move |_| vm.get().on_load_more_topics(chat_id, forum_paging),
-        );
+    let topic_layouts_open = vm
+        .get()
+        .topic_layouts_open()
+        .collectAsStateWithLifecycle()
+        .get();
+    if in_forum && topic_layouts_open {
+        TopicLayoutSheet(forum_topic_layout, palette, vm);
     }
     let pinned_list_open = vm
         .get()
@@ -1518,6 +1509,7 @@ pub(crate) fn MessagePane(
                         search_open,
                         width: layout.max_width_dp,
                         topics_open,
+                        in_forum,
                         has_pinned: has_pinned_entry,
                         translations_disabled,
                     },
@@ -2118,6 +2110,38 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
     );
 }
 
+/// The sizes of the name in the header, and of the picture beside it.
+#[derive(Clone, Copy, PartialEq)]
+struct HeaderSizes {
+    title: f32,
+    subtitle: f32,
+    avatar: f32,
+}
+
+impl HeaderSizes {
+    fn roomy() -> Self {
+        let (title, subtitle, avatar) = if is_clear() {
+            (20.0, 15.0, 44.0)
+        } else {
+            (15.0, 12.0, 38.0)
+        };
+        Self {
+            title,
+            subtitle,
+            avatar,
+        }
+    }
+
+    fn compact() -> Self {
+        let (title, subtitle) = if is_clear() { (17.0, 13.0) } else { (15.0, 12.0) };
+        Self {
+            title,
+            subtitle,
+            avatar: 32.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct ChatHeaderFlags {
     has_discussion: bool,
@@ -2125,6 +2149,7 @@ struct ChatHeaderFlags {
     show_back: bool,
     search_open: bool,
     topics_open: bool,
+    in_forum: bool,
     has_pinned: bool,
     translations_disabled: bool,
     width: f32,
@@ -2209,7 +2234,8 @@ fn ChatHeader(
     };
     let hit = IconButtonSpec::round(palette.surface, palette.text_primary, 42.0).hit_size;
     let buttons = if show_back { 3.0 } else { 2.0 };
-    let mut title_width = measure(&title, 15.0, FontWeight::BOLD);
+    let sizes = HeaderSizes::roomy();
+    let mut title_width = measure(&title, sizes.title, FontWeight::BOLD);
     if verified {
         title_width += 16.0 + 5.0;
     }
@@ -2219,13 +2245,19 @@ fn ChatHeader(
             title_width += measure(&format_ttl(secret_ttl), 10.5, FontWeight::SEMI_BOLD) + 30.0;
         }
     }
-    let text_width = title_width.max(measure(&subtitle, 12.0, FontWeight::MEDIUM));
+    let text_width = title_width.max(measure(&subtitle, sizes.subtitle, FontWeight::MEDIUM));
     let available = flags.width - 2.0 * 10.0 - buttons * (hit + 6.0);
-    let compact = available < (flags.width * 0.5).max(2.0 * 9.0 + 38.0 + 8.0 + text_width);
-    let (edge, gap, inset, avatar, spacing) = if compact {
-        (6.0, 4.0, 6.0, 32.0, 6.0)
+    let compact = available < (flags.width * 0.5).max(2.0 * 9.0 + sizes.avatar + 8.0 + text_width);
+    let sizes = if compact {
+        HeaderSizes::compact()
     } else {
-        (10.0, 6.0, 9.0, 38.0, 8.0)
+        sizes
+    };
+    let avatar = sizes.avatar;
+    let (edge, gap, inset, spacing) = if compact {
+        (6.0, 4.0, 6.0, 6.0)
+    } else {
+        (10.0, 6.0, 9.0, 8.0)
     };
     let mut free = flags.width
         - 2.0 * edge
@@ -2278,16 +2310,20 @@ fn ChatHeader(
             let name_info = name.clone();
             let sub_info = subtitle.clone();
             let avatar_info = avatar_bytes.clone();
+            let place = Modifier::empty().weight(1.0);
+            // Between clear buttons the name stands on the background itself.
+            let place = if is_clear() && !is_secret {
+                place
+            } else {
+                let tint = if is_secret {
+                    palette.secret_soft
+                } else {
+                    palette.sidebar_bg
+                };
+                crate::glass::panel(place, 28.0, tint)
+            };
             Row(
-                crate::glass::panel(
-                    Modifier::empty().weight(1.0),
-                    28.0,
-                    if is_secret {
-                        palette.secret_soft
-                    } else {
-                        palette.sidebar_bg
-                    },
-                )
+                place
                 .test_tag("chat-header-info")
                 .clickable(move |_: Point| vm.get().on_open_chat_info(chat_id))
                 .padding_symmetric(inset, 6.0),
@@ -2327,7 +2363,11 @@ fn ChatHeader(
                                     TextWithOptions(
                                         title_inner.clone(),
                                         Modifier::empty().weight(1.0),
-                                        text_style(15.0, FontWeight::BOLD, palette.text_primary),
+                                        text_style(
+                                            sizes.title,
+                                            FontWeight::BOLD,
+                                            palette.text_primary,
+                                        ),
                                         single_line_options(),
                                     );
                                     if verified {
@@ -2401,7 +2441,7 @@ fn ChatHeader(
                                                 line,
                                                 Modifier::empty(),
                                                 text_style(
-                                                    12.0,
+                                                    sizes.subtitle,
                                                     FontWeight::MEDIUM,
                                                     subtitle_color,
                                                 ),
@@ -2480,6 +2520,7 @@ fn ChatHeader(
                     is_muted,
                     translations_disabled: flags.translations_disabled,
                     history: !flags.topics_open,
+                    topics: flags.in_forum,
                     pinned: flags.has_pinned,
                     discussion: discussion.filter(|_| !discuss_inline),
                     security: is_secret && !security_inline,

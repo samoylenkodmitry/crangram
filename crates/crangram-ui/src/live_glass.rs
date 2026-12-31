@@ -51,6 +51,8 @@ pub(crate) fn provide_shipped_glass(content: impl FnOnce()) {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Material {
     look: GlassLook,
+    // The least blur of the backdrop in dp.
+    blur: f32,
     is_dark: bool,
     reduce_transparency: bool,
 }
@@ -90,11 +92,13 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
     match local_live_glass().current() {
         Some(live) => Material {
             look: live.tuning.with(|tuning| tuning.look(surface)),
+            blur: 0.0,
             is_dark: live.is_dark,
             reduce_transparency: live.reduce_transparency,
         },
         None => Material {
             look: GlassLook::shipped(GlassStyle::default(), surface),
+            blur: 0.0,
             is_dark: true,
             reduce_transparency: false,
         },
@@ -104,6 +108,14 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
 impl Material {
     fn value(&self, knob: GlassKnob) -> f32 {
         self.look.value(knob)
+    }
+
+    /// The same material with a blur of at least `radius` dp.
+    pub(crate) fn blurred(self, radius: f32) -> Self {
+        Self {
+            blur: radius,
+            ..self
+        }
     }
 
     /// Lays the glass on `modifier`. The water behind the app moves its edge.
@@ -164,7 +176,7 @@ impl Material {
             .dispersion(self.value(GlassKnob::Dispersion))
             .optical_zoom(self.value(GlassKnob::Zoom))
             .fold_depth(self.value(GlassKnob::Fold))
-            .blur_radius(self.value(GlassKnob::Blur))
+            .blur_radius(self.value(GlassKnob::Blur).max(self.blur))
             .saturation(self.value(GlassKnob::Saturation))
             .contrast(self.value(GlassKnob::Contrast))
             .lift(self.value(GlassKnob::Brightness))

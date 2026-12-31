@@ -16,6 +16,8 @@ use crate::{
     theme::CrangramPalette,
 };
 
+const SHEET_BLUR: f32 = 22.0;
+
 #[composable]
 pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
     let alignment = match edge {
@@ -113,17 +115,28 @@ pub(crate) fn field(modifier: Modifier, tint: Color) -> Modifier {
 
 /// The glass of the chat list and of dialogs.
 pub(crate) fn card(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
-    let tint = if palette.is_dark {
-        palette.sidebar_bg
-    } else {
-        Color::WHITE
-    };
     Pane {
         surface: GlassSurface::Cards,
         shape: LiquidShape::RoundedRect(radius),
-        tint,
+        tint: card_tint(palette),
     }
     .lay(modifier)
+}
+
+/// The glass of a sheet over a page. It blurs the words behind it, so they stay out of its own.
+pub(crate) fn sheet(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
+    let shape = LiquidShape::RoundedRect(radius);
+    material(GlassSurface::Cards)
+        .blurred(SHEET_BLUR)
+        .lay(modifier, shape, card_tint(palette))
+}
+
+fn card_tint(palette: CrangramPalette) -> Color {
+    if palette.is_dark {
+        palette.sidebar_bg
+    } else {
+        Color::WHITE
+    }
 }
 
 /// A drop of clear glass over a round picture of `size`. It bends the edge of the picture and wears

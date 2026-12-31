@@ -49,7 +49,7 @@ impl TabRow {
 
     // The edges of a lens that stands `at` tabs from the start of the row. Its left edge and its
     // right edge may stand in different places.
-    fn between(&self, left: f32, right: f32) -> Option<Edges> {
+    pub(crate) fn between(&self, left: f32, right: f32) -> Option<(f32, f32)> {
         let at = |at: f32, edge: fn(Edges) -> f32| {
             let at = at.max(0.0);
             let near = self.edges(at.floor() as usize).map(edge);
@@ -59,10 +59,10 @@ impl TabRow {
                 (near, far) => near.or(far),
             }
         };
-        Some(Edges {
-            left: at(left, |edges| edges.left)?,
-            right: at(right, |edges| edges.right)?,
-        })
+        Some((
+            at(left, |edges| edges.left)?,
+            at(right, |edges| edges.right)?,
+        ))
     }
 }
 
@@ -104,13 +104,13 @@ pub(crate) fn TabLens(row: TabRow, pager: PagerState, hop: TabHop, palette: Cran
                 whole + part * part - left.get(),
                 whole + part * (2.0 - part) - right.get(),
             );
-            let Some(edges) = edges else {
+            let Some((left, right)) = edges else {
                 lens.measure(Constraints::tight(0.0, 0.0));
                 return LayoutModifierMeasureResult::new(Size::ZERO, 0.0, 0.0);
             };
-            let width = (edges.right - edges.left).max(0.0);
+            let width = (right - left).max(0.0);
             lens.measure(Constraints::tight(width, row.height));
-            LayoutModifierMeasureResult::new(Size::new(width, row.height), edges.left, 0.0)
+            LayoutModifierMeasureResult::new(Size::new(width, row.height), left, 0.0)
         });
         Box(place, BoxSpec::new(), move || {
             let lens = Modifier::empty().fill_max_size().test_tag("tab-lens");

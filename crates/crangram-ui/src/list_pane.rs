@@ -5,12 +5,12 @@ use cranpose::prelude::*;
 use crate::{glass, live_glass, theme::CrangramPalette};
 
 /// The room between the edge of the screen and a row on the pane.
-pub(crate) const PANE_INSET: f32 = 14.0;
+pub(crate) const PANE_INSET: f32 = 20.0;
 
-const SIDE: f32 = 6.0;
-const RADIUS: f32 = 30.0;
+const SIDE: f32 = 14.0;
+const RADIUS: f32 = 38.0;
 // The pane is this much taller than its rows at each end.
-const OVER: f32 = 8.0;
+pub(crate) const PANE_OVER: f32 = 10.0;
 // A header blurs what lies this far under it.
 const HEADER_FADE: f32 = 14.0;
 // How far past the screen a longer pane reaches, so its round corners stay out of sight.
@@ -19,7 +19,7 @@ const BEYOND: f32 = 48.0;
 /// The room over the first row that shows the upper edge of the pane under a header.
 pub(crate) fn pane_room() -> f32 {
     if live_glass::is_clear() {
-        OVER + HEADER_FADE
+        PANE_OVER + HEADER_FADE
     } else {
         0.0
     }
@@ -86,8 +86,8 @@ impl Span {
             .last()
             .filter(|row| row.index >= first && row.index + 1 == info.total_items_count);
         Self {
-            start: start.map(|row| info.before_content_padding + row.offset - OVER),
-            end: end.map(|row| info.before_content_padding + row.offset + row.size + OVER),
+            start: start.map(|row| info.before_content_padding + row.offset - PANE_OVER),
+            end: end.map(|row| info.before_content_padding + row.offset + row.size + PANE_OVER),
             is_below: rows.last().is_none_or(|row| row.index < first),
         }
     }

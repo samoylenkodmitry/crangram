@@ -62,6 +62,7 @@ mod settings_page;
 mod settings_view_model;
 mod shared_media_view_model;
 mod stories_view_model;
+mod topic_view;
 mod translation_settings_view_model;
 mod two_step_view_model;
 
@@ -136,5 +137,6 @@ pub(crate) use settings_page::SettingsPage;
 pub(crate) use settings_view_model::{SettingsViewData, SettingsViewModel, StorageState};
 pub(crate) use shared_media_view_model::{InfoTabMode, MediaAction, SharedMediaViewModel};
 pub(crate) use stories_view_model::StoriesViewModel;
+pub(crate) use topic_view::{TopicFilter, TopicOrder, TopicView};
 pub(crate) use translation_settings_view_model::TranslationSettingsViewModel;
 pub(crate) use two_step_view_model::TwoStepViewModel;

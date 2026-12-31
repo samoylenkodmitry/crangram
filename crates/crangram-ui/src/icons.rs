@@ -11,6 +11,7 @@ use cranpose_animation::animateColorAsState;
 
 use crate::{
     glass::{ACCENT_RIM, accent_circle, panel, pebble},
+    line_icons::LineIcon,
     motion::{colour_shift, rememberTouch},
     theme::CrangramPalette,
 };
@@ -75,6 +76,7 @@ pub(crate) enum IconKind {
     QrCode,
     Passkey,
     Gear,
+    Line(LineIcon),
 }
 
 impl IconKind {
@@ -138,6 +140,7 @@ impl IconKind {
             Self::QrCode => "QR code",
             Self::Passkey => "Passkey",
             Self::Gear => "Settings",
+            Self::Line(icon) => icon.label(),
         }
     }
 }
@@ -510,9 +513,11 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             scope.draw_line(brush, pt(s, 0.62, 0.62), pt(s, 0.84, 0.84), stroke);
         }
         IconKind::Back => {
-            scope.draw_line(brush.clone(), pt(s, 0.78, 0.50), pt(s, 0.22, 0.50), stroke);
-            scope.draw_line(brush.clone(), pt(s, 0.46, 0.24), pt(s, 0.20, 0.50), stroke);
-            scope.draw_line(brush, pt(s, 0.46, 0.76), pt(s, 0.20, 0.50), stroke);
+            let mut path = Path::new();
+            path.move_to(pt(s, 0.62, 0.14));
+            path.line_to(pt(s, 0.27, 0.50));
+            path.line_to(pt(s, 0.62, 0.86));
+            scope.draw_path(&path, brush, DrawStyle::Stroke(stroke));
         }
         IconKind::ArrowDown => {
             scope.draw_line(brush.clone(), pt(s, 0.50, 0.20), pt(s, 0.50, 0.78), stroke);
@@ -866,6 +871,7 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
         }
         IconKind::Passkey => draw_passkey(scope, s, brush, thin),
         IconKind::Gear => draw_gear(scope, s, brush, thin),
+        IconKind::Line(icon) => icon.draw(scope, color),
         IconKind::ChevronRight => {
             scope.draw_line(brush.clone(), pt(s, 0.36, 0.24), pt(s, 0.64, 0.50), stroke);
             scope.draw_line(brush, pt(s, 0.64, 0.50), pt(s, 0.36, 0.76), stroke);

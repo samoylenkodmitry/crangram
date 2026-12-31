@@ -386,6 +386,17 @@ pub(crate) fn rememberPresence(active: bool) -> State<f32> {
 /// A counter in a capsule. It pops in with the first unread message and hops with each new one.
 #[composable]
 pub(crate) fn CountBadge(count: u32, fill: Color, ink: Color) {
+    SizedCountBadge(count, fill, ink, 11.0);
+}
+
+/// The badge of a tall row.
+#[composable]
+pub(crate) fn LargeCountBadge(count: u32, fill: Color, ink: Color) {
+    SizedCountBadge(count, fill, ink, 14.5);
+}
+
+#[composable]
+fn SizedCountBadge(count: u32, fill: Color, ink: Color, text: f32) {
     let last = rememberLatest((count > 0).then_some(count));
     AnimatedVisibility(
         count > 0,
@@ -406,13 +417,13 @@ pub(crate) fn CountBadge(count: u32, fill: Color, ink: Color) {
                             CornerRadii::uniform(size.height * 0.5),
                         );
                     })
-                    .padding_symmetric(7.0, 2.0),
+                    .padding_symmetric(text * 0.64, text * 0.2),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     Text(
                         format_compact_u32(count),
                         Modifier::empty(),
-                        text_style(11.0, FontWeight::BOLD, ink),
+                        text_style(text, FontWeight::BOLD, ink),
                     );
                 },
             );

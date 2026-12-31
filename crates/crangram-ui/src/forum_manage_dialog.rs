@@ -15,6 +15,9 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    icons::IconKind,
+    large_button::{LargeButton, LargeButtonSpec},
+    line_icons::LineIcon,
     list_actions::ActionDialog,
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
@@ -135,11 +138,10 @@ pub(crate) fn ForumManageFloatingBar(
                         );
                     }
                     let create_cb = open_create.clone();
-                    PillButtonEnabled(
-                        "New Topic".into(),
-                        palette.accent,
-                        palette.text_on_accent,
+                    LargeButton(
+                        LargeButtonSpec::floating("New topic", IconKind::Line(LineIcon::Plus)),
                         !busy,
+                        palette,
                         Modifier::empty().test_tag("forum-new-topic-btn"),
                         move || create_cb.call(),
                     );

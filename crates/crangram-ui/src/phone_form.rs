@@ -350,7 +350,7 @@ fn AdvancedSettings(enabled: bool, palette: CrangramPalette, on_click: impl Fn()
         palette.text_muted.with_alpha(0.6)
     };
     let mut row = Modifier::empty().semantics(move |config| {
-        config.role = Some(cranpose::SemanticsWidgetRole::Button);
+        config.role = Some(SemanticsWidgetRole::Button);
         config.enabled = enabled;
     });
     if enabled {
