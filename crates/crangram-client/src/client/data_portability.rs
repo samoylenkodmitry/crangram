@@ -698,6 +698,7 @@ fn attachment_export_label(att: &MessageAttachment) -> String {
         MessageAttachment::Unsupported => "Unsupported message (update required)".into(),
         MessageAttachment::SuggestedProfilePhoto { .. } => "Suggested profile photo".into(),
         MessageAttachment::NoForwardsRequest { .. } => "Sharing restriction request".into(),
+        MessageAttachment::PaidAlbum(_) => "Protected album".into(),
         MessageAttachment::PaidPreview { price, .. } => format!("Locked media · {price}"),
         MessageAttachment::InfoCard { badge, title, .. } => format!("{badge}: {title}"),
         MessageAttachment::EphemeralMedia(_) => "Disappearing Media".into(),

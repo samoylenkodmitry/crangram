@@ -2122,6 +2122,26 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::LoadOlderHistory);
     }
 
+    pub(crate) fn on_open_paid_photo(&self, request: crangram_client::PaidPhoto) {
+        self.telegram
+            .dispatch(ClientCommand::OpenPaidPhoto(request));
+    }
+
+    pub(crate) fn on_close_paid_photo(&self, request: crangram_client::PaidPhoto) {
+        self.telegram
+            .dispatch(ClientCommand::ClosePaidPhoto(request));
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_paid_video(
+        &self,
+        item: crangram_client::PaidItem,
+        stream: crangram_client::MediaStream,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::PlayPaidVideo { item, stream });
+    }
+
     pub(crate) fn on_paid_previews_visible(&self, visible: Vec<i64>) {
         self.telegram.dispatch(ClientCommand::RefreshPaidPreviews {
             chat: self.chat,

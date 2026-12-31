@@ -142,7 +142,9 @@ impl ScheduledRevision {
             let (kind, id) = match media_object_id(m.media.as_ref())? {
                 MediaObjectId::Photo(id) => (b'p', id),
                 MediaObjectId::Document(id) => (b'd', id),
-                MediaObjectId::WebPagePhoto(_) | MediaObjectId::PaidPreview => return None,
+                MediaObjectId::WebPagePhoto(_)
+                | MediaObjectId::PaidPreview
+                | MediaObjectId::PaidAlbum => return None,
             };
             bytes.push(kind);
             bytes.extend_from_slice(&id.to_le_bytes());

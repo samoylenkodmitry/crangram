@@ -1077,7 +1077,10 @@ fn is_message_keyed_cache_entry(target: &DownloadTarget, cache_key: &str) -> boo
 
 pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
     let mut dirty = DirtySlices::NONE;
-    while let Some(done) = c.media.pop_completed_download() {
+    while let Some(mut done) = c.media.pop_completed_download() {
+        if !done.persisted && super::paid_album::loaded(c, &done.cache_key, &mut done.bytes) {
+            continue;
+        }
         if !download_matches_current_media(c, &done.target) {
             if done.persisted && is_message_keyed_cache_entry(&done.target, &done.cache_key) {
                 crate::storage::remove_media(&done.cache_key);
@@ -1105,7 +1108,7 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
         dirty.insert(apply_completed_download(c, done));
     }
     while let Some(failed) = c.media.pop_failed_download() {
-        if download_matches_current_media(c, &failed) {
+        if !super::paid_album::failed(c, &failed) && download_matches_current_media(c, &failed) {
             dirty.insert(clear_downloading_flag(c, failed));
         }
     }

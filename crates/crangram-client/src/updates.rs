@@ -2223,6 +2223,9 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
                 "Requested to allow sharing".to_owned()
             }
         }
+        Some(MessageAttachment::PaidAlbum(album)) => {
+            format!("Album · {} items", album.pages().len())
+        }
         Some(MessageAttachment::PaidPreview { price, .. }) => format!("Locked media · {price}"),
         Some(MessageAttachment::InfoCard { badge, title, .. }) => {
             if title.is_empty() {
@@ -2894,7 +2897,16 @@ pub(crate) fn extract_media(
             None,
         ),
         enums::MessageMedia::Invoice(inv) => (Some(crate::invoice::preview(inv)), None, None),
-        enums::MessageMedia::PaidMedia(pm) => (Some(crate::paid_media::summary(pm)), None, None),
+        enums::MessageMedia::PaidMedia(pm) => (
+            Some(
+                crate::PaidAlbum::from_extended(chat, message_id, &pm.extended_media).map_or_else(
+                    || crate::paid_media::summary(pm),
+                    MessageAttachment::PaidAlbum,
+                ),
+            ),
+            None,
+            None,
+        ),
         enums::MessageMedia::VideoStream(_) => (
             Some(MessageAttachment::InfoCard {
                 badge: "LIVE STREAM".to_owned(),

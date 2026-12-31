@@ -813,6 +813,7 @@ fn load_secret_messages_at_key(
                 | MessageAttachment::Unsupported
                 | MessageAttachment::SuggestedProfilePhoto { .. }
                 | MessageAttachment::NoForwardsRequest { .. }
+                | MessageAttachment::PaidAlbum(_)
                 | MessageAttachment::PaidPreview { .. }
                 | MessageAttachment::InfoCard { .. }
                 | MessageAttachment::EphemeralMedia(_)
@@ -2390,6 +2391,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::Unsupported
             | MessageAttachment::SuggestedProfilePhoto { .. }
             | MessageAttachment::NoForwardsRequest { .. }
+            | MessageAttachment::PaidAlbum(_)
             | MessageAttachment::PaidPreview { .. }
             | MessageAttachment::InfoCard { .. },
         ) => out.push(0),

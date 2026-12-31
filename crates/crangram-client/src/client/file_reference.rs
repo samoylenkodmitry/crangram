@@ -17,11 +17,15 @@ pub(super) fn ask_for_expired(c: &mut TelegramClient) {
     while let Some((job_id, target)) = c.media.next_expired_stream() {
         let message = match target {
             DownloadTarget::CloudDocument {
-                chat, message_id, ..
-            } => Some((*chat, *message_id)),
+                chat,
+                message_id,
+                doc_id,
+                ..
+            } => Some((*chat, *message_id, *doc_id)),
             _ => None,
         };
-        let request = message.and_then(|(chat, message_id)| {
+        let request = message.and_then(|(chat, message_id, doc_id)| {
+            let paid_item = super::paid_album::video_key(c, chat, message_id, doc_id);
             let request = functions::messages::GetHistory {
                 peer: c.input_peer_for(chat)?,
                 offset_id: i32::try_from(message_id).ok()?.checked_add(1)?,
@@ -32,12 +36,16 @@ pub(super) fn ask_for_expired(c: &mut TelegramClient) {
                 min_id: 0,
                 hash: 0,
             };
-            Some((message_id, request))
+            Some((message_id, paid_item, request))
         });
-        if let Some((message_id, request)) = request {
+        if let Some((message_id, paid_item, request)) = request {
             c.send_rpc_tracked(
                 &request,
-                PendingRpc::RenewFileReference { job_id, message_id },
+                PendingRpc::RenewFileReference {
+                    job_id,
+                    message_id,
+                    paid_item,
+                },
             );
         } else {
             c.media.fail_download(job_id);
@@ -46,7 +54,13 @@ pub(super) fn ask_for_expired(c: &mut TelegramClient) {
 }
 
 /// Takes the message `message_id` and gives its file to the stream `job_id`.
-pub(super) fn on_message(c: &mut TelegramClient, job_id: u64, message_id: i64, body: &[u8]) {
+pub(super) fn on_message(
+    c: &mut TelegramClient,
+    job_id: u64,
+    message_id: i64,
+    paid_item: Option<crate::PaidItem>,
+    body: &[u8],
+) {
     use enums::messages::Messages;
     let messages = match Messages::from_bytes(body) {
         Ok(Messages::Messages(found)) => found.messages,
@@ -59,6 +73,17 @@ pub(super) fn on_message(c: &mut TelegramClient, job_id: u64, message_id: i64, b
         extract_chat_message(message, &c.users, &c.chats, now_secs)
             .filter(|found| found.message.id == message_id)
     });
+    if let Some(key) = paid_item {
+        let refreshed = found
+            .as_ref()
+            .and_then(|post| super::paid_album::renewed(c, key, &post.message));
+        if let Some(target) = refreshed {
+            c.media.renew_stream(job_id, target);
+        } else {
+            c.media.fail_download(job_id);
+        }
+        return;
+    }
     let Some((chat, target)) = found.and_then(|found| Some((found.chat, found.deferred_download?)))
     else {
         c.media.fail_download(job_id);

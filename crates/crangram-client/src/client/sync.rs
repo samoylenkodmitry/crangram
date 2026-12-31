@@ -159,6 +159,7 @@ pub(super) fn open_chat(
     topic: Option<crate::TopicHistory>,
 ) {
     if c.active_chat != chat {
+        super::paid_album::cancel(c);
         super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
         super::payment_receipt::close(c);
@@ -1662,13 +1663,23 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
     }) else {
         return;
     };
-    if let Some(items) = crate::paid_media::previews(&update.extended_media) {
-        c.paid_recovery.received(key);
+    let replacement = if let Some(items) = crate::paid_media::previews(&update.extended_media) {
         if let Some(crate::MessageAttachment::PaidPreview { items: current, .. }) =
             &mut list[index].attachment
         {
             *current = items;
         }
+        true
+    } else if let Some(album) = crate::PaidAlbum::from_extended(chat, id, &update.extended_media) {
+        list[index].attachment = Some(crate::MessageAttachment::PaidAlbum(album));
+        c.message_media_ids
+            .insert(key, super::MediaObjectId::PaidAlbum);
+        true
+    } else {
+        false
+    };
+    if replacement {
+        c.paid_recovery.received(key);
         if c.discussion.is_some() {
             let attachment = list[index].attachment.clone();
             super::discussion::for_message_mut(c, chat, id, |message| {
@@ -1979,6 +1990,9 @@ pub(crate) fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<sup
                     .all(|item| matches!(item, enums::MessageExtendedMedia::Preview(_))) =>
         {
             return Some(super::MediaObjectId::PaidPreview);
+        }
+        Some(enums::MessageMedia::PaidMedia(post)) if post.extended_media.len() > 1 => {
+            return Some(super::MediaObjectId::PaidAlbum);
         }
         Some(enums::MessageMedia::PaidMedia(post)) => {
             crate::paid_media::single(&post.extended_media)

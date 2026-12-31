@@ -1,5 +1,6 @@
 // Fullscreen swipeable Liquid Glass media gallery with zoom, keyboard navigation, and filmstrip.
 
+mod paid_album;
 use std::{collections::BTreeSet, hash::Hash, rc::Rc};
 
 use crangram_client::model::{
@@ -16,6 +17,7 @@ use cranpose::{
 };
 use cranpose_coroflow::Handle;
 use cranpose_services::{ImageLoadState, rememberAsyncImage};
+pub(crate) use paid_album::PaidAlbumCard;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
@@ -37,15 +39,28 @@ pub(crate) struct GalleryItem {
     pub(crate) downloading: bool,
     protected: bool,
     covered: bool,
+    paid: Option<crangram_client::PaidAlbumItem>,
 }
 
-type RevealKey = (ChatId, i64, Option<u64>);
+type GalleryKey = (ChatId, i64, Option<crangram_client::PaidItem>);
+type RevealKey = (GalleryKey, Option<u64>);
 
 impl GalleryItem {
-    fn reveal_key(&self) -> RevealKey {
+    fn video(&self) -> Option<&crangram_client::PaidVideo> {
+        self.paid.as_ref()?.video.as_ref()
+    }
+
+    fn identity(&self) -> GalleryKey {
         (
             self.chat,
             self.message_id,
+            self.paid.as_ref().map(|page| page.key),
+        )
+    }
+
+    fn reveal_key(&self) -> RevealKey {
+        (
+            self.identity(),
             self.bytes.as_ref().map(SharedBytes::fingerprint),
         )
     }
@@ -65,7 +80,7 @@ impl Hash for PageOrder<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.0.len().hash(state);
         for item in self.0 {
-            (item.chat, item.message_id).hash(state);
+            item.identity().hash(state);
         }
     }
 }
@@ -137,6 +152,7 @@ fn append_gallery_items(out: &mut Vec<GalleryItem>, chat: ChatId, messages: &[Ch
             downloading,
             protected: !msg.can_save_attachment() || attachment.original_photo().is_none(),
             covered: *spoiler,
+            paid: None,
         });
     }
 }
@@ -159,6 +175,7 @@ pub(crate) fn avatar_gallery_item(
         downloading: false,
         protected: false,
         covered: false,
+        paid: None,
     }
 }
 
@@ -170,12 +187,26 @@ pub(crate) fn MediaGalleryDialog(
     on_close: Callback,
     message_vm: Option<Handle<ChatViewModel>>,
 ) {
+    GalleryDialog(
+        items,
+        (initial_target.0, initial_target.1, None),
+        palette,
+        on_close,
+        message_vm,
+    );
+}
+
+#[composable]
+fn GalleryDialog(
+    items: Vec<GalleryItem>,
+    initial_target: GalleryKey,
+    palette: CrangramPalette,
+    on_close: Callback,
+    message_vm: Option<Handle<ChatViewModel>>,
+) {
     let visible = key(initial_target, || rememberMutableStateOf(|| initial_target));
     let selected = visible.get();
-    let Some(initial) = items
-        .iter()
-        .position(|it| (it.chat, it.message_id) == selected)
-    else {
+    let Some(initial) = items.iter().position(|it| it.identity() == selected) else {
         LaunchedEffect(selected, async move |_| on_close.call());
         return;
     };
@@ -210,7 +241,9 @@ pub(crate) fn MediaGalleryDialog(
     let current = items[index].clone();
     let zoom = remember(ZoomState::new).with(|s| *s);
     let show_more = rememberMutableStateOf(|| false);
-    let identity = (current.chat, current.message_id);
+    let header_size = rememberMutableStateOf(|| Size::ZERO);
+    let footer_size = rememberMutableStateOf(|| Size::ZERO);
+    let identity = current.identity();
     LaunchedEffect(
         (
             identity,
@@ -278,6 +311,26 @@ pub(crate) fn MediaGalleryDialog(
                                         revealed.set(entries);
                                     }),
                                 );
+                            } else if i == index
+                                && let Some(page) = photo.paid.clone()
+                                && let Some(vm) = message_vm
+                            {
+                                key(page.key, || {
+                                    if let Some(video) = page.video {
+                                        let bounds =
+                                            Modifier::empty().fill_max_size().padding_each(
+                                                insets.left,
+                                                header_size.get().height,
+                                                insets.right,
+                                                footer_size.get().height,
+                                            );
+                                        crate::media_player::PaidAlbumVideo(
+                                            page.key, video, vm, palette, bounds,
+                                        );
+                                    } else {
+                                        paid_album::PaidPage(photo, page.key, state, palette, vm);
+                                    }
+                                });
                             } else {
                                 GalleryPage(photo, state, palette);
                             }
@@ -289,18 +342,18 @@ pub(crate) fn MediaGalleryDialog(
                         insets.right + 12.0,
                         0.0,
                     );
-                    let top = safe.clone().align(Alignment::TOP_CENTER).padding_each(
-                        0.0,
-                        insets.top + 8.0,
-                        0.0,
-                        0.0,
-                    );
+                    let top = safe
+                        .clone()
+                        .align(Alignment::TOP_CENTER)
+                        .report_size_state(header_size)
+                        .padding_each(0.0, insets.top + 8.0, 0.0, 0.0);
                     let title = item.sender_name.clone();
                     let mut subtitle = format!("{} of {total}", index + 1);
                     if !item.time_label.is_empty() {
                         subtitle.push_str(" · ");
                         subtitle.push_str(&item.time_label);
                     }
+                    let video = item.video().is_some();
                     let close = close.clone();
                     Row(
                         top,
@@ -350,15 +403,21 @@ pub(crate) fn MediaGalleryDialog(
                                     );
                                 },
                             );
-                            VectorIconButtonWithModifier(
-                                IconKind::More,
-                                IconButtonSpec::round(palette.surface, palette.text_primary, 44.0),
-                                Modifier::empty().test_tag("gallery-more"),
-                                move || show_more.set(!show_more.get_non_reactive()),
-                            );
+                            if !video {
+                                VectorIconButtonWithModifier(
+                                    IconKind::More,
+                                    IconButtonSpec::round(
+                                        palette.surface,
+                                        palette.text_primary,
+                                        44.0,
+                                    ),
+                                    Modifier::empty().test_tag("gallery-more"),
+                                    move || show_more.set(!show_more.get_non_reactive()),
+                                );
+                            }
                         },
                     );
-                    if show_more.get() {
+                    if !video && show_more.get() {
                         let item_menu = item.clone();
                         Column(
                             crate::glass::panel(
@@ -408,12 +467,10 @@ pub(crate) fn MediaGalleryDialog(
                             },
                         );
                     }
-                    let bottom = safe.align(Alignment::BOTTOM_CENTER).padding_each(
-                        0.0,
-                        0.0,
-                        0.0,
-                        insets.bottom + 10.0,
-                    );
+                    let bottom = safe
+                        .align(Alignment::BOTTOM_CENTER)
+                        .report_size_state(footer_size)
+                        .padding_each(0.0, 0.0, 0.0, insets.bottom + 10.0);
                     let list = Rc::clone(&pages);
                     let item = item.clone();
                     Column(
@@ -553,7 +610,11 @@ fn GalleryStrip(
             .vertical_alignment(VerticalAlignment::CenterVertically)
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            let label = format!("{:.0}%", zoom.scale() * 100.0);
+            let video = items[index].video().is_some();
+            let label = items[index].video().map_or_else(
+                || format!("{:.0}%", zoom.scale() * 100.0),
+                |v| crate::widgets::format_duration(v.seconds.max(0) as u32),
+            );
             Box(
                 crate::glass::panel(
                     Modifier::empty()
@@ -567,7 +628,11 @@ fn GalleryStrip(
                 move || {
                     Text(
                         label.clone(),
-                        Modifier::empty().test_tag("gallery-scale"),
+                        Modifier::empty().test_tag(if video {
+                            "gallery-video-duration"
+                        } else {
+                            "gallery-scale"
+                        }),
                         text_style(13.0, FontWeight::BOLD, palette.text_primary),
                     );
                 },
@@ -686,7 +751,10 @@ fn GalleryThumbTile(
     Box(
         Modifier::empty()
             .size_points(48.0, 48.0)
-            .test_tag(format!("gallery-thumb-{}", item.message_id))
+            .test_tag(item.paid.as_ref().map_or_else(
+                || format!("gallery-thumb-{}", item.message_id),
+                |page| format!("paid-thumb-{}-{}", item.message_id, page.key.index),
+            ))
             .background(Color::from_rgba_u8(30, 38, 48, 200))
             .rounded_corners(10.0)
             .clip_to_bounds()
