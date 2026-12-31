@@ -244,6 +244,58 @@ fn a_comment_uses_the_thread_and_never_the_channel_composer() {
 }
 
 #[test]
+fn a_link_in_a_comment_only_uses_the_preview_from_that_post() {
+    use crangram_client::{CardContent, ComposerCard, PageSummary, PreviewTarget};
+    const URL: &str = "https://reading.example/guide";
+    let snapshot = with_comments(DiscussionStatus::Ready);
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let lookups = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&lookups);
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::PreviewLink {
+            target,
+            url: Some(url),
+        } = cmd
+        {
+            assert_eq!(url, URL);
+            sink.borrow_mut().push(target);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snapshot, commands, Some(Rc::clone(&time)));
+    assert!(robot.find_by_tag("discussion-input").click());
+    assert!(robot.shell_mut().on_paste(URL));
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    assert_eq!(*lookups.borrow(), [PreviewTarget::Discussion(THREAD)]);
+    for target in [
+        DiscussionTarget {
+            post_id: Some(2),
+            ..THREAD
+        },
+        THREAD,
+    ] {
+        let mut next = updates.value();
+        next.composer_card = Some(ComposerCard {
+            target: PreviewTarget::Discussion(target),
+            url: URL.into(),
+            content: CardContent::Ready(PageSummary {
+                site: None,
+                title: Some("Field guide".into()),
+                description: None,
+                thumbnail: None,
+                large_media: false,
+            }),
+        });
+        updates.set(next);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        assert_eq!(robot.find_by_text("Field guide").exists(), target == THREAD);
+    }
+}
+
+#[test]
 fn comment_completion_keeps_the_keyboard_until_a_press_in_the_thread() {
     let mut robot = render(with_comments(DiscussionStatus::Ready), |_| {});
     assert!(robot.find_by_tag("discussion-input").click());

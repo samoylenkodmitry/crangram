@@ -175,6 +175,7 @@ enum SnapshotDomain {
     EmojiSuggestions,
     DataUsage,
     ProxyDiagnostics,
+    ComposerCard,
 }
 
 /// Bitmask identifying which domains of [`AppSnapshot`] changed on a client tick.
@@ -252,6 +253,8 @@ impl DirtySlices {
     pub const DATA_USAGE: Self = Self::only(SnapshotDomain::DataUsage);
     /// Proxy configuration, connection diagnostics, or stale access recovery changed (`X05`).
     pub const PROXY_DIAGNOSTICS: Self = Self::only(SnapshotDomain::ProxyDiagnostics);
+    /// The selected link in the active composer changed.
+    pub const COMPOSER_CARD: Self = Self::only(SnapshotDomain::ComposerCard);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u64::MAX);
 
@@ -2212,6 +2215,8 @@ pub struct AppSnapshot {
     pub active_messages: Vec<ChatMessage>,
     /// Link preview choice of the active chat or forum topic draft.
     pub active_draft_preview: crate::DraftPreviewPreference,
+    /// Live metadata for the selected link in the active cloud composer.
+    pub composer_card: Option<crate::ComposerCard>,
     /// Same-chat reply or selected excerpt in the open composer.
     pub active_draft_reply: Option<AttachmentReply>,
     /// Info for the active secret chat, if one is open.
@@ -2433,6 +2438,13 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Request only one selected URL, or cancel the preview for this composer.
+    PreviewLink {
+        /// Chat, topic or discussion that owns the link.
+        target: crate::PreviewTarget,
+        /// Removing a preview clears the URL.
+        url: Option<String>,
+    },
     /// Opens or retries a history calendar window.
     LoadCalendar(crate::CalendarWindow),
     /// Requests earlier days in the same window.

@@ -68,6 +68,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_chat: Some(CHAT),
         active_draft_reply: None,
         active_draft_preview: Default::default(),
+        composer_card: None,
         active_messages: vec![ChatMessage {
             protected: false,
             comments: None,

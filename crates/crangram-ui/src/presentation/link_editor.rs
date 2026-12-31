@@ -5,21 +5,35 @@ use std::{
     collections::HashMap,
 };
 
-use coroflow::{MutableStateFlow, StateFlow};
+use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
-    ClientCommand, DraftPreviewPreference, LinkPreview, PreviewLayout, PreviewSize,
-    client::DraftTarget,
+    CardContent, ClientCommand, ComposerCard, DiscussionTarget, DraftPreviewPreference,
+    LinkPreview, PreviewLayout, PreviewSize, PreviewTarget, client::DraftTarget,
 };
 
 use crate::data::TelegramRepository;
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) struct PreviewOptions {
+    source: Option<PreviewTarget>,
     pub(crate) links: Vec<String>,
     pub(crate) choice: LinkPreview,
 }
 
 impl PreviewOptions {
+    fn visible_url(&self) -> Option<&str> {
+        if self.choice == LinkPreview::Hidden {
+            return None;
+        }
+        self.selected().map(|(link, _)| link)
+    }
+
+    pub(crate) fn content(&self, card: Option<ComposerCard>) -> Option<CardContent> {
+        let url = self.visible_url()?;
+        card.filter(|item| Some(item.target) == self.source && item.url == url)
+            .map(|item| item.content)
+    }
+
     pub(crate) fn selected(&self) -> Option<(&str, PreviewLayout)> {
         match &self.choice {
             LinkPreview::Selected { url, layout } => Some((url, *layout)),
@@ -68,16 +82,62 @@ pub(crate) struct LinkEditor {
     current: MutableStateFlow<PreviewOptions>,
     target: Cell<Option<ComposerTarget>>,
     choices: RefCell<HashMap<ComposerTarget, DraftChoice>>,
-    drafts: Option<TelegramRepository>,
+    telegram: TelegramRepository,
+    discussion: Option<DiscussionTarget>,
 }
 
 impl LinkEditor {
-    pub(crate) fn new(drafts: Option<TelegramRepository>) -> Self {
+    pub(crate) fn new(
+        scope: &MainScope,
+        telegram: TelegramRepository,
+        discussion: Option<DiscussionTarget>,
+    ) -> Self {
+        let current = MutableStateFlow::new(PreviewOptions::default());
+        // Only a change to the selected URL or destination needs a server request.
+        let queries = super::search_query::scoped_queries(current.as_state_flow().map(|state| {
+            (
+                state.visible_url().unwrap_or_default().to_owned(),
+                state.source,
+            )
+        }));
+        let repo = telegram.clone();
+        scope.launch(async move {
+            queries
+                .collect(move |(url, source)| {
+                    if let Some(target) = source {
+                        repo.dispatch(ClientCommand::PreviewLink {
+                            target,
+                            url: (!url.is_empty()).then_some(url),
+                        });
+                    }
+                })
+                .await;
+        });
         Self {
-            drafts,
-            current: MutableStateFlow::new(PreviewOptions::default()),
+            telegram,
+            discussion,
+            current,
             target: Cell::new(None),
             choices: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn cards(&self) -> StateFlow<Option<ComposerCard>> {
+        self.telegram.composer_card()
+    }
+
+    fn source(&self, target: ComposerTarget) -> PreviewTarget {
+        self.discussion
+            .map_or(PreviewTarget::Chat(target.draft), PreviewTarget::Discussion)
+    }
+
+    pub(crate) fn on_retry(&self) {
+        let state = self.current.value();
+        if let (Some(target), Some(url)) = (state.source, state.visible_url()) {
+            self.telegram.dispatch(ClientCommand::PreviewLink {
+                target,
+                url: Some(url.to_owned()),
+            });
         }
     }
 
@@ -117,20 +177,35 @@ impl LinkEditor {
                 },
             );
         }
-        self.current.set(PreviewOptions { links, choice });
+        self.current.set(PreviewOptions {
+            links,
+            choice,
+            source: Some(self.source(target)),
+        });
     }
 
     pub(crate) fn choice(&self, target: ComposerTarget) -> LinkPreview {
-        self.choices
+        let mut choice = self
+            .choices
             .borrow()
             .get(&target)
-            .map_or(LinkPreview::Automatic, |entry| entry.choice.clone())
+            .map_or(LinkPreview::Automatic, |entry| entry.choice.clone());
+        // The author may have chosen a size before Telegram resolved this page.
+        if let LinkPreview::Selected { url, layout } = &mut choice
+            && let Some(card) = self.cards().value()
+            && card.target == self.source(target)
+            && card.url == *url
+            && let CardContent::Ready(page) = card.content
+            && !page.large_media
+        {
+            layout.size = PreviewSize::Automatic;
+        }
+        choice
     }
 
     fn draft_repository(&self, target: ComposerTarget) -> Option<&TelegramRepository> {
-        self.drafts
-            .as_ref()
-            .filter(|_| target.edit.is_none() && !target.draft.chat.is_secret())
+        (self.discussion.is_none() && target.edit.is_none() && !target.draft.chat.is_secret())
+            .then_some(&self.telegram)
     }
 
     pub(crate) fn cancel_edit(&self) {
@@ -142,7 +217,10 @@ impl LinkEditor {
     pub(crate) fn clear(&self, target: ComposerTarget) {
         self.choices.borrow_mut().remove(&target);
         if self.target.get() == Some(target) {
-            self.current.set(PreviewOptions::default());
+            self.current.set(PreviewOptions {
+                source: Some(self.source(target)),
+                ..PreviewOptions::default()
+            });
         }
     }
 
@@ -187,6 +265,7 @@ impl LinkEditor {
         let PreviewOptions {
             links,
             choice: before,
+            ..
         } = self.current.value();
         let choice = choice.for_links(&links);
         {
@@ -197,7 +276,11 @@ impl LinkEditor {
             entry.choice.clone_from(&choice);
         }
         let next = preference(&choice);
-        self.current.set(PreviewOptions { links, choice });
+        self.current.set(PreviewOptions {
+            links,
+            choice,
+            source: Some(self.source(target)),
+        });
         if next != preference(&before)
             && let Some(telegram) = self.draft_repository(target)
         {

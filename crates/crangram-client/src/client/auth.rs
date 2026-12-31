@@ -415,6 +415,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.channel_pts.clear();
     c.pending_random_ids.clear();
     c.pending_webpages.clear();
+    super::composer_card::clear(c);
     c.pending_doc_downloads.clear();
     c.message_media_ids.clear();
     c.queued_avatars.clear();

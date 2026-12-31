@@ -359,7 +359,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 <details>
 <summary>12 checks · M07 M08 A13</summary>
 
-[Forwarding and link layout](https://telegram.org/blog/reply-revolution) · [Content protection](https://core.telegram.org/api/content-protection)
+[Forwarding and link layout](https://telegram.org/blog/reply-revolution) · [Preview lookup](https://core.telegram.org/method/messages.getWebPagePreview) · [Media sizing](https://core.telegram.org/constructor/webPage) · [Content protection](https://core.telegram.org/api/content-protection)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
@@ -372,8 +372,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Move a preview above the text | Tested | Received cards follow the original placement. | [UI](crates/crangram-ui/tests/link_previews.rs) |
 | Remove and restore a preview | Tested | The composer keeps the URL and isolates preview choices by draft. | [UI](crates/crangram-ui/tests/link_previews.rs) |
 | Preserve a preview through edits | Tested | An unchanged link keeps its own layout and entity offsets. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
-| Inspect a live link card while typing | Partial | The composer provides controls. Check the full interactive preview before send. | [UI](crates/crangram-ui/tests/link_previews.rs) |
-| Choose a large or small link card | Partial | Preview controls exist. Check the final dimensions for each site and orientation. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
+| Inspect a live link card while typing | Tested | The cloud composer asks Telegram for the selected URL only. The sheet shows the page details and any inline thumbnail. Failed lookups offer Retry. Secret chats skip lookup. | [UI](crates/crangram-ui/tests/link_previews.rs) · [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
+| Choose a large or small link card | Tested | The sheet shows a thumbnail beside the text or a full-width photo below it. Size changes reuse the same lookup. Fixed previews keep their size. | [UI](crates/crangram-ui/tests/link_previews.rs) · [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
 | Move a forward to another recipient | Tested | "Change recipient" reopens the recipient chooser from a pending forward without sending to the first chat while keeping typed comments and hide-sender/caption options. | [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>

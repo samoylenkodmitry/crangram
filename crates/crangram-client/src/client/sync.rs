@@ -1644,6 +1644,7 @@ fn apply_webpage_update(c: &mut TelegramClient, update: &enums::WebPage) {
     };
     // A URL in the body is insufficient. The user may have disabled the card
     // or chosen a different page by the time this update arrives.
+    super::composer_card::update(c, id, page.map(AsRef::as_ref));
     let targets = c.pending_webpages.remove(&id).unwrap_or_default();
     let mut updated = false;
     for (chat, msg_id) in targets {
