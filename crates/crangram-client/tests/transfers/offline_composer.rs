@@ -5,6 +5,7 @@ mod media;
 mod media_effect;
 mod quoted;
 mod repair;
+mod resume;
 
 use std::sync::{
     Arc,

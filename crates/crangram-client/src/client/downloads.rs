@@ -543,7 +543,10 @@ fn unsent(message: &ChatMessage) -> bool {
         && message.attachment.is_some()
         && matches!(
             message.delivery,
-            DeliveryState::Pending | DeliveryState::Unconfirmed | DeliveryState::Failed
+            DeliveryState::Pending
+                | DeliveryState::UploadPaused
+                | DeliveryState::Unconfirmed
+                | DeliveryState::Failed
         )
 }
 

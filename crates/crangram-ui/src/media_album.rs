@@ -72,11 +72,13 @@ pub(crate) fn MediaAlbumBubble(
         DeliveryState::Pending => IconKind::Clock,
         DeliveryState::Sent => IconKind::Check,
         DeliveryState::Read => IconKind::DoubleCheck,
-        DeliveryState::Failed | DeliveryState::Unconfirmed => IconKind::Alert,
+        DeliveryState::Failed | DeliveryState::UploadPaused | DeliveryState::Unconfirmed => {
+            IconKind::Alert
+        }
     };
     let delivery_color = if matches!(
         last.delivery,
-        DeliveryState::Failed | DeliveryState::Unconfirmed
+        DeliveryState::Failed | DeliveryState::UploadPaused | DeliveryState::Unconfirmed
     ) {
         palette.danger_red
     } else {

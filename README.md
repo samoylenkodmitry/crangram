@@ -48,7 +48,8 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 - [#197–#200](https://github.com/samoylenkodmitry/crangram/compare/a124e07b...527867fe) cover Live Photo uploads and playback, gallery spoilers and floating round videos.
 - [#201–#203](https://github.com/samoylenkodmitry/crangram/compare/527867fe...14087d28) add per-chat retention and real MP4 quality selection. A [timed link](https://telegram.org/blog/ai-sticker-search-video-improvements) can open a post at the copied playback position.
 - [#204](https://github.com/samoylenkodmitry/crangram/pull/204) adds timed mutes to the [forum menu](crates/crangram-ui/tests/forum_topics.rs). The [client](crates/crangram-client/tests/transfers/topic_actions.rs) checks the server response before changing the topic. See G02 in #39.
-- [Incoming Telegram links](crates/crangram-ui/tests/notification_taps.rs) show a destination and the active account before navigation. A change of account dismisses the prompt. See M16 and X04 in #39.
+- [#205](https://github.com/samoylenkodmitry/crangram/pull/205) adds a confirmation step. [Incoming Telegram links](crates/crangram-ui/tests/notification_taps.rs) show a destination and the active account before navigation. A change of account dismisses the prompt. See M16 and X04 in #39.
+- [Resume upload](crates/crangram-client/tests/transfers/offline_composer/resume.rs) continues an interrupted cloud document after a restart. The [composer](crates/crangram-ui/tests/composer.rs) distinguishes a paused upload from a missing delivery receipt. See A12 in #39.
 
 **How to read the tables**
 
@@ -62,7 +63,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #204](https://github.com/samoylenkodmitry/crangram/pull/204#issuecomment-8255844516) covered 1,194 client and UI tests in 133 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 383 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #205](https://github.com/samoylenkodmitry/crangram/pull/205#issuecomment-8256444966) covered 1,195 client and UI tests in 133 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 383 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -411,7 +412,7 @@ The [offline suite at #204](https://github.com/samoylenkodmitry/crangram/pull/20
 | Accept a late acknowledgement | Tested | A delayed confirmation can resolve an unconfirmed send after restart. Dismissal removes only the chosen local copy. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Distinguish rejection from a lost receipt | Tested | A server rejection removes the pending retry. The composer explains when connectivity or chat permissions block Retry. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Resume an interrupted edit after restart | Partial | Resume edit restores formatted text or a caption on its original album tile or standalone attachment. The draft stays separate. A changed message or replacement photo blocks a stale edit. Scheduled edits use the original queue item. | [Restart tests](crates/crangram-client/tests/transfers/offline_composer/edits.rs) · [Composer](crates/crangram-ui/tests/composer.rs) |
-| Recover an interrupted upload | Partial | [Ordinary cloud documents](crates/crangram-client/tests/transfers/offline_composer/document.rs) survive a restart after upload while delivery is uncertain. Retry keeps the original request ID. Retry and Save copy verify the file. A [missing file](crates/crangram-ui/tests/composer.rs) leaves Dismiss available until Telegram confirms delivery. A cache clear in another account preserves the file. Telegram can request [missing parts](https://core.telegram.org/api/files). Incomplete uploads and other media still require the original session. | [Client](crates/crangram-client/tests/transfers/offline_composer/repair.rs) |
+| Recover an interrupted upload | Partial | [Resume upload](crates/crangram-client/tests/transfers/offline_composer/resume.rs) checks the cached document and resumes at the first unconfirmed part. A [lost receipt](crates/crangram-client/tests/transfers/offline_composer/document.rs) keeps the original request ID. The [composer](crates/crangram-ui/tests/composer.rs) offers separate actions for these states. The client can restore [missing parts](https://core.telegram.org/api/files). Other media and special send options still need the original session. | [Client](crates/crangram-client/tests/transfers/offline_composer/repair.rs) |
 
 </details>
 

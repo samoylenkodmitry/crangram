@@ -47,6 +47,9 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
                 Submission::Restored(options)
             }
             outbox::Content::Document(file, mut attachment) => {
+                if matches!(file.stage, outbox::document::Stage::Uploading { .. }) {
+                    row.delivery = DeliveryState::UploadPaused;
+                }
                 if let crate::MessageAttachment::Document { downloaded, .. } = &mut attachment {
                     *downloaded = c.cached_media_keys.contains(&storage::media_blob_key(
                         &storage::message_media_cache_key(chat, random_id),
@@ -107,6 +110,16 @@ pub(super) fn restored_request(
 fn forget_saved(session: &storage::SessionRecord, id: i64, pending: &PendingOutgoing) {
     let result = match pending.retry() {
         Some(Submission::Text(..) | Submission::Restored(_)) => outbox::remove(session, id),
+        None if matches!(
+            pending.state,
+            OutgoingState::Uploading {
+                checkpointed: true,
+                ..
+            }
+        ) =>
+        {
+            outbox::document::remove(session, pending.chat, id)
+        }
         Some(Submission::RestoredDocument(_)) => {
             outbox::document::remove(session, pending.chat, id)
         }

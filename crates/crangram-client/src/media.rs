@@ -909,6 +909,13 @@ impl DownloadJob {
     }
 }
 
+/// The server has acknowledged exactly the parts before this position.
+#[derive(Clone, Copy)]
+pub(crate) struct UploadPosition {
+    pub(crate) file_id: i64,
+    pub(crate) acknowledged: i32,
+}
+
 struct UploadJob {
     id: u64,
     file_id: i64,
@@ -1077,6 +1084,25 @@ impl MediaQueue {
 
     /// Enqueues a cloud or Secret Chat upload, encrypting Secret Chat files with AES-256-IGE.
     pub fn enqueue_upload(&mut self, spec: NewUpload) -> Result<(), ClientError> {
+        self.enqueue_upload_from(spec, None).map(|_| ())
+    }
+
+    pub(crate) fn upload_position(&self, job_id: u64) -> Option<(&UploadPayload, UploadPosition)> {
+        let job = self.uploads.iter().find(|job| job.id == job_id)?;
+        Some((
+            &job.payload,
+            UploadPosition {
+                file_id: job.file_id,
+                acknowledged: job.acked_parts,
+            },
+        ))
+    }
+
+    pub(crate) fn enqueue_upload_from(
+        &mut self,
+        spec: NewUpload,
+        resume: Option<UploadPosition>,
+    ) -> Result<u64, ClientError> {
         if spec.bytes.len() > MAX_FILE_BYTES {
             return Err(ClientError::Unsupported("file exceeds 64 MiB limit"));
         }
@@ -1143,23 +1169,40 @@ impl MediaQueue {
             other => (spec.bytes, other),
         };
 
-        let mut id_bytes = [0u8; 8];
-        fill_random(&mut id_bytes).map_err(|err| ClientError::Entropy(err.to_string()))?;
-        let file_id = i64::from_le_bytes(id_bytes);
         let total_parts = upload_part_count(&data);
+        let (file_id, acknowledged) = if let Some(position) = resume {
+            if !matches!(
+                payload,
+                UploadPayload::CloudDocument {
+                    ttl_seconds: None,
+                    is_round_video: false,
+                    ..
+                }
+            ) || !(0..total_parts).contains(&position.acknowledged)
+            {
+                return Err(ClientError::InvalidState(
+                    "invalid document upload position",
+                ));
+            }
+            (position.file_id, position.acknowledged)
+        } else {
+            let mut id_bytes = [0u8; 8];
+            fill_random(&mut id_bytes).map_err(|err| ClientError::Entropy(err.to_string()))?;
+            (i64::from_le_bytes(id_bytes), 0)
+        };
         let id = self.ids.next();
         self.uploads.push(UploadJob {
             id,
             file_id,
             file_name: spec.file_name,
             total_parts,
-            next_part: 0,
-            acked_parts: 0,
+            next_part: acknowledged,
+            acked_parts: acknowledged,
             data,
             in_flight: false,
             payload,
         });
-        Ok(())
+        Ok(id)
     }
 
     /// Returns the distinct DC IDs that currently have an idle non-CDN download waiting to dispatch.
