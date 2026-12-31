@@ -9,7 +9,7 @@ pub(crate) fn stars_label(amount: u64) -> String {
     format!("{amount} {unit}")
 }
 
-fn price(currency: &str, amount: i64) -> Option<String> {
+pub(crate) fn price(currency: &str, amount: i64) -> Option<String> {
     let amount = u64::try_from(amount).ok()?;
     if currency == "XTR" {
         return Some(stars_label(amount));

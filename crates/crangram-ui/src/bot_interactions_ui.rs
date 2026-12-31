@@ -194,9 +194,9 @@ pub(crate) fn MessageInlineKeyboardView(
                                             "Type @bot {query} in the composer to query inline."
                                         )));
                                     }
-                                    InlineButtonAction::Receipt(id) => {
+                                    InlineButtonAction::Receipt(_) => {
                                         local_notice.set(None);
-                                        vm.get().on_jump_to_message(chat, *id);
+                                        vm.get().on_open_receipt(chat, message_id);
                                     }
                                     InlineButtonAction::Buy => {
                                         local_notice.set(Some(

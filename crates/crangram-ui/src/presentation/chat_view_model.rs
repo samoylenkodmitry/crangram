@@ -1671,6 +1671,15 @@ impl ChatViewModel {
             .dispatch(ClientCommand::OpenBotRequestedPeerPicker(request));
     }
 
+    pub(crate) fn on_open_receipt(&self, chat: ChatId, source: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenPaymentReceipt { chat, source });
+    }
+
+    pub(crate) fn on_close_receipt(&self) {
+        self.telegram.dispatch(ClientCommand::ClosePaymentReceipt);
+    }
+
     pub(crate) fn on_dismiss_bot_callback_feedback(&self) {
         self.telegram
             .dispatch(ClientCommand::DismissBotCallbackFeedback);

@@ -182,7 +182,7 @@ fn bot_start_commands_reply_keyboard_and_inline_results_dispatch_commands() {
 }
 
 #[test]
-fn a_receipt_opens_the_existing_message_without_dispatching_a_purchase() {
+fn a_paid_invoice_requests_only_its_existing_receipt_without_dispatching_a_purchase() {
     let mut snap = conversation();
     snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::InfoCard {
         badge: "TEST RECEIPT".into(),
@@ -207,9 +207,76 @@ fn a_receipt_opens_the_existing_message_without_dispatching_a_purchase() {
     assert!(robot.find_by_tag("inline-btn-1-0-0").click());
     assert!(matches!(
         sent.borrow().as_slice(),
-        [ClientCommand::JumpToMessage {
+        [ClientCommand::OpenPaymentReceipt {
             chat: CHAT,
-            message_id: 13
+            source: 1
+        }]
+    ));
+}
+
+#[test]
+fn the_receipt_dialog_identifies_a_test_payment_and_can_show_the_original_message() {
+    use crangram_client::{PaymentReceipt, ReceiptDetails, ReceiptStatus};
+    let mut snap = conversation();
+    snap.bot_chat.receipt = Some(PaymentReceipt {
+        chat: CHAT,
+        source: 1,
+        message_id: 13,
+        status: ReceiptStatus::Ready(ReceiptDetails {
+            title: "Notebook".into(),
+            date: 1_700_000_000,
+            test: true,
+            total: "1.45 USD".into(),
+            shipping: Some("Parcel locker".into()),
+            tip: Some("0.15 USD".into()),
+            transaction_id: None,
+        }),
+    });
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.find_by_text("Test receipt").assert_exists();
+    robot.find_by_text("Tip · 0.15 USD").assert_exists();
+    robot
+        .find_by_text("Shipping · Parcel locker")
+        .assert_exists();
+    robot.find_by_text("Total · 1.45 USD").assert_exists();
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("receipt-message").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [
+            ClientCommand::ClosePaymentReceipt,
+            ClientCommand::JumpToMessage {
+                chat: CHAT,
+                message_id: 13
+            }
+        ]
+    ));
+}
+
+#[test]
+fn a_failed_receipt_can_retry_only_its_original_invoice() {
+    let mut snap = conversation();
+    snap.bot_chat.receipt = Some(crangram_client::PaymentReceipt {
+        chat: CHAT,
+        source: 1,
+        message_id: 13,
+        status: crangram_client::ReceiptStatus::Unavailable,
+    });
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot
+        .find_by_text("Receipt details unavailable")
+        .assert_exists();
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("receipt-retry").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [ClientCommand::OpenPaymentReceipt {
+            chat: CHAT,
+            source: 1
         }]
     ));
 }

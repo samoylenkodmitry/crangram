@@ -47,6 +47,8 @@ pub(crate) struct BotRuntimeStore {
     pub(crate) inline_seq: u64,
     pub(crate) start_seq: u64,
     pub(crate) callback_seq: u64,
+    pub(crate) receipt_seq: u64,
+    pub(crate) receipt: Option<crate::PaymentReceipt>,
     pub(crate) callback_in_flight: Option<(ChatId, i64)>,
     pub(crate) callback_feedback: Option<BotCallbackFeedback>,
     pub(crate) inline_query: InlineQueryState,
@@ -704,6 +706,7 @@ pub(crate) fn on_rpc_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    super::payment_receipt::failed(c, c.bot_store.receipt_seq);
     let had_work = c.bot_store.starting_bot
         || c.bot_store.callback_in_flight.is_some()
         || c.bot_store.inline_query.loading;
@@ -753,6 +756,12 @@ pub(crate) fn snapshot_for_active(
         force_reply: c.bot_store.force_replies.get(&key).cloned(),
         callback_in_flight: c.bot_store.callback_in_flight,
         callback_feedback: c.bot_store.callback_feedback.clone(),
+        receipt: c
+            .bot_store
+            .receipt
+            .as_ref()
+            .filter(|receipt| receipt.chat == chat)
+            .cloned(),
         inline_query: c.bot_store.inline_query.clone(),
         starting_bot: c.bot_store.starting_bot,
         status_message: c.bot_store.status_message.clone(),

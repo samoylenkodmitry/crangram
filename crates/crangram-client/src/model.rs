@@ -4580,6 +4580,15 @@ pub enum ClientCommand {
     },
     /// Dismisses the active callback toast or modal alert.
     DismissBotCallbackFeedback,
+    /// Load a receipt only for an invoice with a receipt button in the current chat.
+    OpenPaymentReceipt {
+        /// Chat containing the invoice.
+        chat: ChatId,
+        /// Invoice message ID.
+        source: i64,
+    },
+    /// Discard the visible receipt and ignore any late response.
+    ClosePaymentReceipt,
     /// Dismisses the active custom reply keyboard for the given chat.
     DismissReplyKeyboard {
         /// Target chat.

@@ -31,6 +31,7 @@ mod effects_dice_emoji;
 mod emoji_suggestions;
 mod ephemeral_media;
 mod member_directory;
+mod payment_receipt;
 mod saved;
 pub mod storage_usage;
 mod watch_companion;
@@ -1318,6 +1319,7 @@ pub(crate) enum PendingRpc {
     StartBot {
         seq: u64,
     },
+    PaymentReceipt(u64),
     BotCallbackAnswer {
         seq: u64,
         chat: ChatId,
@@ -3892,6 +3894,10 @@ impl TelegramClient {
                     bot_interactions::CallbackButtonKind::Data
                 },
             ),
+            ClientCommand::OpenPaymentReceipt { chat, source } => {
+                payment_receipt::open(self, chat, source);
+            }
+            ClientCommand::ClosePaymentReceipt => payment_receipt::close(self),
             ClientCommand::DismissBotCallbackFeedback => {
                 bot_interactions::handle_dismiss_callback_feedback(self);
             }
@@ -6028,6 +6034,7 @@ impl TelegramClient {
             PendingRpc::StartBot { seq } => {
                 bot_interactions::on_bot_started(self, seq, body, now_ms);
             }
+            PendingRpc::PaymentReceipt(seq) => payment_receipt::receive(self, seq, body),
             PendingRpc::BotCallbackAnswer {
                 seq,
                 chat,
@@ -7288,6 +7295,10 @@ impl TelegramClient {
             PendingRpc::TogglePeerTranslations { .. } if error.migrate_dc().is_none() => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
+            PendingRpc::PaymentReceipt(seq) => {
+                payment_receipt::failed(self, seq);
                 return;
             }
             PendingRpc::StartBot { .. }
