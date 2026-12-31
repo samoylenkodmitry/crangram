@@ -1,6 +1,6 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
-mod interrupted_edit;
+pub(crate) mod interrupted_edit;
 mod saved_sheet;
 mod unconfirmed_message;
 
@@ -1282,6 +1282,7 @@ pub(crate) fn MessagePane(
                                             rememberEntrance(&arrivals_body, last)
                                         });
                                         let album_items: Arc<[ChatMessage]> = Arc::from(slice);
+                                        let album_edits = Arc::clone(&edits_body);
                                         let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg.is_some_and(|id| {
                                             id >= first_msg_id && id <= last_msg_id
@@ -1313,6 +1314,7 @@ pub(crate) fn MessagePane(
                                                     AlbumBubbleData {
                                                         chat_id,
                                                         items: Arc::clone(&album_items),
+                                                        interrupted_edits: Arc::clone(&album_edits),
                                                         is_group,
                                                         grouped_with_prev,
                                                         grouped_with_next,

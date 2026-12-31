@@ -564,3 +564,52 @@ fn a_narrow_profile_reveals_the_selected_tab_when_reopened() {
         .expect("Selected GIFs");
     assert!((0.0..320.0).contains(&selected.x), "{selected:?}");
 }
+
+#[test]
+fn a_recovered_album_caption_is_attached_to_the_edited_tile() {
+    let mut snap = conversation();
+    snap.active_messages = vec![
+        grouped_photo(10, "", 777),
+        grouped_photo(11, "Previous", 777),
+    ];
+    for message in &mut snap.active_messages {
+        message.outgoing = true;
+    }
+    snap.interrupted_edits = vec![crangram_client::InterruptedEdit {
+        message_id: 11,
+        text: "New caption".into(),
+        preview: crangram_client::LinkPreview::Automatic,
+        original_changed: false,
+    }]
+    .into();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::EditMessage {
+            message_id, text, ..
+        } => log.borrow_mut().push((message_id, text)),
+        ClientCommand::SendText { .. } => panic!("caption was sent as text"),
+        _ => {}
+    });
+    robot.set_viewport(320, 700);
+    robot.wait_for_motion();
+    let photo = robot
+        .find_by_tag("album-tile-11")
+        .bounds()
+        .expect("second tile");
+    let edit = robot
+        .find_by_tag("resume-edit")
+        .bounds()
+        .expect("caption review");
+    assert!(edit.y >= photo.y + photo.height);
+    assert!(robot.find_by_tag("resume-edit").click());
+    robot.wait_for_motion();
+    assert!(sent.borrow().is_empty());
+    assert!(
+        robot
+            .shell_mut()
+            .on_ime_action(cranpose::prelude::ImeAction::Send)
+    );
+    robot.wait_for_motion();
+    assert_eq!(sent.borrow().as_slice(), [(11, "New caption".to_owned())]);
+}

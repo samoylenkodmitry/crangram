@@ -76,6 +76,13 @@ impl Attempt {
     }
 
     fn with_photo(next: &'static str, photo: Option<i32>) -> Self {
+        Self::with_history(next, move |text| page(text, photo))
+    }
+
+    fn with_history(
+        next: &'static str,
+        history_page: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> Self {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&requests);
         let server_version = Arc::new(Mutex::new(next));
@@ -86,14 +93,11 @@ impl Attempt {
                 "edits cannot send new messages"
             );
             if GetHistory::from_bytes(wire).is_ok() {
-                return Reply::Result(page(
-                    if log.lock().expect("log").is_empty() {
-                        ORIGINAL
-                    } else {
-                        *version.lock().expect("server version")
-                    },
-                    photo,
-                ));
+                return Reply::Result(history_page(if log.lock().expect("log").is_empty() {
+                    ORIGINAL
+                } else {
+                    *version.lock().expect("server version")
+                }));
             }
             if let Ok(req) = EditMessage::from_bytes(wire) {
                 assert_eq!(req.id, 7);
@@ -413,4 +417,64 @@ fn a_recovered_photo_caption_belongs_to_the_same_photo_only() {
         DispatchFeedback::KeepDraft
     );
     assert_eq!(replaced.requests.lock().expect("captions").len(), 1);
+}
+
+#[test]
+fn accepted_photo_caption_with_hidden_url_preview_is_not_offered_again() {
+    let mut attempt = Attempt::with_photo(PROPOSED, Some(17));
+    assert!(
+        attempt
+            .app
+            .client
+            .snapshot_ref()
+            .interrupted_edits
+            .is_empty(),
+        "a photo is not a link preview"
+    );
+    *attempt.server_version.lock().expect("server version") = "Another caption";
+    attempt.restart("Another caption");
+    assert!(
+        attempt
+            .app
+            .client
+            .snapshot_ref()
+            .interrupted_edits
+            .is_empty()
+    );
+    assert_eq!(attempt.requests.lock().expect("log").len(), 1);
+}
+
+#[test]
+fn an_interrupted_album_caption_keeps_the_item_id_and_the_original_attachment() {
+    let mut attempt = Attempt::with_history(ORIGINAL, |text| {
+        let mut rows =
+            types::messages::Messages::from_bytes(&page(text, Some(17))).expect("caption");
+        let mut album = types::messages::Messages::from_bytes(&history(&[(
+            6,
+            super::super::support::photo(16, 4096),
+        )]))
+        .expect("album");
+        rows.messages.append(&mut album.messages);
+        for item in &mut rows.messages {
+            let enums::Message::Message(row) = item else {
+                panic!("photo")
+            };
+            row.out = true;
+            row.grouped_id = Some(77);
+        }
+        rows.to_bytes()
+    });
+    let recovery = &attempt.app.client.snapshot_ref().interrupted_edits;
+    assert_eq!(recovery.len(), 1);
+    assert_eq!(recovery[0].message_id, 7);
+    assert!(!recovery[0].original_changed);
+    attempt.app.client.dispatch(submit());
+    assert!(
+        attempt
+            .app
+            .tick_until(|c| c.snapshot_ref().interrupted_edits.is_empty())
+    );
+    let log = attempt.requests.lock().expect("log");
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0], log[1]);
 }

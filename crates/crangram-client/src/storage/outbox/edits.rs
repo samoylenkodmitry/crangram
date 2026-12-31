@@ -28,6 +28,9 @@ pub(crate) fn original(
         return body;
     }
     let mut bytes = body.to_vec();
+    if let Some(group) = row.grouped_id {
+        bytes.extend_from_slice(&group.to_le_bytes());
+    }
     match (&row.attachment, media) {
         (Some(crate::MessageAttachment::WebPage { url, layout, .. }), _) => {
             write_preview(
