@@ -401,9 +401,16 @@ fn the_profile_blurs_tracks_under_its_controls_after_scrolling() {
         robot.wait_for_motion();
         let from = robot.find_by_text("Audio").center().expect("audio tab");
         let to = robot.find_by_text("Alice").center().expect("name");
-        robot.drag(from.x, from.y, to.x, to.y);
+        // The profile actions can push the tab center below the safe viewport.
+        let bottom = robot.viewport_size().1 as f32 - insets.bottom;
+        let start = from.y.min(bottom - (bottom - to.y) / 4.0);
+        robot.drag(from.x, start, to.x, to.y);
         header_blur::check_header(&mut robot, "info-more", insets.top);
-        robot.find_by_text("Track 6").assert_exists();
+        let track = robot.find_by_text("Track 6").bounds().expect("sixth track");
+        assert!(
+            track.y >= insets.top && track.y + track.height <= bottom,
+            "{track:?}"
+        );
     }
 }
 

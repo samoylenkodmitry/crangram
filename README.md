@@ -699,7 +699,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Choose profile music and colors | Tested | The client supports updating personal profile details. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Browse groups in common | Tested | The client loads further common-chat pages. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Set or reset a contact-specific photo | Tested | The action stays attached to the opened contact. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
-| Use profile actions on a narrow screen | Partial | Tabs scroll into view. The channel profile keeps the Statistics and Admin Log actions on one line at 320 dp. Large text still needs a check. | [Tabs](crates/crangram-ui/tests/albums_and_info.rs) · [Actions](crates/crangram-ui/tests/code_block_and_chat_info.rs) |
+| Use profile actions on a narrow screen | Tested | The channel profile keeps its action labels on one line at 320 dp with default and 130% text. The controls have separate touch targets. A tap on Admin Log opens the log for the current channel. | [Tabs](crates/crangram-ui/tests/albums_and_info.rs) · [Actions](crates/crangram-ui/tests/code_block_and_chat_info.rs) |
 | Suggest a profile photo to a contact | Tested | Contact profile confirms before uploading a suggestion (`photos.uploadContactProfilePhoto(suggest: true)`), and incoming `messageActionSuggestProfilePhoto` messages render an actionable card accepting via `photos.updateProfilePhoto`. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
@@ -772,7 +772,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Search after switching topics | Tested | The old result set cannot replace the new scope. | [Client](crates/crangram-client/tests/transfers/search_filters.rs) · [Client](crates/crangram-client/tests/transfers/search_dates.rs) |
 | Schedule inside one topic | Tested | Changing topics clears an obsolete confirmation. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
 | Override topic notification settings | Partial | The client tracks topic preferences. Verify delivery and inheritance on devices. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
-| Choose alternate topic tab layouts | Tested | Persists Vertical List, Top Tabs, and Bottom Strip forum layouts with a layout bar that always keeps Vertical List one tap away. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
+| Choose alternate topic tab layouts | Tested | List opens the vertical topic list. Top and Bottom add scrollable rows for all loaded topics. The gradient blur follows the measured controls at large text sizes. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) · [Narrow layouts](crates/crangram-ui/tests/forum_topics.rs) |
 
 </details>
 

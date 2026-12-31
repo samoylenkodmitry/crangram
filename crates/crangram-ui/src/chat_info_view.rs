@@ -1675,15 +1675,17 @@ fn ProfileAction(
     palette: CrangramPalette,
     action: impl Fn() + 'static,
 ) {
-    let modifier = if expand {
-        Modifier::empty().weight(1.0).padding_symmetric(2.0, 4.0)
+    let (modifier, horizontal, vertical) = if expand {
+        (Modifier::empty().weight(1.0), 2.0, 4.0)
     } else {
-        Modifier::empty()
-            .width_in(64.0, f32::INFINITY)
-            .padding_symmetric(6.0, 3.0)
+        (Modifier::empty().width_in(64.0, f32::INFINITY), 6.0, 3.0)
     };
     Column(
-        modifier.test_tag(tag).clickable(move |_: Point| action()),
+        modifier
+            .test_tag(tag)
+            .clickable(move |_: Point| action())
+            .minimum_interactive_component_size()
+            .padding_symmetric(horizontal, vertical),
         ColumnSpec::new()
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally)
             .vertical_arrangement(LinearArrangement::SpacedBy(3.0)),

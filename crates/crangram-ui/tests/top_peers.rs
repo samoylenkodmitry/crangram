@@ -77,6 +77,19 @@ fn frequent_peers_strip_opens_chat_and_removes_entry_and_hides_when_opted_out() 
     assert!(!robot.find_by_tag("clear-recent-searches").exists());
 
     let alice_key = ChatId::User(101).stable_key();
+    let open = robot
+        .find_by_tag(&format!("top-peer-open-{alice_key}"))
+        .bounds()
+        .expect("open contact");
+    let remove = robot
+        .find_by_tag(&format!("top-peer-remove-{alice_key}"))
+        .bounds()
+        .expect("remove contact");
+    assert!(
+        open.height >= remove.height,
+        "opening and removing need equal access: {open:?} {remove:?}"
+    );
+    assert!(open.x + open.width <= remove.x);
     assert!(
         robot
             .find_by_tag(&format!("top-peer-open-{alice_key}"))

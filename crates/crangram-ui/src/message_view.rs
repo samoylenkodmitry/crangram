@@ -1469,8 +1469,11 @@ pub(crate) fn MessagePane(
         );
 
         crate::message_effect::MessageEffectOverlay(chat_id, vm);
-        crate::header_blur::HeaderBlur(top_chrome_h, palette);
-        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
+        // The forum scaffold measures its own controls together with the chat header.
+        if !topics_open {
+            crate::header_blur::HeaderBlur(top_chrome_h, palette);
+            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
+        }
 
         let msgs_top = Arc::clone(&msgs_col);
         Column(

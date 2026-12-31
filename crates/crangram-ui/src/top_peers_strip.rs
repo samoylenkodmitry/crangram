@@ -107,7 +107,8 @@ fn TopPeerChip(entry: TopPeerEntry, palette: CrangramPalette, vm: Handle<DialogL
                 Modifier::empty()
                     .content_description(format!("Open {title}"))
                     .clickable(move |_| vm.get().on_open_search_chat(chat_id))
-                    .test_tag(format!("top-peer-open-{key}")),
+                    .test_tag(format!("top-peer-open-{key}"))
+                    .minimum_interactive_component_size(),
                 RowSpec::new()
                     .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
