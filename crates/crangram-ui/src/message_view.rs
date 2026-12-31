@@ -2520,10 +2520,10 @@ fn ChatHeader(
                                         title_inner.clone(),
                                         Modifier::empty().weight(1.0),
                                         text_style(
-                                                sizes.title,
-                                                FontWeight::BOLD,
-                                                palette.text_primary,
-                                            ),
+                                            sizes.title,
+                                            FontWeight::BOLD,
+                                            palette.text_primary,
+                                        ),
                                         single_line_options(),
                                     );
                                     if verified {
@@ -2597,10 +2597,10 @@ fn ChatHeader(
                                                 line,
                                                 Modifier::empty(),
                                                 text_style(
-                                                        sizes.subtitle,
-                                                        FontWeight::MEDIUM,
-                                                        subtitle_color,
-                                                    ),
+                                                    sizes.subtitle,
+                                                    FontWeight::MEDIUM,
+                                                    subtitle_color,
+                                                ),
                                                 single_line_options(),
                                             );
                                         },

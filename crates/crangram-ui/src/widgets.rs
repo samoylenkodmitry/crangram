@@ -404,7 +404,7 @@ pub(crate) fn glass_modal_modifier(
     radius: f32,
     palette: CrangramPalette,
 ) -> Modifier {
-    crate::glass::card(modifier, radius, palette)
+    crate::glass::raised(modifier, radius, palette)
 }
 
 #[composable]

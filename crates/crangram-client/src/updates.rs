@@ -1496,7 +1496,8 @@ pub fn extract_dialog_summary(
         return None;
     };
     let id = peer_to_chat_id(&d.peer);
-    let is_self = matches!(&d.peer, enums::Peer::User(u) if users.get(&u.user_id).is_some_and(|r| r.is_self));
+    let is_self =
+        matches!(&d.peer, enums::Peer::User(u) if users.get(&u.user_id).is_some_and(|r| r.is_self));
     let title = if is_self {
         DialogSummary::SAVED.to_owned()
     } else {

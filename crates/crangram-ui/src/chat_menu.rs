@@ -88,7 +88,7 @@ fn ChatMenuCard(
     let chat = menu.chat;
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     Column(
-        crate::glass::card(
+        crate::glass::raised(
             entering(Modifier::empty().width(WIDTH), Entrance::Piece(0)),
             RADIUS,
             palette,

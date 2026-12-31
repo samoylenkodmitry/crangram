@@ -134,6 +134,16 @@ pub(crate) fn sheet(modifier: Modifier, radius: f32, palette: CrangramPalette) -
         .lay(modifier, shape, card_tint(palette))
 }
 
+/// The glass of a dialog or a menu over a page. Clear glass has no colour that hides the words
+/// behind it, so it blurs them.
+pub(crate) fn raised(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
+    if crate::live_glass::is_clear() {
+        sheet(modifier, radius, palette)
+    } else {
+        card(modifier, radius, palette)
+    }
+}
+
 fn card_tint(palette: CrangramPalette) -> Color {
     if palette.is_dark {
         palette.sidebar_bg

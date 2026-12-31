@@ -292,12 +292,12 @@ fn offscreen_pages_and_hidden_forum_lists_do_not_request_topics() {
 fn scroll_topics(forum: &mut Forum) -> (f32, f32) {
     let from = forum
         .robot
-        .find_by_tag("forum-topic-9")
+        .find_by_tag("forum-topic-6")
         .center()
         .expect("lower row");
     let to = forum
         .robot
-        .find_by_tag("forum-topic-2")
+        .find_by_tag("forum-topic-1")
         .center()
         .expect("upper row");
     forum.robot.drag(from.x, from.y, to.x, to.y);
@@ -426,12 +426,7 @@ fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() 
     for insets in header_blur::insets() {
         let mut view = open_with_insets(long_forum(), insets);
         scroll_topics(&mut view);
-        header_blur::check_header_through(
-            &mut view.robot,
-            "chat-header-info",
-            "forum-layout-vertical",
-            insets.top,
-        );
+        header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
         let middle = view.robot.viewport_size().1 as f32 / 2.0;
         let row = (1..=40)
             .map(|id| format!("forum-topic-{id}"))
@@ -679,7 +674,7 @@ fn measured_forum_bars_leave_the_first_topic_visible_at_large_type() {
         } else if layout == ForumTopicLayout::TopTabs {
             (LiquidScrollEdge::Top, bounds("forum-strip-all"))
         } else {
-            (LiquidScrollEdge::Top, order)
+            (LiquidScrollEdge::Top, bounds("chat-header-info"))
         };
         let (start, end) = view
             .robot

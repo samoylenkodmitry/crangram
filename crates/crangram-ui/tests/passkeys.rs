@@ -116,6 +116,7 @@ fn auth_view_passkey_login_starts_and_cancels_challenge() {
     robot.wait_for_motion();
 
     robot.find_by_tag("auth-passkey-panel").assert_exists();
+    scroll_to(&mut robot, "auth-passkey-cancel", 700.0);
     assert!(robot.find_by_tag("auth-passkey-cancel").click());
     robot.wait_for_motion();
     assert!(

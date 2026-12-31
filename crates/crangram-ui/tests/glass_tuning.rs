@@ -33,7 +33,7 @@ const SHIPPED_SATURATION: f32 = 1.6;
 const SHIPPED_DISPERSION: f32 = 0.2;
 
 // The value of clear glass.
-const CLEAR_DISPERSION: f32 = 0.06;
+const CLEAR_SATURATION: f32 = 1.05;
 
 const FRAME: u64 = 16_666_667;
 
@@ -65,6 +65,13 @@ impl Screen {
         self.tap("open-settings-btn");
         scroll_to(&mut self.robot, "settings-tune-glass", 600.0);
         self.tap("settings-tune-glass");
+    }
+
+    /// Closes the open dialog.
+    fn leave(&mut self) {
+        let escape = KeyEvent::key_down(Key::Escape, "");
+        assert!(self.robot.shell_mut().on_key_event(&escape));
+        self.settle();
     }
 
     fn choose(&mut self, surface: &str) {
@@ -206,22 +213,24 @@ fn a_value_and_then_a_whole_surface_go_back_to_the_original() {
 
 #[test]
 fn clear_glass_keeps_the_numbers_of_tinted_glass_and_stays_after_a_restart() {
-    let mut screen = app("bubbles.dispersion = 0.900\n");
+    let mut screen = app("bubbles.saturation = 2.500\n");
     screen.tap("open-settings-btn");
     scroll_to(&mut screen.robot, "settings-tune-glass", 600.0);
     screen.choose("Clear");
-    assert_eq!(screen.drawn_by_bar(DISPERSION), CLEAR_DISPERSION);
+    screen.leave();
+    assert_eq!(screen.drawn_by_bar(SATURATION), CLEAR_SATURATION);
     let saved = screen.saved.value();
-    assert_eq!(saved, "bubbles.dispersion = 0.900\nstyle = clear\n");
+    assert_eq!(saved, "bubbles.saturation = 2.500\nstyle = clear\n");
     drop(screen);
 
     let mut screen = app(&saved);
-    assert_eq!(screen.drawn(SENT, DISPERSION), CLEAR_DISPERSION);
+    assert_eq!(screen.drawn(SENT, SATURATION), CLEAR_SATURATION);
     screen.tap("open-settings-btn");
     scroll_to(&mut screen.robot, "settings-tune-glass", 600.0);
     screen.choose("Tinted");
-    assert_eq!(screen.drawn_by_bar(DISPERSION), SHIPPED_DISPERSION);
-    assert_eq!(screen.saved.value(), "bubbles.dispersion = 0.900\n");
+    screen.leave();
+    assert_eq!(screen.drawn_by_bar(SATURATION), SHIPPED_SATURATION);
+    assert_eq!(screen.saved.value(), "bubbles.saturation = 2.500\n");
 }
 
 #[test]
@@ -229,14 +238,14 @@ fn the_sliders_change_the_glass_in_use_alone() {
     let mut screen = app("style = clear");
     screen.open_panel();
     screen.choose("Bubbles");
-    screen.pull_to_end("glass-dispersion", CLEAR_DISPERSION);
+    screen.pull_to_end("glass-dispersion", SHIPPED_DISPERSION);
     assert_eq!(screen.drawn(SENT, DISPERSION), 1.0);
     assert_eq!(
         screen.saved.value(),
         "clear.bubbles.dispersion = 1.000\nstyle = clear\n"
     );
     screen.tap("glass-reset");
-    assert_eq!(screen.drawn(SENT, DISPERSION), CLEAR_DISPERSION);
+    assert_eq!(screen.drawn(SENT, DISPERSION), SHIPPED_DISPERSION);
     assert_eq!(screen.saved.value(), "style = clear\n");
 }
 

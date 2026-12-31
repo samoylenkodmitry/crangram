@@ -226,7 +226,11 @@ impl Material {
             bulge: self.value(GlassKnob::LensBulge),
             shine: self.value(GlassKnob::LensLight) * self.shine,
             // Dark words need the light of the day behind them.
-            calm: if self.is_dark && self.has_words { self.value(GlassKnob::LensCalm) } else { 0.0 },
+            calm: if self.is_dark && self.has_words {
+                self.value(GlassKnob::LensCalm)
+            } else {
+                0.0
+            },
         });
         glass.contour_highlight = Some(GlassContourHighlight {
             height_dp: OUTLINE_DP,
