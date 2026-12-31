@@ -25,7 +25,12 @@ use crangram_tl::{
 
 use super::support::{Reply, SignedIn, blobs::lock};
 
-fn sample_bot_user(id: i64, access_hash: i64, name: &str, username: &str) -> enums::User {
+pub(super) fn sample_bot_user(
+    id: i64,
+    access_hash: i64,
+    name: &str,
+    username: &str,
+) -> enums::User {
     enums::User::User(Box::new(types::User {
         self_: false,
         contact: false,
@@ -196,7 +201,7 @@ fn paid_invoice(peer: enums::Peer, markup: enums::ReplyMarkup) -> enums::Message
     msg
 }
 
-fn sample_invoice(currency: &str) -> types::Invoice {
+pub(super) fn sample_invoice(currency: &str) -> types::Invoice {
     types::Invoice {
         test: true,
         name_requested: false,

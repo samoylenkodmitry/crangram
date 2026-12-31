@@ -326,3 +326,257 @@ fn payment_help_opens_the_merchant_chat_without_sending_a_command_or_replacing_a
         ));
     }
 }
+
+fn review_order(quote: crangram_client::OrderQuote) -> crangram_client::Checkout {
+    use crangram_client::{
+        Checkout, CheckoutStatus, ContactField, InvoiceOffer, InvoiceReview, PriceLine,
+    };
+    Checkout {
+        session: 54,
+        chat: CHAT,
+        source: 1,
+        status: CheckoutStatus::Review(std::sync::Arc::new(InvoiceReview {
+            offer: InvoiceOffer {
+                test: true,
+                currency: "USD".into(),
+                amount: 125,
+                shipping: true,
+            },
+            title: "Book".into(),
+            seller: "@books_bot".into(),
+            lines: vec![
+                PriceLine {
+                    label: "Guide".into(),
+                    price: "1.50 USD".into(),
+                },
+                PriceLine {
+                    label: "Discount".into(),
+                    price: "-0.25 USD".into(),
+                },
+            ],
+            subtotal: "1.25 USD".into(),
+            recurring: false,
+            fields: vec![ContactField::Email],
+            provider_fields: vec![ContactField::Email],
+            flexible: true,
+            quote,
+        })),
+    }
+}
+
+#[test]
+fn an_unpaid_invoice_opens_review_and_retry_cannot_invoke_a_callback() {
+    use crangram_client::{CheckoutStatus, InvoiceOffer, OrderQuote};
+    let mut snap = conversation();
+    snap.bot_inline_keyboards.push((
+        1,
+        MessageInlineKeyboard {
+            rows: vec![vec![InlineKeyboardButton {
+                text: "Review order".into(),
+                action: InlineButtonAction::ReviewInvoice(InvoiceOffer {
+                    test: true,
+                    currency: "USD".into(),
+                    amount: 125,
+                    shipping: true,
+                }),
+            }]],
+        },
+    ));
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("inline-btn-1-0-0").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [ClientCommand::ReviewInvoice {
+            chat: CHAT,
+            source: 1
+        }]
+    ));
+    let mut view = review_order(OrderQuote::Editing);
+    view.status = CheckoutStatus::Unavailable;
+    snap.bot_chat.checkout = Some(view);
+    updates.set(snap);
+    robot.wait_for_motion();
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("order-retry").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [ClientCommand::ReviewInvoice {
+            chat: CHAT,
+            source: 1
+        }]
+    ));
+}
+
+#[test]
+fn delivery_details_stay_local_until_the_buyer_confirms_the_recipient() {
+    use crangram_client::OrderQuote;
+    let mut snap = conversation();
+    snap.bot_chat.checkout = Some(review_order(OrderQuote::Editing));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.find_by_text("Test order").assert_exists();
+    robot.find_by_text("Discount · -0.25 USD").assert_exists();
+    robot.find_by_text("Subtotal · 1.25 USD").assert_exists();
+    assert!(!robot.find_by_tag("order-field-Name").exists());
+    assert!(!robot.find_by_tag("order-validate").exists());
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("order-field-Email").click());
+    assert!(robot.shell_mut().on_paste("delivery@example.invalid"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("order-review-details").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Email · delivery@example.invalid")
+        .assert_exists();
+    robot.find_by_text("for @books_bot").assert_exists();
+    robot
+        .find_by_text("provider may receive your email")
+        .assert_exists();
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::CheckOrder { .. }))
+    );
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("order-validate").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [ClientCommand::CheckOrder { session: 54, .. }]
+    ));
+}
+
+#[test]
+fn the_shipping_total_follows_the_selected_quote_and_edit_invalidates_it() {
+    use crangram_client::{OrderQuote, ShippingChoice};
+    let choices = |selected| {
+        review_order(OrderQuote::Options {
+            choices: vec![ShippingChoice {
+                id: "ex".into(),
+                title: "Express".into(),
+                lines: vec![],
+                price: "1.05 USD".into(),
+                total: "2.30 USD".into(),
+            }],
+            selected,
+        })
+    };
+    let mut snap = conversation();
+    snap.bot_chat.checkout = Some(choices(None));
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    assert!(!robot.find_by_text("2.30 USD").exists());
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("shipping-ex").click());
+    assert!(
+        matches!(sent.borrow().as_slice(),[ClientCommand::ChooseShipping{session:54,id}] if id=="ex")
+    );
+    snap.bot_chat.checkout = Some(choices(Some("ex".into())));
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot.find_by_text("Total · 2.30 USD").assert_exists();
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("order-edit").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [ClientCommand::EditOrder(54)]
+    ));
+    snap.bot_chat.checkout = Some(review_order(OrderQuote::Editing));
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("2.30 USD").exists());
+    assert!(robot.find_by_tag("order-close").click());
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::CloseCheckout(54)))
+    );
+}
+
+#[test]
+fn a_retry_keeps_the_entered_email_but_a_new_invoice_never_inherits_it() {
+    use crangram_client::OrderQuote;
+    let mut snap = conversation();
+    snap.bot_chat.checkout = Some(review_order(OrderQuote::Editing));
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let actions = crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    assert!(robot.find_by_tag("order-field-Email").click());
+    assert!(robot.shell_mut().on_paste("private@example.invalid"));
+    robot.wait_for_motion();
+    for quote in [
+        OrderQuote::Checking,
+        OrderQuote::Failed("Check your email address."),
+    ] {
+        snap.bot_chat.checkout = Some(review_order(quote));
+        updates.set(snap.clone());
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("order-error").assert_exists();
+    assert!(robot.find_by_tag("order-review-details").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Email · private@example.invalid")
+        .assert_exists();
+    let mut fresh = review_order(OrderQuote::Editing);
+    fresh.session += 1;
+    fresh.source += 1;
+    snap.bot_chat.checkout = Some(fresh);
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("order-validate").exists());
+    assert!(robot.find_by_tag("order-review-details").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("private@example.invalid").exists());
+}
+
+#[test]
+fn the_complete_shipping_form_scrolls_to_the_review_action() {
+    use crangram_client::{CheckoutStatus, ContactField, OrderQuote};
+    let mut view = review_order(OrderQuote::Editing);
+    let CheckoutStatus::Review(offer) = &mut view.status else {
+        panic!("order")
+    };
+    let offer = std::sync::Arc::make_mut(offer);
+    offer.fields = vec![
+        ContactField::Name,
+        ContactField::Phone,
+        ContactField::Email,
+        ContactField::Street,
+        ContactField::Unit,
+        ContactField::City,
+        ContactField::Region,
+        ContactField::Country,
+        ContactField::PostalCode,
+    ];
+    let mut snap = conversation();
+    snap.bot_chat.checkout = Some(view);
+    let mut robot = render(snap, |cmd| {
+        assert!(!matches!(cmd, ClientCommand::CheckOrder { .. }));
+    });
+    let dialog = robot.find_by_tag("invoice-review").bounds().expect("sheet");
+    let target = robot
+        .find_by_tag("order-review-details")
+        .center()
+        .expect("review");
+    let center = dialog.y + dialog.height / 2.0;
+    if target.y > dialog.y + dialog.height {
+        robot.mouse_move(target.x, center);
+        robot.shell_mut().pointer_scrolled(0.0, center - target.y);
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag("order-review-details").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("order-validate").assert_exists();
+}

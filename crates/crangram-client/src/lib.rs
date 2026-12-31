@@ -131,6 +131,11 @@ mod cdn;
 mod channel_direct_messages;
 mod channel_feed;
 pub mod chat_settings;
+mod checkout;
+pub use checkout::{
+    Checkout, CheckoutStatus, ContactField, InvoiceOffer, InvoiceReview, OrderDetails, OrderQuote,
+    PriceLine, ShippingChoice,
+};
 mod invoice;
 mod paid_media;
 mod payment_receipt;

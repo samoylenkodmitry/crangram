@@ -43,6 +43,7 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId, source: i64) {
     let Some(msg_id) = receipt_id(c, chat, source) else {
         return;
     };
+    super::checkout::dismiss(c);
     c.bot_store.receipt_seq = c.bot_store.receipt_seq.wrapping_add(1);
     let seq = c.bot_store.receipt_seq;
     c.bot_store.receipt = Some(PaymentReceipt {

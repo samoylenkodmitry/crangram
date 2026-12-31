@@ -4591,6 +4591,31 @@ pub enum ClientCommand {
     },
     /// Discard the visible receipt and ignore any late response.
     ClosePaymentReceipt,
+    /// Fetch a form for an unpaid invoice after an explicit tap.
+    ReviewInvoice {
+        /// Invoice conversation.
+        chat: ChatId,
+        /// Invoice message identifier.
+        source: i64,
+    },
+    /// Ask Telegram to validate only the fields requested by the invoice.
+    CheckOrder {
+        /// Review session that collected the values.
+        session: u64,
+        /// Values entered by the user for this request only.
+        details: crate::OrderDetails,
+    },
+    /// Select one of the shipping options returned by the seller.
+    ChooseShipping {
+        /// Current review session.
+        session: u64,
+        /// Opaque shipping option identifier.
+        id: String,
+    },
+    /// Clear a quote before changing order information.
+    EditOrder(u64),
+    /// Dismiss an invoice review without submitting a payment.
+    CloseCheckout(u64),
     /// Dismisses the active custom reply keyboard for the given chat.
     DismissReplyKeyboard {
         /// Target chat.

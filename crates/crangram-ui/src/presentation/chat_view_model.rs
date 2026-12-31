@@ -1671,6 +1671,32 @@ impl ChatViewModel {
             .dispatch(ClientCommand::OpenBotRequestedPeerPicker(request));
     }
 
+    pub(crate) fn on_review_invoice(&self, source: i64) {
+        self.telegram.dispatch(ClientCommand::ReviewInvoice {
+            chat: self.chat,
+            source,
+        });
+    }
+
+    pub(crate) fn on_check_order(&self, session: u64, details: crangram_client::OrderDetails) {
+        self.telegram
+            .dispatch(ClientCommand::CheckOrder { session, details });
+    }
+
+    pub(crate) fn on_choose_shipping(&self, session: u64, id: String) {
+        self.telegram
+            .dispatch(ClientCommand::ChooseShipping { session, id });
+    }
+
+    pub(crate) fn on_edit_order(&self, session: u64) {
+        self.telegram.dispatch(ClientCommand::EditOrder(session));
+    }
+
+    pub(crate) fn on_close_checkout(&self, session: u64) {
+        self.telegram
+            .dispatch(ClientCommand::CloseCheckout(session));
+    }
+
     pub(crate) fn on_open_receipt(&self, chat: ChatId, source: i64) {
         self.telegram
             .dispatch(ClientCommand::OpenPaymentReceipt { chat, source });

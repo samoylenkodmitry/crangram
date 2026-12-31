@@ -1,0 +1,195 @@
+//! Translate only the public parts of a form. Saved details never enter a snapshot.
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, types},
+};
+
+use crate::{
+    ContactField, InvoiceOffer, InvoiceReview, OrderDetails, OrderQuote, PriceLine, ShippingChoice,
+    invoice::price,
+};
+
+fn prices(currency: &str, rows: Vec<types::LabeledPrice>) -> Option<(Vec<PriceLine>, i64)> {
+    let mut total = 0_i64;
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in rows {
+        total = total.checked_add(row.amount)?;
+        let amount = price(currency, row.amount.checked_abs()?)?;
+        let price = if row.amount < 0 {
+            format!("-{amount}")
+        } else {
+            amount
+        };
+        lines.push(PriceLine {
+            label: row.label,
+            price,
+        });
+    }
+    Some((lines, total))
+}
+
+fn contacts(invoice: &types::Invoice) -> (Vec<ContactField>, Vec<ContactField>) {
+    use ContactField::{City, Country, Email, Name, Phone, PostalCode, Region, Street, Unit};
+    let mut fields = Vec::new();
+    let mut provider = Vec::new();
+    for (required, shared, field) in [
+        (invoice.name_requested, false, Name),
+        (invoice.phone_requested, invoice.phone_to_provider, Phone),
+        (invoice.email_requested, invoice.email_to_provider, Email),
+    ] {
+        if required {
+            fields.push(field);
+            if shared {
+                provider.push(field);
+            }
+        }
+    }
+    if invoice.shipping_address_requested {
+        fields.extend([Street, Unit, City, Region, Country, PostalCode]);
+    }
+    (fields, provider)
+}
+
+pub(super) fn form(bytes: &[u8], offer: &InvoiceOffer) -> Option<InvoiceReview> {
+    use enums::payments::PaymentForm;
+    let (invoice, title, bot, users) = match PaymentForm::from_bytes(bytes).ok()? {
+        PaymentForm::PaymentForm(f) if f.invoice.currency != "XTR" => {
+            (f.invoice, f.title, f.bot_id, f.users)
+        }
+        PaymentForm::Stars(f) if f.invoice.currency == "XTR" => {
+            (f.invoice, f.title, f.bot_id, f.users)
+        }
+        _ => return None,
+    };
+    if bot <= 0
+        || invoice.currency != offer.currency
+        || invoice.test != offer.test
+        || invoice.shipping_address_requested != offer.shipping
+        || (invoice.flexible && !offer.shipping)
+    {
+        return None;
+    }
+    let (fields, provider_fields) = contacts(&invoice);
+    let (lines, total) = prices(&invoice.currency, invoice.prices)?;
+    if total != offer.amount || total <= 0 {
+        return None;
+    }
+    let seller = users.iter().find_map(|user| {
+        let enums::User::User(u) = user else {
+            return None;
+        };
+        if u.id != bot || !u.bot || u.deleted || u.fake || u.scam {
+            return None;
+        }
+        u.username
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("@{s}"))
+            .or_else(|| {
+                u.first_name
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                    .cloned()
+            })
+    });
+    // A user must know the recipient before sharing delivery information.
+    if seller.is_none() && !fields.is_empty() {
+        return None;
+    }
+    Some(InvoiceReview {
+        offer: offer.clone(),
+        title,
+        seller: seller.unwrap_or_else(|| format!("Bot {bot}")),
+        lines,
+        subtotal: price(&offer.currency, total)?,
+        fields,
+        provider_fields,
+        recurring: invoice.recurring || invoice.subscription_period.is_some(),
+        flexible: invoice.flexible,
+        quote: OrderQuote::Editing,
+    })
+}
+
+pub(super) fn delivery(bytes: &[u8], review: &InvoiceReview) -> Option<OrderQuote> {
+    let reply = types::payments::ValidatedRequestedInfo::from_bytes(bytes).ok()?;
+    if !review.flexible {
+        return Some(OrderQuote::Validated);
+    }
+    let methods = reply.shipping_options.filter(|s| !s.is_empty())?;
+    let mut choices = Vec::with_capacity(methods.len());
+    let currency = &review.offer.currency;
+    for method in methods {
+        if method.id.trim().is_empty()
+            || method.title.trim().is_empty()
+            || choices
+                .iter()
+                .any(|item: &ShippingChoice| item.id == method.id)
+        {
+            return None;
+        }
+        let (lines, amount) = prices(currency, method.prices)?;
+        let total = review.offer.amount.checked_add(amount)?;
+        choices.push(ShippingChoice {
+            id: method.id,
+            title: method.title,
+            lines,
+            price: price(currency, amount)?,
+            total: price(currency, total)?,
+        });
+    }
+    Some(OrderQuote::Options {
+        choices,
+        selected: None,
+    })
+}
+
+pub(super) fn order(
+    review: &InvoiceReview,
+    details: OrderDetails,
+) -> Result<types::PaymentRequestedInfo, &'static str> {
+    use ContactField::{City, Country, Email, Name, Phone, PostalCode, Region, Street, Unit};
+    let mut submitted = details.0;
+    for field in &review.fields {
+        if !matches!(field, Unit | Region | PostalCode)
+            && !submitted
+                .iter()
+                .any(|(k, v)| k == field && !v.trim().is_empty())
+        {
+            return Err("Complete the required fields.");
+        }
+    }
+    let mut value = |field| {
+        let index = submitted.iter().position(|(k, _)| *k == field)?;
+        let (_, v) = submitted.swap_remove(index);
+        Some(v.trim().to_owned())
+    };
+    let shipping_address = if review.offer.shipping {
+        let country = value(Country).unwrap_or_default().to_ascii_uppercase();
+        if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err("Use a two-letter country code.");
+        }
+        Some(types::PostAddress {
+            street_line1: value(Street).unwrap_or_default(),
+            street_line2: value(Unit).unwrap_or_default(),
+            city: value(City).unwrap_or_default(),
+            state: value(Region).unwrap_or_default(),
+            country_iso2: country,
+            post_code: value(PostalCode).unwrap_or_default(),
+        })
+    } else {
+        None
+    };
+    let mut requested = |field| {
+        review
+            .fields
+            .contains(&field)
+            .then(|| value(field))
+            .flatten()
+    };
+    Ok(types::PaymentRequestedInfo {
+        name: requested(Name),
+        email: requested(Email),
+        phone: requested(Phone),
+        shipping_address,
+    })
+}

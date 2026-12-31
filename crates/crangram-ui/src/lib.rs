@@ -31,6 +31,7 @@ mod chat_translation_bar;
 mod checklist_card;
 mod checklist_dialogs;
 mod checklist_item_actions;
+mod checkout;
 mod code_block;
 mod comment_footer;
 mod comment_thread_view;
