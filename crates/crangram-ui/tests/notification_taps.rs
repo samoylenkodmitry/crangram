@@ -4,6 +4,8 @@
 
 #[path = "support/call.rs"]
 mod call;
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use std::{
@@ -164,6 +166,7 @@ fn settings_request_is_explicit_and_tracks_the_platform_answer() {
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
     assert!(!alerts.requested.load(Ordering::Relaxed));
+    scroll::scroll_to(&mut robot, "settings-allow-notifications", 600.0);
     assert!(robot.find_by_text("Allow notifications").click());
     robot.wait_for_motion();
     assert!(alerts.requested.load(Ordering::Relaxed));
