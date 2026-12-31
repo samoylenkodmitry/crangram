@@ -273,6 +273,8 @@ pub struct SelfExtendedProfileState {
     pub greeting: Option<crate::BusinessReply>,
     /// Automatic absence response.
     pub away: Option<crate::BusinessReply>,
+    /// Owner's public address and optional map pin.
+    pub business_address: Option<crate::BusinessAddress>,
     /// Availability of the outside-opening-hours schedule.
     pub business_hours_set: bool,
     /// Owner's published chat links loaded on demand.

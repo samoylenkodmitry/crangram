@@ -428,6 +428,20 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::ChangeBusinessLink { original, change });
     }
 
+    pub(crate) fn on_open_business_address(&self) {
+        self.page.set(super::SettingsPage::BusinessAddress);
+        self.telegram
+            .dispatch(ClientCommand::LoadSelfExtendedProfile);
+    }
+
+    pub(crate) fn business_address_editor(
+        &self,
+        scope: MainScope,
+        previous: Option<crangram_client::BusinessAddress>,
+    ) -> super::BusinessAddressEditor {
+        super::BusinessAddressEditor::new(scope, self.telegram.clone(), previous)
+    }
+
     pub(crate) fn on_open_business_replies(&self) {
         self.page.set(super::SettingsPage::BusinessReplies);
         self.telegram

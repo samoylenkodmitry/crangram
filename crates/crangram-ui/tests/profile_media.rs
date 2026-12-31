@@ -9,32 +9,15 @@ mod scroll;
 mod support;
 
 use crangram_client::{
-    AccountProfile, ClientCommand, ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility,
+    ClientCommand, ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility,
     ProfileUsernameCheckState, PublicUsername,
 };
 use scroll::scroll_to;
-use support::{conversation, render};
+use support::render;
 
-fn settings_snapshot(profile_media: ProfileMediaState) -> crangram_client::AppSnapshot {
-    let mut snap = conversation();
-    snap.active_chat = None;
-    snap.profile = Some(AccountProfile {
-        premium: false,
-        user_id: 5,
-        first_name: "Dmitry".into(),
-        last_name: String::new(),
-        username: Some("primary_dev".into()),
-        phone: None,
-        dc_id: 2,
-        push_status: "Disabled".into(),
-        cached_blobs: 0,
-        secret_chat_count: 0,
-        environment: "Production".into(),
-        avatar_bytes: None,
-    });
-    snap.profile_media = profile_media;
-    snap
-}
+#[path = "support/profile_settings.rs"]
+mod settings;
+use settings::settings_snapshot;
 
 #[test]
 fn settings_profile_media_checks_saves_toggles_and_reorders_usernames() {
@@ -1032,4 +1015,87 @@ fn automatic_recipients_find_private_chats_and_never_replace_an_unavailable_exce
     assert_eq!(before, &previous);
     assert!(rule.audience.exclude_selected);
     assert_eq!(rule.audience.users, [82, 1]);
+}
+
+fn address_page(
+    previous: Option<crangram_client::BusinessAddress>,
+) -> (support::Robot, Rc<RefCell<Vec<ClientCommand>>>) {
+    let mut snap = business_settings();
+    snap.self_extended_profile.loaded = true;
+    snap.appearance_prefs.text_scale_percent = 130;
+    snap.self_extended_profile.business_address = previous;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if matches!(cmd, ClientCommand::UpdateBusinessAddress { .. }) {
+            sink.borrow_mut().push(cmd);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-business-address").click());
+    robot.wait_for_motion();
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    (robot, commands)
+}
+
+fn address_click(robot: &mut support::Robot, tag: &str) {
+    let area = robot
+        .find_by_tag("business-address-list")
+        .bounds()
+        .expect("address list");
+    scroll_to(robot, tag, area.y + area.height);
+    assert!(robot.find_by_tag(tag).click(), "{tag}");
+    robot.wait_for_motion();
+}
+
+#[test]
+fn business_location_requires_a_valid_pin_and_confirmation_before_publication() {
+    let (mut robot, commands) = address_page(None);
+    for (tag, input) in [
+        ("business-address-text", "Main Square"),
+        ("business-address-lat", "45.12"),
+    ] {
+        address_click(&mut robot, tag);
+        assert!(robot.shell_mut().on_paste(input));
+        robot.wait_for_motion();
+    }
+    address_click(&mut robot, "business-address-review");
+    assert!(!robot.find_by_tag("business-address-confirm").exists());
+    address_click(&mut robot, "business-address-lon");
+    assert!(robot.shell_mut().on_paste("-21.7"));
+    robot.wait_for_motion();
+    address_click(&mut robot, "business-address-review");
+    robot.find_by_text("Main Square").assert_exists();
+    address_click(&mut robot, "business-address-cancel");
+    address_click(&mut robot, "business-address-review");
+    assert!(commands.borrow().is_empty());
+    address_click(&mut robot, "business-address-confirm");
+    let sent = commands.borrow();
+    let [
+        ClientCommand::UpdateBusinessAddress {
+            previous: None,
+            address: Some(place),
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("expected a single confirmed location")
+    };
+    assert_eq!(place.address(), "Main Square");
+    assert_eq!(place.pin().expect("pin").degrees(), (45.12, -21.7));
+}
+
+#[test]
+fn business_address_removal_can_be_cancelled_and_requires_the_original_value() {
+    let place = crangram_client::BusinessAddress::new("Bookshop", None).expect("text address");
+    let (mut robot, commands) = address_page(Some(place.clone()));
+    address_click(&mut robot, "business-address-remove");
+    address_click(&mut robot, "business-address-cancel");
+    assert!(commands.borrow().is_empty());
+    address_click(&mut robot, "business-address-remove");
+    address_click(&mut robot, "business-address-confirm");
+    assert!(
+        matches!(commands.borrow().as_slice(),[ClientCommand::UpdateBusinessAddress{previous:Some(old),address:None}] if old==&place)
+    );
 }

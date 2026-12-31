@@ -49,6 +49,7 @@ mod account_limits;
 mod ai_assist;
 mod album_composer;
 mod bot_management;
+mod business_address;
 mod business_links;
 mod business_reply;
 mod calendar;
@@ -467,6 +468,7 @@ pub(crate) enum PendingRpc {
         seq: u64,
     },
     UpdateBusinessReply(crate::BusinessReplyChange),
+    UpdateBusinessAddress(Option<crate::BusinessAddress>),
     UpdateBirthday {
         birthday: Option<crate::ProfileBirthday>,
     },
@@ -3252,6 +3254,9 @@ impl TelegramClient {
             ClientCommand::LoadEmojiStatuses(list) => emoji_status::load(self, list),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
+            }
+            ClientCommand::UpdateBusinessAddress { previous, address } => {
+                business_address::update(self, previous, address);
             }
             ClientCommand::UpdateBusinessReply(change) => business_reply::update(self, change),
             ClientCommand::UpdateBirthday(birthday) => {
@@ -6144,6 +6149,9 @@ impl TelegramClient {
             PendingRpc::GetSelfExtendedProfile { seq } => {
                 extended_profile::on_self_extended_result(self, seq, body);
             }
+            PendingRpc::UpdateBusinessAddress(address) => {
+                business_address::finish(self, address, body);
+            }
             PendingRpc::UpdateBusinessReply(change) => business_reply::finish(self, change, body),
             PendingRpc::UpdateBirthday { birthday } => {
                 extended_profile::on_update_birthday_result(self, birthday, body);
@@ -6559,6 +6567,7 @@ impl TelegramClient {
             | PendingRpc::BusinessZone(_)
             | PendingRpc::StatusChoices(_)
             | PendingRpc::GetSelfExtendedProfile { .. }
+            | PendingRpc::UpdateBusinessAddress(_)
             | PendingRpc::UpdateBusinessReply(_)
             | PendingRpc::SaveProfileMusic { .. }
             | PendingRpc::UpdateBirthday { .. }
@@ -6600,7 +6609,8 @@ impl TelegramClient {
                 extended_profile::on_self_extended_error(self, seq, &error);
                 return;
             }
-            PendingRpc::UpdateBusinessReply(_)
+            PendingRpc::UpdateBusinessAddress(_)
+            | PendingRpc::UpdateBusinessReply(_)
             | PendingRpc::SaveProfileMusic { .. }
             | PendingRpc::UpdateBirthday { .. }
             | PendingRpc::UpdatePersonalChannel { .. }

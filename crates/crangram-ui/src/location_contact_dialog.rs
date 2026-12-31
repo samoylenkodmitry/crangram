@@ -9,25 +9,22 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier,
-        Point, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, key, remember, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
+        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        key, remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
-use cranpose_services::{
-    LocationAccuracy, LocationStatus, rememberLocation, request_location_permission,
-};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, InputFieldSpec, PillButton, PillButtonEnabled,
-        StyledTextField, glass_modal_modifier, single_line_options,
+        Avatar, AvatarSpec, Callback, InputFieldSpec, PillButtonEnabled, StyledTextField,
+        glass_modal_modifier, single_line_options,
     },
 };
 
@@ -91,30 +88,6 @@ pub(crate) fn LocationPickerDialog(
     let period_secs = rememberMutableStateOf(|| 3_600i32);
     let proximity_radius = rememberMutableStateOf(move || initial_proximity);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
-    let requesting_gps = rememberMutableStateOf(|| false);
-    let gps_reading = rememberLocation(if requesting_gps.get() {
-        Some(LocationAccuracy::Fine)
-    } else {
-        None
-    })
-    .value();
-    let gps_fix_key = gps_reading
-        .fix
-        .map(|f| (f.latitude.to_bits(), f.longitude.to_bits(), f.timestamp_ms));
-    LaunchedEffect(
-        (requesting_gps.get(), gps_reading.status, gps_fix_key),
-        async move |_| {
-            if requesting_gps.get_non_reactive()
-                && gps_reading.status == LocationStatus::Live
-                && let Some(fix) = gps_reading.fix
-                && fix.is_valid()
-            {
-                lat_field.set_text(format!("{:.6}", fix.latitude));
-                lon_field.set_text(format!("{:.6}", fix.longitude));
-                requesting_gps.set(false);
-            }
-        },
-    );
     let venue_state = vm.get().venue_search().collectAsStateWithLifecycle().get();
     let on_close = Callback::new(move || {
         vm.get().on_clear_venue_search();
@@ -228,54 +201,8 @@ pub(crate) fn LocationPickerDialog(
                                     text_style(12.0, FontWeight::NORMAL, palette.text_muted),
                                 );
                             }
-                            let gps_status = gps_reading.status;
-                            let gps_active = requesting_gps.get();
-                            let gps_label = match gps_status {
-                                LocationStatus::NeedsPermission => "Allow Location Access",
-                                LocationStatus::Acquiring if gps_active => "Locating…",
-                                _ => "Use My Location",
-                            };
-                            let gps_note = match gps_status {
-                                LocationStatus::Denied => Some(
-                                    "Location access denied — enable permission in system settings.",
-                                ),
-                                LocationStatus::Unavailable if gps_active => {
-                                    Some("Device GPS is unavailable on this platform.")
-                                }
-                                _ => None,
-                            };
-                            Row(
-                                Modifier::empty().fill_max_width(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    PillButton(
-                                        gps_label.to_owned(),
-                                        palette.accent_soft,
-                                        palette.accent_text,
-                                        Modifier::empty().test_tag("location-use-current-btn"),
-                                        move || {
-                                            if gps_status == LocationStatus::NeedsPermission {
-                                                request_location_permission();
-                                            }
-                                            requesting_gps.set(true);
-                                        },
-                                    );
-                                    if let Some(note) = gps_note {
-                                        Text(
-                                            note,
-                                            Modifier::empty()
-                                                .weight(1.0)
-                                                .test_tag("location-gps-status"),
-                                            text_style(
-                                                11.5,
-                                                FontWeight::NORMAL,
-                                                palette.danger_red,
-                                            ),
-                                        );
-                                    }
-                                },
+                            crate::location_fields::FillCurrentLocation(
+                                lat_field, lon_field, palette,
                             );
                             Row(
                                 Modifier::empty().fill_max_width(),

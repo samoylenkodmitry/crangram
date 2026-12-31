@@ -3710,6 +3710,13 @@ pub enum ClientCommand {
     QuickReply(crate::QuickReplyAction),
     /// Change a greeting or away rule in the owner's Telegram Business settings.
     UpdateBusinessReply(crate::BusinessReplyChange),
+    /// Change the reviewed public location of the signed-in business.
+    UpdateBusinessAddress {
+        /// Address at the time of review.
+        previous: Option<crate::BusinessAddress>,
+        /// Replacement or an explicit removal.
+        address: Option<crate::BusinessAddress>,
+    },
     /// Changes an existing link if its contents still match the reviewed entry.
     ChangeBusinessLink {
         /// Link displayed to the owner before confirmation.

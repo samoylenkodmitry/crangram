@@ -1,51 +1,19 @@
 //! Telegram Business automatic replies, scoped to the active Settings page.
 use crangram_client::{ChatId, QuickReplyStatus, ReplyTiming};
-use cranpose::{
-    prelude::{
-        Column, ColumnSpec, LinearArrangement, Modifier, ScrollState, Text, TextFieldState,
-        composable, key, remember, rememberMutableStateOf,
-    },
-    text::FontWeight,
+use cranpose::prelude::{
+    Column, ColumnSpec, LinearArrangement, Modifier, ScrollState, TextFieldState, composable, key,
+    remember, rememberMutableStateOf,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
+use super::business_fields::{Choice, Hint};
 use crate::{
     presentation::{BusinessReplyEditor as Editor, ReplyEditorTiming as Timing, SettingsViewModel},
     schedule_picker::{SchedulePicker, delivery_label},
     tab_lens::SegmentedChoice,
-    theme::{CrangramPalette, text_style},
-    widgets::{InputFieldSpec, PillButton, StyledTextField},
+    theme::CrangramPalette,
+    widgets::{InputFieldSpec, StyledTextField},
 };
-
-#[composable]
-fn Choice(
-    label: String,
-    tag: &'static str,
-    selected: bool,
-    p: CrangramPalette,
-    action: impl Fn() + 'static,
-) {
-    PillButton(
-        label,
-        if selected { p.accent } else { p.surface },
-        if selected {
-            p.text_on_accent
-        } else {
-            p.accent_text
-        },
-        Modifier::empty().fill_max_width().test_tag(tag),
-        action,
-    );
-}
-
-#[composable]
-fn Hint(label: impl Into<String>, p: CrangramPalette) {
-    Text(
-        label.into(),
-        Modifier::empty(),
-        text_style(14.0, FontWeight::NORMAL, p.text_secondary),
-    );
-}
 
 #[composable]
 pub(super) fn BusinessRepliesPage(vm: Handle<SettingsViewModel>, p: CrangramPalette) {
