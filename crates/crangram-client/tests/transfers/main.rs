@@ -109,6 +109,7 @@ mod watch_companion;
 mod account_limits;
 mod business_links;
 mod devices;
+mod quick_replies;
 mod stars_balance;
 mod stars_history;
 mod stars_subscriptions;

@@ -110,6 +110,11 @@ pub use in_app_browser::{
     InAppBrowserState, InAppBrowserTab, browser_display_host, suggested_download_name,
     validate_browser_url,
 };
+mod quick_replies;
+pub use quick_replies::{
+    QuickReplies, QuickReplyAction, QuickReplyStatus, ReplyPart, ReplyReview, ReplyShortcut,
+    ShortcutId,
+};
 mod business_links;
 pub use business_links::{BusinessLink, BusinessLinkChange, BusinessLinkStatus, BusinessLinks};
 mod business_profile;

@@ -2654,6 +2654,14 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::LoadMessageEffects);
     }
 
+    pub(crate) fn quick_replies(
+        &self,
+        scope: MainScope,
+        chat: ChatId,
+    ) -> super::QuickRepliesViewModel {
+        super::QuickRepliesViewModel::new(scope, self.telegram.clone(), Some(chat))
+    }
+
     pub(crate) fn effect_picker(&self, scope: MainScope) -> super::EffectPickerViewModel {
         super::EffectPickerViewModel::new(scope, self.telegram.clone(), super::EffectTarget::Text)
     }

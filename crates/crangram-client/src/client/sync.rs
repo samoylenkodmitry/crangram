@@ -1128,6 +1128,11 @@ pub(crate) fn process_updates(c: &mut TelegramClient, updates: enums::Updates, n
 pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, now_ms: u64) {
     let now_secs = unix_time_secs() as i32;
     match upd {
+        enums::Update::QuickReplies(_)
+        | enums::Update::NewQuickReply(_)
+        | enums::Update::DeleteQuickReply(_)
+        | enums::Update::QuickReplyMessage(_)
+        | enums::Update::DeleteQuickReplyMessages(_) => super::quick_replies::invalidate(c),
         enums::Update::StarsBalance(update) => super::stars_balance::changed(c, &update.balance),
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);

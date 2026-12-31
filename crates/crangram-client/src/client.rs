@@ -93,6 +93,7 @@ mod polls;
 mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
+mod quick_replies;
 mod quote_jump;
 mod quoted_reply;
 mod reactions;
@@ -573,6 +574,7 @@ pub(crate) enum PendingRpc {
         slug: String,
     },
     Devices(devices::Request),
+    QuickReplies(u64, quick_replies::Operation),
     BusinessLinks(u64, business_links::Operation),
     StarsBalance(u64),
     AccountLimits(u64),
@@ -1720,6 +1722,7 @@ pub struct TelegramClient {
     business_zone_seq: u64,
     status_choices_seq: u64,
     self_extended_seq: u64,
+    quick_replies_seq: u64,
     business_links_seq: u64,
     stars_balance_seq: u64,
     limits_seq: u64,
@@ -2189,6 +2192,7 @@ impl TelegramClient {
             business_zone_seq: 0,
             status_choices_seq: 0,
             self_extended_seq: 0,
+            quick_replies_seq: 0,
             business_links_seq: 0,
             stars_balance_seq: 0,
             limits_seq: 0,
@@ -3236,6 +3240,7 @@ impl TelegramClient {
             ClientCommand::ChangeBusinessLink { original, change } => {
                 business_links::change(self, original, change);
             }
+            ClientCommand::QuickReply(action) => quick_replies::dispatch(self, action),
             ClientCommand::LoadBusinessLinks => business_links::load(self),
             ClientCommand::CreateBusinessLink { title, message } => {
                 business_links::create(self, title, &message);
@@ -5143,6 +5148,9 @@ impl TelegramClient {
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, Some(body)),
+            PendingRpc::QuickReplies(seq, action) => {
+                quick_replies::receive(self, seq, action, body, now_ms);
+            }
             PendingRpc::BusinessLinks(seq, action) => {
                 business_links::receive(self, seq, action, body);
             }
@@ -6683,6 +6691,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
+            PendingRpc::QuickReplies(seq, _) => quick_replies::failed(self, seq, &error.message),
             PendingRpc::BusinessLinks(seq, _) => {
                 business_links::failed(self, seq, &error.message);
                 return;

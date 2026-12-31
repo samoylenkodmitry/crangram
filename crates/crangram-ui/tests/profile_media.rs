@@ -682,3 +682,113 @@ fn business_link_edits_start_with_the_saved_text_and_delete_requires_confirmatio
         Some(BusinessLinkChange::Delete)
     ));
 }
+
+#[test]
+fn quick_replies_check_a_shortcut_before_showing_the_message_editor() {
+    use crangram_client::{QuickReplyAction as Action, QuickReplyStatus as Status};
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.quick_replies.status = Status::Ready;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::QuickReply(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    assert!(robot.find_by_tag("settings-quick-replies").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quick-reply-save").exists());
+    assert!(robot.find_by_tag("quick-reply-name").click());
+    assert!(robot.shell_mut().on_paste("/hours"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("quick-reply-new").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        &[Action::Load, Action::Prepare("/hours".into())]
+    );
+}
+
+#[test]
+fn quick_reply_editor_saves_formatted_text_without_sending_to_a_chat() {
+    use crangram_client::{QuickReplyAction as Action, QuickReplyStatus as Status};
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.quick_replies.status = Status::Compose("hours".into());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::QuickReply(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-quick-replies").click());
+    robot.wait_for_motion();
+    robot.find_by_text("/hours").assert_exists();
+    assert!(robot.find_by_tag("quick-reply-text").click());
+    assert!(robot.shell_mut().on_paste("**Open** today"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("quick-reply-save").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        &[
+            Action::Load,
+            Action::Save {
+                name: "hours".into(),
+                body: "**Open** today".into()
+            }
+        ]
+    );
+    assert!(!robot.find_by_tag("quick-reply-send").exists());
+}
+
+#[test]
+fn filtering_shortcuts_preserves_server_ids_and_only_opens_a_review() {
+    use crangram_client::{
+        QuickReplyAction as Action, QuickReplyStatus, ReplyShortcut, ShortcutId,
+    };
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    let state = &mut snap.self_extended_profile.quick_replies;
+    state.status = QuickReplyStatus::Ready;
+    state.entries = vec![
+        ReplyShortcut {
+            id: ShortcutId(24),
+            name: "hours".into(),
+            count: 2,
+        },
+        ReplyShortcut {
+            id: ShortcutId(98),
+            name: "greeting".into(),
+            count: 1,
+        },
+    ]
+    .into();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::QuickReply(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-quick-replies").click());
+    robot.wait_for_motion();
+    robot.find_by_text("/hours · 2 messages").assert_exists();
+    assert!(robot.find_by_tag("quick-reply-name").click());
+    assert!(robot.shell_mut().on_paste("/GREETING"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("quick-reply-new").exists());
+    assert!(!robot.find_by_tag("quick-reply-24").exists());
+    assert!(robot.find_by_tag("quick-reply-98").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        &[Action::Load, Action::Inspect(ShortcutId(98))]
+    );
+}
