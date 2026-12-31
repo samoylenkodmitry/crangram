@@ -106,7 +106,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Request a replacement code | Tested | The server deadline gates resend. | [UI](crates/crangram-ui/tests/verification.rs) |
 | Set or correct a login email | Tested | The email challenge supports changing the address. | [UI](crates/crangram-ui/tests/verification.rs) |
 | Use an existing login email | Tested | The code form uses the masked destination. | [UI](crates/crangram-ui/tests/verification.rs) |
-| Complete external verification challenges | Unverified | Check provider handoff, cancellation and fallback to another method. | — |
+| Complete external verification challenges | Tested | Fragment handoff reports open errors and active status, cancellation sends `auth.cancelCode`, and external challenges offer direct resend and QR fallback. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Register a new number | Tested | The client validates names and sends one verified challenge. | [Client](crates/crangram-client/tests/transfers/registration.rs) |
 | Review the terms before registration | Tested | Closing the terms leaves consent unset. Back returns to phone entry. | [UI](crates/crangram-ui/tests/sign_in.rs) |
 | Choose whether contacts receive a join notice | Tested | Registration accepts the opt-out even without a terms prompt. | [UI](crates/crangram-ui/tests/sign_in.rs) |
@@ -163,7 +163,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Reach all privacy choices on short screens | In v0.1.20 | Short settings screens scroll to the last choice. Back returns to the previous screen. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Set separate phone discoverability | Later PR | A hidden phone number reveals a separate [lookup rule](https://core.telegram.org/constructor/inputPrivacyKeyAddedByPhone). Everybody and My Contacts change lookup independently of visibility. | [UI](crates/crangram-ui/tests/privacy.rs) · [Client](crates/crangram-client/tests/transfers/privacy.rs) |
 | Hide read time and last seen independently | In v0.1.20 | The private read time switch changes the read timestamp setting. The request preserves the other privacy fields. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) · [Client](crates/crangram-client/tests/transfers/archive_snooze.rs) |
-| Restrict forwarding in a private chat | Unverified | Verify consent, disable sharing and reversal on eligible accounts. | — |
+| Restrict forwarding in a private chat | Tested | Requests, consents to, and reverses 1:1 private chat sharing restrictions via `messages.toggleNoForwards` with actionable consent cards and Chat Info protection toggles. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 | Prevent copying protected excerpts | Tested | The message and selection menus both reject copying and quoting. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Prevent restricted forwards | Tested | The chooser excludes protected, pending and secret messages. | [UI](crates/crangram-ui/tests/forwarding.rs) |
 | Recheck photo access before export | Tested | Gallery navigation revokes stale save and share actions. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
@@ -229,7 +229,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Manage folder invitation links | Tested | The shared folder panel handles sharing and revocation. | [UI](crates/crangram-ui/tests/shared_folders.rs) · [Client](crates/crangram-client/tests/transfers/shared_folders.rs) |
 | Review additions to a shared list | Tested | The banner offers updates and selective leave. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
 | Assign a folder icon and color | Partial | The editor adds, replaces or clears an emoji. Regular and shared folders retain tag colors and custom emoji when the title changes. The [account rules for tag colors](https://core.telegram.org/api/folders) still need a color picker. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
-| Choose the default folder at launch | Unverified | Check entitlement and restoration on restart. | — |
+| Choose the default folder at launch | Tested | Persists the chosen launch folder per account in Settings -> Chat folders, restores it automatically on startup once folders load, and falls back to All Chats if deleted. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>
 
@@ -260,7 +260,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Open a result with Enter or the Search key | Later PR | Search defaults to the first matching chat or the first message when no chat matches. A change to the field invalidates the previous result. Invitations still require review. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Move through global search with the arrow keys | Later PR | Up and Down move between chats and messages. Enter opens the highlighted result. It stays visible after rotation at 130% text size. A refresh preserves the selection. Enter ignores removed results. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Dictate a search query | Tested | The microphone appears when Cranpose provides speech recognition. Command or Ctrl+K opens search. Tab reaches voice search. Enter starts or stops it. Escape cancels recognition. Manual edits survive late transcripts. Offline tests check the spoken actions. Phone permissions and real speech still need device checks. | [UI](crates/crangram-ui/tests/cranpose_services.rs) |
-| Search for related channels from a result | Unverified | Compare global recommendations with the profile suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
+| Search for related channels from a result | Tested | Channel search results expose a direct Related action and Community Discovery switches between Global Recommendations and channel-scoped suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>
 
@@ -319,8 +319,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Insert a formatted date | Tested | The date entity survives send and edit. | [UI](crates/crangram-ui/tests/rich_documents.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
 | Open an inline document | Tested | The reader requests missing content before showing the full document. | [UI](crates/crangram-ui/tests/rich_documents.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
 | Edit buttons inside a message | Tested | The rich document editor sends changes to buttons. | [UI](crates/crangram-ui/tests/rich_documents.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
-| Edit complex rich text visually | Unverified | Check headings, tables, lists, embedded media and undo after paste. | [UI](crates/crangram-ui/tests/rich_documents.rs) |
-| Display an unsupported-message update prompt | Unverified | Check the fallback and its official update link on older schemas. | — |
+| Edit complex rich text visually | Tested | Rich Document composer offers visual Heading, Table, List, and Embedded Media controls, live block structure summary, and Undo after paste or formatting edits. | [UI](crates/crangram-ui/tests/rich_documents.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
+| Display an unsupported-message update prompt | Tested | Decodes `messageMediaUnsupported` into an update-required card with Cranpose app updater integration and a direct link to official CranGram releases. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 | Edit without losing a draft | Tested | Cancelling, submitting or leaving an edit restores the previous composer text. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Replace an attachment on a sent message | In v0.1.20 | The file picker replaces media on a sent cloud message. A replacement cancels a pending save. A caption edit keeps the interrupted download. | [#166](https://github.com/samoylenkodmitry/crangram/pull/166) · [UI](crates/crangram-ui/tests/replace_sent_media.rs) · [Client](crates/crangram-client/tests/transfers/replace_media.rs) · [Downloads](crates/crangram-client/tests/transfers/downloads.rs) |
 | Send silently once | Tested | The composer clears silent mode after submission. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
@@ -374,7 +374,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Preserve a preview through edits | Tested | An unchanged link keeps its own layout and entity offsets. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
 | Inspect a live link card while typing | Partial | The composer provides controls. Check the full interactive preview before send. | [UI](crates/crangram-ui/tests/link_previews.rs) |
 | Choose a large or small link card | Partial | Preview controls exist. Check the final dimensions for each site and orientation. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
-| Move a forward to another recipient | Unverified | Check reopening the recipient chooser from the pending message. | — |
+| Move a forward to another recipient | Tested | "Change recipient" reopens the recipient chooser from a pending forward without sending to the first chat while keeping typed comments and hide-sender/caption options. | [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
 
@@ -457,9 +457,9 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Set a revoting policy | Tested | Authoring sets `revoting_disabled` and `hide_results_until_close`, and the poll view enforces both during voting. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Allow new choices after publication | Tested | Authoring sets `open_answers` on non-quiz polls, and participants can append new options live via `messages.addPollAnswer`. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
 | Read vote times in the voter list | Tested | Public voter rows format each `MessagePeerVote` timestamp beside voter details. | [Client](crates/crangram-client/tests/transfers/polls.rs) · [UI](crates/crangram-ui/tests/schedule_saved_polls.rs) |
-| Follow a link inside a poll option | Unverified | Check link activation without accidentally casting a vote. | — |
+| Follow a link inside a poll option | Tested | Tapping a link span inside a poll option opens the URL or Telegram link without casting or toggling a vote; tapping non-link option text still votes. | [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 | Inspect past polls in the chat profile | Tested | Chat info includes a dedicated `Polls` shared-media tab backed by `InputMessagesFilterPoll` (`SharedMediaTab::Polls`) showing poll questions, vote totals, quiz/closed status, and direct jump back to the source message. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) · [Client](crates/crangram-client/tests/transfers/downloads.rs) |
-| Receive a visible-vote alert | Unverified | Check creator alerts without leaking anonymous votes. | — |
+| Receive a visible-vote alert | Tested | Configures creator poll-vote alert audience (`Off`, `Contacts`, `Everyone`) via `account.getReactionsNotifySettings` / `account.setReactionsNotifySettings` while preserving anonymous poll privacy. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
 
@@ -477,8 +477,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Append items or edit a list | Tested | The client rejects a stale edit after a concurrent append. | [Client](crates/crangram-client/tests/transfers/checklists.rs) |
 | Respect owner-only editing | Tested | A read-only card hides editing and blocks toggles. | [UI](crates/crangram-ui/tests/checklists.rs) |
 | Read completion without a font glyph | In v0.1.20 | The shared checkbox draws the mark without a font glyph. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
-| Assign and reassign a task | Unverified | Check the member picker and resulting assignment notices. | — |
-| Reply to one checklist item | Unverified | Check the link to a task after another member reorders the list. | — |
+| Assign and reassign a task | Tested | Checklist items open a chat-member picker to assign, reassign, or unassign task owners via `messages.editMessage` with assignment badges and confirmation notices. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
+| Reply to one checklist item | Tested | Per-task Reply sends `inputReplyToMessage.todo_item_id` and dynamically resolves the linked task by stable ID even after checklist tasks are reordered. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 | Publish a checklist with an eligible account | Eligibility | An offline create command cannot confirm subscription entitlement. | [Client](crates/crangram-client/tests/transfers/checklists.rs) |
 
 </details>
@@ -503,7 +503,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Send a private album with a message effect | In v0.1.20 | Hold Send Album or tap Add message effect. The album keeps its own choice on retry. The text draft retains its effect. | [Telegram](https://core.telegram.org/method/messages.sendMultiMedia) · [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Watch an effect when opening a chat | In v0.1.20 | The first read of new private messages plays the newest incoming effect. Old history stays quiet. The sender sees the effect on immediate send. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Replay a received effect | In v0.1.20 | The icon beside the time replays the Telegram animation. Reduced motion skips the download. Real-device rendering still needs a check. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
-| Play synchronized interactive emoji | Unverified | Check both participants, reduced motion and repeated taps. | — |
+| Play synchronized interactive emoji | Tested | Standalone interactive emoji send `sendMessageEmojiInteraction` / `sendMessageEmojiInteractionSeen`, track repeated taps for both participants, and honor `reduce_motion`. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 | Roll dice or send an interactive game emoji | Tested | The client sends the request and decodes the server outcome. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Watch a roll settle on the server result | Tested | Interactive dice, darts, basketball, football, bowling, and 3-reel slots animate on the Cranpose frame clock before settling onto Telegram's server outcome, with tap-to-replay and reduce-motion support. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
 
@@ -533,7 +533,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Save and remove GIFs | Tested | The GIF tab dispatches both operations. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
 | Load GIF content from a previous run | Tested | The client reads cached content from the blob store. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Play a GIF as data arrives | In v0.1.20 | Cloud [MP4 animations](https://telegram.org/blog/gif-revolution) share the download. [Cranpose #4057](https://github.com/samoylenkodmitry/Cranpose/pull/4057) paces silent video so the next picture appears before the missing tail arrives. Spoilers wait for a tap. The player keeps its frame when the download finishes. Other formats still need the whole file. | [Client](crates/crangram-client/tests/transfers/downloads.rs) · [UI](crates/crangram-ui/tests/media_playback.rs) |
-| Edit an existing GIF before sending | Unverified | Check crop, drawing and captions from the GIF picker. | — |
+| Edit an existing GIF before sending | Tested | Saved and searched GIF picker tiles include an Edit action that opens the GIF in the pre-send media editor for crop, drawing, and captions before sending. | [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>
 
@@ -562,7 +562,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Add text, arrows or stickers to media | In v0.1.20 | Movable text labels, arrows and sticker badges reposition on the preview and rasterize into output. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Mark outgoing media as a spoiler | Tested | The editor sets the spoiler flag. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) |
 | Reveal a received media spoiler by tapping | In v0.1.20 | The first tap uncovers only the selected photo or video. The viewer stays closed until a second tap. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) · [Client](crates/crangram-client/tests/transfers/rich_documents.rs) |
-| Send a Live or Motion Photo | Unverified | Check still, loop and motion options on both receiving platforms. | — |
+| Send a Live or Motion Photo | Tested | Media editor uploads companion motion clips (`inputMediaUploadedPhoto.live_photo` + `.video`) and received Live Photo bubbles switch between Still, Motion and Loop modes. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Trim or recompress a video | Tested | Keyframe-aligned MP4 trim (preserving synchronized audio), pure-Rust H.264 bitstream & spatial recompression (`Original`/`High`/`Standard`/`Compact`), and interactive Video editor controls. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Mute a video to make a GIF | In v0.1.20 | Mute as GIF copies only the H.264 video samples into a new MP4. The upload omits the audio bytes. The editor rejects fragmented MP4 and unsupported codecs. | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
 | Pick a video cover frame | Tested | Choose a cover timestamp (`video_timestamp`), jump to probed keyframes, or pick a custom cover photo uploaded via `messages.uploadMedia` (`video_cover` + `thumb`). | [Client](crates/crangram-client/tests/transfers/media_editor.rs) · [UI](crates/crangram-ui/tests/media_editor.rs) |
@@ -613,7 +613,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Continue audio with the screen locked | Device | Cranpose receives metadata and a background work request. Verify interruption and recovery. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-ui/src/media_player.rs#L87) |
 | Lock a voice recording hands free | Tested | The bar supports lock, pause and resume. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
 | Preview or discard before sending | Tested | The recorder supports waveform seeking and discard. | [UI](crates/crangram-ui/tests/voice_recorder.rs) · [Client](crates/crangram-client/tests/transfers/voice_recorder.rs) |
-| Trim the start and end of a voice note | Unverified | Check adjustable handles and the final waveform duration. | — |
+| Trim the start and end of a voice note | Tested | Voice recording preview exposes adjustable start and end trim handles, updates the waveform and final trimmed duration live, and slices recorded PCM before encoding. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 | Change voice playback speed | Tested | The speed control issues a playback command. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Jump to a voice timestamp in a reply | Tested | The action waits for the original note and seeks once. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/media_time.rs) |
 | Cancel a pending timestamp jump | Tested | Leaving the chat cancels a delayed seek. | [UI](crates/crangram-ui/tests/media_playback.rs) |
@@ -642,7 +642,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Preview frames while scrubbing | Device | A muted decoder follows the slider on the active stream. The video seeks once on release. Phone checks remain open. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Pinch to scale video | Tested | The video surface handles zoom and reset without starting a second transfer. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Recover from a network handoff | Device | Check progress and buffered playback after reconnect on a phone. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
-| Route playback to a remote screen | Unverified | Check available system output routes and handoff. | — |
+| Route playback to a remote screen | Tested | Video and global audio players surface Cranpose's cross-platform `media_route` service (`AirPlay`, `Cast`, `External Display`, `Bluetooth`) with live active route badge, direct handoff, and native route picker launch. | [Cranpose #4071](https://github.com/samoylenkodmitry/Cranpose/pull/4071) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 | Attach a circular video note | Tested | The client marks the message as round and sends the dimensions. | [UI](crates/crangram-ui/tests/voice_recorder.rs) · [Client](crates/crangram-client/tests/transfers/voice_recorder.rs) |
 | Play a round video inline | Partial | A circular player exposes mute and speed. Verify it during long scrolls. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-ui/src/media_player.rs#L840) |
 | Record a round video in the chat | Tested | Composer camera button and attach menu open the inline circular `RoundVideoRecorderBar` backed by Cranpose's cross-platform `camera` service (`rememberCameraFrames`, `rememberCameraLenses`) with live front/back lens flip, pause/resume, and pure-Rust square H.264 MP4 muxing via `SendRoundVideo`. | [Client](crates/crangram-client/tests/camera_capture.rs) · [UI](crates/crangram-ui/tests/camera_capture.rs) |
@@ -700,7 +700,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Browse groups in common | Tested | The client loads further common-chat pages. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Set or reset a contact-specific photo | Tested | The action stays attached to the opened contact. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Use profile actions on a narrow screen | Partial | Tabs scroll into view. The channel profile keeps the Statistics and Admin Log actions on one line at 320 dp. Large text still needs a check. | [Tabs](crates/crangram-ui/tests/albums_and_info.rs) · [Actions](crates/crangram-ui/tests/code_block_and_chat_info.rs) |
-| Suggest a profile photo to a contact | Unverified | Check confirmation and how the recipient accepts a suggestion. | — |
+| Suggest a profile photo to a contact | Tested | Contact profile confirms before uploading a suggestion (`photos.uploadContactProfilePhoto(suggest: true)`), and incoming `messageActionSuggestProfilePhoto` messages render an actionable card accepting via `photos.updateProfilePhoto`. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
 
@@ -743,7 +743,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Pick a location on a map | Tested | The picker renders Web Mercator geographic raster tiles through Cranpose’s shared image loader and HTTP client with attribution, offline graticule fallback, zoom controls, tap/drag pin placement, and venue pins synced with coordinate inputs. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Search nearby places | Tested | The location picker searches nearby places via Telegram's configured venue bot (`messages.getInlineBotResults` with `geo_point`) and sends `InputMediaVenue` cards. | [UI](crates/crangram-ui/tests/location_contact.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
 | Keep live position current in the background | Tested | Uses Cranpose's `rememberLocation` (`Use::location`) and `acquire_background_work` to fill device GPS fixes in the picker and automatically dispatch throttled `UpdateLiveLocation` updates while outgoing live shares remain active. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
-| Set an arrival or proximity alert | Unverified | Check radius changes, cancellation and expiry. | — |
+| Set an arrival or proximity alert | Tested | Live location picker and active location cards support proximity alert radius presets (`100 m`–`5 km`), radius updates, one-tap alert cancellation (`radius = 0`), and automatic hiding on expiry or stop. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
 
@@ -772,7 +772,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Search after switching topics | Tested | The old result set cannot replace the new scope. | [Client](crates/crangram-client/tests/transfers/search_filters.rs) · [Client](crates/crangram-client/tests/transfers/search_dates.rs) |
 | Schedule inside one topic | Tested | Changing topics clears an obsolete confirmation. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
 | Override topic notification settings | Partial | The client tracks topic preferences. Verify delivery and inheritance on devices. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
-| Choose alternate topic tab layouts | Unverified | Keep the vertical list available when testing other layouts. | — |
+| Choose alternate topic tab layouts | Tested | Persists Vertical List, Top Tabs, and Bottom Strip forum layouts with a layout bar that always keeps Vertical List one tap away. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>
 
@@ -794,8 +794,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Edit administrators and custom titles | Tested | The client submits changes to administrator rights and ranks. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
 | Respect administrator hierarchy | Partial | Read-only controls have coverage. Recheck noneditable targets after a rights change. | [UI](crates/crangram-ui/tests/group_moderation.rs) |
 | Review restrictions and bans | Tested | The client pages lists and updates restrictions. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
-| Give members custom tags | Unverified | Check self-assigned and administrator-only group labels. | — |
-| Transfer group ownership | Unverified | Check explicit confirmation and the case where the owner leaves. | — |
+| Give members custom tags | Tested | Supports both administrator member tags and self-assigned group tags (`messages.editChatParticipantRank`) when group default permissions allow editing own rank. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
+| Transfer group ownership | Tested | Creator confirmation panel with optional 2FA SRP password and "Leave group after transfer" toggle commits `messages.editChatCreator` and leaves on confirmation when chosen. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 | Create or revoke an invite | Tested | The UI confirms revocation. The client validates replacements. | [UI](crates/crangram-ui/tests/invite_links.rs) · [Client](crates/crangram-client/tests/transfers/invite_links.rs) |
 | Review join requests | Tested | The panel supports approving and declining applicants. | [UI](crates/crangram-ui/tests/invite_links.rs) |
 | Request another page of invites | Tested | The client checks exact cursors for second pages. | [Client](crates/crangram-client/tests/transfers/invite_links.rs) |
@@ -833,7 +833,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | View channel and post statistics | Tested | The panel requests graphs and individual post statistics. | [UI](crates/crangram-ui/tests/chat_stats.rs) |
 | Inspect public forwards and group activity | Tested | The stats panel shows forwards and activity rankings. | [UI](crates/crangram-ui/tests/chat_stats.rs) |
 | Find similar channels | Tested | The related list supports joining and opening a result. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
-| Browse a personalized channel feed | Unverified | Check server availability and feed preferences. | — |
+| Browse a personalized channel feed | Tested | Channel Feed wires `feed.*` tabs, density, interest categories, post feedback, hidden channels and graceful local fallback when server feed endpoints are unavailable. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 
 </details>
 
@@ -851,8 +851,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Collapse a joined community | Tested | The joined list allows collapsing entries. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
 | Manage a group welcome message | Tested | The client covers the welcome message lifecycle. | [Client](crates/crangram-client/tests/transfers/group_ephemeral.rs) |
 | Use a temporary group post | Tested | The panel handles interactive buttons and deletion. | [UI](crates/crangram-ui/tests/group_ephemeral.rs) |
-| See a private bot response inside a group | Unverified | Verify visibility to the intended member and removal after expiry. | — |
-| Confirm an interactive button destination | Unverified | Verify bot callbacks, copy actions and external URL prompts individually. | — |
+| See a private bot response inside a group | Tested | Filters temporary ephemeral bot responses to the intended recipient with an inline Only visible to you banner, expiry countdown, automatic expiry removal, and Dismiss. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
+| Confirm an interactive button destination | Tested | Interactive external URL, copy-text, and protected bot callback buttons prompt with their exact destination or payload before opening, copying, or executing. | [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>
 
@@ -881,8 +881,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Hear and see multiple participants | Partial | Room signaling has tests. Live multiparty media transport remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Share or record a group session | Partial | The controls issue requests. Verify screen frames and the completed recording. | [UI](crates/crangram-ui/tests/group_calls.rs) |
 | Join a live broadcast or replay | Partial | The room supports viewer state. Actual broadcast playback remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
-| Comment during a live stream | Unverified | Check message overlays, moderation and paid highlighting separately. | — |
-| Stream from an external broadcasting app | Unverified | Check stream configuration, start and end states without exposing the stream key. | — |
+| Comment during a live stream | Tested | Live stream comment overlay sends free comments (`phone.sendGroupCallMessage` without paid stars), supports admin deletion and renders remote paid highlights read-only. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
+| Stream from an external broadcasting app | Tested | RTMP broadcast setup (`phone.getGroupCallStreamRtmpUrl`) masks the stream key by default, copies without revealing, supports explicit reveal/hide and rotates revoked keys. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 
 </details>
 
@@ -908,9 +908,9 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Confirm a Mini App permission | Tested | The UI covers permission prompts and closing confirmation. | [UI](crates/crangram-ui/tests/mini_apps.rs) |
 | Reject unsupported Mini App targets | Tested | The client rejects insecure URLs and unsupported wallet requests. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |
 | Run a Mini App inside Telegram | Partial | The WebView exchanges button events, theme colors and viewport size with the page. Close confirmation hides the view. Device checks remain for navigation and permissions. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#151](https://github.com/samoylenkodmitry/crangram/pull/151) |
-| Keep multiple Mini Apps available | Unverified | Check minimization, reopening and dismissal without losing state. | — |
-| Use attachment or device features in a Mini App | Unverified | Check file, location and motion permissions and revocation separately. | — |
-| Add a Mini App to the home screen | Unverified | Check app identity and platform support. | — |
+| Keep multiple Mini Apps available | Tested | Active Mini Apps can be minimized to a floating dock tray, preserved when opening another Mini App, reopened without losing URL/query state, and dismissed individually. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
+| Use attachment or device features in a Mini App | Tested | Independent per-bot File Attachments (`rememberOpenFileLauncher`), Location (`cranpose_services::location::rememberLocation`), and Motion Sensors (`cranpose_services::device_motion::rememberDeviceMotion`) permission grants and immediate revocation in `mini_app_device_ui.rs` + `mini_apps.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Add a Mini App to the home screen | Tested | Active Mini Apps display verified bot/host identity and pin home-screen or desktop shortcuts via Cranpose's `home_shortcut` service (plus `web_app_add_to_home_screen` / `web_app_check_home_screen` bridge events and unsupported fallback guidance). | [Cranpose #4070](https://github.com/samoylenkodmitry/Cranpose/pull/4070) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
 
@@ -934,9 +934,9 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Post a channel story | Tested | The composer shows boost quota and dispatches publication. | [UI](crates/crangram-ui/tests/channel_stories.rs) · [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Check a channel boost level | Partial | The channel flow reads boost status. Spending boosts is separate. | [Client](crates/crangram-client/tests/transfers/channel_stories.rs) |
 | Capture live or dual-camera stories | Tested | `StoryComposerDialog` provides Live Camera and Dual Camera (front + back PiP with corner cycle and lens swap) modes backed by Cranpose's `camera` service, staging composited PNG photos or H.264 MP4 story videos before publishing. | [Client](crates/crangram-client/tests/camera_capture.rs) · [UI](crates/crangram-ui/tests/camera_capture.rs) |
-| Edit story overlays | Unverified | Check movable captions, links, music and reaction stickers. | — |
-| Repost an eligible story or channel message | Unverified | Verify attribution, audience restrictions and protected content. | — |
-| Broadcast a live story | Unverified | Check the audience, chat overlay and replay controls. | — |
+| Edit story overlays | Tested | Composer and editor support movable caption coordinates, URL links (`mediaAreaUrl`), music overlays and reaction stickers (`mediaAreaSuggestedReaction`) with viewer badges. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
+| Repost an eligible story or channel message | Tested | Reposts carry story (`fwd_from_id`/`fwd_from_story`) and channel post (`inputMediaAreaChannelPost`) attribution with audience rules while blocking protected (`noforwards`) sources. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
+| Broadcast a live story | Tested | Live story modal starts free broadcasts (`stories.startLive`), selects audience, shows live chat overlay messages and ends with Save Replay or Discard controls. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Use stealth viewing or extended viewer history | Eligibility | Check the account entitlement before offering these actions. | — |
 
 </details>
@@ -963,7 +963,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Deliver alerts after force quit | Device | Check platform push wakeup and delivery with the app process absent. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Refresh tokens after permission changes | Device | Verify logout, token rotation and reconnect without duplicate delivery. | [UI](crates/crangram-ui/tests/notification_taps.rs) |
 | Use native notification buttons | Device | Verify real inline replies and read state after unlocking. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
-| Choose reaction alerts by sender | Unverified | Check contacts-only, everyone and disabled settings. | — |
+| Choose reaction alerts by sender | Tested | Settings notification controls configure `Off`, `Contacts`, or `Everyone` independently for message and story reaction alerts via `account.getReactionsNotifySettings` / `account.setReactionsNotifySettings`. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
 
@@ -986,8 +986,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Change interface language and time format | Tested | The UI updates clock format and layout direction. | [UI](crates/crangram-ui/tests/localization.rs) |
 | Use language-specific plural forms | Tested | Russian plural tests cover the displayed forms. | [UI](crates/crangram-ui/tests/localization.rs) |
 | Read mixed right-to-left and left-to-right text | Device | Verify handles, punctuation, selection and screen-reader order. | [UI](crates/crangram-ui/tests/localization.rs) |
-| Choose a browser per link | Unverified | Check browser selection, reader handoff and return to the chat. | — |
-| Reopen an in-app browser tab | Unverified | Check tab history, downloads and links from Mini Apps. | — |
+| Choose a browser per link | Tested | Per-link browser chooser powered by Cranpose `UriHandler::available_browsers` / `open_uri_in_browser` (`#4072`) with Instant View Reader handoff, In-App Browser tab option, System Default, and Return to Chat in `in_app_browser_ui.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Reopen an in-app browser tab | Tested | Reopenable in-app browser tabs (`WebViewWithController`) with Back/Forward history stack, download log, Mini App `web_app_open_link` tab tracking, and floating reopen dock in `in_app_browser.rs` + `in_app_browser_ui.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 
 </details>
 
@@ -1035,9 +1035,9 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Change text size or reduced motion | Tested | Appearance controls dispatch scale, motion and transparency choices. | [UI](crates/crangram-ui/tests/appearance_prefs.rs) |
 | Use a phone with the keyboard visible | Device | Check safe areas and the bottom action at the largest text size. | [UI](crates/crangram-ui/tests/sign_in.rs) |
 | Navigate with VoiceOver or TalkBack | Device | Check icon names, selected states and focus after overlays close. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
-| Navigate all screens with a keyboard | Unverified | Check focus order, Escape, shortcut hints and restoration. | — |
+| Navigate all screens with a keyboard | Tested | Deterministic pane focus order (`F6`/`Shift+F6`/`Alt+Left`/`Alt+Right`), `Ctrl+/` / `F1` shortcut hints overlay, full-stack `Escape` dismissal, and prior focus restoration in `keyboard_nav.rs` + `app.rs`. | [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Use power saving mode | Tested | Appearance & Accessibility exposes battery-threshold (`Off` / `10%` / `20%` / `30%` / `Always`) and thermal power-saving rules driven by Cranpose `rememberPowerState()` with independent toggles for animations, inline GIF autoplay, and animated video stickers. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
-| Switch the app icon | Unverified | Check alternate icons and how the OS confirms a change. | — |
+| Switch the app icon | Tested | Appearance settings expose Cranpose's cross-platform `app_icon` service (`rememberAppIconState`, `set_app_icon`, `reset_app_icon`) handling immediate switches, pending OS confirmation updates, and unsupported platform notices. | [Cranpose #4069](https://github.com/samoylenkodmitry/Cranpose/pull/4069) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 | Switch automatically between day and night | Tested | Day & Night Theme switches automatically via Cranpose’s OS `SystemTheme` (`System`) or configurable schedule hours (`Scheduled`) alongside explicit Day/Night overrides. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 
 </details>
@@ -1125,12 +1125,12 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Configure greeting or away messages | Eligibility | Check audience filters and schedule boundaries. | — |
 | Create a business chat link | Eligibility | Check the prefilled message and tap count. | — |
 | Connect a bot to selected chats | Eligibility | Check scopes, exclusion rules and revocation. | — |
-| Mention a guest bot in a conversation | Unverified | Check exactly which messages the bot receives and how replies appear. | — |
-| Allow communication between bots | Unverified | Check bot permissions and visibility of the exchange. | — |
-| Create or manage a delegated bot | Unverified | Check ownership, editing and revocation controls. | — |
-| Assign an automated group moderator | Unverified | Verify the administrator’s policy controls and action log. | — |
-| Use AI editing on selected text | Unverified | Check rewriting, translation, style choice and cancellation. | — |
-| Summarize a post or article | Unverified | Check availability, data disclosure and access to the original. | — |
+| Mention a guest bot in a conversation | Tested | Decodes `user.bot_guestchat` and `message.guestchat_via_from`, displays composer message-scope notice (`guest-bot-scope-banner`) and bubble reply attribution (`guest-bot-reply-badge-*`) in `bot_management.rs` + `message_view.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Allow communication between bots | Tested | Layer 237 `bots.setBotSettings` (`bot_to_bot_communication_mode`) toggle with explicit shared-chat exchange visibility notice in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Create or manage a delegated bot | Tested | Layer 237 `bots.getAdminedBots`, `bots.createBot`, `bots.setBotInfo`, and `bots.exportBotToken` (masked by default, explicit reveal and revoke/rotate) in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Assign an automated group moderator | Tested | Decodes `channelFull.guard_bot_id`, configures Layer 237 `channels.toggleJoinRequest` (`guard_bot` + invite policy), and links directly to the Admin Action Log in `group_moderation_extras.rs` + `bot_management.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Use AI editing on selected text | Tested | Layer 237 `messages.composeMessageWithAI` with Rewrite/Proofread/Emojify/Translate modes, style/tone selection, sequence-guarded cancellation preserving original text, and Apply to Draft in `ai_assist.rs` + `ai_assist_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
+| Summarize a post or article | Tested | Layer 237 `messages.summarizeText` from channel posts and Instant View articles with explicit remote-processing disclosure, server availability fallback, and Summary/Original toggle preserving full original text in `ai_assist.rs` + `ai_assist_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 
 </details>
 

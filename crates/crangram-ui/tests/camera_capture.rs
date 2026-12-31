@@ -250,7 +250,7 @@ fn story_composer_captures_and_publishes_dual_camera_photo_and_live_video() {
         .borrow()
         .iter()
         .find_map(|c| match c {
-            ClientCommand::PublishStory(d) => Some(d.clone()),
+            ClientCommand::PublishStory(d) => Some((**d).clone()),
             _ => None,
         })
         .expect("PublishStory must be dispatched with dual-camera PNG");

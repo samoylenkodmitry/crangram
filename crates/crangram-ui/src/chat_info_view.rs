@@ -480,6 +480,8 @@ fn ChatInfoContents(
                                     },
                                     palette,
                                 );
+                                let private_no_forwards =
+                                    info.extended.private_no_forwards.unwrap_or_default();
                                 if is_user || expanded {
                                     FlowRow(
                                         Modifier::empty().fill_max_width(),
@@ -1055,6 +1057,16 @@ fn ChatInfoContents(
                                     );
                                 }
 
+                                let is_self_profile = matches!(
+                                    chat,
+                                    ChatId::User(uid)
+                                        if services
+                                            .get()
+                                            .telegram
+                                            .profile()
+                                            .value()
+                                            .is_some_and(|p| p.user_id == uid)
+                                );
                                 crate::chat_info_extended::ExtendedProfileSection(
                                     Arc::clone(&info),
                                     if expanded {
@@ -1066,6 +1078,29 @@ fn ChatInfoContents(
                                     messages,
                                     palette,
                                 );
+
+                                let show_private_no_forwards = is_user
+                                    && !is_self_profile
+                                    && (expanded
+                                        || private_no_forwards.is_protected()
+                                        || private_no_forwards.pending_request_msg_id.is_some());
+                                if show_private_no_forwards {
+                                    let next_enabled = !private_no_forwards.my_enabled;
+                                    crate::private_no_forwards_ui::PrivateNoForwardsProfileCard(
+                                        private_no_forwards,
+                                        palette,
+                                        Callback::new(move || {
+                                            services.get().telegram.dispatch(
+                                                ClientCommand::TogglePrivateNoForwards {
+                                                    chat,
+                                                    enabled: next_enabled,
+                                                    request_msg_id: private_no_forwards
+                                                        .pending_request_msg_id,
+                                                },
+                                            );
+                                        }),
+                                    );
+                                }
 
                                 if !is_user && !chat.is_secret() {
                                     PillButton(

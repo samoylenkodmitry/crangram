@@ -38,8 +38,8 @@ use crate::{
     presentation::{ChatList, DialogListViewModel, ListPlace},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, CrangramVerticalScrollbar, GlassHairline, content_image_key,
-        single_line_options,
+        Avatar, AvatarSpec, CrangramVerticalScrollbar, GlassHairline, PillButton,
+        content_image_key, single_line_options,
     },
 };
 
@@ -479,6 +479,7 @@ fn ChatRow(
     } else {
         message_id.is_none() && ctx.active_chat == Some(chat.id)
     };
+    let show_related_channel = searching && chat.is_channel;
     let menu_chat = message_id.is_none().then(|| chat.clone());
     DialogRow(
         chat,
@@ -496,6 +497,7 @@ fn ChatRow(
             swipe_right: ctx.swipe_right,
             swipe_left: ctx.swipe_left,
             available_swipe: ctx.available_swipe,
+            show_related_channel,
         },
         move |chat_id| {
             if let Some(id) = message_id {
@@ -732,6 +734,7 @@ struct DialogRowContext {
     swipe_right: ChatSwipeAction,
     swipe_left: ChatSwipeAction,
     available_swipe: Option<SwipeDismissDirection>,
+    show_related_channel: bool,
 }
 
 #[composable]
@@ -1163,6 +1166,19 @@ fn DialogRowContent(
                                         .test_tag("dialog-unread-mentions"),
                                     BoxSpec::new().content_alignment(Alignment::CENTER),
                                     move || VectorIcon(IconKind::At, badge_fg, 12.0),
+                                );
+                            }
+                            if ctx.show_related_channel {
+                                let ch_id = dlg_bot.id;
+                                PillButton(
+                                    "Related".to_owned(),
+                                    palette.surface_elevated,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag(format!(
+                                        "search-result-related-{}",
+                                        ch_id.stable_key()
+                                    )),
+                                    move || ctx.vm.get().on_open_similar_channels(Some(ch_id)),
                                 );
                             }
                             if dlg_bot.unread_mark && dlg_bot.unread_count == 0 {

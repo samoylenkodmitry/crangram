@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use crangram_client::{
-    CaptionPlacement, CropPreset, DrawPoint, DrawStrokeColor, MediaDeliveryFormat, MediaQuality,
-    MediaSpoilerMode, RgbaImage,
+    CaptionPlacement, CropPreset, DrawPoint, DrawStrokeColor, LivePhotoMode, MediaDeliveryFormat,
+    MediaQuality, MediaSpoilerMode, RgbaImage,
 };
 use cranpose::{
     AsyncImage,
@@ -741,6 +741,49 @@ fn OptionsTool(
                     }
                 },
             );
+            if !is_video {
+                let active_live = session.spec.live_photo;
+                let has_clip = session.spec.live_video_bytes.is_some();
+                Text(
+                    if active_live.is_live() && has_clip {
+                        format!(
+                            "Live / Motion Photo · {} (companion clip attached)",
+                            active_live.label()
+                        )
+                    } else {
+                        format!("Live / Motion Photo · {}", active_live.label())
+                    },
+                    Modifier::empty().test_tag("media-editor-live-photo-label"),
+                    text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
+                );
+                FlowRow(
+                    Modifier::empty().fill_max_width(),
+                    FlowSpec::new()
+                        .main_axis_spacing(6.0)
+                        .cross_axis_spacing(6.0),
+                    move || {
+                        for mode in LivePhotoMode::ALL {
+                            let selected = mode == active_live;
+                            let tag = format!("media-editor-live-{}", mode.label().to_lowercase());
+                            PillButton(
+                                mode.label().to_owned(),
+                                if selected {
+                                    palette.accent
+                                } else {
+                                    palette.surface
+                                },
+                                if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_primary
+                                },
+                                Modifier::empty().test_tag(&tag),
+                                move || editor_vm.get().on_set_live_photo_mode(mode),
+                            );
+                        }
+                    },
+                );
+            }
         },
     );
 }

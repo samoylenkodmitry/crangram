@@ -3,8 +3,8 @@
 
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
-    AttachMenuToggleAction, ClientCommand, MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppsState,
-    WriteAccessConsent,
+    AttachMenuToggleAction, ClientCommand, MiniAppCloseGuard, MiniAppDeviceFeature,
+    MiniAppLaunchRequest, MiniAppPermissionDecision, MiniAppsState, WriteAccessConsent,
 };
 
 use crate::data::TelegramRepository;
@@ -73,10 +73,38 @@ impl MiniAppsViewModel {
         self.telegram.dispatch(ClientCommand::ProlongMiniAppSession);
     }
 
+    pub(crate) fn on_minimize(&self) {
+        self.telegram.dispatch(ClientCommand::MinimizeMiniApp);
+    }
+
+    pub(crate) fn on_restore_minimized(&self, index: usize) {
+        self.telegram
+            .dispatch(ClientCommand::RestoreMiniApp { index });
+    }
+
+    pub(crate) fn on_dismiss_minimized(&self, index: usize) {
+        self.telegram
+            .dispatch(ClientCommand::DismissMinimizedMiniApp { index });
+    }
+
     pub(crate) fn on_open_tg_link(&self, path_full: &str) {
         self.telegram
             .dispatch(ClientCommand::OpenTelegramLink(format!(
                 "https://t.me{path_full}"
             )));
+    }
+
+    pub(crate) fn on_set_device_permission(
+        &self,
+        bot_id: i64,
+        feature: MiniAppDeviceFeature,
+        decision: MiniAppPermissionDecision,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetMiniAppDevicePermission {
+                bot_id,
+                feature,
+                decision,
+            });
     }
 }

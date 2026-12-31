@@ -13,6 +13,11 @@ pub use accounts::{
     AccountKey, AccountSummary, AccountsRegistry, AccountsState, MAX_FREE_ACCOUNTS,
     load_accounts_registry, save_accounts_registry,
 };
+mod ai_assist;
+pub use ai_assist::{
+    AI_DATA_DISCLOSURE_NOTICE, AiAssistState, AiComposeMode, AiComposeTone, AiEditRequest,
+    AiEditState, AiFeatureAvailability, SummaryState, SummaryTarget, SummaryViewMode,
+};
 mod album_composer;
 pub use album_composer::{
     AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,
@@ -36,8 +41,9 @@ pub use localization::{
 mod mini_apps;
 pub use mini_apps::{
     ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
-    MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
-    MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
+    MiniAppCloseGuard, MiniAppDeviceFeature, MiniAppDevicePermissions, MiniAppLaunchRequest,
+    MiniAppLaunchSource, MiniAppPermissionDecision, MiniAppPermissionPrompt, MiniAppsState,
+    WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
 };
 mod passkeys;
 pub use passkeys::{
@@ -91,6 +97,19 @@ pub use bot_interactions::{
     MAX_BOT_START_PARAM_BYTES, MessageInlineKeyboard, ReplyKeyboardButton, ReplyKeyboardButtonKind,
     ReplyKeyboardState, parse_inline_bot_trigger, validate_start_param,
 };
+mod bot_management;
+pub use bot_management::{
+    AssignGuardBotRequest, BotManagementState, BotSettingToggle, BotTokenAction,
+    CreateDelegatedBotRequest, GuardJoinPolicy, GuestBotCandidate, GuestBotReplyAttribution,
+    MASKED_BOT_TOKEN, ManagedBotItem, UpdateBotPermissionsRequest, UpdateBotProfileRequest,
+    validate_bot_username,
+};
+mod in_app_browser;
+pub use in_app_browser::{
+    BrowserDownloadEntry, BrowserDownloadStatus, BrowserLinkPrompt, BrowserTabSource,
+    InAppBrowserState, InAppBrowserTab, browser_display_host, suggested_download_name,
+    validate_browser_url,
+};
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod call_history;
@@ -101,19 +120,26 @@ pub use call_history::{
 };
 mod group_calls;
 pub use group_calls::{
-    ActiveGroupCall, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction, GroupCallRef,
-    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
-    GroupCallStreamChannelView, JoinMutedPolicy, RoomMessagesPolicy, ScheduledReminderAction,
+    ActiveGroupCall, GroupCallCommentItem, GroupCallCommentModeration, GroupCallInviteScope,
+    GroupCallJoinMode, GroupCallKind, GroupCallParticipantAction, GroupCallParticipantView,
+    GroupCallRecordAction, GroupCallRef, GroupCallRtmpConfig, GroupCallScreenShareAction,
+    GroupCallSettingsAction, GroupCallState, GroupCallStreamChannelView, JoinMutedPolicy,
+    RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction, ScheduledReminderAction,
     VideoOrientation,
 };
 mod cdn;
 mod channel_direct_messages;
+mod channel_feed;
 pub mod chat_settings;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
     ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
     SuggestedPostView,
+};
+pub use channel_feed::{
+    ChannelFeedAvailability, ChannelFeedDensity, ChannelFeedState, ChannelFeedTab,
+    FeedChannelVisibility, FeedInterestCategory, FeedPostEntry, FeedPostFeedback,
+    HiddenFeedChannel,
 };
 mod chat_stats;
 pub use chat_stats::{
@@ -231,7 +257,7 @@ mod media_editor_effects;
 mod video_editor;
 pub use media_editor::{
     CaptionPlacement, CropPreset, CropRect, DrawPoint, DrawStroke, DrawStrokeColor,
-    EditedMediaRequest, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
+    EditedMediaRequest, LivePhotoMode, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
     MIN_CROP_PERMILLE, MediaDeliveryFormat, MediaEditError, MediaEditSpec, MediaQuality,
     MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits, decode_png,
     encode_png, process_media_bytes,
@@ -246,8 +272,9 @@ pub use video_editor::{
 };
 mod voice_recorder;
 pub use voice_recorder::{
-    MAX_ROUND_VIDEO_SECS, RECORDING_WAVEFORM_BARS, RoundVideoUpload, VoiceRecorderSnapshot,
-    VoiceRecordingPhase, compute_pcm_waveform,
+    MAX_ROUND_VIDEO_SECS, MIN_VOICE_TRIM_SPAN, RECORDING_WAVEFORM_BARS, RoundVideoUpload,
+    VoiceRecorderSnapshot, VoiceRecordingPhase, clamp_voice_trim_range, compute_pcm_waveform,
+    trimmed_pcm_bounds,
 };
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
@@ -321,12 +348,13 @@ pub use stickers_gifs::{
 pub mod storage;
 mod stories;
 pub use stories::{
-    ActiveStoryViewer, ChannelStoryQuota, DEFAULT_STORY_PERIOD_SECS, MAX_STORY_MEDIA_BYTES,
-    PeerStoriesTrayItem, STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS,
-    STORY_VIEWS_PAGE_LIMIT, StoriesState, StoryAudience, StoryCollectionKind, StoryDraft,
-    StoryEditDraft, StoryEntry, StoryMediaKind, StoryMuteAction, StoryPinAction,
-    StoryPublishUpload, StoryStepDirection, StoryViewerRow, StoryViewersPage, StoryViewersState,
-    validate_story_draft,
+    ActiveStoryViewer, ChannelStoryQuota, DEFAULT_STORY_PERIOD_SECS, LiveStoryEndAction,
+    LiveStorySession, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem, STORY_COLLECTION_PAGE_LIMIT,
+    STORY_EXPIRATION_PRESETS, STORY_VIEWS_PAGE_LIMIT, StartLiveStoryRequest, StoriesState,
+    StoryAudience, StoryCaptionPosition, StoryCollectionKind, StoryDraft, StoryEditDraft,
+    StoryEntry, StoryLinkOverlay, StoryMediaKind, StoryMusicOverlay, StoryMuteAction,
+    StoryOverlays, StoryPinAction, StoryPublishUpload, StoryReactionOverlay, StoryRepostSource,
+    StoryStepDirection, StoryViewerRow, StoryViewersPage, StoryViewersState, validate_story_draft,
 };
 mod stream_queue;
 mod topic_history;
@@ -357,7 +385,8 @@ pub use chat_settings::{
 pub use checklists::{
     ChecklistDraft, ChecklistEditDraft, ChecklistItemView, ChecklistValidationError,
     MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
-    validate_append_items,
+    checklist_assignment_notice, format_checklist_task_with_assignee,
+    parse_checklist_task_assignee, validate_append_items,
 };
 pub use client::TelegramClient;
 pub use contacts_manage::{
@@ -382,8 +411,8 @@ pub use extended_profile::{
 };
 pub use group_moderation::{
     AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
-    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
-    validate_custom_title, validate_slow_mode_seconds,
+    MemberRestrictions, ModerationParticipantKind, OwnershipTransferDeparture,
+    RestrictedMemberEntry, SLOW_MODE_PRESETS, validate_custom_title, validate_slow_mode_seconds,
 };
 pub use instant_view::{
     InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
@@ -396,8 +425,10 @@ pub use invite_links::{
 };
 pub use location_contact::{
     ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
-    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, VenueSearchResult, VenueSearchState,
-    VenueShareDraft, is_live_location_active, live_location_deadline, validate_coordinates,
+    MAX_LIVE_LOCATION_SECS, MAX_PROXIMITY_RADIUS_METERS, MIN_LIVE_LOCATION_SECS,
+    MIN_PROXIMITY_RADIUS_METERS, ProximityValidationMode, VenueSearchResult, VenueSearchState,
+    VenueShareDraft, format_proximity_radius, is_live_location_active, live_location_deadline,
+    validate_coordinates, validate_proximity_radius,
 };
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
@@ -407,7 +438,8 @@ pub use model::*;
 pub use notify_settings::{
     NotificationQuickAction, NotifyCategory, NotifyExceptionEntry, NotifyMutePreset,
     NotifySettingsPatch, NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget,
-    PeerNotifyConfig, RingtoneSaveAction, SavedRingtone,
+    PeerNotifyConfig, ReactionAlertAudience, ReactionsNotifyConfig, RingtoneSaveAction,
+    SavedRingtone,
 };
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,

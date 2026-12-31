@@ -12,7 +12,7 @@ use super::{PendingRpc, TelegramClient, format_rpc_error, sync, tracked_rpc};
 use crate::{
     ChatId, DirtySlices, NotifyCategory, NotifyExceptionEntry, NotifySettingsPatch,
     NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget, PeerNotifyConfig,
-    updates::peer_to_chat_id,
+    ReactionAlertAudience, ReactionsNotifyConfig, updates::peer_to_chat_id,
 };
 
 #[derive(Clone, Debug)]
@@ -31,6 +31,140 @@ pub(crate) struct NotifyUpdatePending {
 pub(crate) fn handle_load_all_categories(c: &mut TelegramClient) {
     for category in NotifyCategory::ALL {
         handle_load_category(c, category);
+    }
+    handle_load_reactions(c);
+}
+
+pub(crate) fn handle_load_reactions(c: &mut TelegramClient) {
+    if c.notify_settings.reactions_loading {
+        return;
+    }
+    if !c.link.is_ready() {
+        c.notify_settings.error = Some("Reconnect to load reaction alert settings".into());
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    }
+    c.notify_settings.reactions_loading = true;
+    c.notify_settings.error = None;
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &functions::account::GetReactionsNotifySettings,
+        PendingRpc::GetReactionsNotifySettings,
+    ) {
+        c.notify_settings.reactions_loading = false;
+        c.notify_settings.error = Some(reason);
+    }
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsNotifyConfig) {
+    if c.notify_settings.reactions_busy {
+        return;
+    }
+    if !c.link.is_ready() {
+        c.notify_settings.error = Some("Reconnect to update reaction alert settings".into());
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    }
+    c.notify_settings.reactions_busy = true;
+    c.notify_settings.error = None;
+    c.notify_settings.status_message = None;
+    let settings = encode_reactions_settings(&config);
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &functions::account::SetReactionsNotifySettings { settings },
+        PendingRpc::SetReactionsNotifySettings(Box::new(config)),
+    ) {
+        c.notify_settings.reactions_busy = false;
+        c.notify_settings.error = Some(reason);
+    }
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(crate) fn on_reactions_load_result(c: &mut TelegramClient, body: &[u8]) {
+    c.notify_settings.reactions_loading = false;
+    let Ok(raw) = types::ReactionsNotifySettings::from_bytes(body) else {
+        c.notify_settings.error =
+            Some("Unexpected reaction alert settings reply from Telegram".into());
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    };
+    c.notify_settings.reactions = decode_reactions_settings(&raw);
+    c.notify_settings.reactions_loaded = true;
+    c.notify_settings.error = None;
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(crate) fn on_reactions_load_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+    c.notify_settings.reactions_loading = false;
+    c.notify_settings.error = Some(format_rpc_error(err));
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(crate) fn on_reactions_update_result(
+    c: &mut TelegramClient,
+    fallback: ReactionsNotifyConfig,
+    body: &[u8],
+) {
+    c.notify_settings.reactions_busy = false;
+    let next = types::ReactionsNotifySettings::from_bytes(body)
+        .map_or(fallback, |raw| decode_reactions_settings(&raw));
+    c.notify_settings.reactions = next;
+    c.notify_settings.reactions_loaded = true;
+    c.notify_settings.error = None;
+    c.notify_settings.status_message = Some("Reaction & poll vote alerts updated".into());
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(crate) fn on_reactions_update_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+    c.notify_settings.reactions_busy = false;
+    c.notify_settings.error = Some(format_rpc_error(err));
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+fn encode_reaction_audience(
+    audience: ReactionAlertAudience,
+) -> Option<enums::ReactionNotificationsFrom> {
+    match audience {
+        ReactionAlertAudience::Off => None,
+        ReactionAlertAudience::Contacts => Some(enums::ReactionNotificationsFrom::Contacts(
+            types::ReactionNotificationsFromContacts,
+        )),
+        ReactionAlertAudience::Everyone => Some(enums::ReactionNotificationsFrom::All(
+            types::ReactionNotificationsFromAll,
+        )),
+    }
+}
+
+fn decode_reaction_audience(
+    raw: Option<&enums::ReactionNotificationsFrom>,
+) -> ReactionAlertAudience {
+    match raw {
+        None => ReactionAlertAudience::Off,
+        Some(enums::ReactionNotificationsFrom::Contacts(_)) => ReactionAlertAudience::Contacts,
+        Some(enums::ReactionNotificationsFrom::All(_)) => ReactionAlertAudience::Everyone,
+    }
+}
+
+fn encode_reactions_settings(config: &ReactionsNotifyConfig) -> types::ReactionsNotifySettings {
+    types::ReactionsNotifySettings {
+        messages_notify_from: encode_reaction_audience(config.messages),
+        stories_notify_from: encode_reaction_audience(config.stories),
+        poll_votes_notify_from: encode_reaction_audience(config.poll_votes),
+        sound: encode_sound(&config.sound),
+        show_previews: config.show_previews,
+    }
+}
+
+fn decode_reactions_settings(raw: &types::ReactionsNotifySettings) -> ReactionsNotifyConfig {
+    ReactionsNotifyConfig {
+        messages: decode_reaction_audience(raw.messages_notify_from.as_ref()),
+        stories: decode_reaction_audience(raw.stories_notify_from.as_ref()),
+        poll_votes: decode_reaction_audience(raw.poll_votes_notify_from.as_ref()),
+        sound: decode_sound(&raw.sound),
+        show_previews: raw.show_previews,
     }
 }
 

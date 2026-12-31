@@ -37,8 +37,10 @@ use crate::{
     media_cards::{
         AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoLiveViewData,
         GeoPointAttachment, InfoCardAttachment, InfoCardViewData, MediaSpoilerVeil, PollAttachment,
-        PollViewData, StickerAttachment, VenueAttachment, VenueViewData, VideoAttachment,
-        VideoViewData, WebPageAttachment, WebPageViewData, WebmStickerCanvas, is_lottie_payload,
+        PollViewData, StickerAttachment, SuggestedProfilePhotoAttachment,
+        SuggestedProfilePhotoViewData, UnsupportedAttachment, UnsupportedViewData, VenueAttachment,
+        VenueViewData, VideoAttachment, VideoViewData, WebPageAttachment, WebPageViewData,
+        WebmStickerCanvas, is_lottie_payload,
     },
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
@@ -1235,6 +1237,34 @@ pub(crate) fn AttachmentView(
             ctx.lightbox,
             palette,
         ),
+        MessageAttachment::LivePhoto {
+            bytes,
+            width,
+            height,
+            video_bytes,
+            duration_secs,
+            mode,
+            caption,
+            downloading,
+            spoiler,
+            ..
+        } => crate::live_photo_view::LivePhotoAttachment(
+            crate::live_photo_view::LivePhotoViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                bytes,
+                width,
+                height,
+                duration_secs,
+                initial_mode: mode,
+                has_video: video_bytes.is_some(),
+                caption,
+                downloading,
+                spoiler,
+                max_width: ctx.max_width,
+            },
+            palette,
+        ),
         MessageAttachment::Video {
             file_name,
             mime_type,
@@ -1465,6 +1495,7 @@ pub(crate) fn AttachmentView(
             lat,
             lon,
             period_secs,
+            proximity_radius,
         } => GeoLiveAttachment(
             GeoLiveViewData {
                 chat: ctx.chat,
@@ -1473,7 +1504,48 @@ pub(crate) fn AttachmentView(
                 lat,
                 lon,
                 period_secs,
+                proximity_radius,
                 outgoing: ctx.outgoing,
+            },
+            palette,
+            vm,
+        ),
+        MessageAttachment::Unsupported => UnsupportedAttachment(
+            UnsupportedViewData {
+                message_id: ctx.message_id,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+        ),
+        MessageAttachment::SuggestedProfilePhoto {
+            photo_id,
+            access_hash,
+            file_reference,
+            accepted,
+        } => SuggestedProfilePhotoAttachment(
+            SuggestedProfilePhotoViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                photo_id,
+                access_hash,
+                file_reference,
+                accepted,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+            vm,
+        ),
+        MessageAttachment::NoForwardsRequest {
+            new_enabled,
+            expired,
+            ..
+        } => crate::private_no_forwards_ui::NoForwardsRequestAttachment(
+            crate::private_no_forwards_ui::NoForwardsRequestViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                outgoing: ctx.outgoing,
+                new_enabled,
+                expired,
             },
             palette,
             vm,

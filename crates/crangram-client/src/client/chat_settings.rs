@@ -760,6 +760,41 @@ pub(crate) fn handle_set_content_protection(
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
+pub(crate) fn handle_toggle_private_no_forwards(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    protection: ContentProtection,
+    request_msg_id: Option<i32>,
+) {
+    if !matches!(chat, ChatId::User(_)) {
+        return;
+    }
+    if !c.link.is_ready() {
+        c.status_banner = Some("Reconnect to update private chat sharing restrictions".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        c.status_banner = Some("Private chat peer is unavailable".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    };
+    let protected = protection == ContentProtection::Protected;
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &functions::messages::ToggleNoForwards {
+            peer,
+            enabled: protected,
+            request_msg_id,
+        },
+        PendingRpc::ToggleNoForwards { chat, protection },
+    ) {
+        c.status_banner = Some(reason);
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
 pub(crate) fn on_toggle_no_forwards_result(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -779,6 +814,24 @@ pub(crate) fn on_toggle_no_forwards_result(
         && let Some(rec) = c.chats.get_mut(&cid)
     {
         rec.protected = protected;
+    }
+    if matches!(chat, ChatId::User(_)) {
+        let entry = c
+            .private_no_forwards_by_chat
+            .entry(chat.stable_key())
+            .or_default();
+        entry.my_enabled = protected;
+        entry.pending_request_msg_id = None;
+        let updated = *entry;
+        if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
+            info.extended.private_no_forwards = Some(updated);
+        }
+        c.status_banner = Some(if protected {
+            "Forwarding and saving restricted in this private chat".into()
+        } else {
+            "Forwarding and saving allowed in this private chat".into()
+        });
+        c.mark_dirty_slices(DirtySlices::BANNER);
     }
     sync_chat_message_protection(c, chat, protection);
     if c.chat_settings.chat == Some(chat) {

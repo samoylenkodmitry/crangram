@@ -11,6 +11,20 @@ pub struct ReplyExcerpt {
     pub text: Arc<str>,
     /// An explicit source outside the current history.
     pub source: Option<Arc<QuoteSource>>,
+    /// Stable checklist item ID when replying to one task inside a checklist (`todo_item_id`, `L481`).
+    pub todo_item_id: Option<i32>,
+}
+
+impl ReplyExcerpt {
+    /// Creates an excerpt linked to a specific checklist task ID so it survives task reordering.
+    #[must_use]
+    pub fn for_todo_item(todo_item_id: i32, text: impl Into<Arc<str>>) -> Self {
+        Self {
+            text: text.into(),
+            source: None,
+            todo_item_id: Some(todo_item_id),
+        }
+    }
 }
 
 /// A remote parent. Hidden or deleted originals can lack a destination.
@@ -43,6 +57,7 @@ impl From<&str> for ReplyExcerpt {
         Self {
             text: text.into(),
             source: None,
+            todo_item_id: None,
         }
     }
 }

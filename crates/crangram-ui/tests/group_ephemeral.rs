@@ -36,6 +36,7 @@ fn group_ephemeral_dialog_fires_interactive_buttons_deletes_and_clears_welcome()
                 label: "Accept Rules".into(),
                 action: EphemeralButtonAction::Callback(b"accept".to_vec()),
             }],
+            expires_at_secs: None,
         }],
         temporary_posts: vec![EphemeralPostItem {
             id: 11,
@@ -49,6 +50,7 @@ fn group_ephemeral_dialog_fires_interactive_buttons_deletes_and_clears_welcome()
             noforwards: false,
             anchor_msg_id: None,
             buttons: vec![],
+            expires_at_secs: None,
         }],
         ..GroupEphemeralState::default()
     };

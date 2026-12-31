@@ -1411,6 +1411,8 @@ fn build_room_from_tl(
         participants_next_offset: next_offset,
         stream_channels: existing.map_or_else(Vec::new, |r| r.stream_channels.clone()),
         replay_timestamp_ms: existing.and_then(|r| r.replay_timestamp_ms),
+        comments: existing.map_or_else(Vec::new, |r| r.comments.clone()),
+        rtmp: existing.and_then(|r| r.rtmp.clone()),
         version: gc.version,
     }
 }
@@ -1473,7 +1475,7 @@ fn upsert_participant(list: &mut Vec<GroupCallParticipantView>, part: GroupCallP
     }
 }
 
-fn extract_input_group_call(call: &enums::InputGroupCall) -> Option<GroupCallRef> {
+pub(super) fn extract_input_group_call(call: &enums::InputGroupCall) -> Option<GroupCallRef> {
     match call {
         enums::InputGroupCall::InputGroupCall(gc) => Some(GroupCallRef {
             id: gc.id,
@@ -1483,14 +1485,14 @@ fn extract_input_group_call(call: &enums::InputGroupCall) -> Option<GroupCallRef
     }
 }
 
-fn input_group_call(call_ref: GroupCallRef) -> enums::InputGroupCall {
+pub(super) fn input_group_call(call_ref: GroupCallRef) -> enums::InputGroupCall {
     enums::InputGroupCall::InputGroupCall(types::InputGroupCall {
         id: call_ref.id,
         access_hash: call_ref.access_hash,
     })
 }
 
-fn resolve_chat_title(c: &TelegramClient, chat: ChatId) -> String {
+pub(super) fn resolve_chat_title(c: &TelegramClient, chat: ChatId) -> String {
     if let Some(dialog) = c.dialogs.get(&chat.stable_key()) {
         return dialog.title.clone();
     }
@@ -1511,7 +1513,7 @@ fn resolve_chat_title(c: &TelegramClient, chat: ChatId) -> String {
     }
 }
 
-fn set_error(c: &mut TelegramClient, msg: &str) {
+pub(super) fn set_error(c: &mut TelegramClient, msg: &str) {
     c.group_call.error = Some(msg.to_owned());
     c.mark_dirty_slices(DirtySlices::CALL);
 }

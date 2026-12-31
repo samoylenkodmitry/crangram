@@ -110,6 +110,199 @@ pub enum StoryViewersPage {
     NextPage,
 }
 
+/// Normalized movable caption placement on a story canvas (`0..=1000`, `L937`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoryCaptionPosition {
+    /// Horizontal center in permille (`50..=950`, default `500`).
+    pub x_permille: u16,
+    /// Vertical center in permille (`50..=950`, default `820`).
+    pub y_permille: u16,
+}
+
+impl Default for StoryCaptionPosition {
+    fn default() -> Self {
+        Self {
+            x_permille: 500,
+            y_permille: 820,
+        }
+    }
+}
+
+impl StoryCaptionPosition {
+    /// Moves the caption by `(dx, dy)` permille, clamped inside safe story bounds.
+    #[must_use]
+    pub fn nudged(self, dx: i16, dy: i16) -> Self {
+        let next_x = (i32::from(self.x_permille) + i32::from(dx)).clamp(50, 950) as u16;
+        let next_y = (i32::from(self.y_permille) + i32::from(dy)).clamp(50, 950) as u16;
+        Self {
+            x_permille: next_x,
+            y_permille: next_y,
+        }
+    }
+}
+
+/// Interactive URL sticker overlay (`mediaAreaUrl`, `L937`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryLinkOverlay {
+    /// Target HTTPS/HTTP URL.
+    pub url: String,
+    /// Horizontal center in permille (`0..=1000`).
+    pub x_permille: u16,
+    /// Vertical center in permille (`0..=1000`).
+    pub y_permille: u16,
+}
+
+/// Suggested reaction sticker overlay (`mediaAreaSuggestedReaction`, `L937`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryReactionOverlay {
+    /// Standard emoji reaction (for example `🔥` or `❤️`).
+    pub emoji: String,
+    /// Dark badge styling flag (`mediaAreaSuggestedReaction.dark`).
+    pub dark: bool,
+    /// Flipped sticker orientation (`mediaAreaSuggestedReaction.flipped`).
+    pub flipped: bool,
+    /// Horizontal center in permille (`0..=1000`).
+    pub x_permille: u16,
+    /// Vertical center in permille (`0..=1000`).
+    pub y_permille: u16,
+}
+
+/// Background music track attached to a story (`stories.sendStory.music`, `L937`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryMusicOverlay {
+    /// Track title.
+    pub title: String,
+    /// Artist / performer display name.
+    pub performer: String,
+    /// Optional Telegram audio document ID when sourced from a cloud audio track.
+    pub document_id: Option<i64>,
+    /// Telegram document access hash when `document_id` is present.
+    pub access_hash: i64,
+    /// Telegram document file reference when `document_id` is present.
+    pub file_reference: Vec<u8>,
+}
+
+/// Editable story overlays: movable caption, URL link, music, and reaction sticker (`L937`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoryOverlays {
+    /// Movable caption placement on the story frame.
+    pub caption_pos: StoryCaptionPosition,
+    /// Optional clickable URL link overlay (`mediaAreaUrl`).
+    pub link: Option<StoryLinkOverlay>,
+    /// Optional reaction sticker overlay (`mediaAreaSuggestedReaction`).
+    pub reaction: Option<StoryReactionOverlay>,
+    /// Optional music track overlay (`music`).
+    pub music: Option<StoryMusicOverlay>,
+}
+
+/// Source attribution for a reposted story or channel post (`L938`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoryRepostSource {
+    /// Reposted from another user's or channel's story (`fwd_from_id` + `fwd_from_story`).
+    Story {
+        /// Original author peer.
+        peer: ChatId,
+        /// Original story ID.
+        story_id: i32,
+        /// Display name of the original story author.
+        author_name: String,
+        /// Whether the original story was marked protected (`noforwards`).
+        noforwards: bool,
+    },
+    /// Reposted from a broadcast channel post (`inputMediaAreaChannelPost`).
+    ChannelPost {
+        /// Source broadcast channel peer.
+        channel: ChatId,
+        /// Source post message ID.
+        msg_id: i32,
+        /// Source channel display title.
+        channel_title: String,
+        /// Short excerpt of the channel post.
+        excerpt: String,
+        /// Whether the channel or post had content protection (`noforwards`) enabled.
+        protected: bool,
+    },
+}
+
+impl StoryRepostSource {
+    /// Human-readable source attribution displayed in composer and viewer.
+    #[must_use]
+    pub fn attribution_label(&self) -> String {
+        match self {
+            Self::Story {
+                author_name,
+                story_id,
+                ..
+            } => format!("Reposted from {author_name} (Story #{story_id})"),
+            Self::ChannelPost {
+                channel_title,
+                msg_id,
+                ..
+            } => format!("Reposted from {channel_title} (Post #{msg_id})"),
+        }
+    }
+
+    /// Returns `true` when source protection blocks reposting.
+    #[must_use]
+    pub const fn is_protected(&self) -> bool {
+        match self {
+            Self::Story { noforwards, .. } => *noforwards,
+            Self::ChannelPost { protected, .. } => *protected,
+        }
+    }
+}
+
+/// End behavior when closing an active live story broadcast (`L939`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveStoryEndAction {
+    /// End the live broadcast and keep a replay story on the profile.
+    SaveReplay,
+    /// End and remove the live broadcast without keeping a replay.
+    Discard,
+}
+
+/// Parameters for launching a live story broadcast (`stories.startLive`, `L939`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartLiveStoryRequest {
+    /// Optional caption shown on the live story card.
+    pub caption: String,
+    /// Audience visibility rules (`Everyone`, `Contacts`, `CloseFriends`, `SelectedContacts`).
+    pub audience: StoryAudience,
+    /// Whether viewers may post live chat overlay comments.
+    pub messages_enabled: bool,
+    /// Whether to stream via external RTMP software (`rtmp_stream: true`).
+    pub rtmp_stream: bool,
+    /// Whether to pin the replay to profile highlights.
+    pub pinned: bool,
+    /// Whether to protect the broadcast from forwarding/saving.
+    pub noforwards: bool,
+}
+
+/// Active live story broadcast session with audience, chat overlay, and replay state (`L939`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveStorySession {
+    /// Owning peer (`Self` user or managed channel).
+    pub peer: ChatId,
+    /// Assigned Telegram story ID once `stories.startLive` completes.
+    pub story_id: Option<i32>,
+    /// Underlying live stream call reference when provided by Telegram.
+    pub call_ref: Option<crate::GroupCallRef>,
+    /// Live story caption.
+    pub caption: String,
+    /// Audience visibility rules.
+    pub audience: StoryAudience,
+    /// Whether viewer chat overlay comments are enabled.
+    pub messages_enabled: bool,
+    /// Whether the broadcast uses RTMP ingest.
+    pub rtmp_stream: bool,
+    /// Whether the broadcast is currently live.
+    pub active: bool,
+    /// Whether a replay was saved when ending the broadcast.
+    pub replay_saved: bool,
+    /// Viewer chat overlay messages shown during the live story.
+    pub comments: Vec<crate::GroupCallCommentItem>,
+}
+
 /// One decoded Telegram story (`StoryItem`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoryEntry {
@@ -147,6 +340,10 @@ pub struct StoryEntry {
     pub reactions_count: i32,
     /// Emoji reaction currently sent by the logged-in user, if any.
     pub sent_reaction: Option<String>,
+    /// Editable story overlays (movable caption, link, music, reaction sticker, `L937`).
+    pub overlays: StoryOverlays,
+    /// Original attribution when reposted from another story or channel post (`L938`).
+    pub repost_source: Option<StoryRepostSource>,
 }
 
 /// One peer ring in the horizontal Stories tray.
@@ -237,6 +434,10 @@ pub struct StoryDraft {
     pub pinned: bool,
     /// Protect story content from forwarding and saving.
     pub noforwards: bool,
+    /// Movable caption, URL link, music, and reaction sticker overlays (`L937`).
+    pub overlays: StoryOverlays,
+    /// Optional eligible story or channel message being reposted (`L938`).
+    pub repost_source: Option<StoryRepostSource>,
 }
 
 /// Read-only channel story publishing quota and boost level status (`G13`).
@@ -288,13 +489,17 @@ pub struct StoryPublishUpload {
     pub period_secs: i32,
     /// Pin to highlights.
     pub pinned: bool,
-    /// Content protection flag.
+    /// Protect story content from forwarding and saving.
     pub noforwards: bool,
+    /// Movable caption, link, music, and reaction overlays (`L937`).
+    pub overlays: StoryOverlays,
+    /// Optional eligible story or channel post being reposted (`L938`).
+    pub repost_source: Option<StoryRepostSource>,
     /// Client correlation random ID.
     pub random_id: i64,
 }
 
-/// Payload for editing an existing story's caption and/or audience (`stories.editStory`, `B05`).
+/// Payload for editing an existing story's caption, audience, and overlays (`stories.editStory`, `B05`, `L937`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoryEditDraft {
     /// Owning peer (`ChatId::User(self_id)` or managed channel).
@@ -305,6 +510,8 @@ pub struct StoryEditDraft {
     pub caption: String,
     /// Updated audience visibility.
     pub audience: StoryAudience,
+    /// Updated story overlays (caption position, link, music, reaction sticker).
+    pub overlays: StoryOverlays,
 }
 
 /// State of the full-screen Story Viewer overlay (`B04` + `B05`).
@@ -363,6 +570,12 @@ pub struct StoriesState {
     pub action_busy: bool,
     /// Transient confirmation banner for story operations.
     pub status_message: Option<String>,
+    /// Pending repost source attached to the open Story Composer (`L938`).
+    pub pending_repost: Option<StoryRepostSource>,
+    /// Whether the Live Story broadcast modal is open (`L939`).
+    pub live_story_open: bool,
+    /// Active or recently ended live story broadcast session (`L939`).
+    pub live_story: Option<LiveStorySession>,
 }
 
 /// Validates a story draft before uploading media (`B05`).

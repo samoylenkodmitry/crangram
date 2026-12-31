@@ -77,6 +77,7 @@ fn location(period_secs: i32) -> MessageAttachment {
         lat: 12.3456,
         lon: 23.4567,
         period_secs,
+        proximity_radius: None,
     }
 }
 
@@ -135,7 +136,8 @@ fn updating_coordinates_edits_the_outgoing_share_without_sending_another_message
             LiveLocationAction::Update {
                 lat: 0.0,
                 lon: -45.5,
-                heading: None
+                heading: None,
+                proximity_radius: None,
             }
         )]
     );

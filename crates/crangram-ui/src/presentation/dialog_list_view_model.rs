@@ -454,6 +454,11 @@ impl DialogListViewModel {
         self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
     }
 
+    pub(crate) fn on_open_similar_channels(&self, channel: Option<ChatId>) {
+        self.telegram
+            .dispatch(ClientCommand::OpenSimilarChannels { channel });
+    }
+
     pub(crate) fn top_peers(&self) -> StateFlow<crangram_client::TopPeersState> {
         self.telegram.top_peers()
     }

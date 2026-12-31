@@ -192,6 +192,95 @@ pub struct ActiveMiniAppSession {
     pub close_confirmation_pending: bool,
 }
 
+/// Device or attachment capability requested by a Telegram Mini App (`L912`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MiniAppDeviceFeature {
+    /// File / document attachment picker access inside the Mini App.
+    FileAttachment,
+    /// Geographic location access backed by `cranpose_services::location`.
+    Location,
+    /// Device orientation / motion sensor access backed by `cranpose_services::device_motion`.
+    DeviceMotion,
+}
+
+impl MiniAppDeviceFeature {
+    /// Human-readable capability name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FileAttachment => "File Attachments",
+            Self::Location => "Location",
+            Self::DeviceMotion => "Motion Sensors",
+        }
+    }
+}
+
+/// Independent permission decision for a single Mini App device feature (`L912`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MiniAppPermissionDecision {
+    /// User has not granted access yet.
+    #[default]
+    NotRequested,
+    /// User explicitly granted this capability to the bot's Mini App.
+    Granted,
+    /// User explicitly revoked this capability; hardware/picker access stops immediately.
+    Revoked,
+}
+
+impl MiniAppPermissionDecision {
+    /// Returns whether access is currently allowed.
+    #[must_use]
+    pub const fn is_granted(self) -> bool {
+        matches!(self, Self::Granted)
+    }
+
+    /// Short status label shown in the Mini App permissions drawer.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotRequested => "Not Granted",
+            Self::Granted => "Allowed",
+            Self::Revoked => "Revoked",
+        }
+    }
+}
+
+/// Independent per-bot file, location, and motion permission states (`L912`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MiniAppDevicePermissions {
+    /// Permission for Mini App file attachment picker access.
+    pub file_attachment: MiniAppPermissionDecision,
+    /// Permission for Mini App geolocation access.
+    pub location: MiniAppPermissionDecision,
+    /// Permission for Mini App motion/orientation sensors.
+    pub device_motion: MiniAppPermissionDecision,
+}
+
+impl MiniAppDevicePermissions {
+    /// Reads the current decision for `feature`.
+    #[must_use]
+    pub const fn decision(self, feature: MiniAppDeviceFeature) -> MiniAppPermissionDecision {
+        match feature {
+            MiniAppDeviceFeature::FileAttachment => self.file_attachment,
+            MiniAppDeviceFeature::Location => self.location,
+            MiniAppDeviceFeature::DeviceMotion => self.device_motion,
+        }
+    }
+
+    /// Updates a single capability independently without affecting the others.
+    pub const fn set(
+        &mut self,
+        feature: MiniAppDeviceFeature,
+        decision: MiniAppPermissionDecision,
+    ) {
+        match feature {
+            MiniAppDeviceFeature::FileAttachment => self.file_attachment = decision,
+            MiniAppDeviceFeature::Location => self.location = decision,
+            MiniAppDeviceFeature::DeviceMotion => self.device_motion = decision,
+        }
+    }
+}
+
 /// Public snapshot slice for Telegram Mini Apps and attachment-menu bots (`B02`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MiniAppsState {
@@ -209,10 +298,25 @@ pub struct MiniAppsState {
     pub launching: bool,
     /// Active launched Mini App session, if open.
     pub active_session: Option<ActiveMiniAppSession>,
+    /// Minimized Mini App sessions kept alive for quick switching without losing state.
+    pub minimized_sessions: Vec<ActiveMiniAppSession>,
+    /// Independent per-bot file/location/motion permission decisions (`(bot_id, permissions)`).
+    pub device_permissions: Vec<(i64, MiniAppDevicePermissions)>,
     /// Transient confirmation banner inside Mini App UI.
     pub status_message: Option<String>,
     /// Last Mini App validation or RPC error, if any.
     pub error: Option<String>,
+}
+
+impl MiniAppsState {
+    /// Returns the independent file/location/motion permissions recorded for `bot_id`.
+    #[must_use]
+    pub fn device_permissions_for(&self, bot_id: i64) -> MiniAppDevicePermissions {
+        self.device_permissions
+            .iter()
+            .find(|(id, _)| *id == bot_id)
+            .map_or_else(MiniAppDevicePermissions::default, |(_, perms)| *perms)
+    }
 }
 
 /// Validates a Mini App URL against HTTPS-only and free-feature safety rules.

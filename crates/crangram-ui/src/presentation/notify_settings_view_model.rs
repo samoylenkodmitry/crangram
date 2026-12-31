@@ -4,7 +4,7 @@
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
     ChatId, NotifyCategory, NotifySettingsPatch, NotifySettingsState, NotifyTarget,
-    RingtoneSaveAction, model::ClientCommand,
+    ReactionsNotifyConfig, RingtoneSaveAction, model::ClientCommand,
 };
 
 use crate::data::{DialogsSlice, TelegramRepository};
@@ -68,6 +68,16 @@ impl NotifySettingsViewModel {
     pub(crate) fn on_reset_all(&self) {
         self.telegram
             .dispatch(ClientCommand::ResetAllNotifySettings);
+    }
+
+    pub(crate) fn on_load_reactions(&self) {
+        self.telegram
+            .dispatch(ClientCommand::LoadReactionsNotifySettings);
+    }
+
+    pub(crate) fn on_update_reactions(&self, config: ReactionsNotifyConfig) {
+        self.telegram
+            .dispatch(ClientCommand::UpdateReactionsNotifySettings(config));
     }
 
     pub(crate) fn on_load_ringtones(&self) {

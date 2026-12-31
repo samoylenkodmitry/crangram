@@ -6,6 +6,10 @@ use crate::ChatId;
 pub const MIN_LIVE_LOCATION_SECS: i32 = 60;
 /// Maximum Telegram live-location duration in seconds (24 hours).
 pub const MAX_LIVE_LOCATION_SECS: i32 = 86_400;
+/// Minimum Telegram live-location proximity alert radius in meters.
+pub const MIN_PROXIMITY_RADIUS_METERS: i32 = 1;
+/// Maximum Telegram live-location proximity alert radius in meters (100 km).
+pub const MAX_PROXIMITY_RADIUS_METERS: i32 = 100_000;
 
 /// One nearby place returned by Telegram's inline venue search bot (`messages.getInlineBotResults`).
 #[derive(Clone, Debug, PartialEq)]
@@ -123,7 +127,7 @@ pub struct LocationShareDraft {
 /// Action on an active outgoing live-location message (`messages.editMessage`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LiveLocationAction {
-    /// Updates coordinates while keeping the live share active.
+    /// Updates coordinates and/or arrival alert radius while keeping the live share active.
     Update {
         /// Updated latitude in degrees (`-90.0..=90.0`).
         lat: f64,
@@ -131,6 +135,9 @@ pub enum LiveLocationAction {
         lon: f64,
         /// Optional compass heading (`1..=360`).
         heading: Option<i32>,
+        /// Optional proximity alert update in meters (`Some(0)` cancels an active alert,
+        /// `Some(1..=100_000)` sets or updates the alert radius, `None` keeps existing state).
+        proximity_radius: Option<i32>,
     },
     /// Stops live location sharing immediately (`stopped = true`).
     Stop,
@@ -148,6 +155,47 @@ pub fn validate_coordinates(lat: f64, lon: f64) -> Result<(), String> {
         return Err("Longitude must be between -180 and 180 degrees".into());
     }
     Ok(())
+}
+
+/// Whether zero is permitted as a clear sentinel during proximity alert validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProximityValidationMode {
+    /// Reject zero; used when creating a new live share.
+    RequirePositive,
+    /// Permit zero (`Some(0)`) to clear an active alert during `messages.editMessage`.
+    AllowClear,
+}
+
+/// Validates a live-location proximity alert radius in meters.
+///
+/// # Errors
+/// Returns a human-readable error if the radius is outside Telegram's supported range.
+pub fn validate_proximity_radius(
+    radius: Option<i32>,
+    mode: ProximityValidationMode,
+) -> Result<(), String> {
+    let Some(meters) = radius else {
+        return Ok(());
+    };
+    if mode == ProximityValidationMode::AllowClear && meters == 0 {
+        return Ok(());
+    }
+    if !(MIN_PROXIMITY_RADIUS_METERS..=MAX_PROXIMITY_RADIUS_METERS).contains(&meters) {
+        return Err("Proximity alert radius must be between 1 and 100000 meters".into());
+    }
+    Ok(())
+}
+
+/// Formats a live-location proximity alert radius in meters for display (e.g. `"500 m"`, `"1 km"`).
+#[must_use]
+pub fn format_proximity_radius(meters: i32) -> String {
+    if meters >= 1_000 && meters % 1_000 == 0 {
+        format!("{} km", meters / 1_000)
+    } else if meters >= 1_000 {
+        format!("{:.1} km", f64::from(meters) / 1_000.0)
+    } else {
+        format!("{meters} m")
+    }
 }
 
 /// Unix seconds when Telegram ends a share. A stopped share has no deadline.

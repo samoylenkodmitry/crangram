@@ -834,6 +834,10 @@ fn ActiveRoomBody(
             }
         },
     );
+
+    // Live stream comments overlay (L884) and external RTMP broadcaster card (L885).
+    crate::group_call_stream_ui::LiveStreamCommentsCard(room.clone(), busy, vm, palette);
+    crate::group_call_stream_ui::ExternalRtmpBroadcastCard(room, busy, vm, palette);
 }
 
 #[composable]

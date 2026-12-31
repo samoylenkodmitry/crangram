@@ -11,8 +11,9 @@ use super::{
     PendingRpc, TelegramClient, discussion, format_rpc_error, random_i64, sync, tracked_rpc,
 };
 use crate::{
-    ChatId, ChecklistDraft, ChecklistEditDraft, DirtySlices, MessageAttachment,
-    validate_append_items,
+    ChatId, ChecklistDraft, ChecklistEditDraft, DirtySlices, MessageAttachment, SendDeliveryMode,
+    checklist_assignment_notice, format_checklist_task_with_assignee,
+    parse_checklist_task_assignee, validate_append_items,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +329,162 @@ pub(crate) fn handle_edit_checklist(c: &mut TelegramClient, draft: ChecklistEdit
     ) {
         set_banner(c, &reason);
     }
+}
+
+pub(crate) fn handle_assign_item(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    item_id: i32,
+    assignee_name: Option<String>,
+) {
+    if chat.is_secret() {
+        return;
+    }
+    let Some(msg) = find_checklist_message(c, chat, message_id) else {
+        set_banner(c, "Checklist message is unavailable");
+        return;
+    };
+    let Some(MessageAttachment::Checklist {
+        title,
+        items,
+        others_can_append,
+        others_can_complete,
+    }) = msg.attachment.as_ref()
+    else {
+        return;
+    };
+    let Some(target) = items.iter().find(|it| it.id == item_id) else {
+        set_banner(c, "Checklist task no longer exists");
+        return;
+    };
+    let (base_title, prev_assignee) = parse_checklist_task_assignee(&target.title);
+    let normalized_next = assignee_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let notice = checklist_assignment_notice(base_title, prev_assignee, normalized_next);
+    let base_items: Vec<(i32, String)> = items.iter().map(|it| (it.id, it.title.clone())).collect();
+    let updated_items: Vec<(i32, String)> = items
+        .iter()
+        .map(|it| {
+            if it.id == item_id {
+                (
+                    it.id,
+                    format_checklist_task_with_assignee(&it.title, normalized_next),
+                )
+            } else {
+                (it.id, it.title.clone())
+            }
+        })
+        .collect();
+    let draft = ChecklistEditDraft {
+        chat,
+        message_id,
+        title: title.clone(),
+        items: updated_items,
+        base_items,
+        others_can_append: *others_can_append,
+        others_can_complete: *others_can_complete,
+    };
+    handle_edit_checklist(c, draft);
+    if has_pending_mutation(&c.pending_rpcs, chat, message_id) {
+        set_banner(c, &notice);
+    }
+}
+
+pub(crate) fn handle_send_item_reply(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    reply_to_msg_id: i64,
+    todo_item_id: i32,
+    text: String,
+    delivery: SendDeliveryMode,
+) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || chat.is_secret() {
+        return;
+    }
+    let Ok(msg_id) = i32::try_from(reply_to_msg_id) else {
+        return;
+    };
+    if todo_item_id <= 0 {
+        return;
+    }
+    let task_label = find_checklist_message(c, chat, reply_to_msg_id)
+        .and_then(|msg| match msg.attachment.as_ref() {
+            Some(MessageAttachment::Checklist { items, .. }) => items
+                .iter()
+                .find(|it| it.id == todo_item_id)
+                .map(|it| it.title.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| format!("Checklist task #{todo_item_id}"));
+    if !c.link.is_ready() {
+        set_banner(c, "Reconnect to reply to a checklist task");
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        set_banner(c, "Chat peer is unavailable");
+        return;
+    };
+    let parsed = crate::rich_text::parse_markdown(trimmed);
+    let tl_entities =
+        crate::rich_text::encode_entities_with_users(&parsed.text, &parsed.entities, |uid| {
+            c.input_user_for(uid)
+        });
+    let top_msg_id = c.topic_id().filter(|_| c.active_chat == Some(chat));
+    let reply_to = Some(enums::InputReplyTo::Message(Box::new(
+        types::InputReplyToMessage {
+            reply_to_msg_id: msg_id,
+            top_msg_id,
+            reply_to_peer_id: None,
+            quote_text: None,
+            quote_entities: None,
+            quote_offset: None,
+            monoforum_peer_id: None,
+            todo_item_id: Some(todo_item_id),
+            poll_option: None,
+            quote_rich: None,
+        },
+    )));
+    let random_id = random_i64();
+    let req = super::messaging::text_request(
+        peer,
+        parsed.text.clone(),
+        tl_entities,
+        reply_to,
+        random_id,
+        delivery,
+    );
+    let target = super::DraftTarget::active(c, chat);
+    let body = match super::text_request::TextRequest::Plain(req)
+        .submit_now(c, target, random_id, None, None)
+    {
+        Ok(sent) => sent,
+        Err(reason) => {
+            set_banner(c, &reason);
+            return;
+        }
+    };
+    let now_secs = cranpose_services::unix_time_secs() as i32;
+    let optimistic = super::messaging::local_text(
+        c,
+        chat,
+        random_id,
+        now_secs,
+        crate::RichText {
+            text: body,
+            entities: parsed.entities,
+        },
+        Some(reply_to_msg_id),
+        Some(crate::ReplyExcerpt::for_todo_item(todo_item_id, task_label)),
+    );
+    c.messages
+        .entry(chat.stable_key())
+        .or_default()
+        .push(optimistic);
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
 pub(crate) fn on_mutation_result(

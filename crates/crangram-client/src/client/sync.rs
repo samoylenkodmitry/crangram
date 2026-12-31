@@ -710,6 +710,16 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
     c.folders = tabs;
     super::shared_folders::refresh_chatlist_filter_ids(c);
     recompute_folder_unreads(c);
+    if !c.folder_manually_selected
+        && let Some(default_id) = c.default_folder_id
+    {
+        if c.folders.iter().any(|tab| tab.id == default_id) {
+            c.active_folder_id = default_id;
+        } else {
+            c.default_folder_id = None;
+            let _ = crate::storage::save_default_launch_folder_for_session(&c.session, None);
+        }
+    }
     c.mark_dirty();
 }
 
@@ -1422,12 +1432,29 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             request_channel_difference(c, u.channel_id, local_pts);
         }
         enums::Update::UserTyping(u) => {
-            messaging::update_typing(
-                c,
-                ChatId::User(u.user_id).stable_key(),
-                extract_typing_label(&u.action),
-                now_ms,
-            );
+            let chat = ChatId::User(u.user_id);
+            match &u.action {
+                enums::SendMessageAction::SendMessageEmojiInteraction(act) => {
+                    messaging::on_peer_emoji_interaction(
+                        c,
+                        chat,
+                        act.msg_id,
+                        act.emoticon.clone(),
+                        now_ms,
+                    );
+                }
+                enums::SendMessageAction::SendMessageEmojiInteractionSeen(act) => {
+                    messaging::on_peer_emoji_interaction_seen(c, chat, &act.emoticon, now_ms);
+                }
+                _ => {
+                    messaging::update_typing(
+                        c,
+                        chat.stable_key(),
+                        extract_typing_label(&u.action),
+                        now_ms,
+                    );
+                }
+            }
         }
         enums::Update::ChatUserTyping(u) => {
             messaging::update_typing(
@@ -1580,6 +1607,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::GroupCallParticipants(u) => {
             super::group_calls::on_live_participants_update(c, u);
         }
+        enums::Update::GroupCallMessage(u) => {
+            super::group_call_stream::on_live_comment_update(c, u);
+        }
+        enums::Update::DeleteGroupCallMessages(u) => {
+            super::group_call_stream::on_live_comments_deleted(c, u);
+        }
         enums::Update::PhoneCallSignalingData(u) => {
             voip::handle_signaling_data(c, u.phone_call_id, &u.data, now_ms);
         }
@@ -1684,6 +1717,7 @@ pub(crate) fn ingest_users_chats(
             if let Some(prev) = c.users.get(&uid) {
                 rec.can_pin = prev.can_pin;
             }
+            super::bot_management::record_special_bot_user(c, &rec);
             c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
             if is_self || c.dialogs.contains_key(&chat.stable_key()) || c.active_chat == Some(chat)
@@ -1944,6 +1978,14 @@ pub(crate) fn ingest_message(
             extracted.message.id,
             m.rich_message.as_ref(),
         );
+        if m.guestchat_via_from.is_some() {
+            super::bot_management::record_guest_bot_message(
+                c,
+                extracted.chat,
+                extracted.message.id,
+                m.guestchat_via_from.as_ref(),
+            );
+        }
         if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
             c.pending_webpages
                 .entry(wp_id)

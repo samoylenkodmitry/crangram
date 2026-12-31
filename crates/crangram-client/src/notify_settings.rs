@@ -245,6 +245,70 @@ pub struct NotifyExceptionEntry {
     pub config: PeerNotifyConfig,
 }
 
+/// Who triggers reaction or visible poll-vote notifications (`ReactionNotificationsFrom`, `L966`, `L462`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ReactionAlertAudience {
+    /// No alerts for this category (`None` in TL).
+    Off,
+    /// Only alerts from users in the account's contacts (`reactionNotificationsFromContacts`).
+    Contacts,
+    /// Alerts from any sender (`reactionNotificationsFromAll`).
+    #[default]
+    Everyone,
+}
+
+impl ReactionAlertAudience {
+    /// All choices in display order.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Contacts, Self::Everyone];
+
+    /// Human-readable label for Settings UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Contacts => "Contacts",
+            Self::Everyone => "Everyone",
+        }
+    }
+
+    /// Stable kebab-case slug for test tags.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Contacts => "contacts",
+            Self::Everyone => "everyone",
+        }
+    }
+}
+
+/// Account-wide reaction and visible poll-vote notification preferences (`ReactionsNotifySettings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionsNotifyConfig {
+    /// Sender filter for message reaction alerts (`messages_notify_from`).
+    pub messages: ReactionAlertAudience,
+    /// Sender filter for story reaction alerts (`stories_notify_from`).
+    pub stories: ReactionAlertAudience,
+    /// Sender filter for visible (non-anonymous) poll vote creator alerts (`poll_votes_notify_from`).
+    pub poll_votes: ReactionAlertAudience,
+    /// Notification sound used for reaction & poll-vote alerts.
+    pub sound: NotifySound,
+    /// Whether alert previews are shown.
+    pub show_previews: bool,
+}
+
+impl Default for ReactionsNotifyConfig {
+    fn default() -> Self {
+        Self {
+            messages: ReactionAlertAudience::Everyone,
+            stories: ReactionAlertAudience::Everyone,
+            poll_votes: ReactionAlertAudience::Everyone,
+            sound: NotifySound::Default,
+            show_previews: true,
+        }
+    }
+}
+
 /// Complete notification defaults, per-chat override, and exception state (`C09`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotifySettingsState {
@@ -278,6 +342,14 @@ pub struct NotifySettingsState {
     pub ringtone_busy_id: Option<i64>,
     /// Saved custom notification sounds returned by Telegram (`C10`).
     pub ringtones: Vec<SavedRingtone>,
+    /// Whether `account.getReactionsNotifySettings` has completed at least once (`L966`, `L462`).
+    pub reactions_loaded: bool,
+    /// Whether `account.getReactionsNotifySettings` is currently in flight.
+    pub reactions_loading: bool,
+    /// Whether `account.setReactionsNotifySettings` is awaiting confirmation.
+    pub reactions_busy: bool,
+    /// Authoritative reaction and visible poll-vote notification preferences.
+    pub reactions: ReactionsNotifyConfig,
     /// Latest validation or RPC error message.
     pub error: Option<String>,
     /// Latest confirmed status message.

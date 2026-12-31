@@ -62,6 +62,22 @@ pub struct EphemeralPostItem {
     pub anchor_msg_id: Option<i32>,
     /// Interactive inline buttons decoded from `reply_markup`.
     pub buttons: Vec<EphemeralButton>,
+    /// Optional Unix expiry timestamp (seconds) after which a private bot response is removed (`L854`).
+    pub expires_at_secs: Option<i64>,
+}
+
+impl EphemeralPostItem {
+    /// Returns `true` when this private/ephemeral post is visible to `self_user_id`.
+    #[must_use]
+    pub fn is_visible_to(&self, self_user_id: Option<i64>) -> bool {
+        self.receiver_id == 0 || self_user_id.is_none_or(|me| me == self.receiver_id)
+    }
+
+    /// Returns `true` when this ephemeral post has passed its expiry timestamp.
+    #[must_use]
+    pub fn is_expired_at(&self, now_secs: i64) -> bool {
+        self.expires_at_secs.is_some_and(|exp| now_secs >= exp)
+    }
 }
 
 /// Draft payload for sending or editing a group welcome message or temporary ephemeral post.

@@ -277,6 +277,7 @@ fn AuthorizedShell(
     });
 
     let show_settings = rememberMutableStateOf(|| initial_overlays.show_settings);
+    let keyboard_nav = rememberMutableStateOf(crate::keyboard_nav::KeyboardNavState::default);
     crate::watch_companion_effects::WatchCompanionEffects(services);
     let show_new_chat = rememberMutableStateOf(|| None::<crate::presentation::NewChatStart>);
     let show_secret_sheet = rememberMutableStateOf(|| initial_overlays.show_secret_sheet);
@@ -529,6 +530,15 @@ fn AuthorizedShell(
                     )),
             );
         }
+        AppEvent::EditGif {
+            target,
+            file_name,
+            preview_bytes,
+        } => {
+            media_editor_vm
+                .get()
+                .on_open_gif_editor(target, file_name, preview_bytes);
+        }
         AppEvent::PickRoundVideo(draft_target, options) => {
             if attachment.is_in_flight() {
                 return;
@@ -658,6 +668,13 @@ fn AuthorizedShell(
             pending_search.set(Some(query));
         }
         AppEvent::PopoutChat { .. } => {}
+        AppEvent::ToggleShortcutHints => {
+            crate::keyboard_nav::toggle_shortcut_hints(keyboard_nav);
+        }
+        AppEvent::OpenExternalLink { .. }
+        | AppEvent::OpenInAppBrowserTab { .. }
+        | AppEvent::DismissBrowserOverlay
+        | AppEvent::ApplyAiComposedText(_) => {}
     });
 
     // The platform retains a launch link until its first collector. Wait for
@@ -685,19 +702,77 @@ fn AuthorizedShell(
             messages.get().send(AppEvent::FocusSearch);
             return true;
         }
+        if crate::keyboard_nav::is_shortcut_hints_key(event) {
+            crate::keyboard_nav::toggle_shortcut_hints(keyboard_nav);
+            return true;
+        }
+        if let Some(dir) = crate::keyboard_nav::focus_cycle_direction(event) {
+            let region = crate::keyboard_nav::cycle_keyboard_focus(keyboard_nav, dir);
+            if region == crate::keyboard_nav::KeyboardFocusRegion::SearchBar {
+                messages.get().send(AppEvent::FocusSearch);
+            }
+            return true;
+        }
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
         }
+        if keyboard_nav.get_non_reactive().show_hints {
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
+            return true;
+        }
+        if services.get().telegram.ai_assist().value().edit.open {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::CloseAiTextEditor);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
+            return true;
+        }
+        if services.get().telegram.ai_assist().value().summary.open {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::CloseTextSummary);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
+            return true;
+        }
+        if services.get().telegram.bot_management().value().open {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::CloseBotManagement);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
+            return true;
+        }
+        if services.get().telegram.channel_feed().value().open {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::CloseChannelFeed);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
+            return true;
+        }
+        if services.get().telegram.instant_view().value().is_open() {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::CloseInstantView);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
+            return true;
+        }
         if media_vm.get().state().value().active_video.is_some() {
             media_vm.get().on_close_video();
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         if media_editor_vm.get().session().value().is_some() {
             media_editor_vm.get().on_close();
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         if glass_vm.get().state().value().panel != GlassPanel::Closed {
             glass_vm.get().on_show(GlassPanel::Closed);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         if services.get().telegram.chat_info().value().is_some() {
@@ -705,22 +780,27 @@ fn AuthorizedShell(
                 .get()
                 .telegram
                 .dispatch(ClientCommand::CloseChatInfo);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         if show_settings.get_non_reactive() {
             show_settings.set(false);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         if show_new_chat.get_non_reactive().is_some() {
             show_new_chat.set(None);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         if show_secret_sheet.get_non_reactive() {
             show_secret_sheet.set(false);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         if call_vm.get().call().value().is_some() && !call_vm.get().minimized().value() {
             call_vm.get().on_set_minimized(true);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
         let is_split = shell_size.get_non_reactive().width >= SPLIT_BREAKPOINT_DP;
@@ -729,8 +809,10 @@ fn AuthorizedShell(
             && services.get().telegram.active_chat().value().is_some()
         {
             messages.get().send(AppEvent::CloseActiveChat);
+            crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
+        messages.get().send(AppEvent::DismissBrowserOverlay);
         false
     });
 
@@ -756,6 +838,17 @@ fn AuthorizedShell(
             .on_preview_key_event(move |event| {
                 if is_cmd_or_ctrl_k(event) {
                     messages.get().send(AppEvent::FocusSearch);
+                    return true;
+                }
+                if crate::keyboard_nav::is_shortcut_hints_key(event) {
+                    crate::keyboard_nav::toggle_shortcut_hints(keyboard_nav);
+                    return true;
+                }
+                if let Some(dir) = crate::keyboard_nav::focus_cycle_direction(event) {
+                    let region = crate::keyboard_nav::cycle_keyboard_focus(keyboard_nav, dir);
+                    if region == crate::keyboard_nav::KeyboardFocusRegion::SearchBar {
+                        messages.get().send(AppEvent::FocusSearch);
+                    }
                     return true;
                 }
                 false
@@ -805,6 +898,7 @@ fn AuthorizedShell(
             ChatInfoSlot(services, messages, media_vm, colors);
             crate::chat_stats_dialog::ChatStatsSlot(services, colors);
             crate::community_discovery_dialog::CommunityDiscoverySlot(services, colors);
+            crate::channel_feed_dialog::ChannelFeedSlot(services, colors);
             crate::stories_ui::StoriesSlot(services, colors);
             crate::bot_extensions_ui::BotExtensionsSlot(services, colors);
             crate::group_call_dialog::GroupCallSlot(services, colors);
@@ -812,9 +906,32 @@ fn AuthorizedShell(
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);
             DeepLinkSlot(services, colors);
-            InstantViewSlot(services, colors);
+            InstantViewSlot(services, messages, colors);
             crate::passport_dialog::PassportSlot(services, colors);
-            crate::mini_apps_ui::MiniAppsSlot(services, colors);
+            crate::mini_apps_ui::MiniAppsSlot(services, messages, colors);
+            crate::in_app_browser_ui::InAppBrowserSlot(services, messages, colors);
+            crate::bot_management_dialog::BotManagementSlot(services, colors);
+            crate::ai_assist_dialog::AiAssistSlot(services, messages, colors);
+            crate::keyboard_nav::KeyboardNavigationSlot(
+                keyboard_nav,
+                Callback::new(move || {
+                    let region = crate::keyboard_nav::cycle_keyboard_focus(
+                        keyboard_nav,
+                        crate::keyboard_nav::FocusCycleDirection::Forward,
+                    );
+                    if region == crate::keyboard_nav::KeyboardFocusRegion::SearchBar {
+                        messages.get().send(AppEvent::FocusSearch);
+                    }
+                }),
+                Callback::new(move || {
+                    if keyboard_nav.get_non_reactive().active_region
+                        == crate::keyboard_nav::KeyboardFocusRegion::SearchBar
+                    {
+                        messages.get().send(AppEvent::FocusSearch);
+                    }
+                }),
+                colors,
+            );
             crate::desktop_host_ui::DesktopHostSlot(services, messages, colors);
             crate::rich_documents_ui::RichDocumentsSlot(services, colors);
             crate::album_composer_dialog::AlbumComposerSlot(services, messages, colors);

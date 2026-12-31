@@ -246,12 +246,25 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
     }
+    let private_no_forwards = crate::PrivateNoForwardsState {
+        my_enabled: resp.full_user.noforwards_my_enabled,
+        peer_enabled: resp.full_user.noforwards_peer_enabled,
+        pending_request_msg_id: c
+            .private_no_forwards_by_chat
+            .get(&chat.stable_key())
+            .and_then(|existing| existing.pending_request_msg_id),
+    };
+    c.private_no_forwards_by_chat
+        .insert(chat.stable_key(), private_no_forwards);
+    if c.active_chat == Some(chat) {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
     let extended = match chat {
-        ChatId::User(uid) => Some(super::extended_profile::populate_user_extended(
-            c,
-            uid,
-            &resp.full_user,
-        )),
+        ChatId::User(uid) => {
+            let mut ext = super::extended_profile::populate_user_extended(c, uid, &resp.full_user);
+            ext.private_no_forwards = Some(private_no_forwards);
+            Some(ext)
+        }
         _ => None,
     };
     let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) else {
