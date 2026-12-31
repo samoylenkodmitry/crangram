@@ -8,10 +8,14 @@ use crate::{
 };
 
 pub(in crate::client) fn load(c: &mut TelegramClient) {
-    c.interrupted_edits = outbox::edits::load(&c.session).unwrap_or_else(|err| {
-        log::warn!("failed to restore interrupted edits: {err}");
-        Default::default()
-    });
+    let restore = |queue| {
+        outbox::edits::load(&c.session, queue).unwrap_or_else(|err| {
+            log::warn!("failed to restore interrupted edits: {err}");
+            Default::default()
+        })
+    };
+    c.interrupted_edits = restore(outbox::edits::Queue::History);
+    c.scheduled_edits = restore(outbox::edits::Queue::Scheduled);
     let entries = match outbox::load(&c.session) {
         Ok(entries) => entries,
         Err(err) => {

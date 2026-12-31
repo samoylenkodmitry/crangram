@@ -84,7 +84,7 @@ pub(super) fn prepare(
 }
 
 fn persist(c: &mut TelegramClient) {
-    if let Err(err) = edits::save(&c.session, &c.interrupted_edits) {
+    if let Err(err) = edits::save(&c.session, edits::Queue::History, &c.interrupted_edits) {
         log::warn!("interrupted edit storage: {err}");
         c.status_banner = Some("Could not update the local edit copy.".into());
         c.mark_dirty_slices(DirtySlices::BANNER);

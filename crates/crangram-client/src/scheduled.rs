@@ -100,9 +100,64 @@ pub enum ScheduledField {
     Caption,
 }
 
+/// A local entry whose scheduled edit has no confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScheduledRecovery {
+    /// Telegram still has the original revision.
+    Resume(Arc<str>),
+    /// Another device changed the scheduled item.
+    Changed(Arc<str>),
+}
+
+/// Identifies a specific scheduled message revision without retaining the original.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduledRevision([u8; 32]);
+
+impl ScheduledRevision {
+    fn capture(message: &enums::Message, field: ScheduledField, no_webpage: bool) -> Option<Self> {
+        use crate::client::{MediaObjectId, media_object_id};
+        let enums::Message::Message(m) = message else {
+            return None;
+        };
+        if m.noforwards
+            || m.ttl_period.is_some()
+            || matches!(&m.media,Some(enums::MessageMedia::Photo(photo)) if photo.ttl_seconds.is_some())
+            || matches!(&m.media,Some(enums::MessageMedia::Document(doc)) if doc.ttl_seconds.is_some())
+        {
+            return None;
+        }
+        let mut bytes = crate::forum::topic_of(message).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&m.date.to_le_bytes());
+        bytes.extend([u8::from(m.invert_media), u8::from(no_webpage)]);
+        if let Some(period) = m.schedule_repeat_period {
+            bytes.extend_from_slice(&period.to_le_bytes());
+        }
+        if field == ScheduledField::Caption {
+            let (kind, id) = match media_object_id(m.media.as_ref())? {
+                MediaObjectId::Photo(id) => (b'p', id),
+                MediaObjectId::Document(id) => (b'd', id),
+                MediaObjectId::WebPagePhoto(_) => return None,
+            };
+            bytes.push(kind);
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        Some(Self(crangram_crypto::sha256(&bytes)))
+    }
+
+    pub(crate) fn identify(self, text: &str, entities: &[crate::TextSpan]) -> [u8; 32] {
+        let mut bytes = self.0.to_vec();
+        bytes.extend_from_slice(&crate::storage::outbox::fingerprint(text, entities));
+        crangram_crypto::sha256(&bytes)
+    }
+}
+
 /// Editable content. An attachment description must never become the caption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledBody {
+    /// Revision eligible for local recovery.
+    pub revision: Option<ScheduledRevision>,
+    /// Proposed content kept separately from the server text.
+    pub recovery: Option<ScheduledRecovery>,
     /// The kind of content.
     pub field: ScheduledField,
     /// The actual message or caption from the server.
@@ -117,12 +172,16 @@ impl ScheduledBody {
     /// A changed caption may be removed. A text message must have content.
     #[must_use]
     pub fn accepts(&self, replacement: &str) -> bool {
-        replacement != self.text.as_ref()
+        !matches!(self.recovery, Some(ScheduledRecovery::Changed(_)))
+            && replacement != self.text.as_ref()
             && (!replacement.trim().is_empty()
                 || (self.field == ScheduledField::Caption && replacement.is_empty()))
     }
 
-    fn decode(m: &crangram_tl::api::types::Message, preview: &Arc<str>) -> Option<Self> {
+    fn decode(message: &enums::Message, preview: &Arc<str>) -> Option<Self> {
+        let enums::Message::Message(m) = message else {
+            return None;
+        };
         if m.fwd_from.is_some() || m.via_bot_id.is_some() || m.rich_message.is_some() {
             return None;
         }
@@ -154,6 +213,8 @@ impl ScheduledBody {
             Arc::clone(preview)
         };
         Some(Self {
+            revision: ScheduledRevision::capture(message, field, no_webpage),
+            recovery: None,
             field,
             text,
             entities: entities.into(),
@@ -180,7 +241,7 @@ pub struct ScheduledMessage {
 }
 
 impl ScheduledMessage {
-    fn from_message(chat: ChatId, message: &enums::Message) -> Option<Self> {
+    pub(crate) fn from_message(chat: ChatId, message: &enums::Message) -> Option<Self> {
         let enums::Message::Message(m) = message else {
             return None;
         };
@@ -209,7 +270,7 @@ impl ScheduledMessage {
             } else {
                 ScheduleDate::At(m.date)
             },
-            body: ScheduledBody::decode(m, &text),
+            body: ScheduledBody::decode(message, &text),
             text,
             repeat_period: m.schedule_repeat_period,
             invert_media: m.invert_media,
@@ -237,6 +298,8 @@ pub enum ScheduledAction {
         /// The replacement as entered, including any literal markup.
         text: String,
     },
+    /// Discard only the unconfirmed local edit on the current row.
+    DiscardEdit(ScheduledMessage),
     /// Move the item to another Unix timestamp.
     Reschedule(ScheduledId, i32),
 }

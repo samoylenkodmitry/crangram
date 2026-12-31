@@ -235,3 +235,197 @@ fn a_scheduled_edit_moves_an_untouched_custom_emoji_but_never_transfers_its_id_t
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn interrupted_scheduled_edits_only_resume_against_the_same_revision() {
+    use crangram_client::ScheduledRecovery;
+    for conflict in [false, true] {
+        let at = i32::try_from(schedule_now() + 3600).expect("future");
+        let mut original = message(12, at, "Server", TOPIC);
+        content(&mut original).schedule_repeat_period = Some(DAY);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::clone(&sent);
+        let mut app = forum_with(move |query| {
+            if messages::GetScheduledHistory::from_bytes(query).is_ok() {
+                return history(&original);
+            }
+            if let Ok(req) = messages::EditMessage::from_bytes(query) {
+                assert_eq!(req.id, 12);
+                assert_eq!(req.schedule_repeat_period, Some(DAY));
+                assert_eq!(req.schedule_date, Some(at));
+                assert_eq!(req.message.as_deref(), Some("Revised"));
+                let mut log = requests.lock().expect("edits");
+                log.push(query.to_vec());
+                if log.len() == 1 {
+                    if conflict {
+                        content(&mut original).date += DAY;
+                    }
+                    return Reply::Disconnect;
+                }
+                content(&mut original).message = "Revised".into();
+                return Reply::Result(
+                    types::Updates {
+                        updates: vec![],
+                        users: vec![],
+                        chats: vec![],
+                        date: 1,
+                        seq: 1,
+                    }
+                    .to_bytes(),
+                );
+            }
+            Reply::Silence
+        });
+        let row = open(&mut app);
+        edit(&mut app, &row, "Revised");
+        let restored = restart_and_open(&mut app);
+        assert_eq!(restored.text.as_ref(), "Server");
+        let recovery = restored.body.as_ref().expect("body").recovery.clone();
+        assert_eq!(sent.lock().expect("log").len(), 1);
+        assert!(app.client.snapshot_ref().interrupted_edits.is_empty());
+        if conflict {
+            assert_eq!(recovery, Some(ScheduledRecovery::Changed("Revised".into())));
+            edit(&mut app, &restored, "Revised");
+            assert_eq!(sent.lock().expect("log").len(), 1);
+            app.client.dispatch(ClientCommand::Scheduled(
+                CHAT,
+                ScheduledAction::DiscardEdit(restored),
+            ));
+            app.client.tick();
+            app.client
+                .dispatch(ClientCommand::Scheduled(CHAT, ScheduledAction::Refresh));
+            app.client.tick();
+            let current = app.client.snapshot_ref().outbox.as_ref().expect("queue");
+            assert_eq!(current.messages[0].text.as_ref(), "Server");
+            assert!(
+                current.messages[0]
+                    .body
+                    .as_ref()
+                    .expect("body")
+                    .recovery
+                    .is_none()
+            );
+            assert_eq!(sent.lock().expect("log").len(), 1);
+        } else {
+            assert_eq!(recovery, Some(ScheduledRecovery::Resume("Revised".into())));
+            edit(&mut app, &restored, "Revised");
+            assert!(app.tick_until(|c| {
+                c.snapshot_ref().outbox.as_ref().is_some_and(|s| {
+                    s.status == OutboxStatus::Ready
+                        && s.messages.iter().any(|m| {
+                            m.text.as_ref() == "Revised"
+                                && m.body.as_ref().is_some_and(|b| b.recovery.is_none())
+                        })
+                })
+            }));
+            let log = sent.lock().expect("log");
+            assert_eq!(log.len(), 2);
+            assert_eq!(log[0], log[1]);
+        }
+    }
+}
+
+#[test]
+fn closing_then_reopening_the_queue_keeps_the_outstanding_edit_in_flight() {
+    let at = i32::try_from(schedule_now() + 3600).expect("future");
+    let row = message(12, at, "Before", TOPIC);
+    let sent = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&sent);
+    let mut app = forum_with(move |query| {
+        if messages::GetScheduledHistory::from_bytes(query).is_ok() {
+            return history(&row);
+        }
+        if messages::EditMessage::from_bytes(query).is_ok() {
+            *lock(&count) += 1;
+        }
+        Reply::Silence
+    });
+    let first = open(&mut app);
+    edit(&mut app, &first, "After");
+    for action in [ScheduledAction::Close, ScheduledAction::Open] {
+        app.client.dispatch(ClientCommand::Scheduled(CHAT, action));
+        app.client.tick();
+    }
+    let view = app.client.snapshot_ref().outbox.as_ref().expect("outbox");
+    assert_eq!(view.status, OutboxStatus::Updating(first.id));
+    edit(&mut app, &first, "After");
+    assert_eq!(*lock(&sent), 1);
+}
+
+fn restart_and_open(app: &mut SignedIn) -> ScheduledMessage {
+    use crangram_client::{ConnectionStatus, TelegramClient};
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .dialogs
+            .iter()
+            .any(|dialog| dialog.id == CHAT)
+    }));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| !c.snapshot_ref().forum_topics.is_empty()));
+    open(app)
+}
+
+#[test]
+fn a_lost_caption_removal_only_resumes_on_the_original_photo() {
+    use crangram_client::ScheduledRecovery;
+    for replacement in [false, true] {
+        let mut photo_row = message(12, ScheduleDate::WhenOnline.wire_date(), "Caption", TOPIC);
+        content(&mut photo_row).media = Some(photo(77, 200));
+        let mut app = forum_with(move |query| {
+            if messages::GetScheduledHistory::from_bytes(query).is_ok() {
+                return history(&photo_row);
+            }
+            if let Ok(request) = messages::EditMessage::from_bytes(query) {
+                assert_eq!(request.message.as_deref(), Some(""));
+                if replacement {
+                    content(&mut photo_row).media = Some(photo(78, 200));
+                }
+                return Reply::Disconnect;
+            }
+            Reply::Silence
+        });
+        let row = open(&mut app);
+        edit(&mut app, &row, "");
+        let restored = restart_and_open(&mut app);
+        assert_eq!(restored.date, ScheduleDate::WhenOnline);
+        let body = restored.body.expect("caption");
+        assert_eq!(body.text.as_ref(), "Caption");
+        let expected = if replacement {
+            ScheduledRecovery::Changed("".into())
+        } else {
+            ScheduledRecovery::Resume("".into())
+        };
+        assert_eq!(body.recovery, Some(expected));
+        assert_eq!(body.accepts(""), !replacement);
+    }
+}
+
+#[test]
+fn received_edits_and_protected_items_do_not_offer_retry_after_restart() {
+    for protected in [false, true] {
+        let mut row = message(12, ScheduleDate::WhenOnline.wire_date(), "Original", TOPIC);
+        content(&mut row).noforwards = protected;
+        let mut app = forum_with(move |query| {
+            if messages::GetScheduledHistory::from_bytes(query).is_ok() {
+                return history(&row);
+            }
+            if let Ok(request) = messages::EditMessage::from_bytes(query) {
+                if !protected {
+                    content(&mut row).message = request.message.expect("edit");
+                }
+                return Reply::Disconnect;
+            }
+            Reply::Silence
+        });
+        let first = open(&mut app);
+        edit(&mut app, &first, "Revised");
+        let restored = restart_and_open(&mut app);
+        assert_eq!(
+            restored.text.as_ref(),
+            if protected { "Original" } else { "Revised" }
+        );
+        assert!(restored.body.expect("body").recovery.is_none());
+    }
+}

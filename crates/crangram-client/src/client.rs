@@ -90,6 +90,8 @@ mod reporting;
 mod rich_documents;
 mod ringtones;
 mod scheduled;
+mod scheduled_edits;
+pub(crate) use sync::media_object_id;
 mod scheduled_text;
 mod search_history;
 mod secret;
@@ -209,7 +211,7 @@ pub(crate) enum PendingRpc {
     Discussion(discussion::Request),
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
-    ScheduledChange,
+    ScheduledChange(ChatId, crate::ScheduledId),
     ScheduleAttachment(DraftTarget, crate::SendDeliveryMode),
     ScheduleText {
         delivery: crate::SendDeliveryMode,
@@ -1574,6 +1576,7 @@ pub struct TelegramClient {
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
     interrupted_edits: crate::storage::outbox::edits::Edits,
+    scheduled_edits: crate::storage::outbox::edits::Edits,
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
@@ -2028,6 +2031,7 @@ impl TelegramClient {
             first_unread_id: None,
             channel_pts: HashMap::new(),
             interrupted_edits: Default::default(),
+            scheduled_edits: Default::default(),
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
@@ -4692,7 +4696,7 @@ impl TelegramClient {
                 forwarding::on_comment_result(self, body, now_ms);
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
-            PendingRpc::ScheduledChange => scheduled::on_change(self, req_msg_id, body, now_ms),
+            PendingRpc::ScheduledChange(..) => scheduled::on_change(self, req_msg_id, body, now_ms),
             PendingRpc::ScheduleAttachment(target, delivery) => {
                 scheduled::on_attachment_result(self, target, delivery, body, now_ms);
             }
@@ -6108,7 +6112,7 @@ impl TelegramClient {
                 request.fail(self, &error.message);
                 return;
             }
-            PendingRpc::ScheduledHistory | PendingRpc::ScheduledChange => {
+            PendingRpc::ScheduledHistory | PendingRpc::ScheduledChange(..) => {
                 scheduled::fail(self, req_msg_id, format_rpc_error(&error));
                 return;
             }

@@ -10,6 +10,7 @@ use crate::data::TelegramRepository;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Selection {
     Edit(ScheduledMessage),
+    Discard(ScheduledMessage),
     SendNow(ScheduledMessage),
     Delete(ScheduledMessage),
     Reschedule(ScheduledMessage),
@@ -18,7 +19,11 @@ pub(crate) enum Selection {
 impl Selection {
     pub(crate) fn message(&self) -> &ScheduledMessage {
         match self {
-            Self::Edit(row) | Self::SendNow(row) | Self::Delete(row) | Self::Reschedule(row) => row,
+            Self::Edit(row)
+            | Self::Discard(row)
+            | Self::SendNow(row)
+            | Self::Delete(row)
+            | Self::Reschedule(row) => row,
         }
     }
 }
@@ -96,6 +101,7 @@ impl OutboxViewModel {
         let id = choice.message().id;
         match (choice, time) {
             (Selection::SendNow(_), None) => self.dispatch(ScheduledAction::SendNow(id)),
+            (Selection::Discard(row), None) => self.dispatch(ScheduledAction::DiscardEdit(row)),
             (Selection::Delete(_), None) => self.dispatch(ScheduledAction::Delete(id)),
             (Selection::Reschedule(_), Some(at)) => {
                 self.dispatch(ScheduledAction::Reschedule(id, at));

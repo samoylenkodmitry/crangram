@@ -469,3 +469,46 @@ fn the_saved_messages_picker_and_outbox_identify_reminders_by_account() {
     robot.find_by_text("Reminders").assert_exists();
     assert!(!robot.find_by_text("Scheduled").exists());
 }
+
+#[test]
+fn interrupted_scheduled_edits_require_a_decision_on_the_original_queue_item() {
+    use crangram_client::ScheduledRecovery;
+    let mut snap = queue(OutboxStatus::Ready);
+    let row = &mut Arc::make_mut(snap.outbox.as_mut().expect("queue")).messages[0];
+    row.body.as_mut().expect("body").recovery = Some(ScheduledRecovery::Resume("Revised".into()));
+    let (mut robot, actions) = record(snap);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("Resume edit").assert_exists();
+    tap(&mut robot, "scheduled-content-42");
+    robot.find_by_text("Revised").assert_exists();
+    assert!(actions.borrow().is_empty());
+    tap(&mut robot, "scheduled-save");
+    assert!(
+        matches!(actions.borrow().as_slice(),[ScheduledAction::Edit{original,text}] if original.id==ScheduledId(42)&&text=="Revised"&&original.text.as_ref()=="Check the report")
+    );
+}
+
+#[test]
+fn changed_scheduled_messages_allow_only_copy_or_confirmed_local_discard_of_the_edit() {
+    use crangram_client::ScheduledRecovery;
+    let mut snap = queue(OutboxStatus::Ready);
+    let row = &mut Arc::make_mut(snap.outbox.as_mut().expect("queue")).messages[0];
+    row.body.as_mut().expect("body").recovery = Some(ScheduledRecovery::Changed("Revised".into()));
+    let original = row.clone();
+    let (mut robot, actions) = record(snap);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_tag("scheduled-copy-42").assert_exists();
+    assert!(!robot.find_by_tag("scheduled-content-42").exists());
+    tap(&mut robot, "scheduled-discard-42");
+    tap(&mut robot, "scheduled-cancel");
+    assert!(actions.borrow().is_empty());
+    tap(&mut robot, "scheduled-discard-42");
+    robot.find_by_text("Discard edit").assert_exists();
+    tap(&mut robot, "scheduled-confirm");
+    assert_eq!(
+        actions.borrow().as_slice(),
+        [ScheduledAction::DiscardEdit(original)]
+    );
+}
