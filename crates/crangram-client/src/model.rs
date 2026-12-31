@@ -3777,6 +3777,15 @@ pub enum ClientCommand {
         /// Requested change.
         change: crate::BusinessLinkChange,
     },
+    /// Retrieve the bots with business access to this account.
+    LoadBusinessBots,
+    /// Remove a connection after reviewing the latest permission list.
+    DisconnectBusinessBot {
+        /// Telegram bot user ID.
+        bot: i64,
+        /// List revision visible at confirmation.
+        revision: u64,
+    },
     /// Fetches the current account's business chat links and view counts.
     LoadBusinessLinks,
     /// Creates a public link to a suggested private message.

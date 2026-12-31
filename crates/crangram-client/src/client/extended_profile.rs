@@ -947,6 +947,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     super::profile_gifts::failed(c, c.profile_gifts_seq);
     super::profile_gifts::collections_failed(c, c.gift_collections_seq);
     super::quick_replies::disconnected(c);
+    super::business_bots::failed(c, c.business_bots_seq);
     super::business_links::disconnected(c);
     super::stars_balance::failed(c, c.stars_balance_seq);
     super::account_limits::finish(c, c.limits_seq, None);

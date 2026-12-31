@@ -273,6 +273,8 @@ pub enum StatusChoices {
 /// Settings editor state for the logged-in user's own extended profile (`D07`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfExtendedProfileState {
+    /// Account-owned connections and the last authoritative permissions.
+    pub business_bots: crate::BusinessBots,
     /// Account-wide quick replies for private conversations.
     pub quick_replies: crate::QuickReplies,
     /// Automatic response for new or returning correspondents.

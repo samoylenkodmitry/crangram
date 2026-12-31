@@ -8,6 +8,7 @@ pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
 mod business_address;
+mod business_bots;
 mod business_fields;
 mod business_hours;
 mod business_links;
@@ -129,6 +130,9 @@ pub(crate) fn SettingsDialog(
                     crate::quick_replies::QuickRepliesPanel(picker, palette);
                 },
             );
+        }
+        crate::presentation::SettingsPage::BusinessBots => {
+            return business_bots::BusinessBotsPage(vm, palette);
         }
         crate::presentation::SettingsPage::BusinessLinks => {
             return business_links::BusinessLinksPage(vm, palette);
@@ -417,6 +421,15 @@ pub(crate) fn SettingsDialog(
                                         .fill_max_width()
                                         .test_tag("settings-business-links"),
                                     move || vm.get().on_open_business_links(),
+                                );
+                                PillButton(
+                                    "Connected business bots".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-business-bots"),
+                                    move || vm.get().on_open_business_bots(),
                                 );
                                 PillButton(
                                     "Automatic replies".into(),
