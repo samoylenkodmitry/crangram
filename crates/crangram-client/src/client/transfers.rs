@@ -701,6 +701,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
             super::media_editor::on_cover_upload_failed(c, upload_id, None);
             return;
         }
+        UploadPayload::QuickReplyDocument { seq, .. } => {
+            super::quick_replies::failed(c, seq, "UPLOAD_FAILED");
+            return;
+        }
         UploadPayload::ProfileMedia { .. } => {
             super::profile_media::on_upload_media_failed(c);
             return;
@@ -1786,6 +1790,22 @@ fn send_uploaded_cloud_media(
             false,
             false,
         ),
+        UploadPayload::QuickReplyDocument {
+            seq,
+            name,
+            file_name,
+            mime_type,
+            caption,
+        } => {
+            let media = plain_document_media(
+                input_file,
+                crate::AttachmentKind::File,
+                file_name,
+                mime_type,
+            );
+            super::quick_replies::uploaded(c, seq, name, media, &caption);
+            return;
+        }
         UploadPayload::ProfileMedia { visibility, kind } => {
             super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
             return;

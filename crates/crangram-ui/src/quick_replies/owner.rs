@@ -134,3 +134,44 @@ pub(super) fn OwnerActions(
         cancel,
     );
 }
+
+#[composable]
+pub(super) fn RemovePart(
+    vm: Handle<QuickRepliesViewModel>,
+    review: &ReplyReview,
+    id: i32,
+    palette: CrangramPalette,
+) {
+    let confirm = rememberMutableStateOf(|| false);
+    if !confirm.get() {
+        PillButton(
+            "Remove message".into(),
+            palette.surface,
+            palette.danger_red,
+            Modifier::empty().test_tag(format!("quick-part-remove-{id}")),
+            move || confirm.set(true),
+        );
+        return;
+    }
+    let original = review.clone();
+    PillButton(
+        format!("Remove from /{}?", review.shortcut.name),
+        palette.surface,
+        palette.danger_red,
+        Modifier::empty().test_tag(format!("quick-part-confirm-{id}")),
+        move || {
+            confirm.set(false);
+            vm.get().on_action(QuickReplyAction::RemovePart {
+                review: original.clone(),
+                id,
+            });
+        },
+    );
+    PillButton(
+        "Cancel".into(),
+        palette.surface,
+        palette.accent_text,
+        Modifier::empty().test_tag(format!("quick-part-cancel-{id}")),
+        move || confirm.set(false),
+    );
+}

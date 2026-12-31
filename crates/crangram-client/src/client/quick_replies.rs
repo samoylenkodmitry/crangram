@@ -29,7 +29,7 @@ fn publish(c: &mut TelegramClient, status: Status) {
 fn pending(c: &TelegramClient) -> bool {
     matches!(
         c.self_extended_profile.quick_replies.status,
-        Status::Loading | Status::Saving | Status::Sending
+        Status::Loading | Status::Uploading | Status::Saving | Status::Sending
     )
 }
 
@@ -72,6 +72,50 @@ pub(super) fn dispatch(c: &mut TelegramClient, action: Action) {
         Action::Save { name, body } if matches!(&state.status, Status::Compose(checked) if *checked == name) =>
         {
             save(c, name, body);
+        }
+        Action::SaveFile {
+            name,
+            file_name,
+            mime_type,
+            bytes,
+            caption,
+        } if matches!(&state.status,Status::Compose(checked) if *checked==name) => {
+            if bytes.is_empty()
+                || file_name.trim().is_empty()
+                || file_name.contains(['/', '\\'])
+                || file_name.contains(char::is_control)
+            {
+                return publish(c, Status::Unavailable);
+            }
+            let seq = c.quick_replies_seq.wrapping_add(1);
+            let upload = crate::media::NewUpload {
+                file_name: file_name.clone(),
+                bytes,
+                payload: crate::media::UploadPayload::QuickReplyDocument {
+                    seq,
+                    name,
+                    file_name,
+                    mime_type,
+                    caption,
+                },
+            };
+            if c.media.enqueue_upload(upload).is_err() {
+                return publish(c, Status::RefreshRequired);
+            }
+            c.quick_replies_seq = seq;
+            publish(c, Status::Uploading);
+        }
+        Action::RemovePart { review, id }
+            if matches!(&state.status,Status::Review(shown) if *shown==review)
+                && state.entries.contains(&review.shortcut)
+                && review.parts.len() > 1
+                && review.parts.iter().any(|part| part.id == id) =>
+        {
+            let request = messages::DeleteQuickReplyMessages {
+                shortcut_id: review.shortcut.id.0,
+                id: vec![id],
+            };
+            begin(c, &request, Operation::Save);
         }
         Action::Inspect(id) if ready => {
             if let Some(shortcut) = state.entries.iter().find(|s| s.id == id) {
@@ -145,15 +189,7 @@ fn save(c: &mut TelegramClient, name: String, body: String) {
     if parsed.text.trim().is_empty() {
         return;
     }
-    let entries = &c.self_extended_profile.quick_replies.entries;
-    let shortcut = match entries.iter().find(|s| s.name == name) {
-        Some(s) => enums::InputQuickReplyShortcut::Id(types::InputQuickReplyShortcutId {
-            shortcut_id: s.id.0,
-        }),
-        None => enums::InputQuickReplyShortcut::InputQuickReplyShortcut(
-            types::InputQuickReplyShortcut { shortcut: name },
-        ),
-    };
+    let shortcut = shortcut_input(c, name);
     let entities =
         crate::rich_text::encode_entities_with_users(&parsed.text, &parsed.entities, |id| {
             c.input_user_for(id)
@@ -168,6 +204,52 @@ fn save(c: &mut TelegramClient, name: String, body: String) {
     );
     request.clear_draft = false;
     request.quick_reply_shortcut = Some(shortcut);
+    begin(c, &request, Operation::Save);
+}
+
+fn shortcut_input(c: &TelegramClient, name: String) -> enums::InputQuickReplyShortcut {
+    let entries = &c.self_extended_profile.quick_replies.entries;
+    match entries.iter().find(|s| s.name == name) {
+        Some(s) => enums::InputQuickReplyShortcut::Id(types::InputQuickReplyShortcutId {
+            shortcut_id: s.id.0,
+        }),
+        None => enums::InputQuickReplyShortcut::InputQuickReplyShortcut(
+            types::InputQuickReplyShortcut { shortcut: name },
+        ),
+    }
+}
+
+pub(super) fn uploaded(
+    c: &mut TelegramClient,
+    seq: u64,
+    name: String,
+    media: enums::InputMedia,
+    caption: &str,
+) {
+    if seq != c.quick_replies_seq
+        || c.self_extended_profile.quick_replies.status != Status::Uploading
+    {
+        return;
+    }
+    let Some(owner) = c
+        .session
+        .user_id
+        .filter(|_| matches!(c.auth_stage, AuthStage::Authorized))
+    else {
+        return publish(c, Status::RefreshRequired);
+    };
+    let Some(mut request) = super::transfers::upload_request(
+        c,
+        ChatId::User(owner),
+        media,
+        caption,
+        random_i64(),
+        None,
+    ) else {
+        return publish(c, Status::RefreshRequired);
+    };
+    request.send_as = None;
+    request.quick_reply_shortcut = Some(shortcut_input(c, name));
     begin(c, &request, Operation::Save);
 }
 

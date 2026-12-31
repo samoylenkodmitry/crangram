@@ -549,6 +549,19 @@ pub enum UploadPayload {
         /// Whether to save as personal photo or suggest to the contact.
         action: crate::ContactPhotoAction,
     },
+    /// Original document for a Telegram Business quick reply.
+    QuickReplyDocument {
+        /// Operation that started the upload.
+        seq: u64,
+        /// Shortcut under review.
+        name: String,
+        /// Original name shown to the owner.
+        file_name: String,
+        /// Document media type.
+        mime_type: String,
+        /// Optional formatted caption.
+        caption: String,
+    },
     /// Account profile photo or profile video (`photos.uploadProfilePhoto`, `D06`).
     ProfileMedia {
         /// Whether this media is the primary photo or public fallback photo.
@@ -1683,6 +1696,7 @@ impl MediaQueue {
             | UploadPayload::CloudDocument { .. }
             | UploadPayload::CloudVoice { .. }
             | UploadPayload::ContactProfilePhoto { .. }
+            | UploadPayload::QuickReplyDocument { .. }
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
             | UploadPayload::AlbumItem(_)
