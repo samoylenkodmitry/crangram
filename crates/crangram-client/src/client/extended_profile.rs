@@ -577,9 +577,12 @@ pub(crate) fn on_accept_suggested_profile_photo_error(c: &mut TelegramClient, er
 
 pub(crate) fn handle_load_self_extended(c: &mut TelegramClient) {
     if c.self_extended_profile.loading
-        || c.pending_rpcs
-            .values()
-            .any(|request| matches!(request, PendingRpc::UpdateBusinessReply(_)))
+        || c.pending_rpcs.values().any(|request| {
+            matches!(
+                request,
+                PendingRpc::UpdateBusinessReply(_) | PendingRpc::UpdateBusinessAddress(_)
+            )
+        })
     {
         return;
     }
@@ -622,6 +625,9 @@ pub(crate) fn on_self_extended_result(c: &mut TelegramClient, seq: u64, body: &[
     let self_user = c.session.user_id.and_then(|uid| c.users.get(&uid));
     c.self_extended_profile.loaded = true;
     super::business_reply::read(&mut c.self_extended_profile, full);
+    let (address, pin) = crate::BusinessProfile::place(full);
+    c.self_extended_profile.business_address =
+        address.and_then(|value| crate::BusinessAddress::new(&value, pin).ok());
     c.self_extended_profile.birthday = full.birthday.as_ref().and_then(ProfileBirthday::from_tl);
     c.self_extended_profile.personal_channel = full.personal_channel_id.and_then(|cid| {
         c.chats.get(&cid).map(|ch| PersonalChannelSummary {
@@ -1066,4 +1072,22 @@ fn common_chat_entry(c: &TelegramClient, raw: &enums::Chat) -> Option<CommonChat
         }
         _ => None,
     }
+}
+
+pub(super) fn submit_business_change(
+    c: &mut TelegramClient,
+    send: impl FnOnce(&mut TelegramClient) -> Result<(), String>,
+) {
+    if !matches!(c.auth_stage, crate::AuthStage::Authorized)
+        || c.self_extended_profile.busy
+        || c.self_extended_profile.loading
+    {
+        return;
+    }
+    let result = send(c);
+    let state = &mut c.self_extended_profile;
+    state.status_message = None;
+    state.busy = result.is_ok();
+    state.error = result.err();
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }

@@ -16,7 +16,7 @@ pub struct BusinessProfile {
 }
 
 /// Geographical coordinates in millionths of a degree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BusinessPoint {
     latitude: i32,
     longitude: i32,
@@ -86,7 +86,7 @@ impl BusinessProfile {
         self.address.is_none() && self.location.is_none() && self.hours.is_none()
     }
 
-    pub(crate) fn read(full: &types::UserFull) -> Self {
+    pub(crate) fn place(full: &types::UserFull) -> (Option<String>, Option<BusinessPoint>) {
         let place = full.business_location.as_ref();
         let address = place
             .map(|p| p.address.trim())
@@ -98,6 +98,11 @@ impl BusinessProfile {
             };
             BusinessPoint::new(coords.lat, coords.long)
         });
+        (address, location)
+    }
+
+    pub(crate) fn read(full: &types::UserFull) -> Self {
+        let (address, location) = Self::place(full);
         Self {
             address,
             location,

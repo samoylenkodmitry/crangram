@@ -121,6 +121,8 @@ pub use quick_replies::{
 };
 mod business_links;
 pub use business_links::{BusinessLink, BusinessLinkChange, BusinessLinkStatus, BusinessLinks};
+mod business_address;
+pub use business_address::BusinessAddress;
 mod business_profile;
 pub use business_profile::{
     BusinessHours, BusinessPoint, BusinessProfile, BusinessZone, OpeningInterval,

@@ -1654,3 +1654,5 @@ fn invalid_business_coordinates_or_intervals_never_create_a_map_pin_or_opening_h
     assert_eq!(profile.address.as_deref(), Some("Market Square"));
     assert!(business_contact(f64::NAN, &[], "  ").is_empty());
 }
+
+mod business_address;

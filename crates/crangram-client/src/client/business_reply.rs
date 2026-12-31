@@ -6,8 +6,8 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, tracked_rpc};
 use crate::{
-    AuthStage, AwaySchedule, BusinessAudience, BusinessReply, BusinessReplyChange as Change,
-    DirtySlices, ReplyTiming, SelfExtendedProfileState, ShortcutId,
+    AwaySchedule, BusinessAudience, BusinessReply, BusinessReplyChange as Change, DirtySlices,
+    ReplyTiming, SelfExtendedProfileState, ShortcutId,
 };
 
 fn audience(raw: &types::BusinessRecipients) -> BusinessAudience {
@@ -175,18 +175,7 @@ fn submit(c: &mut TelegramClient, change: Change) -> Result<(), String> {
 }
 
 pub(super) fn update(c: &mut TelegramClient, change: Change) {
-    if !matches!(c.auth_stage, AuthStage::Authorized)
-        || c.self_extended_profile.busy
-        || c.self_extended_profile.loading
-    {
-        return;
-    }
-    let result = submit(c, change);
-    let state = &mut c.self_extended_profile;
-    state.status_message = None;
-    state.busy = result.is_ok();
-    state.error = result.err();
-    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+    super::extended_profile::submit_business_change(c, move |c| submit(c, change));
 }
 
 pub(super) fn finish(c: &mut TelegramClient, change: Change, body: &[u8]) {
