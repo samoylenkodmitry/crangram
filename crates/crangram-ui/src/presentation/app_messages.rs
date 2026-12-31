@@ -20,6 +20,13 @@ pub(crate) enum NewChatStart {
 const EVENT_BUFFER: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EditorTarget {
+    pub(crate) draft: DraftTarget,
+    pub(crate) reply: Option<crangram_client::DraftReply>,
+    pub(crate) delivery: crangram_client::SendDeliveryMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentTarget {
     Chat(DraftTarget),
     Quoted(DraftTarget, crangram_client::SelectedQuote),
@@ -33,7 +40,7 @@ pub(crate) enum AttachmentTarget {
     },
     Ringtone,
     Album(ChatId),
-    MediaEditor(DraftTarget),
+    MediaEditor(EditorTarget),
     RoundVideo(DraftTarget),
     ReplaceMessageMedia {
         chat: ChatId,
@@ -120,7 +127,7 @@ impl AttachmentTarget {
                 spoiler: crangram_client::AlbumSpoilerMode::Visible,
             },
             Self::MediaEditor(target) => ClientCommand::SendEditedMedia {
-                target,
+                target: target.draft,
                 request: Box::new(crangram_client::EditedMediaRequest {
                     effect_id: None,
                     file_name,
@@ -129,8 +136,8 @@ impl AttachmentTarget {
                     decoded_rgba: None,
                     caption,
                     spec: crangram_client::MediaEditSpec::default(),
-                    reply: options.reply,
-                    delivery: options.delivery,
+                    reply: target.reply,
+                    delivery: target.delivery,
                 }),
             },
             Self::RoundVideo(target) => ClientCommand::SendRoundVideo {
@@ -168,7 +175,6 @@ impl AttachmentTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
-    PickEditedMedia(DraftTarget, AttachmentOptions),
     EditGif {
         target: DraftTarget,
         file_name: String,

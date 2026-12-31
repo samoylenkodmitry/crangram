@@ -9,11 +9,11 @@ use crangram_tl::{
 };
 
 use super::{
-    PendingRpc, TelegramClient, random_i64,
-    transfers::{UploadReplyOptions, UploadVisibility, mark_upload_failed, push_optimistic_media},
+    DispatchFeedback, PendingRpc, TelegramClient, random_i64,
+    transfers::{UploadChoice, UploadVisibility, mark_upload_failed, push_optimistic_media},
 };
 use crate::{
-    AttachmentKind, AttachmentOptions, CaptionPlacement,
+    AttachmentKind, CaptionPlacement,
     media::{NewUpload, UploadPayload},
     media_editor::{
         EditedMediaRequest, MediaDeliveryFormat, MediaSpoilerMode, process_media_bytes,
@@ -85,20 +85,31 @@ pub(crate) fn handle_send_edited_media(
     c: &mut TelegramClient,
     target: super::DraftTarget,
     request: EditedMediaRequest,
-) {
+) -> DispatchFeedback {
     let chat = target.chat;
     if target != super::DraftTarget::active(c, chat) {
         c.status_banner = Some("The selected topic changed. Choose the attachment again.".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
+        return DispatchFeedback::KeepDraft;
     }
     if let Err(reason) =
         super::effects_dice_emoji::validate_media_effect(c, chat, request.effect_id)
     {
         c.status_banner = Some(reason.to_owned());
         c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
+        return DispatchFeedback::KeepDraft;
     }
+    let as_file = request.spec.delivery == MediaDeliveryFormat::OriginalFile;
+    let kind = if as_file {
+        AttachmentKind::File
+    } else {
+        AttachmentKind::Media
+    };
+    let choice = UploadChoice::from_draft(request.reply, kind, request.delivery);
+    let reply = match choice.prepare(c, target) {
+        Ok(reply) => reply,
+        Err(reason) => return DispatchFeedback::rejected(c, reason.into()),
+    };
     let motion = if request.spec.live_photo.is_live() {
         let clip = request
             .spec
@@ -117,7 +128,7 @@ pub(crate) fn handle_send_edited_media(
             c.status_banner =
                 Some("Choose a photo and a valid MP4 motion clip for a cloud chat.".into());
             c.mark_dirty_slices(DirtySlices::BANNER);
-            return;
+            return DispatchFeedback::KeepDraft;
         }
         clip
     } else {
@@ -134,10 +145,9 @@ pub(crate) fn handle_send_edited_media(
         Err(err) => {
             c.status_banner = Some(err.to_string());
             c.mark_dirty_slices(DirtySlices::BANNER);
-            return;
+            return DispatchFeedback::KeepDraft;
         }
     };
-    let as_file = request.spec.delivery == MediaDeliveryFormat::OriginalFile;
     let (video_attr, muted_gif, cover_timestamp_secs, cover_image_bytes) = match processed.video {
         Some(v) => (
             Some(types::DocumentAttributeVideo {
@@ -157,17 +167,6 @@ pub(crate) fn handle_send_edited_media(
         ),
         None => (None, false, None, None),
     };
-    let kind = if as_file {
-        AttachmentKind::File
-    } else {
-        AttachmentKind::Media
-    };
-    let options = AttachmentOptions {
-        delivery: request.delivery,
-        kind,
-        reply: request.reply,
-    };
-    let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
     let random_id = random_i64();
     let is_image = !as_file
         && matches!(
@@ -175,7 +174,7 @@ pub(crate) fn handle_send_edited_media(
             "image/jpeg" | "image/png" | "image/webp"
         );
     let Some(visibility) = reply.stage(c, chat, random_id) else {
-        return;
+        return DispatchFeedback::KeepDraft;
     };
     let preview = if visibility == UploadVisibility::Scheduled {
         None
@@ -276,8 +275,9 @@ pub(crate) fn handle_send_edited_media(
             mark_upload_failed(c, chat, random_id);
             c.status_banner = Some(err.to_string());
             c.mark_dirty();
+            return DispatchFeedback::KeepDraft;
         }
-        return;
+        return DispatchFeedback::Handled;
     }
 
     if let (Some(cover_bytes), false) = (cover_image_bytes, matches!(chat, ChatId::Secret(_))) {
@@ -315,8 +315,9 @@ pub(crate) fn handle_send_edited_media(
             mark_upload_failed(c, chat, random_id);
             c.status_banner = Some(err.to_string());
             c.mark_dirty();
+            return DispatchFeedback::KeepDraft;
         }
-        return;
+        return DispatchFeedback::Handled;
     }
 
     let payload = match chat {
@@ -385,7 +386,9 @@ pub(crate) fn handle_send_edited_media(
         mark_upload_failed(c, chat, random_id);
         c.status_banner = Some(err.to_string());
         c.mark_dirty();
+        return DispatchFeedback::KeepDraft;
     }
+    DispatchFeedback::Handled
 }
 
 pub(crate) fn on_cover_file_uploaded(

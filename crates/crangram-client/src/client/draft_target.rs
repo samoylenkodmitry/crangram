@@ -9,9 +9,9 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, draft_reply, messaging};
 use crate::{
-    AuthStage, ChatId, ClientCommand, DirtySlices,
+    AuthStage, ChatId, ClientCommand, DirtySlices, DraftReply,
     storage::{
-        DraftReply, DraftSync, save_draft_preview_prefs_for_session, save_drafts_for_session,
+        DraftSync, save_draft_preview_prefs_for_session, save_drafts_for_session,
         save_topic_drafts_for_session,
     },
 };

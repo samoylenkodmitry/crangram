@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **639 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **641 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 478 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 480 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -395,7 +395,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Drafts and delivery recovery
 
 <details>
-<summary>18 checks · M03 M04 A12</summary>
+<summary>20 checks · M03 M04 A12</summary>
 
 [Drafts](https://core.telegram.org/api/drafts) · [Updates](https://core.telegram.org/api/updates) · [Errors](https://core.telegram.org/api/errors)
 
@@ -412,7 +412,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Receive a preview change for unchanged text | In v0.1.20 | The open composer reflects a remote change without a second save or a typing notification. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [UI](crates/crangram-ui/tests/link_previews.rs) |
 | Remove the last link in a draft | In v0.1.20 | A new link uses automatic placement after the saved draft loses its last link. | [Client](crates/crangram-client/tests/transfers/drafts.rs) |
 | Sync a quoted reply draft | Partial | Chat and topic drafts retain the original conversation, message number and formatted excerpt after restart. The composer opens the source and checks the selection before a [text reply](crates/crangram-client/tests/transfers/forwarding.rs). Deleting the original leaves the unsent text intact. Two-device conflicts still need checks. | [Client](crates/crangram-client/tests/transfers/drafts.rs) · [Composer](crates/crangram-ui/tests/composer.rs) |
-| Reply to a quote from another chat with a photo or original file | Tested | Choose Reply in… and Open composer. The picker keeps the source chat and selection. Existing reply drafts block replacement. The client checks the original formatting before submission and retry. Albums and edited photos still need support. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) · [Upload](crates/crangram-client/tests/transfers/forwarding/attachments.rs) |
+| Reply to a quote from another chat with a photo or original file | Tested | Choose Reply in… and Open composer. The picker keeps the source chat and selection. Existing reply drafts block replacement. The client checks the original formatting before submission and retry. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) · [Upload](crates/crangram-client/tests/transfers/forwarding/attachments.rs) |
+| Send an edited photo with a quote from another chat | Tested | The editor keeps the caption, rotation and spoiler. A rejected quote leaves the edits open. Remove the quote to retry without it. The text draft stays intact. | [Editor](crates/crangram-ui/tests/media_editor.rs) · [Upload](crates/crangram-client/tests/transfers/forwarding/attachments/edited_and_albums.rs) |
+| Send a photo album with a quote from another chat | Tested | One quote applies to the whole album. The client checks the passage again after upload. Deleting the source blocks delivery and keeps the photos until the sender removes the quote or cancels. | [Album](crates/crangram-ui/tests/album_composer.rs) · [Upload](crates/crangram-client/tests/transfers/forwarding/attachments/edited_and_albums.rs) |
 | Restore a pending effect in a cloud draft | In v0.1.20 | Private drafts keep the effect when the text changes. The composer follows a newer effect choice from another device. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) · [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
 | Retry an offline text send | Partial | Text and [cross-chat replies](crates/crangram-client/tests/transfers/forwarding/recovery.rs) survive restart. The original link lets the user reopen a missing post. Retry checks the [selected text and formatting](crates/crangram-client/tests/transfers/offline_composer/quoted.rs) and current permissions. It keeps the request ID and newer drafts. Two-device checks remain open. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |
 | Accept a late acknowledgement | Tested | A delayed confirmation can resolve an unconfirmed send after restart. Dismissal removes only the chosen local copy. | [Client](crates/crangram-client/tests/transfers/offline_composer.rs) |

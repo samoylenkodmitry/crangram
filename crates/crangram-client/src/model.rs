@@ -5142,7 +5142,14 @@ pub enum ClientCommand {
         /// Chat and optional topic at the time of the action.
         target: crate::client::DraftTarget,
         /// Original message or selected excerpt, independent of the text draft.
-        reply: Option<AttachmentReply>,
+        reply: Option<crate::DraftReply>,
+    },
+    /// Detaches the displayed reply while retaining the album and the chat draft.
+    ClearAlbumReply {
+        /// Destination of the open composer.
+        chat: ChatId,
+        /// Reply shown when the user chose Remove.
+        reply: crate::DraftReply,
     },
     /// Closes the album composer and discards queued items.
     CloseAlbumComposer,

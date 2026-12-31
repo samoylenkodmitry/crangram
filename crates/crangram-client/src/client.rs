@@ -2278,7 +2278,7 @@ impl TelegramClient {
             ClientCommand::CancelAddAccount => accounts::handle_cancel_add_account(self),
             ClientCommand::SignOutAccount(key) => accounts::handle_sign_out_account(self, key),
             ClientCommand::SetDraftReply { target, reply } => {
-                target.set_reply(self, reply.map(crate::storage::DraftReply::Local));
+                target.set_reply(self, reply.map(crate::DraftReply::Local));
             }
             ClientCommand::PreviewLink { target, url } => composer_card::select(self, target, url),
             ClientCommand::SetDraftPreviewPreference { target, preference } => {
@@ -2609,7 +2609,7 @@ impl TelegramClient {
                 );
             }
             ClientCommand::SendEditedMedia { target, request } => {
-                media_editor::handle_send_edited_media(self, target, *request);
+                return media_editor::handle_send_edited_media(self, target, *request);
             }
             ClientCommand::StartVoiceRecording => voice_recorder::handle_start(self),
             ClientCommand::StopAndSendVoiceRecording { chat } => {
@@ -4451,6 +4451,9 @@ impl TelegramClient {
             }
             ClientCommand::ComposeAlbum { target, reply } => {
                 album_composer::open_composer(self, target, reply);
+            }
+            ClientCommand::ClearAlbumReply { chat, reply } => {
+                album_composer::clear_reply(self, chat, &reply);
             }
             ClientCommand::CloseAlbumComposer => {
                 album_composer::close_composer(self);
@@ -7935,10 +7938,8 @@ impl TelegramClient {
                 self.cached_snapshot.active_draft_reply,
                 self.cached_snapshot.active_draft_external,
             ) = match draft {
-                Some(crate::storage::DraftReply::Local(reply)) => (Some(reply.clone()), None),
-                Some(crate::storage::DraftReply::External(selection)) => {
-                    (None, Some(selection.clone()))
-                }
+                Some(crate::DraftReply::Local(reply)) => (Some(reply.clone()), None),
+                Some(crate::DraftReply::External(selection)) => (None, Some(selection.clone())),
                 None => (None, None),
             };
             self.cached_snapshot.active_draft_preview = self

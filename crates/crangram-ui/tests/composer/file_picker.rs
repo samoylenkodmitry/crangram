@@ -139,8 +139,11 @@ fn opening_an_album_captures_the_selected_quote_and_leaves_the_text_draft_intact
     robot.wait_for_motion();
     let replies = submitted.borrow();
     assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0].message_id, 1);
-    let quote = replies[0].quote.as_ref().expect("selected excerpt");
+    let crangram_client::DraftReply::Local(reply) = &replies[0] else {
+        panic!("expected a local reply")
+    };
+    assert_eq!(reply.message_id, 1);
+    let quote = reply.quote.as_ref().expect("selected excerpt");
     assert_eq!(quote.text(), "цитата");
     assert_eq!(quote.offset(), 3);
     assert_eq!(editor_text(&mut robot), DRAFT);
@@ -352,7 +355,11 @@ fn cross_chat_picker_preserves_the_source_and_leaves_the_text_draft_alone() {
     for action in ["File", "Photo"] {
         assert!(robot.find_by_tag("composer-attach-btn").click());
         robot.wait_for_motion();
-        assert!(!robot.find_by_tag("composer-attach-album").exists());
+        robot.find_by_tag("composer-attach-album").assert_exists();
+        robot
+            .find_by_tag("composer-attach-edit-media")
+            .assert_exists();
+        assert!(!robot.find_by_tag("composer-attach-round-video").exists());
         assert!(robot.find_by_text(action).click());
         robot.wait_for_motion();
         assert_eq!(editor_text(&mut robot), DRAFT);

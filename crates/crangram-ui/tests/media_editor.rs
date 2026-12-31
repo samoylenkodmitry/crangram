@@ -636,3 +636,68 @@ fn media_editor_video_trims_recompresses_and_picks_custom_cover_frame() {
         }
     );
 }
+
+#[test]
+fn failed_quoted_photo_keeps_the_edits_for_an_explicit_unquoted_retry() {
+    use crangram_client::{DraftReply, MessageQuote, SelectedQuote, client::DispatchFeedback};
+    set_platform_file_picker(Rc::new(PngPicker(sample_png())));
+    let _guard = PickerGuard;
+    let mut snap = conversation();
+    let selection = SelectedQuote {
+        source: crangram_client::ChatId::User(2),
+        message_id: 1,
+        excerpt: MessageQuote::selected("🦀 blue", &[], 5, 9).expect("selected"),
+    };
+    snap.active_draft_external = Some(selection.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let preview = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::SendEditedMedia { target, request } => {
+            assert_eq!(target.chat, CHAT);
+            sink.borrow_mut().push(request);
+        }
+        ClientCommand::SetDraftReply { .. } | ClientCommand::SendAttachment { .. } => {
+            panic!("unexpected change to draft")
+        }
+        _ => {}
+    })
+    .with_feedback(|cmd| {
+        if matches!(cmd, ClientCommand::SendEditedMedia { request, .. } if request.reply.is_some())
+        {
+            DispatchFeedback::KeepDraft
+        } else {
+            DispatchFeedback::Handled
+        }
+    });
+    let mut robot = support::render_commands(snap, preview, None);
+    robot.set_viewport(320, 720);
+    robot.wait_for_motion();
+    for tag in ["composer-attach-btn", "composer-attach-edit-media"] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("media-editor-reply").assert_exists();
+    assert!(robot.find_by_tag("media-editor-rotate-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-caption-input").click());
+    assert!(robot.shell_mut().on_paste("Keep my caption"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("media-editor-send-error").assert_exists();
+    assert!(robot.find_by_tag("remove-media-reply").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("media-editor-reply").exists());
+    assert!(robot.find_by_tag("media-editor-send-btn").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("media-editor-dialog").exists());
+    let sent = sent.borrow();
+    let [first, retry] = sent.as_slice() else {
+        panic!("expected two attempts")
+    };
+    assert_eq!(first.reply, Some(DraftReply::External(selection)));
+    assert!(retry.reply.is_none());
+    assert_eq!(first.spec.rotation, MediaRotation::Deg90);
+    assert_eq!(first.spec, retry.spec);
+    assert_eq!(retry.caption, "Keep my caption");
+}

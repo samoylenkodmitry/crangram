@@ -84,22 +84,7 @@ fn photo_and_file_quote_the_original_formatted_passage_without_consuming_the_dra
             (enums::InputMedia::UploadedDocument(_), AttachmentKind::File)
                 | (enums::InputMedia::UploadedPhoto(_), AttachmentKind::Media)
         ));
-        let Some(enums::InputReplyTo::Message(header)) = &request.reply_to else {
-            panic!("missing quoted reply")
-        };
-        assert_eq!(
-            header
-                .reply_to_peer_id
-                .as_ref()
-                .and_then(input_peer_user_id),
-            Some(77)
-        );
-        assert_eq!(header.reply_to_msg_id, 42);
-        assert_eq!(header.quote_offset, Some(10));
-        assert_eq!(header.quote_text.as_deref(), Some("цитата"));
-        assert!(
-            matches!(header.quote_entities.as_deref(), Some([enums::MessageEntity::Bold(span)]) if span.offset == 0 && span.length == 6)
-        );
+        assert_passage(request.reply_to.as_ref());
         let snapshot = app.client.snapshot_ref();
         assert_eq!(snapshot.active_draft_external, Some(selected_passage()));
         let row = snapshot
@@ -317,3 +302,24 @@ fn an_existing_reply_in_the_other_chat_stays_intact() {
     app.client.tick();
     assert_eq!(app.client.snapshot_ref().active_draft_reply, Some(reply));
 }
+
+fn assert_passage(reply: Option<&enums::InputReplyTo>) {
+    let Some(enums::InputReplyTo::Message(header)) = reply else {
+        panic!("missing quoted reply")
+    };
+    assert_eq!(
+        header
+            .reply_to_peer_id
+            .as_ref()
+            .and_then(input_peer_user_id),
+        Some(77)
+    );
+    assert_eq!(header.reply_to_msg_id, 42);
+    assert_eq!(header.quote_offset, Some(10));
+    assert_eq!(header.quote_text.as_deref(), Some("цитата"));
+    assert!(
+        matches!(header.quote_entities.as_deref(), Some([enums::MessageEntity::Bold(span)]) if span.offset == 0 && span.length == 6)
+    );
+}
+
+mod edited_and_albums;

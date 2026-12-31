@@ -1140,13 +1140,31 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {
-        let (target, options) = self.attachment(chat, AttachmentKind::Media);
-        let draft_target = match target {
-            AttachmentTarget::Chat(draft) => draft,
-            _ => self.ui_state.value().draft_target(chat),
+        let (target, mut options) = self.attachment(chat, AttachmentKind::Media);
+        let (draft, reply) = match target {
+            AttachmentTarget::Quoted(draft, selection) => (
+                draft,
+                Some(crangram_client::DraftReply::External(selection)),
+            ),
+            AttachmentTarget::Chat(draft) => (
+                draft,
+                options.reply.take().map(crangram_client::DraftReply::Local),
+            ),
+            AttachmentTarget::Discussion(_) => (
+                self.ui_state.value().draft_target(chat),
+                options.reply.take().map(crangram_client::DraftReply::Local),
+            ),
+            _ => return,
         };
-        self.messages
-            .send(AppEvent::PickEditedMedia(draft_target, options));
+        let editor = super::app_messages::EditorTarget {
+            draft,
+            reply,
+            delivery: options.delivery,
+        };
+        self.messages.send(AppEvent::PickAttachment(
+            AttachmentTarget::MediaEditor(editor),
+            options,
+        ));
     }
 
     pub(crate) fn on_edit_gif(
@@ -1635,7 +1653,14 @@ impl ChatViewModel {
         let (target, options) = self.attachment(chat, AttachmentKind::Media);
         let reply = options.reply;
         let command = match target {
-            AttachmentTarget::Chat(target) => ClientCommand::ComposeAlbum { target, reply },
+            AttachmentTarget::Chat(target) => ClientCommand::ComposeAlbum {
+                target,
+                reply: reply.map(crangram_client::DraftReply::Local),
+            },
+            AttachmentTarget::Quoted(target, selection) => ClientCommand::ComposeAlbum {
+                target,
+                reply: Some(crangram_client::DraftReply::External(selection)),
+            },
             AttachmentTarget::Discussion(thread) => {
                 ClientCommand::Discussion(thread, DiscussionAction::OpenAlbum { reply })
             }

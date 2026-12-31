@@ -4856,10 +4856,6 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                                     },
                                 );
-                                // Other pickers cannot preserve a reply to another chat.
-                                if external {
-                                    return;
-                                }
                                 if !chat_id.is_secret() {
                                     Box(
                                         Modifier::empty().test_tag("composer-attach-album"),
@@ -4892,6 +4888,10 @@ pub(crate) fn ComposerArea(
                                         );
                                     },
                                 );
+                                // Other pickers cannot preserve a reply to another chat.
+                                if external {
+                                    return;
+                                }
                                 Box(
                                     Modifier::empty().test_tag("composer-attach-round-video"),
                                     BoxSpec::new(),

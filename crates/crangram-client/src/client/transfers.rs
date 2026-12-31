@@ -146,7 +146,30 @@ pub(super) enum UploadChoice {
 }
 
 impl UploadChoice {
-    fn prepare(
+    pub(super) fn from_draft(
+        reply: Option<crate::DraftReply>,
+        kind: crate::AttachmentKind,
+        delivery: crate::SendDeliveryMode,
+    ) -> Self {
+        let reply = match reply {
+            Some(crate::DraftReply::External(selection)) => {
+                return Self::Quoted {
+                    selection,
+                    kind,
+                    delivery,
+                };
+            }
+            Some(crate::DraftReply::Local(local)) => Some(local),
+            None => None,
+        };
+        Self::Local(crate::AttachmentOptions {
+            kind,
+            delivery,
+            reply,
+        })
+    }
+
+    pub(super) fn prepare(
         self,
         c: &TelegramClient,
         target: super::DraftTarget,

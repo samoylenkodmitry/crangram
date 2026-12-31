@@ -6,10 +6,10 @@ use std::fmt;
 use thiserror::Error;
 
 use crate::{
+    DraftReply,
     media_editor_effects::{
         MediaOverlay, PhotoAdjustments, apply_photo_adjustments, rasterize_overlay,
     },
-    model::AttachmentReply,
 };
 
 /// Maximum image width or height accepted by the pre-send media editor.
@@ -592,7 +592,7 @@ pub struct EditedMediaRequest {
     /// Edit specification to apply before uploading.
     pub spec: MediaEditSpec,
     /// Optional reply/quote captured when the editor opened.
-    pub reply: Option<AttachmentReply>,
+    pub reply: Option<DraftReply>,
 }
 
 /// Result of running the pre-send media edit pipeline.

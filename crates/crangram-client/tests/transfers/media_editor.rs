@@ -145,7 +145,7 @@ fn test_rgba_png(width: u32, height: u32) -> Vec<u8> {
     encode_png(&img, 6).expect("encode test png")
 }
 
-fn edited_photo(spec: MediaEditSpec, width: u32, height: u32) -> ClientCommand {
+pub(super) fn edited_photo(spec: MediaEditSpec, width: u32, height: u32) -> ClientCommand {
     ClientCommand::SendEditedMedia {
         target: DraftTarget {
             chat: ChatId::User(PEER_USER_ID),
