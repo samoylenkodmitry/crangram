@@ -60,6 +60,17 @@ pub enum DeepLinkPreview {
         /// Direct chat, group, or channel start mode.
         scope: BotStartScope,
     },
+    /// Suggested message for a specific business. Confirmation opens a draft.
+    BusinessChat {
+        /// Identity of this preview. A newer link invalidates previous actions.
+        preview_id: u64,
+        /// User returned by Telegram.
+        chat: ChatId,
+        /// Business profile name.
+        name: String,
+        /// Editable text with the same markup as synced drafts.
+        message: String,
+    },
     /// Share intent preview (`t.me/share/url` / `tg://msg_url`).
     ShareIntent {
         /// Optional shared URL.

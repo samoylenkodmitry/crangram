@@ -71,6 +71,11 @@ impl fmt::Debug for GiftCode {
 /// A destination parsed from a Telegram link (`D09`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TelegramDeepLink {
+    /// A business chat with a suggested message.
+    BusinessChat {
+        /// Public link identifier passed to Telegram.
+        slug: String,
+    },
     /// A read-only Telegram Premium gift check.
     GiftCode(GiftCode),
     /// A public peer or a post outside a specific thread.
@@ -260,6 +265,12 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
     {
         return invite(hash);
     }
+    if let Some(slug) = path.strip_prefix("m/") {
+        return business_chat(slug);
+    }
+    if path == "m" {
+        return None;
+    }
     if path.eq_ignore_ascii_case("giftcode") {
         return None;
     }
@@ -343,6 +354,9 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
 fn native(action: &str, query: &str) -> Option<TelegramDeepLink> {
     if action.eq_ignore_ascii_case("join") {
         return invite(parameter(query, "invite")??);
+    }
+    if action.eq_ignore_ascii_case("message") {
+        return business_chat(parameter(query, "slug")??);
     }
     if action.eq_ignore_ascii_case("giftcode") {
         return gift_code(parameter(query, "slug")??);
@@ -441,6 +455,12 @@ fn username(
 fn invite(hash: &str) -> Option<TelegramDeepLink> {
     valid_slug(hash).then(|| TelegramDeepLink::Invite {
         hash: hash.to_owned(),
+    })
+}
+
+fn business_chat(slug: &str) -> Option<TelegramDeepLink> {
+    valid_slug(slug).then(|| TelegramDeepLink::BusinessChat {
+        slug: slug.to_owned(),
     })
 }
 

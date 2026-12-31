@@ -540,6 +540,9 @@ pub(crate) enum PendingRpc {
         short_name: String,
         kind: crate::StickerPackKind,
     },
+    ResolveBusinessLink {
+        seq: u64,
+    },
     CheckGiftCode {
         seq: u64,
     },
@@ -3170,6 +3173,9 @@ impl TelegramClient {
             }
             ClientCommand::ConfirmJoinFolderInvite { slug } => {
                 deep_link_preview::handle_confirm_join_folder_invite(self, slug);
+            }
+            ClientCommand::OpenBusinessDraft { preview_id } => {
+                deep_link_preview::open_business_draft(self, preview_id);
             }
             ClientCommand::ApplyShareIntent { chat } => {
                 deep_link_preview::handle_apply_share_intent(self, chat);
@@ -6058,6 +6064,9 @@ impl TelegramClient {
             } => {
                 deep_link_preview::on_check_sticker_pack_result(self, seq, short_name, kind, body);
             }
+            PendingRpc::ResolveBusinessLink { seq } => {
+                deep_link_preview::business_link(self, seq, body);
+            }
             PendingRpc::CheckGiftCode { seq } => gift::checked(self, seq, body),
             PendingRpc::ApplyGiftCode { seq } => gift::applied(self, seq, body, now_ms),
             PendingRpc::DeepLinkCheckFolderInvite { seq, slug } => {
@@ -6629,6 +6638,7 @@ impl TelegramClient {
             PendingRpc::CheckChatInvite { seq, .. }
             | PendingRpc::ResolveDeepLink { seq, .. }
             | PendingRpc::CheckStickerPack { seq, .. }
+            | PendingRpc::ResolveBusinessLink { seq }
             | PendingRpc::DeepLinkCheckFolderInvite { seq, .. }
             | PendingRpc::CheckStoryLink { seq, .. }
                 if error.migrate_dc().is_none() =>

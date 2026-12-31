@@ -144,6 +144,7 @@ fn header_title(state: &DeepLinkPreviewState) -> &'static str {
     match state.preview.as_ref() {
         Some(DeepLinkPreview::PrivateInvite { .. }) => "Invitation Preview",
         Some(DeepLinkPreview::BotStart { .. }) => "Start Bot",
+        Some(DeepLinkPreview::BusinessChat { .. }) => "Business chat",
         Some(DeepLinkPreview::ShareIntent { .. }) => "Share to Chat",
         Some(DeepLinkPreview::Proxy { .. }) => "Proxy Link",
         Some(DeepLinkPreview::StickerPack {
@@ -305,6 +306,54 @@ fn PreviewContent(
                 dialogs,
                 palette,
                 vm,
+            );
+        }
+        DeepLinkPreview::BusinessChat {
+            preview_id,
+            name,
+            message,
+            ..
+        } => {
+            Column(
+                Modifier::empty()
+                    .fill_max_width()
+                    .background(palette.surface)
+                    .rounded_corners(14.0)
+                    .padding(12.0)
+                    .test_tag("deep-link-business"),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    Text(
+                        name.clone(),
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    if !message.is_empty() {
+                        Text(
+                            message.clone(),
+                            Modifier::empty().test_tag("business-prefill"),
+                            text_style(14.0, FontWeight::NORMAL, palette.text_primary),
+                        );
+                        Text(
+                            "This text will follow any existing draft. You can edit it before sending.",
+                            Modifier::empty(),
+                            text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                        );
+                    }
+                    PillButtonEnabled(
+                        if message.is_empty() {
+                            "Open chat"
+                        } else {
+                            "Add to draft"
+                        }
+                        .to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        !busy,
+                        Modifier::empty().test_tag("business-open-draft"),
+                        move || vm.get().on_open_business_draft(preview_id),
+                    );
+                },
             );
         }
         DeepLinkPreview::ShareIntent { composed, .. } => {

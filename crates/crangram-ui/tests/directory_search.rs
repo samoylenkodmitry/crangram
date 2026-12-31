@@ -161,6 +161,15 @@ fn pasted_forum_post_is_an_explicit_destination_not_a_global_text_query() {
 }
 
 #[test]
+fn business_link_stays_out_of_search_until_review() {
+    check_link_action(
+        "https://t.me/m/SyntheticOne",
+        "Review business chat",
+        "Check the recipient and suggested message",
+    );
+}
+
+#[test]
 fn premium_gift_stays_out_of_search_and_waits_for_explicit_review() {
     check_link_action(
         "https://t.me/giftcode/SyntheticOne",

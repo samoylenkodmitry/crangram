@@ -122,6 +122,19 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
                 return;
             }
         }
+        TelegramDeepLink::BusinessChat { slug } => {
+            c.deep_link_preview.loading = true;
+            let request = functions::account::ResolveBusinessChatLink { slug };
+            if let Err(reason) = tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
+                &request,
+                PendingRpc::ResolveBusinessLink { seq },
+            ) {
+                fail_load(c, seq, reason);
+                return;
+            }
+        }
         TelegramDeepLink::GiftCode(code) => {
             c.deep_link_preview.loading = true;
             let request = functions::payments::CheckGiftCode { slug: code.0 };
@@ -763,6 +776,73 @@ pub(crate) fn on_folder_invite_joined(
     }
     c.deep_link_preview.status_message = Some("Shared folder added to your chat list.".into());
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
+}
+
+pub(super) fn business_link(c: &mut TelegramClient, seq: u64, body: &[u8]) {
+    if seq != c.deep_link_seq {
+        return;
+    }
+    let unavailable = "This business chat link is unavailable.";
+    let Ok(data) = types::account::ResolvedBusinessChatLinks::from_bytes(body) else {
+        return fail_load(c, seq, unavailable.into());
+    };
+    let enums::Peer::User(peer) = data.peer else {
+        return fail_load(c, seq, unavailable.into());
+    };
+    let chat = ChatId::User(peer.user_id);
+    sync::ingest_users_chats(c, &data.users, &data.chats);
+    let Some(user) = c
+        .users
+        .get(&peer.user_id)
+        .filter(|_| c.input_peer_for(chat).is_some())
+    else {
+        return fail_load(c, seq, unavailable.into());
+    };
+    let message = crate::updates::draft_markup(&data.message, data.entities.as_deref());
+    c.deep_link_preview.loading = false;
+    c.deep_link_preview.preview = Some(DeepLinkPreview::BusinessChat {
+        preview_id: seq,
+        chat,
+        name: user.display_name(),
+        message,
+    });
+    c.mark_dirty_slices(DirtySlices::DEEP_LINK);
+}
+
+pub(super) fn open_business_draft(c: &mut TelegramClient, id: u64) {
+    let Some(DeepLinkPreview::BusinessChat {
+        preview_id,
+        chat,
+        message,
+        ..
+    }) = c.deep_link_preview.preview.as_ref()
+    else {
+        return;
+    };
+    // A resolved preview can still open a local draft after disconnection.
+    // Closing or replacing the preview removes its identity.
+    if id != *preview_id {
+        return;
+    }
+    let chat = *chat;
+    let target = super::DraftTarget::active(c, chat);
+    let existing = target.text(c).unwrap_or_default();
+    // A repeated tap on the same link should not duplicate a prefill.
+    if !message.is_empty()
+        && existing != message
+        && !existing
+            .strip_suffix(message.as_str())
+            .is_some_and(|prefix| prefix.ends_with('\n'))
+    {
+        let next = if existing.is_empty() {
+            message.clone()
+        } else {
+            format!("{existing}\n{message}")
+        };
+        target.save(c, next);
+    }
+    handle_close(c);
+    social::open_destination(c, chat, social::Destination::Chat);
 }
 
 pub(crate) fn handle_apply_share_intent(c: &mut TelegramClient, chat: ChatId) {

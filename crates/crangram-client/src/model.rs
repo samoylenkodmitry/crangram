@@ -3640,6 +3640,11 @@ pub enum ClientCommand {
         /// Folder invite slug.
         slug: String,
     },
+    /// Adds the displayed business message to a draft without sending it.
+    OpenBusinessDraft {
+        /// Identity of the preview confirmed by the user.
+        preview_id: u64,
+    },
     /// Saves the active share-intent link/text as a draft in the chosen chat and opens it (`D09`).
     ApplyShareIntent {
         /// Destination chat chosen by the user.
