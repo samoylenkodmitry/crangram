@@ -110,6 +110,8 @@ pub use in_app_browser::{
     InAppBrowserState, InAppBrowserTab, browser_display_host, suggested_download_name,
     validate_browser_url,
 };
+mod business_links;
+pub use business_links::{BusinessLink, BusinessLinkChange, BusinessLinkStatus, BusinessLinks};
 mod business_profile;
 pub use business_profile::{
     BusinessHours, BusinessPoint, BusinessProfile, BusinessZone, OpeningInterval,

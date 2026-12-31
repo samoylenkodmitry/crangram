@@ -267,6 +267,8 @@ pub enum StatusChoices {
 /// Settings editor state for the logged-in user's own extended profile (`D07`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfExtendedProfileState {
+    /// Owner's published chat links loaded on demand.
+    pub business_links: crate::BusinessLinks,
     /// Read-only Stars balance requested for this signed-in account.
     pub stars_balance: crate::StarsBalance,
     /// Limits supplied by the current account's Telegram configuration.

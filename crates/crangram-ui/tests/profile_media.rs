@@ -553,3 +553,132 @@ fn limits_do_not_guess_the_plan_or_duplicate_pending_requests() {
         assert_eq!(sent.get(), expected);
     }
 }
+
+#[test]
+fn business_settings_request_the_list_only_on_open_and_accept_a_custom_prefill() {
+    let snap = business_settings();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadBusinessLinks))
+    );
+    assert!(robot.find_by_tag("settings-business-links").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadBusinessLinks))
+    );
+    for line in ["Flowers", "21 views", "Three roses", "https://t.me/m/Book"] {
+        robot.find_by_text(line).assert_exists();
+    }
+    for (tag, input) in [
+        ("business-link-title", "Pickup"),
+        ("business-link-message", "Please reserve **two** roses"),
+    ] {
+        assert!(robot.find_by_tag(tag).click());
+        assert!(robot.shell_mut().on_paste(input));
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag("business-link-create").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(
+                |cmd| matches!(cmd,ClientCommand::CreateBusinessLink {title,message}
+        if title=="Pickup" && message=="Please reserve **two** roses")
+            )
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn business_link_recovery_requires_a_refresh_without_repeating_creation() {
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.business_links.status =
+        crangram_client::BusinessLinkStatus::RefreshRequired;
+    let calls = Rc::new(RefCell::new(0));
+    let sink = Rc::clone(&calls);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::LoadBusinessLinks => *sink.borrow_mut() += 1,
+        ClientCommand::CreateBusinessLink { .. } => panic!("no automatic retry"),
+        _ => {}
+    });
+    for tag in [
+        "open-settings-btn",
+        "settings-business-links",
+        "business-link-refresh",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(!robot.find_by_tag("business-link-create").exists());
+    assert_eq!(*calls.borrow(), 2);
+}
+
+fn business_settings() -> crangram_client::AppSnapshot {
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.business_links = crangram_client::BusinessLinks {
+        entries: vec![crangram_client::BusinessLink {
+            url: "https://t.me/m/Book".into(),
+            title: Some("Flowers".into()),
+            message: "Three roses".into(),
+            views: 21,
+        }]
+        .into(),
+        status: crangram_client::BusinessLinkStatus::Ready,
+    };
+
+    snap
+}
+
+#[test]
+fn business_link_edits_start_with_the_saved_text_and_delete_requires_confirmation() {
+    use crangram_client::BusinessLinkChange;
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let actions = Rc::clone(&changes);
+    let mut robot = render(business_settings(), move |cmd| {
+        if let ClientCommand::ChangeBusinessLink { original, change } = cmd {
+            assert_eq!(original.url, "https://t.me/m/Book");
+            actions.borrow_mut().push(change);
+        }
+    });
+    robot.set_viewport(420, 1200);
+    let click = |robot: &mut support::Robot, tag: &str| {
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    for tag in [
+        "open-settings-btn",
+        "settings-business-links",
+        "business-link-delete",
+        "business-link-cancel",
+        "business-link-edit",
+    ] {
+        click(&mut robot, tag);
+    }
+    assert!(changes.borrow().is_empty());
+    click(&mut robot, "business-edit-save");
+    assert!(
+        matches!(changes.borrow().as_slice(),[BusinessLinkChange::Edit {title,message}] if title=="Flowers" && message=="Three roses")
+    );
+    click(&mut robot, "business-link-cancel");
+    click(&mut robot, "business-link-delete");
+    assert_eq!(changes.borrow().len(), 1);
+    click(&mut robot, "business-delete-confirm");
+    assert!(matches!(
+        changes.borrow().last(),
+        Some(BusinessLinkChange::Delete)
+    ));
+}

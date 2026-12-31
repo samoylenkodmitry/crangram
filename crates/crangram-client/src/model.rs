@@ -3706,6 +3706,22 @@ pub enum ClientCommand {
         /// Telegram file reference bytes.
         file_reference: Vec<u8>,
     },
+    /// Changes an existing link if its contents still match the reviewed entry.
+    ChangeBusinessLink {
+        /// Link displayed to the owner before confirmation.
+        original: crate::BusinessLink,
+        /// Requested change.
+        change: crate::BusinessLinkChange,
+    },
+    /// Fetches the current account's business chat links and view counts.
+    LoadBusinessLinks,
+    /// Creates a public link to a suggested private message.
+    CreateBusinessLink {
+        /// Private label for the owner.
+        title: String,
+        /// Optional formatted message shown to the visitor.
+        message: String,
+    },
     /// Requests the current account's read-only Telegram Stars balance.
     LoadStarsBalance,
     /// Retrieves Telegram's current standard and Premium limits.
