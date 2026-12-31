@@ -65,6 +65,7 @@ mod file_reference;
 mod folders;
 mod forum_manage;
 mod forwarding;
+mod gift_shop;
 mod global_search;
 mod group_call_stream;
 mod group_calls;
@@ -444,6 +445,7 @@ pub(crate) enum PendingRpc {
     GetFullChannelInfo {
         chat: ChatId,
     },
+    GiftShop(gift_shop::Request),
     ProfileGifts(u64),
     GiftCollections(u64),
     GetCommonChats {
@@ -1744,6 +1746,7 @@ pub struct TelegramClient {
     deep_link_seq: u64,
     checked_gift: Option<crate::GiftCode>,
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
+    gift_state: gift_shop::State,
     profile_gifts_seq: u64,
     gift_collections_seq: u64,
     common_chats_seq: u64,
@@ -2218,6 +2221,7 @@ impl TelegramClient {
             deep_link_seq: 0,
             checked_gift: None,
             deep_link_preview: crate::DeepLinkPreviewState::default(),
+            gift_state: Default::default(),
             profile_gifts_seq: 0,
             gift_collections_seq: 0,
             common_chats_seq: 0,
@@ -3219,6 +3223,7 @@ impl TelegramClient {
             }
             ClientCommand::DecideGift { offer, decision } => gift::decide(self, offer, decision),
             ClientCommand::CloseDeepLinkPreview => deep_link_preview::handle_close(self),
+            ClientCommand::Gift(action) => gift_shop::act(self, action),
             ClientCommand::LoadProfileGifts {
                 chat,
                 collection,
@@ -5214,6 +5219,7 @@ impl TelegramClient {
             PendingRpc::StarsSubscriptions(seq) => {
                 stars_history::receive_subscriptions(self, seq, body);
             }
+            PendingRpc::GiftShop(req) => gift_shop::receive(self, req, body, now_ms),
             PendingRpc::ProfileGifts(seq) => profile_gifts::receive(self, seq, body),
             PendingRpc::GiftCollections(seq) => profile_gifts::collections(self, seq, body),
             PendingRpc::StarsHistory(seq) => stars_history::receive(self, seq, body),
@@ -6639,6 +6645,10 @@ impl TelegramClient {
                 if let Some(target_dc) = error.migrate_dc() {
                     auth::handle_migration_error(self, &pending, target_dc);
                 }
+                return;
+            }
+            PendingRpc::GiftShop(req) => {
+                gift_shop::fail(self, req, &error.message);
                 return;
             }
             PendingRpc::ProfileGifts(seq) => {

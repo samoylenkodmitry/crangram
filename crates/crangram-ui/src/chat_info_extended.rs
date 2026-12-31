@@ -68,7 +68,12 @@ pub(crate) fn ExtendedProfileSection(
     let has_common_chats = matches!(chat, ChatId::User(_))
         && (info.common_chats_count.is_some_and(|c| c > 0) || !ext.common_chats.is_empty());
 
-    if !has_meta && !show_contact_photo && !has_common_chats && ext.gifts.is_none() {
+    if !has_meta
+        && !show_contact_photo
+        && !has_common_chats
+        && ext.gifts.is_none()
+        && ext.gift_access.is_none()
+    {
         return;
     }
 
@@ -81,6 +86,9 @@ pub(crate) fn ExtendedProfileSection(
             let ext_ref = &info.extended;
             if has_meta {
                 ExtendedMetaCard(Arc::clone(&info), self_user_id, services, palette);
+            }
+            if ext_ref.gift_access.is_some() && !info.blocked {
+                crate::gift_shop::SendGift(Arc::clone(&info), services, palette);
             }
             if let Some(gifts) = &ext_ref.gifts {
                 crate::profile_gifts::Gifts(chat, Arc::clone(gifts), services, palette);

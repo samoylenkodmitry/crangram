@@ -197,6 +197,10 @@ pub enum ProfileMusicAction {
 /// Extended profile slice attached to [`crate::ChatInfoView`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtendedProfileView {
+    /// Gift categories accepted on this profile, independent of displayed gifts.
+    pub gift_access: Option<crate::GiftAccess>,
+    /// Active order for this recipient.
+    pub gift_shop: Option<std::sync::Arc<crate::GiftShop>>,
     /// Public gifts advertised by the full user or channel profile.
     pub gifts: Option<std::sync::Arc<crate::ProfileGifts>>,
     /// Published location and hours, when available.

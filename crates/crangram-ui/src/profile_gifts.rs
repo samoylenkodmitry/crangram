@@ -235,14 +235,7 @@ fn GiftRow(gifts: Arc<Vec<ProfileGift>>, index: usize, palette: CrangramPalette)
         move || {
             let gift = &gifts[index];
             if let Some(bytes) = &gift.preview {
-                AsyncImage(
-                    ImageRequest::bytes(content_image_key("profile-gift", bytes), bytes.to_arc()),
-                    Some(gift.name.clone()),
-                    Modifier::empty().width(52.0).height(52.0),
-                    ContentScale::Fit,
-                    || {},
-                    |_| {},
-                );
+                GiftImage(&gift.name, bytes);
             }
             let items = Arc::clone(&gifts);
             Column(
@@ -288,4 +281,16 @@ fn GiftRow(gifts: Arc<Vec<ProfileGift>>, index: usize, palette: CrangramPalette)
         },
     );
     GlassHairline(palette, 0.0, 0.0);
+}
+
+#[composable]
+pub(crate) fn GiftImage(name: &str, bytes: &crangram_client::SharedBytes) {
+    AsyncImage(
+        ImageRequest::bytes(content_image_key("profile-gift", bytes), bytes.to_arc()),
+        Some(name.to_owned()),
+        Modifier::empty().width(52.0).height(52.0),
+        ContentScale::Fit,
+        || {},
+        |_| {},
+    );
 }

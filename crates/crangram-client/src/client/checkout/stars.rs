@@ -135,14 +135,17 @@ pub(in crate::client) fn receive(
 }
 
 pub(in crate::client) fn failed(c: &mut TelegramClient, key: Source, session: u64, error: &str) {
-    let outcome = match error {
+    complete(c, key, session, rejection(error));
+}
+
+pub(in crate::client) fn rejection(error: &str) -> StarPayment {
+    match error {
         "STARS_FORM_AMOUNT_MISMATCH" | "FORM_EXPIRED" | "FORM_ID_EMPTY" | "BOT_INVOICE_INVALID" => {
             StarPayment::RefreshRequired
         }
         "BALANCE_TOO_LOW" => StarPayment::LowBalance,
         _ => StarPayment::Unconfirmed,
-    };
-    complete(c, key, session, outcome);
+    }
 }
 
 pub(in crate::client) fn disconnected(c: &mut TelegramClient) {

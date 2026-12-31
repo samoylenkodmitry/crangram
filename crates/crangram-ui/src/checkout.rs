@@ -99,25 +99,7 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
             );
         }
         CheckoutStatus::Payment(state) => {
-            use crangram_client::StarPayment;
-            let message = match state {
-                StarPayment::Sending => {
-                    "Payment submitted. Closing this window will not cancel it."
-                }
-                StarPayment::Paid => "Telegram confirmed your payment.",
-                StarPayment::RefreshRequired => {
-                    "This invoice changed or expired. Reopen it to review the current price."
-                }
-                StarPayment::LowBalance => {
-                    "You do not have enough Stars. Check your balance in Settings."
-                }
-                StarPayment::Offline => {
-                    "The payment did not start. Reconnect and reopen this invoice."
-                }
-                StarPayment::Unconfirmed => {
-                    "Payment status unknown. Check your Stars history before trying again."
-                }
-            };
+            let message = payment_message(*state);
             Detail(message.into(), palette);
         }
         CheckoutStatus::Review(order) => {
@@ -148,7 +130,7 @@ fn button(tag: &'static str) -> Modifier {
 }
 
 #[composable]
-fn Detail(label: String, palette: CrangramPalette) {
+pub(crate) fn Detail(label: String, palette: CrangramPalette) {
     Text(
         label,
         Modifier::empty(),
@@ -311,4 +293,20 @@ fn Delivery(
         button("order-edit"),
         move || vm.get().on_edit_order(session),
     );
+}
+
+pub(crate) fn payment_message(state: crangram_client::StarPayment) -> &'static str {
+    use crangram_client::StarPayment;
+    match state {
+        StarPayment::Sending => "Payment submitted. Closing this window will not cancel it.",
+        StarPayment::Paid => "Telegram confirmed your payment.",
+        StarPayment::RefreshRequired => {
+            "This invoice changed or expired. Reopen it to review the current price."
+        }
+        StarPayment::LowBalance => "You do not have enough Stars. Check your balance in Settings.",
+        StarPayment::Offline => "The payment did not start. Reconnect and reopen this invoice.",
+        StarPayment::Unconfirmed => {
+            "Payment status unknown. Check your Stars history before trying again."
+        }
+    }
 }

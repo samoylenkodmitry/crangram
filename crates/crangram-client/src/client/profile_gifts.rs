@@ -198,7 +198,7 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
-fn thumbnail(doc: &enums::Document) -> Option<SharedBytes> {
+pub(super) fn thumbnail(doc: &enums::Document) -> Option<SharedBytes> {
     match doc {
         enums::Document::Document(d) => inline_photo_preview(d.thumbs.as_deref()?),
         enums::Document::Empty(_) => None,

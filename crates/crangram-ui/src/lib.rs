@@ -70,6 +70,7 @@ mod forum_manage_dialog;
 mod forum_topics;
 mod forward_dialog;
 mod frequent_row;
+mod gift_shop;
 mod glass;
 mod glass_panel;
 mod glass_sheet;

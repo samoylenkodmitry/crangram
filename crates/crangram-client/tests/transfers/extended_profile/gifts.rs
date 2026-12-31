@@ -105,7 +105,14 @@ fn tabs() -> Reply {
     )
 }
 
-fn profile(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
+fn profile(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
+    profile_with(|_| {}, answer)
+}
+
+fn profile_with(
+    edit: impl Fn(&mut types::UserFull) + Send + 'static,
+    mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static,
+) -> SignedIn {
     let mut app = SignedIn::new(move |q| {
         if GetDialogs::from_bytes(q).is_ok_and(|req| req.folder_id != Some(1)) {
             return Reply::Result(
@@ -124,6 +131,7 @@ fn profile(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn 
         if GetFullUser::from_bytes(q).is_ok() {
             let mut full = sample_user_full(USER, None, None, None, None, 0);
             full.stargifts_count = Some(3);
+            edit(&mut full);
             return Reply::Result(
                 types::users::UserFull {
                     full_user: full,
@@ -137,7 +145,12 @@ fn profile(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn 
     });
     assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
     app.client.dispatch(ClientCommand::OpenChatInfo(CHAT));
-    assert!(app.tick_until(|c| gifts(c).is_some_and(|s| s.page.is_none())));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|info| info.chat == CHAT && !info.loading)
+    }));
     app
 }
 
@@ -342,3 +355,5 @@ fn late_all_gifts_cannot_replace_a_collection_and_retry_keeps_the_filter() {
     app.client.dispatch(ClientCommand::CloseChatInfo);
     assert!(app.tick_until(|c| c.snapshot_ref().chat_info.is_none()));
 }
+
+mod purchase;

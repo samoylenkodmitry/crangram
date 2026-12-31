@@ -29,10 +29,13 @@ def references():
         for file in (ROOT / folder).glob("*/src/**/*.rs"):
             code = file.read_text(encoding="utf-8")
             code = re.sub(r"(?m)^\s*//.*$", "", code)
+            modules = set(MODULE.findall(code))
             for namespace, names in PATH.findall(code):
+                if not namespace and names.startswith("{"):
+                    modules.update(re.findall(r"(?:^|[,{])\s*([a-z]\w*)\s*(?=[,}])", names))
                 for name in re.findall(r"(?:^|[,{])\s*([A-Z]\w*)", names):
                     yield namespace, name
-            for namespace in set(MODULE.findall(code)):
+            for namespace in modules:
                 for name in re.findall(rf"\b{namespace}::([A-Z]\w*)", code):
                     yield namespace, name
 

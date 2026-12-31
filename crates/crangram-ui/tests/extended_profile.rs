@@ -697,3 +697,127 @@ fn gifts_on_a_channel_open_on_tap_and_keep_the_selection_during_retry() {
     assert!(!robot.find_by_tag("gifts-dialog").exists());
     robot.find_by_tag("profile-gifts").assert_exists();
 }
+
+#[test]
+fn an_eligible_profile_without_public_gifts_can_open_the_gift_catalog() {
+    let mut snap = peer_profile();
+    let profile = snap.chat_info.as_mut().expect("profile");
+    profile.extended = ExtendedProfileView {
+        gift_access: Some(crangram_client::GiftAccess::All),
+        ..Default::default()
+    };
+    profile.common_chats_count = None;
+    let mut robot = render(snap, |_| {});
+    assert!(!robot.find_by_tag("profile-gifts").exists());
+    assert!(robot.find_by_tag("send-gift").click());
+}
+
+#[test]
+fn gift_options_are_reviewed_before_spending_and_the_button_uses_the_confirmed_quote() {
+    use std::sync::Arc;
+
+    use crangram_client::{
+        GiftAccess, GiftAction, GiftDesign, GiftDraft, GiftQuote, GiftShop, GiftStep, StarPayment,
+    };
+    let mut snap = peer_profile();
+    let profile = snap.chat_info.as_mut().expect("profile");
+    profile.extended = ExtendedProfileView {
+        gift_access: Some(GiftAccess::All),
+        ..Default::default()
+    };
+    profile.common_chats_count = None;
+    let chat = profile.chat;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&calls);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |command| {
+        if let ClientCommand::Gift(action) = command {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("send-gift").click());
+    robot.wait_for_motion();
+    assert_eq!(*calls.borrow(), [GiftAction::Open(chat)]);
+    let mut show = |session, step| {
+        snap.chat_info.as_mut().expect("chat").extended.gift_shop = Some(Arc::new(GiftShop {
+            session,
+            step,
+            test: false,
+            note_limit: Some(4),
+            designs: Arc::new(vec![GiftDesign {
+                id: 42,
+                title: "Daisy".into(),
+                stars: 25,
+                thumbnail: None,
+                upgrade: Some(10),
+                remaining: Some(21),
+                premium: false,
+                check_access: true,
+            }]),
+        }));
+        updates.set(snap.clone());
+    };
+    show(11, GiftStep::Choose);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gift-design-42").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Gift for Alice (@alice)")
+        .assert_exists();
+    assert!(!robot.find_by_tag("gift-confirm").exists());
+    assert!(robot.find_by_tag("gift-message").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("🎁hi"));
+    robot.wait_for_motion();
+    robot.find_by_text("4 / 4").assert_exists();
+    assert!(robot.find_by_tag("gift-private").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gift-upgrade").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gift-review").click());
+    robot.wait_for_motion();
+    let draft = GiftDraft {
+        id: 42,
+        message: "🎁hi".into(),
+        upgrade: true,
+        hide_name: true,
+    };
+    assert_eq!(
+        *calls.borrow(),
+        [
+            GiftAction::Open(chat),
+            GiftAction::Review(11, draft.clone())
+        ]
+    );
+    let quote = Arc::new(GiftQuote { draft, total: 35 });
+    show(12, GiftStep::Checking(Arc::clone(&quote)));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("gift-confirm").exists());
+    show(13, GiftStep::Confirm(quote));
+    robot.wait_for_motion();
+    for line in [
+        "Message: 🎁hi",
+        "Only the recipient will see your name.",
+        "Prepaid upgrade · 10 Stars",
+        "Send for 35 Stars",
+    ] {
+        robot.find_by_text(line).assert_exists();
+    }
+    assert_eq!(calls.borrow().len(), 2);
+    assert!(robot.find_by_tag("gift-confirm").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.borrow().last(), Some(&GiftAction::Confirm(13)));
+    show(13, GiftStep::Payment(StarPayment::Unconfirmed));
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Payment status unknown. Check your Stars history before trying again.")
+        .assert_exists();
+    assert!(!robot.find_by_tag("gift-confirm").exists());
+    assert!(robot.find_by_tag("gift-close").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.borrow().last(), Some(&GiftAction::Close(13)));
+}

@@ -41,7 +41,7 @@ pub enum AccountLimits {
     },
 }
 
-fn quota(fields: &[JsonObjectValue], key: &str) -> Option<u32> {
+pub(crate) fn quota(fields: &[JsonObjectValue], key: &str) -> Option<u32> {
     let mut matches = fields.iter().filter(|field| field.key == key);
     let JsonValue::JsonNumber(number) = &matches.next()?.value else {
         return None;
