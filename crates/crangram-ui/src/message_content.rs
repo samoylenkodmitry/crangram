@@ -1614,9 +1614,7 @@ fn PhotoAttachment(
     palette: CrangramPalette,
 ) {
     let spoiler_revealed = crate::media_cards::rememberMediaReveal(
-        data.chat,
-        data.message_id,
-        data.spoiler,
+        data.spoiler.then_some((data.chat, data.message_id)),
         data.bytes.as_ref(),
     );
     let veiled = data.spoiler && !spoiler_revealed.get();

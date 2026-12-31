@@ -339,21 +339,13 @@ pub(crate) fn StickerAttachment(
 
 #[composable]
 pub(crate) fn rememberMediaReveal(
-    chat: ChatId,
-    message_id: i64,
-    spoiler: bool,
+    spoiler: Option<(ChatId, i64)>,
     pixels: Option<&SharedBytes>,
 ) -> cranpose::prelude::MutableState<bool> {
     // An edit can replace one album tile without changing its message ID.
-    key(
-        (
-            chat,
-            message_id,
-            spoiler,
-            pixels.map(SharedBytes::fingerprint),
-        ),
-        || rememberMutableStateOf(|| !spoiler),
-    )
+    key((spoiler, pixels.map(SharedBytes::fingerprint)), || {
+        rememberMutableStateOf(|| spoiler.is_none())
+    })
 }
 
 #[composable]
@@ -450,9 +442,7 @@ pub(crate) fn VideoAttachment(
 ) {
     let media_state = media_vm.get().state().collectAsStateWithLifecycle().get();
     let spoiler_revealed = rememberMediaReveal(
-        data.chat,
-        data.message_id,
-        data.spoiler,
+        data.spoiler.then_some((data.chat, data.message_id)),
         data.thumb_bytes.as_ref(),
     );
     let veiled = data.spoiler && !spoiler_revealed.get();

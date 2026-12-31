@@ -45,9 +45,7 @@ pub(crate) fn LivePhotoAttachment(
     let mode_state = rememberMutableStateOf(|| data.initial_mode);
     let playing_once = rememberMutableStateOf(|| false);
     let revealed = crate::media_cards::rememberMediaReveal(
-        data.chat,
-        data.message_id,
-        data.spoiler,
+        data.spoiler.then_some((data.chat, data.message_id)),
         data.bytes.as_ref(),
     );
     let error = rememberMutableStateOf(|| false);

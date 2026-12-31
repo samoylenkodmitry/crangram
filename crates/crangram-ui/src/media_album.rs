@@ -337,8 +337,10 @@ fn AlbumTile(
             ..
         }) => {
             let available = bytes.as_ref().is_some_and(|b| !b.is_empty());
-            let revealed =
-                crate::media_cards::rememberMediaReveal(chat_id, msg_id, spoiler, bytes.as_ref());
+            let revealed = crate::media_cards::rememberMediaReveal(
+                spoiler.then_some((chat_id, msg_id)),
+                bytes.as_ref(),
+            );
             let veiled = spoiler && !revealed.get();
             Box(
                 Modifier::empty()
@@ -404,9 +406,7 @@ fn AlbumTile(
             ..
         }) => {
             let revealed = crate::media_cards::rememberMediaReveal(
-                chat_id,
-                msg_id,
-                spoiler,
+                spoiler.then_some((chat_id, msg_id)),
                 thumb_bytes.as_ref(),
             );
             let veiled = spoiler && !revealed.get();
