@@ -1238,7 +1238,7 @@ fn business_bot_settings_show_granted_access_and_send_only_a_confirmed_revocatio
     let mut robot = render(snap, move |cmd| match cmd {
         ClientCommand::LoadBusinessBots => *read.borrow_mut() += 1,
         ClientCommand::DisconnectBusinessBot { bot, revision } => {
-            sink.borrow_mut().push((bot, revision))
+            sink.borrow_mut().push((bot, revision));
         }
         _ => {}
     });
