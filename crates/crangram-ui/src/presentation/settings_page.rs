@@ -6,6 +6,7 @@ pub(crate) enum SettingsPage {
     QuickReplies,
     BusinessReplies,
     BusinessAddress,
+    BusinessHours,
     BusinessLinks,
     StarsHistory,
     StarsSubscriptions,
