@@ -1228,6 +1228,21 @@ fn business_bot_settings_show_granted_access_and_send_only_a_confirmed_revocatio
             name: "Bookings (@booking_bot)".into(),
             audience: "All private chats except contacts".into(),
             permissions: vec!["Mark messages as read", "Transfer or spend your Stars"],
+            grant: crangram_client::BusinessBotGrant {
+                revision: 95,
+                bot: 513,
+                audience: crangram_client::BusinessAudience {
+                    contacts: true,
+                    exclude_selected: true,
+                    ..Default::default()
+                },
+                permissions: [
+                    crangram_client::BusinessBotPermission::ReadMessages,
+                    crangram_client::BusinessBotPermission::TransferStars,
+                ]
+                .into(),
+            },
+            exceptions: Vec::new(),
             can_disconnect: true,
         }]
         .into(),
@@ -1419,4 +1434,99 @@ fn the_bot_grant_starts_empty_and_requires_review_of_the_chats_and_rights() {
     assert!(grant.audience.contacts && !grant.audience.exclude_selected);
     assert_eq!(grant.audience.filter_count(), 1);
     assert_eq!(grant.permissions, [BusinessBotPermission::Reply].into());
+}
+
+#[test]
+fn business_access_edits_start_from_the_current_grant_and_require_review() {
+    use crangram_client::{
+        BusinessAudience, BusinessBot, BusinessBotGrant, BusinessBotPermission as Right,
+        BusinessBots, BusinessBotsStatus,
+    };
+    let grant = BusinessBotGrant {
+        revision: 5,
+        bot: 513,
+        audience: BusinessAudience {
+            new_chats: true,
+            ..Default::default()
+        },
+        permissions: [Right::Reply].into(),
+    };
+    let mut snap = business_settings();
+    snap.self_extended_profile.business_bots = BusinessBots {
+        status: BusinessBotsStatus::Ready,
+        revision: grant.revision,
+        entries: vec![BusinessBot {
+            id: grant.bot,
+            name: "Bookings".into(),
+            audience: "new chats except Bob".into(),
+            permissions: vec![Right::Reply.label()],
+            can_disconnect: true,
+            grant: grant.clone(),
+            exceptions: vec![(304, "Bob".into())],
+        }]
+        .into(),
+        candidate: None,
+    };
+    let snapshots = coroflow::MutableStateFlow::new(snap.clone());
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&writes);
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::UpdateBusinessBot(change) => sink.borrow_mut().push(change),
+        ClientCommand::ConnectBusinessBot(_) | ClientCommand::DisconnectBusinessBot { .. } => {
+            panic!("edits must keep the connection")
+        }
+        _ => {}
+    })
+    .with_snapshots(snapshots.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    let tap = |robot: &mut support::Robot, tag: &str| {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    tap(&mut robot, "open-settings-btn");
+    tap(&mut robot, "settings-business-bots");
+    robot.set_viewport(360, 800);
+    robot.wait_for_motion();
+    tap(&mut robot, "business-bot-edit-513");
+    robot
+        .find_by_text("The bot cannot access Bob.")
+        .assert_exists();
+    robot
+        .find_by_text("Additional permissions · 1")
+        .assert_exists();
+    let _ = robot.find_by_tag("bot-grant-review").click();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("bot-grant-dialog").exists());
+    for tag in [
+        "automatic-audience",
+        "automatic-contacts",
+        "automatic-audience",
+        "bot-grant-permissions",
+        "bot-grant-Reply",
+        "bot-grant-permissions",
+        "bot-grant-review",
+    ] {
+        tap(&mut robot, tag);
+    }
+    robot
+        .find_by_text("Update access for Bookings?")
+        .assert_exists();
+    robot
+        .find_by_text("No additional permissions")
+        .assert_exists();
+    tap(&mut robot, "bot-grant-cancel");
+    assert!(writes.borrow().is_empty());
+    tap(&mut robot, "bot-grant-review");
+    tap(&mut robot, "bot-grant-connect");
+    let mut expected = grant;
+    expected.permissions.clear();
+    expected.audience.contacts = true;
+    assert_eq!(writes.borrow().as_slice(), &[expected]);
+    tap(&mut robot, "bot-grant-review");
+    robot.find_by_tag("bot-grant-dialog").assert_exists();
+    snap.self_extended_profile.business_bots.revision += 1;
+    snapshots.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("bot-grant-dialog").exists());
+    assert_eq!(writes.borrow().len(), 1);
 }

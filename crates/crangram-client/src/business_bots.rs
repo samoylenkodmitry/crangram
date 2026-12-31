@@ -12,6 +12,10 @@ pub struct BusinessBot {
     pub audience: String,
     /// Additional actions allowed by the account owner.
     pub permissions: Vec<&'static str>,
+    /// Current recipient filters and actions. The revision binds edits to this server response.
+    pub grant: BusinessBotGrant,
+    /// Telegram always excludes these private chats in addition to the selected filters.
+    pub exceptions: Vec<(i64, String)>,
     /// Whether the bot can be addressed for revocation.
     pub can_disconnect: bool,
 }
@@ -88,8 +92,8 @@ macro_rules! business_rights {
             pub const fn label(self)->&'static str{
                 match self { $(Self::$right=>$label,)+ }
             }
-            pub(crate) fn granted(r:&crangram_tl::api::types::BusinessBotRights)->Vec<&'static str>{
-                [$(r.$field.then_some($label),)+].into_iter().flatten().collect()
+            pub(crate) fn selected(r:&crangram_tl::api::types::BusinessBotRights)->std::collections::BTreeSet<Self>{
+                [$(r.$field.then_some(Self::$right),)+].into_iter().flatten().collect()
             }
             pub(crate) fn rights(selected:&std::collections::BTreeSet<Self>)->crangram_tl::api::types::BusinessBotRights{
                 crangram_tl::api::types::BusinessBotRights{$($field:selected.contains(&Self::$right),)+}

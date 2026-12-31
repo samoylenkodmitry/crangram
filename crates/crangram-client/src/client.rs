@@ -3313,6 +3313,7 @@ impl TelegramClient {
             ClientCommand::ConnectBusinessBot(grant) => {
                 business_bots::connect(self, grant);
             }
+            ClientCommand::UpdateBusinessBot(grant) => business_bots::update(self, grant),
             ClientCommand::LoadBusinessBots => business_bots::load(self),
             ClientCommand::DisconnectBusinessBot { bot, revision } => {
                 business_bots::revoke(self, bot, revision);

@@ -8,6 +8,7 @@ pub(crate) struct BusinessGrantEditor {
     _scope: MainScope,
     telegram: TelegramRepository,
     form: MutableStateFlow<BusinessBotGrant>,
+    initial: Option<BusinessBotGrant>,
 }
 impl BusinessGrantEditor {
     pub(crate) fn new(
@@ -15,16 +16,18 @@ impl BusinessGrantEditor {
         telegram: TelegramRepository,
         bot: i64,
         revision: u64,
+        initial: Option<BusinessBotGrant>,
     ) -> Self {
         Self {
             _scope: scope,
             telegram,
-            form: MutableStateFlow::new(BusinessBotGrant {
+            form: MutableStateFlow::new(initial.clone().unwrap_or_else(|| BusinessBotGrant {
                 revision,
                 bot,
                 audience: Default::default(),
                 permissions: Default::default(),
-            }),
+            })),
+            initial,
         }
     }
     pub(crate) fn form(&self) -> StateFlow<BusinessBotGrant> {
@@ -42,10 +45,16 @@ impl BusinessGrantEditor {
             }
         });
     }
+    pub(crate) fn changed(&self, grant: &BusinessBotGrant) -> bool {
+        self.initial.as_ref() != Some(grant) && !grant.audience.is_empty()
+    }
     pub(crate) fn on_confirm(&self, review: BusinessBotGrant) {
-        if review == self.form.value() && !review.audience.is_empty() {
-            self.telegram
-                .dispatch(ClientCommand::ConnectBusinessBot(review));
+        if review == self.form.value() && self.changed(&review) {
+            self.telegram.dispatch(if self.initial.is_some() {
+                ClientCommand::UpdateBusinessBot(review)
+            } else {
+                ClientCommand::ConnectBusinessBot(review)
+            });
         }
     }
 }

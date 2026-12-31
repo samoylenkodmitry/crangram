@@ -493,8 +493,9 @@ impl SettingsViewModel {
         scope: MainScope,
         bot: i64,
         revision: u64,
+        initial: Option<crangram_client::BusinessBotGrant>,
     ) -> super::BusinessGrantEditor {
-        super::BusinessGrantEditor::new(scope, self.telegram.clone(), bot, revision)
+        super::BusinessGrantEditor::new(scope, self.telegram.clone(), bot, revision, initial)
     }
 
     pub(crate) fn on_open_business_bots(&self) {
