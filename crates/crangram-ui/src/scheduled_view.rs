@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    OutboxStatus, ScheduleDate, ScheduledField, ScheduledMessage, ScheduledOutbox, TopicHistory,
-    client::DraftTarget,
+    OutboxStatus, ScheduleDate, ScheduledField, ScheduledMessage, ScheduledOutbox,
+    ScheduledRecovery, TopicHistory, client::DraftTarget,
 };
 use cranpose::{
     prelude::{
@@ -286,6 +286,27 @@ fn ScheduledRow(
                 Modifier::empty(),
                 text_style(15.0, FontWeight::NORMAL, palette.text_primary),
             );
+            if let Some(recovery) = row.body.as_ref().and_then(|b| b.recovery.as_ref()) {
+                let (title, local) = match recovery {
+                    ScheduledRecovery::Resume(value) => ("Edit unconfirmed", value),
+                    ScheduledRecovery::Changed(value) => ("Scheduled message changed", value),
+                };
+                Text(
+                    title,
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
+                );
+                TextWithOptions(
+                    if local.is_empty() {
+                        "Remove caption".into()
+                    } else {
+                        local.to_string()
+                    },
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                    single_line_options(),
+                );
+            }
             if ready {
                 let item = row.clone();
                 let confirm = confirm.clone();
@@ -296,7 +317,6 @@ fn ScheduledRow(
                         .cross_axis_spacing(6.0),
                     move || {
                         if let Some(selection) = &confirm {
-                            let delete = matches!(selection, Selection::Delete(_));
                             PillButton(
                                 "Cancel".into(),
                                 palette.sidebar_bg,
@@ -304,7 +324,9 @@ fn ScheduledRow(
                                 Modifier::empty().test_tag("scheduled-cancel"),
                                 move || vm.get().on_select(None),
                             );
-                            let (title, bg, fg) = if delete {
+                            let (title, bg, fg) = if matches!(selection, Selection::Discard(_)) {
+                                ("Discard edit", palette.danger_soft, palette.danger_red)
+                            } else if matches!(selection, Selection::Delete(_)) {
                                 ("Confirm delete", palette.danger_soft, palette.danger_red)
                             } else {
                                 ("Confirm send", palette.accent_soft, palette.accent_text)
@@ -319,20 +341,59 @@ fn ScheduledRow(
                         } else {
                             let id = item.id.0;
                             if let Some(body) = &item.body {
-                                let original = item.clone();
-                                let title = match body.field {
-                                    ScheduledField::Text => "Edit text",
-                                    ScheduledField::Caption => "Edit caption",
-                                };
-                                PillButton(
-                                    title.into(),
-                                    palette.accent_soft,
-                                    palette.accent_text,
-                                    Modifier::empty().test_tag(format!("scheduled-content-{id}")),
-                                    move || {
-                                        vm.get().on_select(Some(Selection::Edit(original.clone())));
-                                    },
-                                );
+                                if let Some(ScheduledRecovery::Changed(local)) = &body.recovery {
+                                    if !local.is_empty() {
+                                        let copy = Arc::clone(local);
+                                        PillButton(
+                                            "Copy edit".into(),
+                                            palette.sidebar_bg,
+                                            palette.text_primary,
+                                            Modifier::empty()
+                                                .test_tag(format!("scheduled-copy-{id}")),
+                                            move || {
+                                                cranpose::clipboard_session::clipboard_write_text(
+                                                    &copy,
+                                                );
+                                            },
+                                        );
+                                    }
+                                } else {
+                                    let original = item.clone();
+                                    let title = if body.recovery.is_some() {
+                                        "Resume edit"
+                                    } else {
+                                        match body.field {
+                                            ScheduledField::Text => "Edit text",
+                                            ScheduledField::Caption => "Edit caption",
+                                        }
+                                    };
+                                    PillButton(
+                                        title.into(),
+                                        palette.accent_soft,
+                                        palette.accent_text,
+                                        Modifier::empty()
+                                            .test_tag(format!("scheduled-content-{id}")),
+                                        move || {
+                                            vm.get()
+                                                .on_select(Some(Selection::Edit(original.clone())));
+                                        },
+                                    );
+                                }
+                                if body.recovery.is_some() {
+                                    let original = item.clone();
+                                    PillButton(
+                                        "Discard".into(),
+                                        palette.sidebar_bg,
+                                        palette.danger_red,
+                                        Modifier::empty()
+                                            .test_tag(format!("scheduled-discard-{id}")),
+                                        move || {
+                                            vm.get().on_select(Some(Selection::Discard(
+                                                original.clone(),
+                                            )));
+                                        },
+                                    );
+                                }
                             }
                             let send = item.clone();
                             let edit = item.clone();
@@ -391,7 +452,12 @@ fn EditContent(
     let Some(body) = row.body.as_ref() else {
         return;
     };
-    let field = remember(|| TextFieldState::new(body.text.as_ref())).with(|s| *s);
+    let initial = match &body.recovery {
+        Some(ScheduledRecovery::Resume(local)) => local.as_ref(),
+        Some(ScheduledRecovery::Changed(_)) => return,
+        None => body.text.as_ref(),
+    };
+    let field = remember(|| TextFieldState::new(initial)).with(|s| *s);
     let valid = rememberMutableStateOf(|| false);
     let content = body.clone();
     CollectFlow(field, snapshotFlow(move || field.text()), move |text| {

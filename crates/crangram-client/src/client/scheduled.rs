@@ -7,7 +7,7 @@ use crangram_tl::{
     api::{enums, functions::messages},
 };
 
-use super::{DraftTarget, PendingRpc, TelegramClient, sync};
+use super::{DraftTarget, PendingRpc, TelegramClient, scheduled_edits, sync};
 use crate::{
     ChatId, DirtySlices, OutboxStatus, ScheduledAction, ScheduledOutbox, ScheduledSend,
     schedule_now, scheduled_timestamp,
@@ -191,10 +191,10 @@ pub(super) fn fail(c: &mut TelegramClient, id: i64, reason: String) {
 
 fn request(c: &mut TelegramClient, rpc: &impl TlFunction, status: OutboxStatus) {
     let Some(session) = &mut c.outbox else { return };
-    let pending = if status == OutboxStatus::Loading {
-        PendingRpc::ScheduledHistory
-    } else {
-        PendingRpc::ScheduledChange
+    let pending = match status {
+        OutboxStatus::Updating(id) => PendingRpc::ScheduledChange(session.view.chat, id),
+        OutboxStatus::Loading => PendingRpc::ScheduledHistory,
+        _ => return,
     };
     let view = Arc::make_mut(&mut session.view);
     session.changed_during_load = false;
@@ -224,15 +224,27 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         return;
     };
     if action == ScheduledAction::Open && c.outbox.is_none() {
-        let Some(view) = ScheduledOutbox::open_for(chat, c.topic_id()) else {
+        let Some(mut view) = ScheduledOutbox::open_for(chat, c.topic_id()) else {
             return;
         };
+        // A write outlives its sheet. A new snapshot could still show the pre-edit row.
+        let outstanding = c.pending_rpcs.iter().find_map(|(&request, rpc)| match rpc {
+            PendingRpc::ScheduledChange(owner, id) if *owner == chat => Some((request, *id)),
+            _ => None,
+        });
+        if let Some((_, id)) = outstanding {
+            view.status = OutboxStatus::Updating(id);
+        }
         c.outbox = Some(Session {
             view: Arc::new(view),
-            pending: None,
+            pending: outstanding.map(|(request, _)| request),
             changed_during_load: false,
         });
-        load(c, peer);
+        if outstanding.is_none() {
+            load(c, peer);
+        } else {
+            c.mark_dirty_slices(DirtySlices::SCHEDULED);
+        }
         return;
     }
     let Some(session) = c
@@ -250,7 +262,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         return;
     }
     let id = match &action {
-        ScheduledAction::Edit { original, .. } => original.id,
+        ScheduledAction::Edit { original, .. } | ScheduledAction::DiscardEdit(original) => {
+            original.id
+        }
         ScheduledAction::Refresh => return load(c, peer),
         ScheduledAction::Delete(id)
         | ScheduledAction::SendNow(id)
@@ -265,6 +279,11 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
     }
     let updating = OutboxStatus::Updating(id);
     match action {
+        ScheduledAction::DiscardEdit(original)
+            if &original == row && original.body.as_ref().is_some_and(|b| b.recovery.is_some()) =>
+        {
+            scheduled_edits::discard(c, chat, id);
+        }
         ScheduledAction::SendNow(_) => request(
             c,
             &messages::SendScheduledMessages {
@@ -282,6 +301,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
             updating,
         ),
         ScheduledAction::Edit { .. } | ScheduledAction::Reschedule(_, _) => {
+            let mut copy = None;
             let mut edit = messages::EditMessage {
                 no_webpage: false,
                 invert_media: row.invert_media,
@@ -317,6 +337,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                     };
                     let spans: Vec<_> =
                         crate::rich_text::edited_spans(&body.text, &text, &body.entities).collect();
+                    if !crate::updates::chat_protected(chat, &c.chats) {
+                        copy = scheduled_edits::prepare(row, &text, &spans);
+                    }
                     edit.entities = Some(crate::rich_text::encode_entities(&text, &spans));
                     edit.no_webpage = body.no_webpage;
                     edit.message = Some(text);
@@ -324,6 +347,11 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                 _ => return,
             }
             request(c, &edit, updating);
+            if let Some(copy) = copy
+                && c.outbox.as_ref().is_some_and(|s| s.pending.is_some())
+            {
+                scheduled_edits::remember(c, chat, id, copy);
+            }
         }
         _ => {}
     }
@@ -340,10 +368,15 @@ pub(super) fn on_history(c: &mut TelegramClient, id: i64, body: &[u8]) {
         dispatch(c, chat, ScheduledAction::Refresh);
         return;
     }
-    if enums::messages::Messages::from_bytes(body)
-        .is_ok_and(|h| Arc::make_mut(&mut session.view).replace_history(h))
-    {
+    let history = enums::messages::Messages::from_bytes(body);
+    let coverage = if matches!(&history, Ok(enums::messages::Messages::Messages(_))) {
+        scheduled_edits::Coverage::Complete
+    } else {
+        scheduled_edits::Coverage::Partial
+    };
+    if history.is_ok_and(|h| Arc::make_mut(&mut session.view).replace_history(h)) {
         session.pending = None;
+        scheduled_edits::reconcile(c, coverage);
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     } else {
         fail(c, id, "Telegram did not return scheduled messages.".into());
@@ -368,10 +401,12 @@ pub(super) fn on_change(c: &mut TelegramClient, id: i64, body: &[u8], now_ms: u6
 }
 
 pub(super) fn on_update(c: &mut TelegramClient, update: &enums::Update) {
+    scheduled_edits::on_update(c, update);
     if let Some(session) = &mut c.outbox
         && Arc::make_mut(&mut session.view).apply_update(update)
     {
         session.changed_during_load |= session.view.status == OutboxStatus::Loading;
+        scheduled_edits::reconcile(c, scheduled_edits::Coverage::Partial);
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     }
 }

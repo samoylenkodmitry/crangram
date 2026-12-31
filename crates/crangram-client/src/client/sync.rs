@@ -1858,7 +1858,7 @@ pub(crate) fn register_extracted_media(
     }
 }
 
-fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<super::MediaObjectId> {
+pub(crate) fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<super::MediaObjectId> {
     match media {
         Some(enums::MessageMedia::Photo(p)) => match p.photo.as_ref() {
             Some(enums::Photo::Photo(photo)) => Some(super::MediaObjectId::Photo(photo.id)),

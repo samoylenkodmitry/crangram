@@ -28,6 +28,9 @@ pub(crate) fn original(
         return body;
     }
     let mut bytes = body.to_vec();
+    if let Some(group) = row.grouped_id {
+        bytes.extend_from_slice(&group.to_le_bytes());
+    }
     match (&row.attachment, media) {
         (Some(crate::MessageAttachment::WebPage { url, layout, .. }), _) => {
             write_preview(
@@ -51,19 +54,29 @@ pub(crate) fn original(
     crangram_crypto::sha256(&bytes)
 }
 
-fn key(session: &SessionRecord) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Queue {
+    History,
+    Scheduled,
+}
+
+fn key(session: &SessionRecord, queue: Queue) -> Option<String> {
+    let suffix = match queue {
+        Queue::History => "edits",
+        Queue::Scheduled => "scheduled_edits",
+    };
     session
         .account_key()
-        .map(|account| format!("{}edits", prefix(account)))
+        .map(|account| format!("{}{suffix}", prefix(account)))
 }
 
 fn invalid() -> ClientError {
     ClientError::InvalidState("invalid interrupted edit record")
 }
 
-pub(crate) fn load(session: &SessionRecord) -> Result<Edits, ClientError> {
+pub(crate) fn load(session: &SessionRecord, queue: Queue) -> Result<Edits, ClientError> {
     let mut edits = Edits::new();
-    let Some(name) = key(session) else {
+    let Some(name) = key(session, queue) else {
         return Ok(edits);
     };
     let Some(bytes) = blob_store().read(STORE_NAMESPACE, &name)? else {
@@ -89,15 +102,21 @@ pub(crate) fn load(session: &SessionRecord) -> Result<Edits, ClientError> {
                 read_preview(&mut input, tag)?
             },
         };
-        if edit.text.trim().is_empty() || edits.insert((chat, id), edit).is_some() {
+        if (queue == Queue::History && edit.text.trim().is_empty())
+            || edits.insert((chat, id), edit).is_some()
+        {
             return Err(invalid());
         }
     }
     Ok(edits)
 }
 
-pub(crate) fn save(session: &SessionRecord, edits: &Edits) -> Result<(), ClientError> {
-    let Some(name) = key(session) else {
+pub(crate) fn save(
+    session: &SessionRecord,
+    queue: Queue,
+    edits: &Edits,
+) -> Result<(), ClientError> {
+    let Some(name) = key(session, queue) else {
         return Ok(());
     };
     if edits.is_empty() {

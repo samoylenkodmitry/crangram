@@ -18,6 +18,8 @@ pub(super) fn queue(status: OutboxStatus) -> AppSnapshot {
             date: ScheduleDate::At(1_893_456_000),
             text: "Check the report".into(),
             body: Some(crangram_client::ScheduledBody {
+                revision: None,
+                recovery: None,
                 text: "Check the report".into(),
                 field: crangram_client::ScheduledField::Text,
                 entities: Arc::default(),

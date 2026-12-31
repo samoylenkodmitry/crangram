@@ -15,7 +15,7 @@ use crate::{
 };
 
 #[composable]
-pub(super) fn EditRecovery(
+pub(crate) fn EditRecovery(
     edit: InterruptedEdit,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,

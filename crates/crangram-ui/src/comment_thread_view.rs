@@ -869,6 +869,7 @@ fn DiscussionPane(
                                                     AlbumBubbleData {
                                                         chat_id: root_chat,
                                                         items: Arc::clone(&album_items),
+                                                        interrupted_edits: Arc::default(),
                                                         is_group: false,
                                                         grouped_with_prev: false,
                                                         grouped_with_next: false,
@@ -992,6 +993,7 @@ fn DiscussionPane(
                                                     AlbumBubbleData {
                                                         chat_id: group_chat,
                                                         items: Arc::clone(&album_items),
+                                                        interrupted_edits: Arc::default(),
                                                         is_group: true,
                                                         grouped_with_prev,
                                                         grouped_with_next,

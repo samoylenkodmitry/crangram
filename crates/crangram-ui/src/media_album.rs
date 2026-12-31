@@ -30,6 +30,7 @@ use crate::{
 pub(crate) struct AlbumBubbleData {
     pub(crate) chat_id: ChatId,
     pub(crate) items: Arc<[ChatMessage]>,
+    pub(crate) interrupted_edits: Arc<[crangram_client::InterruptedEdit]>,
     pub(crate) is_group: bool,
     pub(crate) grouped_with_prev: bool,
     pub(crate) grouped_with_next: bool,
@@ -123,13 +124,12 @@ pub(crate) fn MediaAlbumBubble(
             .map_or(&[], |(_, reactions)| reactions.as_slice()),
     );
     let media_vm = data.media_vm;
-    let items_arc = Arc::clone(&data.items);
 
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(layout.arrangement()),
         move || {
-            let items_col = Arc::clone(&items_arc);
+            let album = data.clone();
             let caption_col = caption_msg.clone();
             let meta_col = meta.clone();
             let sender_col = sender_name.clone();
@@ -144,7 +144,7 @@ pub(crate) fn MediaAlbumBubble(
                     .vertical_arrangement(LinearArrangement::SpacedBy(3.0))
                     .horizontal_alignment(layout.alignment()),
                 move || {
-                    let items_body = Arc::clone(&items_col);
+                    let stack = album.clone();
                     let caption_body = caption_col.clone();
                     let meta_body = meta_col.clone();
                     let sender_body = sender_col.clone();
@@ -200,14 +200,7 @@ pub(crate) fn MediaAlbumBubble(
                                     ),
                                 );
                             }
-                            AlbumStack(
-                                chat_id,
-                                Arc::clone(&items_body),
-                                album_width,
-                                lightbox_photo,
-                                media_vm,
-                                palette,
-                            );
+                            AlbumStack(stack.clone(), album_width, lightbox_photo, palette, vm);
                             if let Some(cap) = caption_body.clone() {
                                 Box(
                                     Modifier::empty().padding_horizontal(4.0),
@@ -272,12 +265,11 @@ pub(crate) fn MediaAlbumBubble(
 
 #[composable]
 fn AlbumStack(
-    chat_id: ChatId,
-    items: Arc<[ChatMessage]>,
+    data: AlbumBubbleData,
     album_width: f32,
     lightbox_photo: MutableState<Option<LightboxPhoto>>,
-    media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
 ) {
     Column(
         Modifier::empty()
@@ -286,7 +278,7 @@ fn AlbumStack(
             .clip_to_bounds(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
         move || {
-            for message in items.iter() {
+            for message in data.items.iter() {
                 let Some(
                     MessageAttachment::Photo { width, height, .. }
                     | MessageAttachment::Video { width, height, .. },
@@ -299,15 +291,28 @@ fn AlbumStack(
                 } else {
                     album_width
                 };
-                AlbumTile(
-                    chat_id,
-                    message.clone(),
-                    album_width,
-                    tile_height,
-                    lightbox_photo,
-                    media_vm,
-                    palette,
-                );
+                cranpose::prelude::key(message.id, || {
+                    AlbumTile(
+                        data.chat_id,
+                        message.clone(),
+                        album_width,
+                        tile_height,
+                        lightbox_photo,
+                        data.media_vm,
+                        palette,
+                    );
+                    if let Some(edit) = data
+                        .interrupted_edits
+                        .iter()
+                        .find(|edit| edit.message_id == message.id)
+                    {
+                        crate::message_view::interrupted_edit::EditRecovery(
+                            edit.clone(),
+                            palette,
+                            vm,
+                        );
+                    }
+                });
             }
         },
     );

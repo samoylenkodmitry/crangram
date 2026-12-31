@@ -23,8 +23,7 @@ fn eligible(c: &TelegramClient, chat: ChatId, row: &ChatMessage) -> bool {
         && (matches!(
             row.attachment,
             None | Some(MessageAttachment::WebPage { .. })
-        ) || (row.grouped_id.is_none()
-            && row.can_replace_media(chat)
+        ) || (row.can_replace_media(chat)
             && matches!(
                 c.message_media_ids.get(&(chat.stable_key(), row.id)),
                 Some(MediaObjectId::Photo(_) | MediaObjectId::Document(_))
@@ -70,7 +69,7 @@ pub(super) fn prepare(
     {
         return Err("The original changed. Review the message before editing again.");
     }
-    // Standalone text and caption edits belong to a bubble in the open conversation.
+    // An album caption belongs to the actual item, even when several tiles share a bubble.
     let Some(original) = row.filter(|m| c.active_chat == Some(chat) && eligible(c, chat, m)) else {
         return Ok(None);
     };
@@ -84,7 +83,7 @@ pub(super) fn prepare(
 }
 
 fn persist(c: &mut TelegramClient) {
-    if let Err(err) = edits::save(&c.session, &c.interrupted_edits) {
+    if let Err(err) = edits::save(&c.session, edits::Queue::History, &c.interrupted_edits) {
         log::warn!("interrupted edit storage: {err}");
         c.status_banner = Some("Could not update the local edit copy.".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
@@ -135,7 +134,7 @@ pub(super) fn reconcile(c: &mut TelegramClient, chat: ChatId, row: &ChatMessage)
     };
     let card_matches = match &edit.preview {
         LinkPreview::Automatic => true,
-        LinkPreview::Hidden => row.attachment.is_none(),
+        LinkPreview::Hidden => !matches!(row.attachment, Some(MessageAttachment::WebPage { .. })),
         LinkPreview::Selected { url, layout } => {
             matches!(&row.attachment,
                 Some(MessageAttachment::WebPage { url: actual, layout: style, .. })
