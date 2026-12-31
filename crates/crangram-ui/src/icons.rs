@@ -71,6 +71,10 @@ pub(crate) enum IconKind {
     ChevronDown,
     At,
     Heart,
+    ArrowRight,
+    QrCode,
+    Passkey,
+    Gear,
 }
 
 impl IconKind {
@@ -130,6 +134,10 @@ impl IconKind {
             Self::ChevronDown => "More",
             Self::At => "Mentions",
             Self::Heart => "Reactions",
+            Self::ArrowRight => "Continue",
+            Self::QrCode => "QR code",
+            Self::Passkey => "Passkey",
+            Self::Gear => "Settings",
         }
     }
 }
@@ -163,17 +171,6 @@ pub(crate) fn BrandMark(size: f32) {
             Stroke::new((s * 0.025).clamp(0.8, 1.8)),
         );
         draw_plane(scope, s);
-    });
-}
-
-/// The plane of the brand mark alone.
-#[composable]
-pub(crate) fn PaperPlane(size: f32) {
-    Canvas(Modifier::empty().size_points(size, size), move |scope| {
-        let side = scope.size().width.min(scope.size().height);
-        if side > 0.0 {
-            draw_plane(scope, side);
-        }
     });
 }
 
@@ -393,6 +390,53 @@ fn rect_of(s: f32, x: f32, y: f32, w: f32, h: f32) -> Rect {
             height: h * s,
         },
     )
+}
+
+// A person who holds a key.
+fn draw_passkey(scope: &mut dyn DrawScope, s: f32, brush: Brush, stroke: Stroke) {
+    scope.draw_circle_stroked(brush.clone(), pt(s, 0.42, 0.27), s * 0.17, stroke);
+    let mut shoulders = Path::new();
+    shoulders.move_to(pt(s, 0.10, 0.90));
+    shoulders.cubic_to(pt(s, 0.10, 0.66), pt(s, 0.22, 0.56), pt(s, 0.40, 0.56));
+    shoulders.line_to(pt(s, 0.50, 0.56));
+    scope.draw_path(&shoulders, brush.clone(), DrawStyle::Stroke(stroke));
+    scope.draw_circle_stroked(brush.clone(), pt(s, 0.77, 0.58), s * 0.12, stroke);
+    let mut shaft = Path::new();
+    for (index, (x, y)) in [(0.68, 0.67), (0.50, 0.86), (0.59, 0.93), (0.64, 0.87)]
+        .into_iter()
+        .enumerate()
+    {
+        if index == 0 {
+            shaft.move_to(pt(s, x, y));
+        } else {
+            shaft.line_to(pt(s, x, y));
+        }
+    }
+    scope.draw_path(&shaft, brush, DrawStyle::Stroke(stroke));
+}
+
+fn draw_gear(scope: &mut dyn DrawScope, s: f32, brush: Brush, stroke: Stroke) {
+    const TEETH: usize = 8;
+    let turn = PI / TEETH as f32;
+    let mut rim = Path::new();
+    for tooth in 0..TEETH {
+        let middle = 2.0 * turn * tooth as f32;
+        for (index, (way, reach)) in [(-0.62, 0.32), (-0.36, 0.43), (0.36, 0.43), (0.62, 0.32)]
+            .into_iter()
+            .enumerate()
+        {
+            let (sin, cos) = (middle + way * turn).sin_cos();
+            let corner = pt(s, 0.5 + reach * cos, 0.5 + reach * sin);
+            if tooth == 0 && index == 0 {
+                rim.move_to(corner);
+            } else {
+                rim.line_to(corner);
+            }
+        }
+    }
+    rim.close();
+    scope.draw_path(&rim, brush.clone(), DrawStyle::Stroke(stroke));
+    scope.draw_circle_stroked(brush, pt(s, 0.5, 0.5), s * 0.14, stroke);
 }
 
 fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
@@ -801,6 +845,27 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             scope.draw_line(brush.clone(), pt(s, 0.80, 0.48), pt(s, 0.36, 0.48), stroke);
             scope.draw_arc(brush, pt(s, 0.36, 0.66), s * 0.18, PI, PI * 0.5, stroke);
         }
+        IconKind::ArrowRight => {
+            for (a, b, c, d) in [
+                (0.12, 0.50, 0.86, 0.50),
+                (0.60, 0.25, 0.86, 0.50),
+                (0.60, 0.75, 0.86, 0.50),
+            ] {
+                scope.draw_line(brush.clone(), pt(s, a, b), pt(s, c, d), stroke);
+            }
+        }
+        IconKind::QrCode => {
+            for (x, y) in [(0.10, 0.10), (0.56, 0.10), (0.10, 0.56), (0.56, 0.56)] {
+                scope.draw_round_rect_at_stroked(
+                    rect_of(s, x, y, 0.34, 0.34),
+                    brush.clone(),
+                    radii,
+                    thin,
+                );
+            }
+        }
+        IconKind::Passkey => draw_passkey(scope, s, brush, thin),
+        IconKind::Gear => draw_gear(scope, s, brush, thin),
         IconKind::ChevronRight => {
             scope.draw_line(brush.clone(), pt(s, 0.36, 0.24), pt(s, 0.64, 0.50), stroke);
             scope.draw_line(brush, pt(s, 0.64, 0.50), pt(s, 0.36, 0.76), stroke);

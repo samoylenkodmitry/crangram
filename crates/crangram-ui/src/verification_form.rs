@@ -130,7 +130,7 @@ pub(crate) fn CodeForm(state: AuthViewState, palette: CrangramPalette, vm: Handl
         CodeDelivery::Fragment(..) | CodeDelivery::Firebase
     ) {
         PillButtonEnabled(
-            "Sign in with QR".into(),
+            "Sign in with QR code".into(),
             palette.surface_elevated,
             palette.accent_text,
             !state.auth_busy,

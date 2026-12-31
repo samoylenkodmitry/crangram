@@ -1,6 +1,7 @@
 // Application services and reactive repositories isolated from Cranpose UI types.
 
 mod appearance;
+mod countries;
 mod folder_tags;
 mod glass_style;
 mod glass_tuning;
@@ -13,6 +14,7 @@ pub(crate) use appearance::{
     Appearance, AppearanceRepository, AutoNightMode, Backdrop, ChatSwipeAction, GlassTint,
     PowerSavingPrefs, PowerSavingThreshold,
 };
+pub(crate) use countries::{COUNTRIES, Country};
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 pub(crate) use folder_tags::{FolderLabel, FolderTags};

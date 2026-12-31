@@ -20,7 +20,7 @@ use crate::{
 
 const OUTLINE_DP: f32 = 0.34;
 // The light on the inner line comes from the upper left, and returns from the lower right.
-const INNER_LIGHT: f32 = -2.3;
+const INNER_LIGHT: f32 = 0.98;
 
 /// The glass of the app under this part of the UI.
 #[derive(Clone, Copy, PartialEq)]

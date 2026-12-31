@@ -118,7 +118,13 @@ impl TideFrame {
             height_dp: height * stir,
             length_dp: WAVE_LENGTH,
             phase: self.wave,
+            drop: 1.0,
         }
+    }
+
+    /// The phase of the waves on the edges of the glass, in radians.
+    pub(crate) fn wave_phase(&self) -> f32 {
+        self.wave
     }
 
     pub(crate) fn write(&self, shader: &mut RuntimeShader) {
