@@ -812,3 +812,45 @@ fn a_locked_album_shows_public_thumbnails_and_metadata_without_a_gallery() {
     assert!(!robot.find_by_text("Save").exists());
     assert!(!robot.find_by_text("Share").exists());
 }
+
+#[test]
+fn reconnect_refreshes_only_stale_previews_inside_the_viewport() {
+    let mut post = photo_message(120, "Protected post");
+    post.protected = true;
+    post.attachment = Some(MessageAttachment::PaidPreview {
+        price: "1 Star".into(),
+        items: vec![crangram_client::PaidPreviewItem {
+            description: "Photo".into(),
+            thumbnail: None,
+        }],
+    });
+    let mut snap = conversation();
+    snap.active_messages = (80..=120)
+        .map(|id| {
+            let mut row = post.clone();
+            row.id = id;
+            row.text = format!("Protected post {id}");
+            row
+        })
+        .collect();
+    snap.stale_paid_previews = vec![80, 120];
+    snap.connection = crangram_client::ConnectionStatus::Disconnected;
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::RefreshPaidPreviews { chat, visible } = cmd {
+            sink.borrow_mut().push((chat, visible));
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    robot.wait_for_motion();
+    assert!(sent.borrow().is_empty());
+    robot.find_by_text("Protected post 120").assert_exists();
+    assert!(!robot.find_by_text("Protected post 80").exists());
+    snap.connection = crangram_client::ConnectionStatus::Connected;
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert_eq!(sent.borrow().as_slice(), &[(CHAT, vec![120])]);
+}

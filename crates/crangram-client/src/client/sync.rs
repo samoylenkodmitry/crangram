@@ -1663,6 +1663,7 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
         return;
     };
     if let Some(items) = crate::paid_media::previews(&update.extended_media) {
+        c.paid_recovery.received(key);
         if let Some(crate::MessageAttachment::PaidPreview { items: current, .. }) =
             &mut list[index].attachment
         {
@@ -1705,6 +1706,7 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
     let last = list.len();
     list.push(extracted.message);
     list.swap(index, last);
+    c.paid_recovery.received(key);
     c.message_media_ids.insert(key, object);
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
@@ -2081,6 +2083,7 @@ pub(crate) fn ingest_message(
     };
     if let enums::Message::Message(m) = msg {
         let key = (extracted.chat.stable_key(), extracted.message.id);
+        c.paid_recovery.received(key);
         match media_object_id(m.media.as_ref()) {
             Some(id) => {
                 c.message_media_ids.insert(key, id);

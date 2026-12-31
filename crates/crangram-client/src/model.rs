@@ -2280,6 +2280,8 @@ pub struct AppSnapshot {
     pub active_chat: Option<ChatId>,
     /// Messages in the active chat (oldest to newest).
     pub active_messages: Vec<ChatMessage>,
+    /// Active locked messages received before the last disconnect, in timeline order.
+    pub stale_paid_previews: Vec<i64>,
     /// Link preview choice of the active chat or forum topic draft.
     pub active_draft_preview: crate::DraftPreviewPreference,
     /// Live metadata for the selected link in the active cloud composer.
@@ -2598,6 +2600,13 @@ pub enum ClientCommand {
     LoadMoreDialogs,
     /// Loads older messages for the active chat.
     LoadOlderHistory,
+    /// Rechecks visible locked posts after reconnecting without starting a purchase.
+    RefreshPaidPreviews {
+        /// Conversation currently in view.
+        chat: ChatId,
+        /// Message IDs intersecting the viewport.
+        visible: Vec<i64>,
+    },
     /// Repeat the failed history request for the visible conversation.
     RetryHistory,
     /// Hide the visible conversation's history warning.

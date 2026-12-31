@@ -71,6 +71,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) source: Option<ChatId>,
     pub(crate) has_discussion: bool,
     pub(crate) active_messages: Arc<[ChatMessage]>,
+    pub(crate) stale_paid_previews: Arc<[i64]>,
     pub(crate) interrupted_edits: Arc<[crangram_client::InterruptedEdit]>,
     pub(crate) active_draft_reply: Option<crangram_client::AttachmentReply>,
     pub(crate) active_draft_external: Option<crangram_client::SelectedQuote>,
@@ -174,6 +175,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
     MessagesSlice {
         source: snap.active_chat,
         has_discussion: snap.has_discussion,
+        stale_paid_previews: Arc::from(snap.stale_paid_previews.as_slice()),
         active_messages: Arc::from(snap.active_messages.as_slice()),
         active_draft_reply: snap.active_draft_reply.clone(),
         active_draft_external: snap.active_draft_external.clone(),
