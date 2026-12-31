@@ -1134,6 +1134,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         | enums::Update::QuickReplyMessage(_)
         | enums::Update::DeleteQuickReplyMessages(_) => super::quick_replies::invalidate(c),
         enums::Update::StarsBalance(update) => super::stars_balance::changed(c, &update.balance),
+        enums::Update::StarsRevenueStatus(update) => super::channel_revenue::changed(c, update),
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);
         }
@@ -1886,6 +1887,7 @@ fn ingest_profiles(
                 c.mark_dirty_slices(DirtySlices::CHAT_INFO);
             }
             c.chats.insert(rec.id, rec);
+            super::channel_revenue::check_owner(c, cid);
             super::channel_direct_messages::refresh_price(c, cid);
             super::group_moderation::refresh_rights(c, cid);
             if prev_protected != Some(new_protected) {

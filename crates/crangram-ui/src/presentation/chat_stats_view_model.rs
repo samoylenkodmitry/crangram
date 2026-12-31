@@ -25,6 +25,11 @@ impl ChatStatsViewModel {
             .dispatch(ClientCommand::OpenChatStats { chat });
     }
 
+    pub(crate) fn on_revenue(&self, chat: ChatId, unit: crangram_client::RevenueUnit) {
+        self.telegram
+            .dispatch(ClientCommand::LoadChannelRevenue(chat, unit));
+    }
+
     pub(crate) fn on_close(&self) {
         self.telegram.dispatch(ClientCommand::CloseChatStats);
     }
