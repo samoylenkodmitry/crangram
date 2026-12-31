@@ -12,7 +12,7 @@ use cranpose::{
     prelude::*,
 };
 
-use crate::data::{GlassKnob, GlassLook, GlassSurface, GlassTuning};
+use crate::data::{GlassKnob, GlassLook, GlassStyle, GlassSurface, GlassTuning};
 
 const OUTLINE_DP: f32 = 0.34;
 
@@ -55,6 +55,21 @@ pub(crate) fn is_transparency_reduced() -> bool {
         .is_some_and(|live| live.reduce_transparency)
 }
 
+/// The surface of a button in `tint`. Clear glass keeps the colour of a coloured button, so the
+/// label stays readable.
+pub(crate) fn button_surface(tint: Color) -> GlassSurface {
+    let style = local_live_glass()
+        .current()
+        .map_or_else(GlassStyle::default, |live| {
+            live.tuning.with(GlassTuning::style)
+        });
+    if style == GlassStyle::Clear && is_coloured(tint) {
+        GlassSurface::Accents
+    } else {
+        GlassSurface::Pills
+    }
+}
+
 /// The material of `surface`. A part rendered alone gets the shipped one.
 pub(crate) fn material(surface: GlassSurface) -> Material {
     match local_live_glass().current() {
@@ -64,7 +79,7 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
             reduce_transparency: live.reduce_transparency,
         },
         None => Material {
-            look: GlassLook::shipped(surface),
+            look: GlassLook::shipped(GlassStyle::default(), surface),
             is_dark: true,
             reduce_transparency: false,
         },
@@ -174,6 +189,10 @@ impl Material {
         });
         Color(tint.0, tint.1, tint.2, tint.3.min(most))
     }
+}
+
+fn is_coloured(Color(red, green, blue, _): Color) -> bool {
+    red.max(green).max(blue) - red.min(green).min(blue) > 0.35
 }
 
 fn luma(color: Color) -> f32 {

@@ -325,6 +325,10 @@ impl CrangramPalette {
                 Color::from_rgb_u8(0x1B, 0x15, 0x17),
                 Color::from_rgb_u8(0xE0, 0xE1, 0xE0),
             ],
+            Backdrop::Lake => [
+                Color::from_rgb_u8(0x0F, 0x18, 0x28),
+                Color::from_rgb_u8(0xD3, 0xDF, 0xE1),
+            ],
         }
     }
 

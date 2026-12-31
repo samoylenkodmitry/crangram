@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use super::GlassStyle;
+
 /// A family of surfaces that shares one glass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GlassSurface {
@@ -171,7 +173,7 @@ impl GlassKnob {
         }
     }
 
-    /// The value that the app ships.
+    /// The value of tinted glass.
     pub(crate) fn shipped(self, surface: GlassSurface) -> f32 {
         use GlassSurface::{Accents, Bars, Bubbles, Cards, Pills};
         match (self, surface) {
@@ -218,8 +220,8 @@ impl GlassKnob {
 pub(crate) struct GlassLook([f32; KNOBS]);
 
 impl GlassLook {
-    pub(crate) fn shipped(surface: GlassSurface) -> Self {
-        Self(GlassKnob::ALL.map(|knob| knob.shipped(surface)))
+    pub(crate) fn shipped(style: GlassStyle, surface: GlassSurface) -> Self {
+        Self(GlassKnob::ALL.map(|knob| style.shipped(surface, knob)))
     }
 
     pub(crate) fn value(&self, knob: GlassKnob) -> f32 {
@@ -267,19 +269,27 @@ impl GlassTarget {
     }
 }
 
-/// The numbers of every surface.
+/// The numbers of every surface of one style.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct GlassTuning([GlassLook; GlassSurface::ALL.len()]);
-
-impl Default for GlassTuning {
-    fn default() -> Self {
-        Self(GlassSurface::ALL.map(GlassLook::shipped))
-    }
+pub(crate) struct GlassTuning {
+    style: GlassStyle,
+    looks: [GlassLook; GlassSurface::ALL.len()],
 }
 
 impl GlassTuning {
+    pub(crate) fn shipped(style: GlassStyle) -> Self {
+        Self {
+            style,
+            looks: GlassSurface::ALL.map(|surface| GlassLook::shipped(style, surface)),
+        }
+    }
+
+    pub(crate) fn style(&self) -> GlassStyle {
+        self.style
+    }
+
     pub(crate) fn look(&self, surface: GlassSurface) -> GlassLook {
-        self.0[surface as usize]
+        self.looks[surface as usize]
     }
 
     /// The value that a slider of `target` shows.
@@ -290,7 +300,7 @@ impl GlassTuning {
     /// Whether `target` has the shipped value of `knob`.
     pub(crate) fn is_shipped(&self, target: GlassTarget, knob: GlassKnob) -> bool {
         self.covered(target)
-            .all(|surface| self.look(surface).value(knob) == knob.shipped(surface))
+            .all(|surface| self.look(surface).value(knob) == self.style.shipped(surface, knob))
     }
 
     /// Whether every surface of `target` has the same value of `knob`.
@@ -310,13 +320,13 @@ impl GlassTuning {
     pub(crate) fn set(&mut self, target: GlassTarget, knob: GlassKnob, value: f32) {
         let spec = knob.spec();
         for surface in self.covered(target) {
-            self.0[surface as usize].0[knob as usize] = value.clamp(spec.min, spec.max);
+            self.looks[surface as usize].0[knob as usize] = value.clamp(spec.min, spec.max);
         }
     }
 
     pub(crate) fn restore(&mut self, target: GlassTarget, knob: GlassKnob) {
         for surface in self.covered(target) {
-            self.0[surface as usize].0[knob as usize] = knob.shipped(surface);
+            self.looks[surface as usize].0[knob as usize] = self.style.shipped(surface, knob);
         }
     }
 
@@ -326,13 +336,17 @@ impl GlassTuning {
             .filter(move |surface| target.covers(*surface))
     }
 
-    /// The values that differ from the shipped ones, one `surface.knob = value` a line.
+    /// The values that differ from the shipped ones, one `surface.knob = value` a line. The lines
+    /// of every style but the first open with the name of the style.
     pub(crate) fn to_text(self) -> String {
         let mut text = String::new();
         for surface in GlassSurface::ALL {
             for knob in GlassKnob::ALL {
                 let value = self.look(surface).value(knob);
-                if value != knob.shipped(surface) {
+                if value != self.style.shipped(surface, knob) {
+                    if self.style != GlassStyle::default() {
+                        let _ = write!(text, "{}.", self.style.key());
+                    }
                     let (surface, knob) = (surface.key(), knob.spec().key);
                     let _ = writeln!(text, "{surface}.{knob} = {value:.3}");
                 }
@@ -340,29 +354,75 @@ impl GlassTuning {
         }
         text
     }
+}
+
+/// The style in use and the numbers of every style.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlassChoice {
+    pub(crate) style: GlassStyle,
+    tunings: [GlassTuning; GlassStyle::ALL.len()],
+}
+
+impl GlassChoice {
+    /// The numbers of the style in use.
+    pub(crate) fn tuning(&self) -> GlassTuning {
+        self.tunings[self.style as usize]
+    }
+
+    pub(crate) fn tuning_mut(&mut self) -> &mut GlassTuning {
+        &mut self.tunings[self.style as usize]
+    }
+
+    /// The numbers of [`GlassTuning::to_text`] of every style, and the style if it is not the
+    /// first.
+    pub(crate) fn to_text(self) -> String {
+        let mut text: String = self.tunings.map(GlassTuning::to_text).concat();
+        if self.style != GlassStyle::default() {
+            let _ = writeln!(text, "{STYLE} = {}", self.style.key());
+        }
+        text
+    }
 
     /// Reads [`Self::to_text`]. A line that names no known value is skipped, so an older version
     /// of the app can read the text of a newer one.
     pub(crate) fn from_text(text: &str) -> Self {
-        let mut tuning = Self::default();
-        for (surface, knob, value) in text.lines().filter_map(parse_line) {
-            tuning.set(GlassTarget::One(surface), knob, value);
+        let mut choice = Self {
+            style: GlassStyle::default(),
+            tunings: GlassStyle::ALL.map(GlassTuning::shipped),
+        };
+        for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            let (name, value) = (name.trim(), value.trim());
+            if name == STYLE {
+                choice.style = style_of(value).unwrap_or_default();
+            } else if let Some((style, surface, knob)) = parse_name(name)
+                && let Some(value) = value.parse().ok().filter(|value: &f32| value.is_finite())
+            {
+                choice.tunings[style as usize].set(GlassTarget::One(surface), knob, value);
+            }
         }
-        tuning
+        choice
     }
 }
 
-fn parse_line(line: &str) -> Option<(GlassSurface, GlassKnob, f32)> {
-    let (name, value) = line.split_once('=')?;
-    let (surface, knob) = name.trim().split_once('.')?;
-    let value: f32 = value.trim().parse().ok()?;
+const STYLE: &str = "style";
+
+fn style_of(key: &str) -> Option<GlassStyle> {
+    GlassStyle::ALL.into_iter().find(|style| style.key() == key)
+}
+
+fn parse_name(name: &str) -> Option<(GlassStyle, GlassSurface, GlassKnob)> {
+    let (first, rest) = name.split_once('.')?;
+    let (style, surface, knob) = match rest.split_once('.') {
+        Some((surface, knob)) => (style_of(first)?, surface, knob),
+        None => (GlassStyle::default(), first, rest),
+    };
     Some((
+        style,
         GlassSurface::ALL
             .into_iter()
             .find(|known| known.key() == surface)?,
         GlassKnob::ALL
             .into_iter()
             .find(|known| known.spec().key == knob)?,
-        value.is_finite().then_some(value)?,
     ))
 }

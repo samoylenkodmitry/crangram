@@ -28,7 +28,7 @@ const FRAME: u64 = 16_666_667;
 const WIDTH: f32 = 400.0;
 const HEIGHT: f32 = 800.0;
 
-const BACKGROUNDS: [&str; 16] = [
+const BACKGROUNDS: [&str; 17] = [
     "water",
     "silk",
     "marble",
@@ -45,6 +45,7 @@ const BACKGROUNDS: [&str; 16] = [
     "mosaic",
     "snow",
     "christmas",
+    "lake",
 ];
 
 // Where a wallpaper counts the taps on its squares: five in a row, each 80 points wide here.
@@ -150,18 +151,22 @@ fn collect(node: &LayoutBox, found: &mut Vec<Arc<RuntimeShader>>) {
 
 #[test]
 fn a_chosen_background_shows_at_once_and_after_a_restart() {
-    let mut screen = app("");
-    let shipped = screen.wallpaper();
-    screen.choose("backdrop-marble");
-    let marble = screen.wallpaper();
-    assert_ne!(marble.source(), shipped.source());
-    let saved = screen.saved.value();
-    assert_eq!(
-        saved,
-        "backdrop = marble\ntint = blue\nswipe_right = read\nswipe_left = archive\n"
-    );
-    drop(screen);
-    assert_eq!(app(&saved).wallpaper().source(), marble.source());
+    for name in ["marble", "lake"] {
+        let mut screen = app("");
+        let shipped = screen.wallpaper();
+        screen.choose(&format!("backdrop-{name}"));
+        let chosen = screen.wallpaper();
+        assert_ne!(chosen.source(), shipped.source());
+        let saved = screen.saved.value();
+        assert_eq!(
+            saved,
+            format!(
+                "backdrop = {name}\ntint = blue\nswipe_right = read\nswipe_left = archive\n"
+            )
+        );
+        drop(screen);
+        assert_eq!(app(&saved).wallpaper().source(), chosen.source());
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::{rc::Rc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 
-use crate::data::{AppServices, GlassKnob, GlassTarget, GlassTuning};
+use crate::data::{AppServices, GlassChoice, GlassKnob, GlassStyle, GlassTarget, GlassTuning};
 
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 
@@ -29,7 +29,7 @@ pub(crate) struct GlassPanelState {
     pub(crate) panel: GlassPanel,
     pub(crate) target: GlassTarget,
     pub(crate) shown: GlassShown,
-    pub(crate) tuning: GlassTuning,
+    pub(crate) choice: GlassChoice,
 }
 
 pub(crate) struct GlassViewModel {
@@ -41,26 +41,26 @@ pub(crate) struct GlassViewModel {
 impl GlassViewModel {
     pub(crate) fn new(scope: MainScope, services: &AppServices) -> Self {
         let store = Rc::clone(&services.glass);
-        let tuning = GlassTuning::from_text(&store.load());
+        let choice = GlassChoice::from_text(&store.load());
         let state = MutableStateFlow::new(GlassPanelState {
             panel: GlassPanel::Closed,
             target: GlassTarget::All,
             shown: GlassShown::Tuned,
-            tuning,
+            choice,
         });
         let changes = state.as_state_flow();
         scope.launch(async move {
             changes
-                .map(|state: GlassPanelState| state.tuning)
+                .map(|state: GlassPanelState| state.choice)
                 .distinct_until_changed()
                 .skip(1)
                 .debounce(SAVE_AFTER)
-                .collect(move |tuning| store.save(&tuning.to_text()))
+                .collect(move |choice| store.save(&choice.to_text()))
                 .await;
         });
         Self {
             state,
-            glass: MutableStateFlow::new(tuning),
+            glass: MutableStateFlow::new(choice.tuning()),
             _scope: scope,
         }
     }
@@ -84,6 +84,11 @@ impl GlassViewModel {
         });
     }
 
+    /// Draws the app in `style` with the numbers that the user gave this style.
+    pub(crate) fn on_style(&self, style: GlassStyle) {
+        self.change(|state| state.choice.style = style);
+    }
+
     pub(crate) fn on_target(&self, target: GlassTarget) {
         self.change(|state| state.target = target);
     }
@@ -95,19 +100,19 @@ impl GlassViewModel {
     pub(crate) fn on_change(&self, knob: GlassKnob, value: f32) {
         self.change(|state| {
             state.shown = GlassShown::Tuned;
-            state.tuning.set(state.target, knob, value);
+            state.choice.tuning_mut().set(state.target, knob, value);
         });
     }
 
     pub(crate) fn on_restore(&self, knob: GlassKnob) {
-        self.change(|state| state.tuning.restore(state.target, knob));
+        self.change(|state| state.choice.tuning_mut().restore(state.target, knob));
     }
 
     /// Gives every knob of the chosen surfaces its shipped value.
     pub(crate) fn on_restore_all(&self) {
         self.change(|state| {
             for knob in GlassKnob::ALL {
-                state.tuning.restore(state.target, knob);
+                state.choice.tuning_mut().restore(state.target, knob);
             }
         });
     }
@@ -117,8 +122,8 @@ impl GlassViewModel {
         change(&mut state);
         self.state.set(state);
         self.glass.set(match state.shown {
-            GlassShown::Tuned => state.tuning,
-            GlassShown::Shipped => GlassTuning::default(),
+            GlassShown::Tuned => state.choice.tuning(),
+            GlassShown::Shipped => GlassTuning::shipped(state.choice.style),
         });
     }
 }

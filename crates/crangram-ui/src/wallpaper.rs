@@ -48,6 +48,7 @@ fn source(backdrop: Backdrop) -> Arc<str> {
             Backdrop::Mosaic => include_str!("wallpaper/mosaic.wgsl"),
             Backdrop::Snow => include_str!("wallpaper/snow.wgsl"),
             Backdrop::Christmas => include_str!("wallpaper/christmas.wgsl"),
+            Backdrop::Lake => include_str!("wallpaper/lake.wgsl"),
         };
         let tide = include_str!("wallpaper/tide.wgsl");
         Arc::from(format!("{RUNTIME_SHADER_PRELUDE_WGSL}{tide}{surface}"))

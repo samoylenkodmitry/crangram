@@ -951,6 +951,7 @@ fn AuthorizedShell(
                     SettingsDialog(
                         services,
                         messages,
+                        glass_vm,
                         colors,
                         Callback::new(move || show_settings.set(false)),
                         Callback::new(move || {

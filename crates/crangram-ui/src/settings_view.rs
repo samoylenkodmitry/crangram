@@ -44,7 +44,7 @@ use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
     look_picker::LookPicker,
-    presentation::{AppMessages, SettingsViewData, SettingsViewModel},
+    presentation::{AppMessages, GlassViewModel, SettingsViewData, SettingsViewModel},
     tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -58,6 +58,7 @@ use crate::{
 pub(crate) fn SettingsDialog(
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
+    glass_vm: Handle<GlassViewModel>,
     palette: CrangramPalette,
     on_dismiss: Callback,
     on_tune_glass: Callback,
@@ -423,7 +424,7 @@ pub(crate) fn SettingsDialog(
                                 );
                             }
                             ThemeSelector(info.dark_theme_override, palette, vm);
-                            LookPicker(vm, palette);
+                            LookPicker(vm, glass_vm, palette);
                             let tune = tune_glass.clone();
                             PillButton(
                                 "Tune Glass".to_string(),

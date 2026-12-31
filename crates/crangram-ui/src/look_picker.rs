@@ -12,9 +12,10 @@ use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
-    data::{Backdrop, GlassTint},
+    data::{Backdrop, GlassStyle, GlassTint},
     motion::{colour_shift, rememberTouch},
-    presentation::SettingsViewModel,
+    presentation::{GlassViewModel, SettingsViewModel},
+    tab_lens::SegmentedChoice,
     theme::{CrangramPalette, centered_text_style, text_style},
     wallpaper::MaterialPicture,
 };
@@ -27,8 +28,13 @@ const RING: f32 = 2.5;
 
 /// Chooses the look of the app. Every choice shows at once.
 #[composable]
-pub(crate) fn LookPicker(vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
+pub(crate) fn LookPicker(
+    vm: Handle<SettingsViewModel>,
+    glass_vm: Handle<GlassViewModel>,
+    palette: CrangramPalette,
+) {
     let look = vm.get().appearance().collectAsState().get();
+    let style = glass_vm.get().state().collectAsState().get().choice.style;
     Column(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
@@ -45,10 +51,21 @@ pub(crate) fn LookPicker(vm: Handle<SettingsViewModel>, palette: CrangramPalette
                                     MaterialTile(vm, backdrop, look.backdrop, palette);
                                 });
                             }
+                            // The tiles of a short row keep their width.
+                            for _ in row.len()..TILES_IN_ROW {
+                                Box(Modifier::empty().weight(1.0), BoxSpec::new(), || {});
+                            }
                         },
                     );
                 });
             }
+            Caption("Glass", palette);
+            SegmentedChoice(
+                GlassStyle::ALL.map(GlassStyle::label).to_vec(),
+                GlassStyle::ALL.iter().position(|&known| known == style),
+                palette,
+                move |at| glass_vm.get().on_style(GlassStyle::ALL[at]),
+            );
             Caption("Glass colour", palette);
             Row(
                 Modifier::empty().fill_max_width().selectable_group(),

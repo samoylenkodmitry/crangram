@@ -14,7 +14,7 @@ use cranpose_animation::animate_float_as_state_with_initial;
 
 use crate::{
     data::GlassSurface,
-    live_glass::material,
+    live_glass::{button_surface, material},
     motion::{Entrance, colour_shift, entering},
     theme::CrangramPalette,
 };
@@ -137,7 +137,7 @@ pub(crate) fn card(modifier: Modifier, radius: f32, palette: CrangramPalette) ->
 /// The glass of a button with a label.
 pub(crate) fn pill(modifier: Modifier, tint: Color) -> Modifier {
     Pane {
-        surface: GlassSurface::Pills,
+        surface: button_surface(tint),
         shape: LiquidShape::Capsule,
         tint,
     }
@@ -147,7 +147,7 @@ pub(crate) fn pill(modifier: Modifier, tint: Color) -> Modifier {
 /// The glass of a row that acts as a button.
 pub(crate) fn row(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
     Pane {
-        surface: GlassSurface::Pills,
+        surface: button_surface(tint),
         shape: LiquidShape::RoundedRect(radius),
         tint,
     }

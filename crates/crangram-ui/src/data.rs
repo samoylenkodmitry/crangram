@@ -2,6 +2,7 @@
 
 mod appearance;
 mod folder_tags;
+mod glass_style;
 mod glass_tuning;
 mod saved_text;
 mod telegram_repository;
@@ -15,8 +16,9 @@ pub(crate) use appearance::{
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 pub(crate) use folder_tags::{FolderLabel, FolderTags};
+pub(crate) use glass_style::GlassStyle;
 pub(crate) use glass_tuning::{
-    GlassKnob, GlassLook, GlassSurface, GlassTarget, GlassTuning, KnobGroup,
+    GlassChoice, GlassKnob, GlassLook, GlassSurface, GlassTarget, GlassTuning, KnobGroup,
 };
 use saved_text::SavedText;
 pub(crate) use telegram_repository::{
