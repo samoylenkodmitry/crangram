@@ -162,6 +162,7 @@ pub(super) fn open_chat(
         super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
         super::payment_receipt::close(c);
+        super::checkout::dismiss(c);
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
         super::chat_info::handle_close_chat_info(c);
@@ -1220,6 +1221,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::transcribe_translate::on_update_transcribed_audio(c, u);
         }
         enums::Update::DeleteMessages(u) => {
+            super::checkout::deleted(c, None, &u.messages);
             super::draft_reply::forget_matching(c, |key, reply| {
                 key > -ChatId::CHANNEL_OFFSET
                     && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
@@ -1259,6 +1261,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             c.mark_dirty();
         }
         enums::Update::DeleteChannelMessages(u) => {
+            super::checkout::deleted(c, Some(u.channel_id), &u.messages);
             let key = ChatId::Channel(u.channel_id).stable_key();
             super::draft_reply::forget_matching(c, |chat, reply| {
                 chat == key && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))

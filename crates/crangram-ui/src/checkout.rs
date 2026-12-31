@@ -1,0 +1,256 @@
+//! User-initiated invoice review. Delivery fields belong to one dialog session.
+use crangram_client::{
+    ChatId, Checkout, CheckoutStatus, ContactField, InvoiceReview, OrderQuote, PriceLine,
+};
+use cranpose::{
+    prelude::{
+        KeyboardOptions, KeyboardType, Modifier, Text, TextFieldState, composable, key, remember,
+        rememberMutableStateOf,
+    },
+    text::FontWeight,
+};
+use cranpose_coroflow::{Handle, StateFlowCollect};
+
+use crate::{
+    payment_receipt::InvoiceDialog,
+    presentation::ChatViewModel,
+    theme::{CrangramPalette, text_style},
+    widgets::{Callback, InputFieldSpec, PillButton, StyledTextField},
+};
+
+#[composable]
+pub(crate) fn ReviewDialog(chat: ChatId, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
+    let bots = vm.get().bot_chat().collectAsStateWithLifecycle();
+    let Some(view) = bots.read(|state| state.checkout.as_ref().filter(|v| v.chat == chat).cloned())
+    else {
+        return;
+    };
+    let session = view.session;
+    key(session, move || {
+        let order = view.clone();
+        InvoiceDialog(
+            "invoice-review",
+            palette,
+            Callback::new(move || vm.get().on_close_checkout(session)),
+            move || ReviewContent(&order, vm, palette),
+        );
+    });
+}
+
+#[composable]
+fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
+    let session = view.session;
+    let source = view.source;
+    let test = matches!(&view.status,CheckoutStatus::Review(order) if order.offer.test);
+    Text(
+        if test { "Test order" } else { "Review order" },
+        Modifier::empty(),
+        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+    );
+    match &view.status {
+        CheckoutStatus::Loading => Detail("Loading invoice…".into(), palette),
+        CheckoutStatus::Unavailable => {
+            Detail(
+                "The invoice is unavailable or its price has changed.".into(),
+                palette,
+            );
+            PillButton(
+                "Retry".into(),
+                palette.surface,
+                palette.accent_text,
+                button("order-retry"),
+                move || vm.get().on_review_invoice(source),
+            );
+        }
+        CheckoutStatus::Review(order) => {
+            Detail(format!("{} · {}", order.title, order.seller), palette);
+            if order.recurring {
+                Detail("Recurring payment".into(), palette);
+            }
+            PriceLines(&order.lines, palette);
+            let label = if order.flexible { "Subtotal" } else { "Total" };
+            Detail(format!("{label} · {}", order.subtotal), palette);
+            if !order.fields.is_empty() {
+                Delivery(order, session, vm, palette);
+            }
+            Detail("Review only. Payment is unavailable.".into(), palette);
+        }
+    }
+    PillButton(
+        "Close".into(),
+        palette.surface,
+        palette.accent_text,
+        button("order-close"),
+        move || vm.get().on_close_checkout(session),
+    );
+}
+
+fn button(tag: &'static str) -> Modifier {
+    Modifier::empty().fill_max_width().test_tag(tag)
+}
+
+#[composable]
+fn Detail(label: String, palette: CrangramPalette) {
+    Text(
+        label,
+        Modifier::empty(),
+        text_style(15.0, FontWeight::NORMAL, palette.text_primary),
+    );
+}
+
+#[composable]
+fn PriceLines(lines: &[PriceLine], palette: CrangramPalette) {
+    for line in lines {
+        Detail(format!("{} · {}", line.label, line.price), palette);
+    }
+}
+
+fn field_spec(field: ContactField) -> (&'static str, KeyboardType) {
+    match field {
+        ContactField::Name => ("Full name", KeyboardType::Text),
+        ContactField::Email => ("Email", KeyboardType::Email),
+        ContactField::Phone => ("Phone", KeyboardType::Phone),
+        ContactField::Street => ("Street address", KeyboardType::Text),
+        ContactField::Unit => ("Apartment or unit (optional)", KeyboardType::Text),
+        ContactField::City => ("City", KeyboardType::Text),
+        ContactField::Region => ("State or region", KeyboardType::Text),
+        ContactField::Country => ("Country code (two letters)", KeyboardType::Text),
+        ContactField::PostalCode => ("Postal code", KeyboardType::Text),
+    }
+}
+
+#[composable]
+fn Delivery(
+    order: &InvoiceReview,
+    session: u64,
+    vm: Handle<ChatViewModel>,
+    palette: CrangramPalette,
+) {
+    let inputs = remember(|| {
+        order
+            .fields
+            .iter()
+            .map(|field| (*field, TextFieldState::new("")))
+            .collect::<Vec<_>>()
+    });
+    let confirming = rememberMutableStateOf(|| false);
+    match &order.quote {
+        OrderQuote::Editing | OrderQuote::Failed(_) => {
+            if let OrderQuote::Failed(message) = order.quote {
+                Text(
+                    message,
+                    button("order-error"),
+                    text_style(14.0, FontWeight::MEDIUM, palette.danger_red),
+                );
+            }
+            let review = confirming.get();
+            let fields = inputs.with(Clone::clone);
+            for (field, state) in fields {
+                let (label, keyboard_type) = field_spec(field);
+                if review {
+                    let value = state.text();
+                    if !value.trim().is_empty() {
+                        Detail(format!("{label} · {value}"), palette);
+                    }
+                } else {
+                    StyledTextField(
+                        state,
+                        InputFieldSpec::single_line(label).with_keyboard(KeyboardOptions {
+                            keyboard_type,
+                            auto_correct: false,
+                            ..KeyboardOptions::default()
+                        }),
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag(format!("order-field-{field:?}")),
+                        palette,
+                    );
+                }
+            }
+            if review {
+                Detail(
+                    format!(
+                        "Telegram will validate these details for {}. The seller can receive delivery information. CranGram will not save it.",
+                        order.seller
+                    ),
+                    palette,
+                );
+                for field in &order.provider_fields {
+                    Detail(
+                        format!(
+                            "The payment provider may receive your {}.",
+                            field_spec(*field).0.to_lowercase()
+                        ),
+                        palette,
+                    );
+                }
+                PillButton(
+                    "Send details for validation".into(),
+                    palette.accent,
+                    palette.text_primary,
+                    button("order-validate"),
+                    move || {
+                        let details = inputs.with(|fields| {
+                            fields
+                                .iter()
+                                .map(|(key, state)| (*key, state.text()))
+                                .collect()
+                        });
+                        confirming.set(false);
+                        vm.get().on_check_order(session, details);
+                    },
+                );
+                PillButton(
+                    "Edit details".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    button("order-edit"),
+                    move || confirming.set(false),
+                );
+            } else {
+                PillButton(
+                    "Review details".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    button("order-review-details"),
+                    move || confirming.set(true),
+                );
+            }
+            return;
+        }
+        OrderQuote::Checking => Detail("Checking order details…".into(), palette),
+        OrderQuote::Validated => Detail("Order details accepted".into(), palette),
+        OrderQuote::Options { choices, selected } => {
+            Detail("Choose delivery".into(), palette);
+            for choice in choices {
+                let id = choice.id.clone();
+                let chosen = selected.as_ref() == Some(&id);
+                let label = format!("{} · {}", choice.title, choice.price);
+                PillButton(
+                    label,
+                    if chosen {
+                        palette.accent
+                    } else {
+                        palette.surface
+                    },
+                    palette.text_primary,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(format!("shipping-{id}")),
+                    move || vm.get().on_choose_shipping(session, id.clone()),
+                );
+                if chosen {
+                    PriceLines(&choice.lines, palette);
+                    Detail(format!("Total · {}", choice.total), palette);
+                }
+            }
+        }
+    }
+    PillButton(
+        "Edit details".into(),
+        palette.surface,
+        palette.accent_text,
+        button("order-edit"),
+        move || vm.get().on_edit_order(session),
+    );
+}

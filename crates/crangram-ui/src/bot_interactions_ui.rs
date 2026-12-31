@@ -198,10 +198,13 @@ pub(crate) fn MessageInlineKeyboardView(
                                         local_notice.set(None);
                                         vm.get().on_open_receipt(chat, message_id);
                                     }
+                                    InlineButtonAction::ReviewInvoice(_) => {
+                                        local_notice.set(None);
+                                        vm.get().on_review_invoice(message_id);
+                                    }
                                     InlineButtonAction::Buy => {
                                         local_notice.set(Some(
-                                            "Paid bot checkout is not authorized in CranGram."
-                                                .into(),
+                                            "This button has no reviewable invoice.".into(),
                                         ));
                                     }
                                     InlineButtonAction::Disabled => {}

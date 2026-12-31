@@ -1,0 +1,151 @@
+//! Account-local invoice review. Payment credentials and personal data stay outside snapshots.
+
+use std::fmt;
+
+use crate::ChatId;
+
+/// Amount and flags shown on the original unpaid message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvoiceOffer {
+    /// Telegram currency code.
+    pub currency: String,
+    /// Total in minor units.
+    pub amount: i64,
+    /// Telegram test invoice.
+    pub test: bool,
+    /// Whether the original invoice requested a shipping address.
+    pub shipping: bool,
+}
+
+/// One visible invoice session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    /// Conversation containing the invoice.
+    pub chat: ChatId,
+    /// Original invoice message ID.
+    pub source: i64,
+    /// Changes whenever a new review starts.
+    pub session: u64,
+    /// Form or current request progress.
+    pub status: CheckoutStatus,
+}
+
+/// State of the itemized review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckoutStatus {
+    /// A form request is pending.
+    Loading,
+    /// Telegram could not supply a consistent form.
+    Unavailable,
+    /// The validated form contains no payment credentials.
+    Review(std::sync::Arc<InvoiceReview>),
+}
+
+/// One item in a price breakdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceLine {
+    /// Seller-provided item description.
+    pub label: String,
+    /// Signed amount with currency.
+    pub price: String,
+}
+
+/// Information the merchant requested for this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContactField {
+    /// Recipient name.
+    Name,
+    /// Contact number.
+    Phone,
+    /// Contact email.
+    Email,
+    /// Street and number.
+    Street,
+    /// Optional second address line.
+    Unit,
+    /// Delivery city.
+    City,
+    /// State or region.
+    Region,
+    /// Two-letter country code.
+    Country,
+    /// Postal code.
+    PostalCode,
+}
+
+/// Temporary user input for an explicit validation request.
+#[derive(Clone, Default)]
+pub struct OrderDetails(pub(crate) Vec<(ContactField, String)>);
+
+impl FromIterator<(ContactField, String)> for OrderDetails {
+    fn from_iter<T: IntoIterator<Item = (ContactField, String)>>(values: T) -> Self {
+        Self(values.into_iter().collect())
+    }
+}
+
+impl fmt::Debug for OrderDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OrderDetails [redacted]")
+    }
+}
+
+/// Public details for the selected invoice. Amounts use integer minor units.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvoiceReview {
+    /// Original message price and mode.
+    pub offer: InvoiceOffer,
+    /// Name of the item.
+    pub title: String,
+    /// Seller name from the payment form.
+    pub seller: String,
+    /// Charges and discounts.
+    pub lines: Vec<PriceLine>,
+    /// Price before variable shipping.
+    pub subtotal: String,
+    /// Whether the invoice sets up recurring payments.
+    pub recurring: bool,
+    /// Contact and delivery fields required by the form.
+    pub fields: Vec<ContactField>,
+    /// Data the provider may also receive.
+    pub provider_fields: Vec<ContactField>,
+    /// Whether the seller needs to quote delivery.
+    pub flexible: bool,
+    /// Last delivery quote for the unchanged form.
+    pub quote: OrderQuote,
+}
+
+/// Validation progress. Editing invalidates the previous delivery estimate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OrderQuote {
+    /// No information has been submitted.
+    #[default]
+    Editing,
+    /// Telegram is processing the request.
+    Checking,
+    /// A user-safe error from local or remote validation.
+    Failed(&'static str),
+    /// Telegram accepted the details without a separate shipping charge.
+    Validated,
+    /// Seller-provided options. The user must select one explicitly.
+    Options {
+        /// Available shipping choices.
+        choices: Vec<ShippingChoice>,
+        /// Selected option identifier.
+        selected: Option<String>,
+    },
+}
+
+/// A shipping choice offered for this invoice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShippingChoice {
+    /// Telegram identifier.
+    pub id: String,
+    /// Shipping method.
+    pub title: String,
+    /// Delivery charges, including discounts.
+    pub lines: Vec<PriceLine>,
+    /// Shipping price with currency.
+    pub price: String,
+    /// Total with this shipping option.
+    pub total: String,
+}

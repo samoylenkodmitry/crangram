@@ -492,6 +492,7 @@ pub(crate) fn MessagePane(
         )
     });
     crate::payment_receipt::ReceiptDialog(chat_id, vm, palette);
+    crate::checkout::ReviewDialog(chat_id, vm, palette);
     let drop_scope = rememberCoroutineScope();
     let pane_drag_hover = rememberMutableStateOf(|| None::<DragHover>);
     let global_drag_hover = rememberDragAndDropHover().value();

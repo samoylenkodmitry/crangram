@@ -50,6 +50,7 @@ mod channel_stories;
 mod chat_settings;
 mod chat_stats;
 mod checklists;
+mod checkout;
 mod community_discovery;
 mod contacts_manage;
 mod data_portability;

@@ -23,27 +23,36 @@ pub(crate) fn ReceiptDialog(chat: ChatId, vm: Handle<ChatViewModel>, palette: Cr
     else {
         return;
     };
-    let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
-    ActionDialog(
+    InvoiceDialog(
+        "payment-receipt",
+        palette,
         Callback::new(move || vm.get().on_close_receipt()),
-        move |place| {
-            let target = receipt.clone();
-            Column(
-                glass_modal_modifier(
-                    place
-                        .padding(16.0)
-                        .width_in(0.0, 360.0)
-                        .test_tag("payment-receipt"),
-                    20.0,
-                    palette,
-                )
-                .padding(16.0)
-                .vertical_scroll(scroll, false),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
-                move || ReceiptContent(&target, vm, palette),
-            );
-        },
+        move || ReceiptContent(&receipt, vm, palette),
     );
+}
+
+#[composable]
+pub(crate) fn InvoiceDialog(
+    tag: &'static str,
+    palette: CrangramPalette,
+    dismiss: Callback,
+    content: impl Fn() + Clone + 'static,
+) {
+    let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+    ActionDialog(dismiss, move |place| {
+        let body = content.clone();
+        Column(
+            glass_modal_modifier(
+                place.padding(16.0).width_in(0.0, 360.0).test_tag(tag),
+                20.0,
+                palette,
+            )
+            .padding(16.0)
+            .vertical_scroll(scroll, false),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+            body,
+        );
+    });
 }
 
 #[composable]
