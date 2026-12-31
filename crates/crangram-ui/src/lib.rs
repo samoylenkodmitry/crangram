@@ -123,6 +123,7 @@ mod preview;
 mod privacy_dialog;
 mod private_ephemeral_banner;
 mod private_no_forwards_ui;
+mod profile_gifts;
 mod public_post_prompt;
 mod qr_login_scanner_dialog;
 mod quick_replies;

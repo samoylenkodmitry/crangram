@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **665 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **668 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 504 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 507 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 411 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 413 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1158,7 +1158,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>14 checks · E04 E06</summary>
+<summary>17 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1168,7 +1168,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Read giveaway results and prizes | Tested | The service message distinguishes winners and unclaimed prizes. A Stars prize shows the amount. | [Client](crates/crangram-client/tests/media_playback.rs) |
 | Read collectible transfers and refunds | Tested | The receipt shows the collectible name and number. A refund takes priority over a transfer. An expired offer has a separate label. | [Client](crates/crangram-client/tests/media_playback.rs) |
 | Send a gift with a message | Eligibility | Check visibility, signature and recipient restrictions. | — |
-| Display collectible gifts on a profile | Eligibility | Check collections, visibility and theme selection. | — |
+| Open [public gifts](https://core.telegram.org/method/payments.getSavedStarGifts) on a user or channel profile | Tested | The list loads on request. The client omits hidden or refunded entries and private notes. A hidden sender stays anonymous. | [User](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [Channel](crates/crangram-client/tests/transfers/chat_settings/linked_profile.rs) |
+| Inspect a collectible | Tested | The list shows the name and number with public design details. It marks pinned and hosted gifts. The preview uses the embedded thumbnail when available. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Switch [gift collections](https://core.telegram.org/api/gifts#gift-collections) | Tested | Each selection starts at the top. More gifts uses that collection’s cursor. A retry keeps the selection. A late page cannot replace a different collection. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Verify a collectible profile from another account | Eligibility | Check visibility and theme selection. Collection management and full animation remain open. | — |
 | Upgrade or craft a collectible | Eligibility | Check costs and irreversible changes before confirmation. | — |
 | Browse the gift marketplace | Eligibility | Check offers, resale and withdrawal restrictions. | — |
 | Bid in a gift auction | Eligibility | Check bid confirmation and refunds. | — |

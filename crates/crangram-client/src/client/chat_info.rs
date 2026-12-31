@@ -271,7 +271,10 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     info.blocked = resp.full_user.blocked;
     info.common_chats_count =
         (resp.full_user.common_chats_count > 0).then_some(resp.full_user.common_chats_count);
-    if let Some(ext) = extended {
+    if let Some(mut ext) = extended {
+        if ext.gifts.is_some() && info.extended.gifts.is_some() {
+            ext.gifts = info.extended.gifts.take();
+        }
         info.extended = ext;
     }
     if let ChatId::User(uid) = chat
@@ -417,7 +420,14 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
         info.invite_link = full.exported_invite.and_then(extract_invite_link);
         info.linked_chat_id = linked_id.map(ChatId::Channel);
         info.linked_chat_title = linked_title;
-        if let Some(ext) = channel_extended {
+        if let Some(mut ext) = channel_extended {
+            if full.stargifts_count.is_some_and(|n| n > 0) {
+                ext.gifts = info
+                    .extended
+                    .gifts
+                    .take()
+                    .or_else(|| crate::ProfileGifts::advertised(full.stargifts_count));
+            }
             info.extended = ext;
         }
     }

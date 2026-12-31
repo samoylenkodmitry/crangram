@@ -20,7 +20,7 @@ fn progress(c: &mut TelegramClient, phase: SearchPhase) {
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-fn offset<T>(list: &mut StarsList<T>, page: StarsPage) -> Option<String> {
+pub(super) fn offset<T>(list: &mut StarsList<T>, page: StarsPage) -> Option<String> {
     if list.phase == SearchPhase::Loading {
         return None;
     }
@@ -34,7 +34,7 @@ fn offset<T>(list: &mut StarsList<T>, page: StarsPage) -> Option<String> {
     }
 }
 
-fn submit(
+pub(super) fn submit(
     c: &mut TelegramClient,
     request: &impl crangram_tl::TlFunction,
     response: PendingRpc,

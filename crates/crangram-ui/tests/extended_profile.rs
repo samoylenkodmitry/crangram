@@ -580,3 +580,120 @@ fn a_business_pin_opens_only_on_request_and_hours_respect_the_selected_clock() {
         .find_by_text("Tuesday · 1:30 PM–5:00 PM")
         .assert_exists();
 }
+
+#[test]
+fn gifts_on_a_channel_open_on_tap_and_keep_the_selection_during_retry() {
+    use std::sync::Arc;
+
+    use crangram_client::{
+        GiftCollection, ProfileGift, ProfileGifts, SearchPhase, StarsList, StarsPage,
+    };
+    let mut snap = peer_profile();
+    let chat = ChatId::Channel(712);
+    let info = snap.chat_info.as_mut().expect("profile");
+    info.chat = chat;
+    info.is_channel = true;
+    info.common_chats_count = None;
+    info.extended = ExtendedProfileView {
+        gifts: Some(Arc::default()),
+        ..Default::default()
+    };
+    let requested = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requested);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::LoadProfileGifts {
+            chat,
+            collection,
+            page,
+        } = cmd
+        {
+            sink.borrow_mut().push((chat, collection, page));
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    assert!(requested.borrow().is_empty());
+    assert!(robot.find_by_tag("profile-gifts").click());
+    robot.wait_for_motion();
+    assert_eq!(*requested.borrow(), [(chat, None, StarsPage::Latest)]);
+    let mut data = ProfileGifts {
+        collections: vec![GiftCollection {
+            id: 43,
+            title: "Flowers".into(),
+        }],
+        page: Some(StarsList {
+            entries: Arc::new(vec![ProfileGift {
+                key: None,
+                name: "Tulip #16".into(),
+                preview: None,
+                sender: Some("Nora".into()),
+                pinned: true,
+                hosted: true,
+                attributes: vec!["Model · Pearl".into()],
+            }]),
+            phase: SearchPhase::Ready,
+            next_offset: Some("next".into()),
+        }),
+        ..Default::default()
+    };
+    let mut publish = |state: &ProfileGifts| {
+        snap.chat_info.as_mut().expect("chat").extended.gifts = Some(Arc::new(state.clone()));
+        updates.set(snap.clone());
+    };
+    publish(&data);
+    robot.wait_for_motion();
+    for text in [
+        "Tulip #16",
+        "From Nora",
+        "Pinned",
+        "Hosted collectible",
+        "Model · Pearl",
+        "More gifts",
+        "All gifts",
+        "Flowers",
+    ] {
+        robot.find_by_text(text).assert_exists();
+    }
+    assert!(robot.find_by_tag("gifts-tab-1").click());
+    robot.wait_for_motion();
+    data.collection = Some(43);
+    data.page = Some(StarsList {
+        phase: SearchPhase::Loading,
+        ..Default::default()
+    });
+    publish(&data);
+    robot.wait_for_motion();
+    robot.find_by_text("Loading gifts…").assert_exists();
+    assert!(!robot.find_by_text("Tulip #16").exists());
+    assert!(!robot.find_by_tag("gifts-page").exists());
+    data.page = Some(StarsList {
+        phase: SearchPhase::Failed,
+        next_offset: Some("tab-next".into()),
+        ..Default::default()
+    });
+    publish(&data);
+    robot.wait_for_motion();
+    robot.find_by_text("Retry gifts").assert_exists();
+    assert!(robot.find_by_tag("gifts-page").click());
+    robot.wait_for_motion();
+    data.page = Some(StarsList::default());
+    publish(&data);
+    robot.wait_for_motion();
+    robot.find_by_text("No public gifts").assert_exists();
+    assert!(robot.find_by_tag("gifts-tab-0").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        *requested.borrow(),
+        [
+            (chat, None, StarsPage::Latest),
+            (chat, Some(43), StarsPage::Latest),
+            (chat, Some(43), StarsPage::Older),
+            (chat, None, StarsPage::Latest)
+        ]
+    );
+    assert!(robot.find_by_tag("gifts-close").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("gifts-dialog").exists());
+    robot.find_by_tag("profile-gifts").assert_exists();
+}

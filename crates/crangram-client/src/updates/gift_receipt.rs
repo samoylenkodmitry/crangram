@@ -28,17 +28,21 @@ pub(super) fn with_note(mut label: String, note: Option<&types::TextWithEntities
 }
 
 pub(super) fn named(label: &str, gift: &StarGift) -> String {
+    gift_name(gift).map_or_else(|| label.to_owned(), |name| format!("{label} · {name}"))
+}
+
+pub(crate) fn gift_name(gift: &StarGift) -> Option<String> {
     let (title, number) = match gift {
         StarGift::StarGift(gift) => (gift.title.as_deref().unwrap_or_default().trim(), None),
         StarGift::Unique(gift) => (gift.title.trim(), (gift.num > 0).then_some(gift.num)),
     };
     if title.is_empty() {
-        return label.to_owned();
+        return None;
     }
-    match number {
-        Some(n) => format!("{label} · {title} #{n}"),
-        None => format!("{label} · {title}"),
-    }
+    Some(match number {
+        Some(n) => format!("{title} #{n}"),
+        None => title.to_owned(),
+    })
 }
 
 pub(super) fn giveaway(result: &types::MessageActionGiveawayResults) -> String {
