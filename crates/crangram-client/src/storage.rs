@@ -167,6 +167,8 @@ pub const GLASS_KEY: &str = "glass_optics";
 /// Key of the text that names the look of the app.
 pub const APPEARANCE_KEY: &str = "appearance";
 const DEFAULT_REACTION_KEY: &str = "default_reaction";
+const DEFAULT_LAUNCH_FOLDER_KEY: &str = "default_launch_folder";
+const FORUM_TOPIC_LAYOUT_KEY: &str = "forum_topic_layout";
 
 /// Key prefix for cached downloaded media blobs.
 pub const MEDIA_KEY_PREFIX: &str = "media_";
@@ -734,6 +736,7 @@ fn load_secret_messages_at_key(
                 | MessageAttachment::GeoLive { .. }
                 | MessageAttachment::Unsupported
                 | MessageAttachment::SuggestedProfilePhoto { .. }
+                | MessageAttachment::NoForwardsRequest { .. }
                 | MessageAttachment::InfoCard { .. }
                 | MessageAttachment::EphemeralMedia(_)
                 | MessageAttachment::Dice { .. } => {}
@@ -1081,6 +1084,66 @@ fn save_default_reaction_at_key(
 /// Removes the persisted default quick reaction on logout.
 pub fn clear_default_reaction() -> Result<(), ClientError> {
     remove_and_flush(&scoped_key_for_active(DEFAULT_REACTION_KEY))
+}
+
+/// Loads the persisted default launch folder ID for the active account (`L232`).
+pub fn load_default_launch_folder() -> Result<Option<i32>, ClientError> {
+    load_default_launch_folder_at_key(&scoped_key_for_active(DEFAULT_LAUNCH_FOLDER_KEY))
+}
+
+pub(crate) fn load_default_launch_folder_for_session(
+    session: &SessionRecord,
+) -> Result<Option<i32>, ClientError> {
+    load_default_launch_folder_at_key(&scoped_key_for_session(session, DEFAULT_LAUNCH_FOLDER_KEY))
+}
+
+fn load_default_launch_folder_at_key(key: &str) -> Result<Option<i32>, ClientError> {
+    let Some(raw) = load_text(key)? else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse::<i32>()
+        .map(Some)
+        .map_err(|_| ClientError::InvalidState("invalid default launch folder setting"))
+}
+
+/// Persists or clears the default launch folder ID for the active account (`L232`).
+pub fn save_default_launch_folder(folder_id: Option<i32>) -> Result<(), ClientError> {
+    save_default_launch_folder_at_key(&scoped_key_for_active(DEFAULT_LAUNCH_FOLDER_KEY), folder_id)
+}
+
+pub(crate) fn save_default_launch_folder_for_session(
+    session: &SessionRecord,
+    folder_id: Option<i32>,
+) -> Result<(), ClientError> {
+    save_default_launch_folder_at_key(
+        &scoped_key_for_session(session, DEFAULT_LAUNCH_FOLDER_KEY),
+        folder_id,
+    )
+}
+
+fn save_default_launch_folder_at_key(key: &str, folder_id: Option<i32>) -> Result<(), ClientError> {
+    match folder_id {
+        Some(id) if id >= 0 => write_and_flush(key, id.to_string().as_bytes()),
+        _ => remove_and_flush(key),
+    }
+}
+
+/// Loads the persisted forum topic tab layout preference (`L775`).
+pub fn load_forum_topic_layout() -> Result<crate::ForumTopicLayout, ClientError> {
+    Ok(load_text(FORUM_TOPIC_LAYOUT_KEY)?
+        .as_deref()
+        .and_then(crate::ForumTopicLayout::from_key)
+        .unwrap_or_default())
+}
+
+/// Persists the forum topic tab layout preference (`L775`).
+pub fn save_forum_topic_layout(layout: crate::ForumTopicLayout) -> Result<(), ClientError> {
+    write_and_flush(FORUM_TOPIC_LAYOUT_KEY, layout.as_key().as_bytes())
 }
 
 fn load_text(key: &str) -> Result<Option<String>, ClientError> {
@@ -2214,6 +2277,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::GeoLive { .. }
             | MessageAttachment::Unsupported
             | MessageAttachment::SuggestedProfilePhoto { .. }
+            | MessageAttachment::NoForwardsRequest { .. }
             | MessageAttachment::InfoCard { .. },
         ) => out.push(0),
     }

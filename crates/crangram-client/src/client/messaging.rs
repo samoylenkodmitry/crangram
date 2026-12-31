@@ -722,6 +722,109 @@ pub(crate) fn handle_send_typing(c: &mut TelegramClient, chat: ChatId) {
     }
 }
 
+pub(crate) fn handle_trigger_interactive_emoji(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    emoticon: String,
+) {
+    let glyph = emoticon.trim().to_owned();
+    if glyph.is_empty() || chat.is_secret() {
+        return;
+    }
+    let now_ms = unix_time_ms();
+    let tap_count = c
+        .interactive_emoji
+        .as_ref()
+        .filter(|cur| cur.chat == chat && cur.message_id == message_id && cur.emoticon == glyph)
+        .map_or(1, |cur| cur.tap_count.saturating_add(1));
+    c.interactive_emoji = Some(crate::InteractiveEmojiPlayback {
+        chat,
+        message_id,
+        emoticon: glyph.clone(),
+        tap_count,
+        seen_by_peer: false,
+        from_peer: false,
+        updated_at_ms: now_ms,
+    });
+    if let (Ok(msg_id), Some(peer)) = (i32::try_from(message_id), c.input_peer_for(chat))
+        && c.link.is_ready()
+    {
+        let variation = (tap_count % 5) + 1;
+        let payload = format!(r#"{{"v":1,"a":[{{"t":0.0,"i":{variation}}}]}}"#);
+        let req = functions::messages::SetTyping {
+            peer,
+            top_msg_id: None,
+            action: enums::SendMessageAction::SendMessageEmojiInteraction(
+                types::SendMessageEmojiInteraction {
+                    emoticon: glyph,
+                    msg_id,
+                    interaction: types::DataJson { data: payload },
+                },
+            ),
+        };
+        if let Err(err) = c.link.send_rpc(&req) {
+            log::debug!("failed to send interactive emoji trigger: {err}");
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(crate) fn on_peer_emoji_interaction(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    msg_id: i32,
+    emoticon: String,
+    now_ms: u64,
+) {
+    let message_id = i64::from(msg_id);
+    let tap_count = c
+        .interactive_emoji
+        .as_ref()
+        .filter(|cur| cur.chat == chat && cur.message_id == message_id && cur.emoticon == emoticon)
+        .map_or(1, |cur| cur.tap_count.saturating_add(1));
+    c.interactive_emoji = Some(crate::InteractiveEmojiPlayback {
+        chat,
+        message_id,
+        emoticon: emoticon.clone(),
+        tap_count,
+        seen_by_peer: true,
+        from_peer: true,
+        updated_at_ms: now_ms,
+    });
+    if let Some(peer) = c.input_peer_for(chat)
+        && c.link.is_ready()
+    {
+        let ack = functions::messages::SetTyping {
+            peer,
+            top_msg_id: None,
+            action: enums::SendMessageAction::SendMessageEmojiInteractionSeen(
+                types::SendMessageEmojiInteractionSeen { emoticon },
+            ),
+        };
+        if let Err(err) = c.link.send_rpc(&ack) {
+            log::debug!("failed to send emoji interaction seen ack: {err}");
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(crate) fn on_peer_emoji_interaction_seen(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    emoticon: &str,
+    now_ms: u64,
+) {
+    if let Some(cur) = c.interactive_emoji.as_mut()
+        && cur.chat == chat
+        && cur.emoticon == emoticon
+    {
+        cur.seen_by_peer = true;
+        cur.updated_at_ms = now_ms;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
 pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: Option<i64>) {
     if !c.app_lock.admits_content() {
         return;
@@ -1565,6 +1668,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         | MessageAttachment::GeoLive { .. }
         | MessageAttachment::Unsupported
         | MessageAttachment::SuggestedProfilePhoto { .. }
+        | MessageAttachment::NoForwardsRequest { .. }
         | MessageAttachment::InfoCard { .. }
         | MessageAttachment::EphemeralMedia(_)
         | MessageAttachment::Dice { .. } => None,

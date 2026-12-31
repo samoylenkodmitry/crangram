@@ -707,6 +707,13 @@ fn DialogQuickActionsModal(
                 c3.call();
             },
         );
+        if dlg.is_channel {
+            let c_rel = close.clone();
+            QuickMenuItem(IconKind::Search, "Related channels", palette, move || {
+                vm.get().on_open_similar_channels(Some(chat_id));
+                c_rel.call();
+            });
+        }
         let c4 = close.clone();
         if dlg.is_unread() {
             QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {

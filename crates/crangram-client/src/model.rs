@@ -960,6 +960,15 @@ pub enum MessageAttachment {
         /// Whether the signed-in user already accepted this suggested photo.
         accepted: bool,
     },
+    /// Private chat sharing-restriction request (`messageActionNoForwardsRequest`, `L166`).
+    NoForwardsRequest {
+        /// Previous sharing restriction state.
+        prev_enabled: bool,
+        /// Requested new sharing restriction state (`true` = disable sharing/forwarding).
+        new_enabled: bool,
+        /// Whether the request expired before acceptance.
+        expired: bool,
+    },
     /// Structured summary card for specialized Telegram media (ToDo, Story, Giveaway, Game, Invoice, PaidMedia).
     InfoCard {
         /// Short category badge label (e.g. `"TODO"`, `"STORY"`, `"GIVEAWAY"`).
@@ -1653,6 +1662,124 @@ impl SendDeliveryMode {
     }
 }
 
+/// Alternate forum topic navigation layouts (`L775`).
+///
+/// The classic vertical list remains always selectable alongside compact tab strips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ForumTopicLayout {
+    /// Classic full vertical list of forum topics.
+    #[default]
+    VerticalList,
+    /// Compact horizontal topic tab bar anchored at the top of the forum pane.
+    TopTabs,
+    /// Compact horizontal topic strip anchored at the bottom for one-handed switching.
+    BottomStrip,
+}
+
+impl ForumTopicLayout {
+    /// Stable storage key used in local preferences.
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::VerticalList => "vertical_list",
+            Self::TopTabs => "top_tabs",
+            Self::BottomStrip => "bottom_strip",
+        }
+    }
+
+    /// Parses a storage key back into a [`ForumTopicLayout`].
+    #[must_use]
+    pub fn from_key(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "vertical_list" => Some(Self::VerticalList),
+            "top_tabs" => Some(Self::TopTabs),
+            "bottom_strip" => Some(Self::BottomStrip),
+            _ => None,
+        }
+    }
+
+    /// Human-readable label shown in the forum layout switcher.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::VerticalList => "Vertical List",
+            Self::TopTabs => "Top Tabs",
+            Self::BottomStrip => "Bottom Strip",
+        }
+    }
+}
+
+/// Private 1:1 chat sharing / forwarding restriction state (`UserFull.noforwards_*`, `L166`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrivateNoForwardsState {
+    /// Whether the signed-in user restricted forwarding in this private chat.
+    pub my_enabled: bool,
+    /// Whether the peer restricted forwarding in this private chat.
+    pub peer_enabled: bool,
+    /// Server message ID of an active pending sharing-restriction consent request, if any.
+    pub pending_request_msg_id: Option<i32>,
+}
+
+impl PrivateNoForwardsState {
+    /// Returns `true` when forwarding and saving are currently restricted by either side.
+    #[must_use]
+    pub const fn is_protected(self) -> bool {
+        self.my_enabled || self.peer_enabled
+    }
+}
+
+/// Active synchronized interactive emoji playback triggered by either participant (`L506`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InteractiveEmojiPlayback {
+    /// Chat containing the interactive emoji message.
+    pub chat: ChatId,
+    /// Message ID of the standalone emoji message.
+    pub message_id: i64,
+    /// Emoji glyph playing its synchronized effect.
+    pub emoticon: String,
+    /// Monotonic tap counter incremented on each tap so repeated taps re-trigger playback.
+    pub tap_count: u32,
+    /// Whether the peer acknowledged watching the animation (`sendMessageEmojiInteractionSeen`).
+    pub seen_by_peer: bool,
+    /// Whether the latest trigger arrived remotely from the peer.
+    pub from_peer: bool,
+    /// Local monotonic timestamp in milliseconds when the effect last triggered.
+    pub updated_at_ms: u64,
+}
+
+/// Returns `true` when `text` is a single standalone interactive Telegram emoji (`L506`).
+#[must_use]
+pub fn is_interactive_emoji(text: &str) -> bool {
+    matches!(
+        text.trim(),
+        "🎉" | "❤️"
+            | "❤"
+            | "🔥"
+            | "👍"
+            | "👎"
+            | "💩"
+            | "🎆"
+            | "🎈"
+            | "❄️"
+            | "❄"
+            | "⚡"
+            | "🏆"
+            | "🍾"
+            | "🎃"
+            | "👻"
+            | "🎅"
+            | "🎄"
+            | "💘"
+            | "😍"
+            | "😭"
+            | "🤣"
+            | "😱"
+            | "🤯"
+            | "🤩"
+            | "🤬"
+    )
+}
+
 /// Kind of group or channel to create from the New Chat dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateChatKind {
@@ -2011,6 +2138,14 @@ pub struct AppSnapshot {
     pub shared_folders: crate::SharedFoldersState,
     /// Active folder ID.
     pub active_folder_id: i32,
+    /// Persisted default folder selected automatically at launch (`None` = All Chats, `L232`).
+    pub default_folder_id: Option<i32>,
+    /// Selected forum topic navigation layout (`L775`).
+    pub forum_topic_layout: ForumTopicLayout,
+    /// Private 1:1 chat sharing restriction state for the currently open chat, if applicable (`L166`).
+    pub active_private_no_forwards: Option<PrivateNoForwardsState>,
+    /// Latest synchronized interactive emoji playback in the active chat (`L506`).
+    pub interactive_emoji: Option<InteractiveEmojiPlayback>,
     /// The chats of the active folder, sorted.
     pub dialogs: Vec<DialogSummary>,
     /// The chats of the other folders. A swipe shows them before their folder is active.
@@ -2515,6 +2650,13 @@ pub enum ClientCommand {
     SeekVoiceRecordingPreview {
         /// Normalized playback position (`0.0..=1.0`).
         fraction: f32,
+    },
+    /// Sets normalized start/end trim handles on the staged voice note (`L616`).
+    SetVoiceRecordingTrim {
+        /// Normalized start offset (`0.0..=1.0`, `< end`).
+        start: f32,
+        /// Normalized end offset (`0.0..=1.0`, `> start`).
+        end: f32,
     },
     /// Uploads and sends a circular Telegram round video note (`M14`).
     SendRoundVideo {
@@ -4840,5 +4982,51 @@ pub enum ClientCommand {
         path: String,
         /// Raw wire payload bytes.
         data: Vec<u8>,
+    },
+    /// Sets or clears the persisted default chat folder restored on app launch (`L232`).
+    SetDefaultLaunchFolder(Option<i32>),
+    /// Switches the forum topic navigation layout (`L775`).
+    SetForumTopicLayout(ForumTopicLayout),
+    /// Requests, consents to, or reverses sharing restrictions in a 1:1 private chat (`messages.toggleNoForwards`, `L166`).
+    TogglePrivateNoForwards {
+        /// Private 1:1 user chat.
+        chat: ChatId,
+        /// Desired restriction state (`true` = disable sharing/forwarding, `false` = allow).
+        enabled: bool,
+        /// Optional pending consent request message ID being accepted or declined.
+        request_msg_id: Option<i32>,
+    },
+    /// Assigns, reassigns, or unassigns a checklist task to a chat member (`L480`).
+    AssignChecklistItem {
+        /// Target cloud chat containing the checklist message.
+        chat: ChatId,
+        /// Server message ID of the checklist message.
+        message_id: i64,
+        /// Stable task item ID within the checklist.
+        item_id: i32,
+        /// Display name or `@username` of the assigned member (`None` to unassign).
+        assignee_name: Option<String>,
+    },
+    /// Sends a reply anchored to a specific checklist task ID (`inputReplyToMessage.todo_item_id`, `L481`).
+    SendChecklistItemReply {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Server message ID of the parent checklist message.
+        reply_to_msg_id: i64,
+        /// Stable task item ID within the checklist.
+        todo_item_id: i32,
+        /// Reply message text.
+        text: String,
+        /// Delivery mode (Normal / Silent / Scheduled).
+        delivery: SendDeliveryMode,
+    },
+    /// Triggers synchronized interactive emoji playback for both participants (`sendMessageEmojiInteraction`, `L506`).
+    TriggerInteractiveEmoji {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Standalone interactive emoji message ID.
+        message_id: i64,
+        /// Emoji string being tapped.
+        emoticon: String,
     },
 }

@@ -480,6 +480,8 @@ fn ChatInfoContents(
                                     },
                                     palette,
                                 );
+                                let private_no_forwards =
+                                    info.extended.private_no_forwards.unwrap_or_default();
                                 if is_user || expanded {
                                     FlowRow(
                                         Modifier::empty().fill_max_width(),
@@ -1052,6 +1054,34 @@ fn ChatInfoContents(
                                                 );
                                             }
                                         },
+                                    );
+                                }
+
+                                let is_self_profile = matches!(
+                                    chat,
+                                    ChatId::User(uid)
+                                        if services
+                                            .get()
+                                            .telegram
+                                            .profile()
+                                            .value()
+                                            .is_some_and(|p| p.user_id == uid)
+                                );
+                                if is_user && !is_self_profile {
+                                    let next_enabled = !private_no_forwards.my_enabled;
+                                    crate::private_no_forwards_ui::PrivateNoForwardsProfileCard(
+                                        private_no_forwards,
+                                        palette,
+                                        Callback::new(move || {
+                                            services.get().telegram.dispatch(
+                                                ClientCommand::TogglePrivateNoForwards {
+                                                    chat,
+                                                    enabled: next_enabled,
+                                                    request_msg_id: private_no_forwards
+                                                        .pending_request_msg_id,
+                                                },
+                                            );
+                                        }),
                                     );
                                 }
 

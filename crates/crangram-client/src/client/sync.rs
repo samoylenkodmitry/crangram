@@ -710,6 +710,16 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
     c.folders = tabs;
     super::shared_folders::refresh_chatlist_filter_ids(c);
     recompute_folder_unreads(c);
+    if !c.folder_manually_selected
+        && let Some(default_id) = c.default_folder_id
+    {
+        if c.folders.iter().any(|tab| tab.id == default_id) {
+            c.active_folder_id = default_id;
+        } else {
+            c.default_folder_id = None;
+            let _ = crate::storage::save_default_launch_folder_for_session(&c.session, None);
+        }
+    }
     c.mark_dirty();
 }
 
@@ -1422,12 +1432,29 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             request_channel_difference(c, u.channel_id, local_pts);
         }
         enums::Update::UserTyping(u) => {
-            messaging::update_typing(
-                c,
-                ChatId::User(u.user_id).stable_key(),
-                extract_typing_label(&u.action),
-                now_ms,
-            );
+            let chat = ChatId::User(u.user_id);
+            match &u.action {
+                enums::SendMessageAction::SendMessageEmojiInteraction(act) => {
+                    messaging::on_peer_emoji_interaction(
+                        c,
+                        chat,
+                        act.msg_id,
+                        act.emoticon.clone(),
+                        now_ms,
+                    );
+                }
+                enums::SendMessageAction::SendMessageEmojiInteractionSeen(act) => {
+                    messaging::on_peer_emoji_interaction_seen(c, chat, &act.emoticon, now_ms);
+                }
+                _ => {
+                    messaging::update_typing(
+                        c,
+                        chat.stable_key(),
+                        extract_typing_label(&u.action),
+                        now_ms,
+                    );
+                }
+            }
         }
         enums::Update::ChatUserTyping(u) => {
             messaging::update_typing(

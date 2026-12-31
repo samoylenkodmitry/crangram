@@ -66,6 +66,26 @@ impl MediaEditorViewModel {
         self.telegram.profile()
     }
 
+    pub(crate) fn on_open_gif_editor(
+        &self,
+        target: DraftTarget,
+        file_name: String,
+        preview_bytes: Option<Vec<u8>>,
+    ) {
+        let bytes = preview_bytes.filter(|b| !b.is_empty()).unwrap_or_else(|| {
+            let fallback = RgbaImage::new(4, 4, [48, 128, 224, 255].repeat(16))
+                .expect("4x4 fallback GIF editor preview");
+            crangram_client::encode_png(&fallback, 6).unwrap_or_default()
+        });
+        self.on_open(
+            target,
+            AttachmentOptions::default(),
+            file_name,
+            "image/png".to_owned(),
+            bytes,
+        );
+    }
+
     pub(crate) fn on_open(
         &self,
         target: DraftTarget,

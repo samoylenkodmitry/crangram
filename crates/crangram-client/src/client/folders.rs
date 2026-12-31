@@ -330,6 +330,10 @@ fn remove_dialog_filter(c: &mut TelegramClient, id: i32) {
     if c.active_folder_id == id {
         c.active_folder_id = 0;
     }
+    if c.default_folder_id == Some(id) {
+        c.default_folder_id = None;
+        let _ = crate::storage::save_default_launch_folder_for_session(&c.session, None);
+    }
 }
 
 fn apply_order(c: &mut TelegramClient, order: &[i32]) {

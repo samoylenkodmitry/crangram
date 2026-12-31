@@ -246,8 +246,9 @@ pub use video_editor::{
 };
 mod voice_recorder;
 pub use voice_recorder::{
-    MAX_ROUND_VIDEO_SECS, RECORDING_WAVEFORM_BARS, RoundVideoUpload, VoiceRecorderSnapshot,
-    VoiceRecordingPhase, compute_pcm_waveform,
+    MAX_ROUND_VIDEO_SECS, MIN_VOICE_TRIM_SPAN, RECORDING_WAVEFORM_BARS, RoundVideoUpload,
+    VoiceRecorderSnapshot, VoiceRecordingPhase, clamp_voice_trim_range, compute_pcm_waveform,
+    trimmed_pcm_bounds,
 };
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
@@ -357,7 +358,8 @@ pub use chat_settings::{
 pub use checklists::{
     ChecklistDraft, ChecklistEditDraft, ChecklistItemView, ChecklistValidationError,
     MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
-    validate_append_items,
+    checklist_assignment_notice, format_checklist_task_with_assignee,
+    parse_checklist_task_assignee, validate_append_items,
 };
 pub use client::TelegramClient;
 pub use contacts_manage::{

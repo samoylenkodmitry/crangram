@@ -1,6 +1,8 @@
 //! Liquid Glass collaborative checklist card rendered inside chat message bubbles (`B06`).
 
-use crangram_client::{ChatId, ChecklistEditDraft, ChecklistItemView};
+use crangram_client::{
+    ChatId, ChecklistEditDraft, ChecklistItemView, parse_checklist_task_assignee,
+};
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LinearArrangement, Modifier, PointerEventKind, Row, RowSpec, Text,
@@ -8,9 +10,13 @@ use cranpose::{
     },
     text::FontWeight,
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
+    checklist_item_actions::{
+        ChecklistAssignDialog, ChecklistAssignTarget, ChecklistReplyTarget,
+        ChecklistTaskReplyDialog,
+    },
     icons::{IconKind, VectorIcon},
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
@@ -44,6 +50,31 @@ pub(crate) fn ChecklistAttachment(
 
     let editing = rememberMutableStateOf(|| false);
     let appending = rememberMutableStateOf(|| false);
+    let assigning = rememberMutableStateOf(|| None::<ChecklistAssignTarget>);
+    let replying = rememberMutableStateOf(|| None::<ChecklistReplyTarget>);
+
+    if let Some(target) = assigning.get() {
+        let participants = vm
+            .get()
+            .ui_state()
+            .collectAsStateWithLifecycle()
+            .read(|st| std::sync::Arc::clone(&st.messages.active_chat_participants));
+        ChecklistAssignDialog(
+            target,
+            participants,
+            palette,
+            vm,
+            Callback::new(move || assigning.set(None)),
+        );
+    }
+    if let Some(target) = replying.get() {
+        ChecklistTaskReplyDialog(
+            target,
+            palette,
+            vm,
+            Callback::new(move || replying.set(None)),
+        );
+    }
 
     if editing.get() && can_edit {
         let initial_items: Vec<(i32, String)> = data
@@ -180,59 +211,143 @@ pub(crate) fn ChecklistAttachment(
                                 config.toggled = Some(completed.into());
                             })
                     };
-                    Row(
-                        row_mod.padding_symmetric(8.0, 6.0),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                    let (parsed_title, parsed_assignee) = parse_checklist_task_assignee(&row_label);
+                    let assignee_for_actions = parsed_assignee.map(str::to_owned);
+                    let task_for_assign_btn = parsed_title.to_owned();
+                    let task_for_reply_btn = parsed_title.to_owned();
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .background(palette.surface)
+                            .rounded_corners(10.0)
+                            .padding_symmetric(8.0, 6.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
                         move || {
-                            crate::widgets::CheckMark(
-                                completed,
-                                if completed {
-                                    palette.accent_text
-                                } else {
-                                    palette.text_secondary
+                            let row_label_inner = row_label.clone();
+                            let row_completer_inner = row_completer.clone();
+                            let (clean_t, assignee_r) =
+                                parse_checklist_task_assignee(&row_label_inner);
+                            let clean_owned = clean_t.to_owned();
+                            let assignee_owned = assignee_r.map(str::to_owned);
+                            Row(
+                                row_mod.clone(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    crate::widgets::CheckMark(
+                                        completed,
+                                        if completed {
+                                            palette.accent_text
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    );
+                                    let clean_col = clean_owned.clone();
+                                    let assignee_col = assignee_owned.clone();
+                                    let done_by = row_completer_inner.clone();
+                                    Column(
+                                        Modifier::empty().weight(1.0).test_tag(format!(
+                                            "checklist-item-{message_id}-{item_id}"
+                                        )),
+                                        ColumnSpec::new()
+                                            .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                                        move || {
+                                            Text(
+                                                clean_col.clone(),
+                                                Modifier::empty(),
+                                                text_style(
+                                                    13.0,
+                                                    if completed {
+                                                        FontWeight::NORMAL
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    },
+                                                    if completed {
+                                                        palette.text_muted
+                                                    } else {
+                                                        palette.text_primary
+                                                    },
+                                                ),
+                                            );
+                                            if let Some(who) = assignee_col.clone() {
+                                                Text(
+                                                    format!("Assigned to {who}"),
+                                                    Modifier::empty().test_tag(format!(
+                                                        "checklist-assignee-{message_id}-{item_id}"
+                                                    )),
+                                                    text_style(
+                                                        11.0,
+                                                        FontWeight::MEDIUM,
+                                                        palette.accent_text,
+                                                    ),
+                                                );
+                                            }
+                                            if let Some(name) = done_by.clone() {
+                                                Text(
+                                                    format!("Done by {name}"),
+                                                    Modifier::empty().test_tag(format!(
+                                                        "checklist-completer-{message_id}-{item_id}"
+                                                    )),
+                                                    text_style(
+                                                        11.0,
+                                                        FontWeight::MEDIUM,
+                                                        palette.accent_text,
+                                                    ),
+                                                );
+                                            }
+                                        },
+                                    );
                                 },
                             );
-                            let txt = row_label.clone();
-                            let done_by = row_completer.clone();
-                            Column(
-                                Modifier::empty()
-                                    .weight(1.0)
-                                    .test_tag(format!("checklist-item-{message_id}-{item_id}")),
-                                ColumnSpec::new()
-                                    .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                            let cur_assignee = assignee_for_actions.clone();
+                            let t_assign = task_for_assign_btn.clone();
+                            let t_reply = task_for_reply_btn.clone();
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
                                 move || {
-                                    Text(
-                                        txt.clone(),
-                                        Modifier::empty(),
-                                        text_style(
-                                            13.0,
-                                            if completed {
-                                                FontWeight::NORMAL
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            },
-                                            if completed {
-                                                palette.text_muted
-                                            } else {
-                                                palette.text_primary
-                                            },
-                                        ),
-                                    );
-                                    if let Some(name) = done_by.clone() {
-                                        Text(
-                                            format!("Done by {name}"),
+                                    if can_edit {
+                                        let ca = cur_assignee.clone();
+                                        let ta = t_assign.clone();
+                                        PillButton(
+                                            if ca.is_some() { "Reassign" } else { "Assign" }
+                                                .to_owned(),
+                                            palette.surface_elevated,
+                                            palette.accent_text,
                                             Modifier::empty().test_tag(format!(
-                                                "checklist-completer-{message_id}-{item_id}"
+                                                "checklist-assign-btn-{message_id}-{item_id}"
                                             )),
-                                            text_style(
-                                                11.0,
-                                                FontWeight::MEDIUM,
-                                                palette.accent_text,
-                                            ),
+                                            move || {
+                                                assigning.set(Some(ChecklistAssignTarget {
+                                                    chat,
+                                                    message_id,
+                                                    item_id,
+                                                    task_title: ta.clone(),
+                                                    current_assignee: ca.clone(),
+                                                }));
+                                            },
                                         );
                                     }
+                                    let tr = t_reply.clone();
+                                    PillButton(
+                                        "Reply".to_owned(),
+                                        palette.surface_elevated,
+                                        palette.text_secondary,
+                                        Modifier::empty().test_tag(format!(
+                                            "checklist-reply-btn-{message_id}-{item_id}"
+                                        )),
+                                        move || {
+                                            replying.set(Some(ChecklistReplyTarget {
+                                                chat,
+                                                message_id,
+                                                item_id,
+                                                task_title: tr.clone(),
+                                            }));
+                                        },
+                                    );
                                 },
                             );
                         },

@@ -1505,6 +1505,21 @@ pub(crate) fn AttachmentView(
             palette,
             vm,
         ),
+        MessageAttachment::NoForwardsRequest {
+            new_enabled,
+            expired,
+            ..
+        } => crate::private_no_forwards_ui::NoForwardsRequestAttachment(
+            crate::private_no_forwards_ui::NoForwardsRequestViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                outgoing: ctx.outgoing,
+                new_enabled,
+                expired,
+            },
+            palette,
+            vm,
+        ),
         MessageAttachment::InfoCard {
             badge,
             title,

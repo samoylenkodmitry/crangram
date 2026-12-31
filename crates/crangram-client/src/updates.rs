@@ -1644,12 +1644,19 @@ pub(crate) fn reply_fields(
         return (None, None);
     };
     let text = header.quote_text.as_deref().filter(|s| !s.is_empty());
+    let todo_item_id = header.todo_item_id.filter(|id| *id > 0);
     let Some(peer) = header
         .reply_to_peer_id
         .as_ref()
         .filter(|peer| peer_to_chat_id(peer) != chat)
     else {
-        return (extract_reply_to_id(reply), text.map(Into::into));
+        let excerpt = match (todo_item_id, text) {
+            (Some(tid), Some(t)) => Some(crate::ReplyExcerpt::for_todo_item(tid, t)),
+            (Some(tid), None) => Some(crate::ReplyExcerpt::for_todo_item(tid, "Checklist task")),
+            (None, Some(t)) => Some(t.into()),
+            (None, None) => None,
+        };
+        return (extract_reply_to_id(reply), excerpt);
     };
     // Local history, comment threading and timestamp playback all use chat-local IDs.
     let author = extract_forwarded_from(header.reply_from.as_ref(), users, chats)
@@ -1665,6 +1672,7 @@ pub(crate) fn reply_fields(
         Some(crate::ReplyExcerpt {
             text: text.unwrap_or("Quoted message").into(),
             source: Some(source.into()),
+            todo_item_id,
         }),
     )
 }
@@ -1892,6 +1900,13 @@ pub fn extract_chat_message(
                     }),
                     enums::Photo::Empty(_) => None,
                 },
+                enums::MessageAction::NoForwardsRequest(req) => {
+                    Some(MessageAttachment::NoForwardsRequest {
+                        prev_enabled: req.prev_value,
+                        new_enabled: req.new_value,
+                        expired: req.expired,
+                    })
+                }
                 _ => None,
             };
             let is_service = suggested_attachment.is_none();
@@ -2159,6 +2174,19 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
         Some(MessageAttachment::SuggestedProfilePhoto { .. }) => {
             "Suggested a profile photo".to_owned()
         }
+        Some(MessageAttachment::NoForwardsRequest {
+            new_enabled,
+            expired,
+            ..
+        }) => {
+            if *expired {
+                "Sharing restriction request expired".to_owned()
+            } else if *new_enabled {
+                "Requested to restrict sharing".to_owned()
+            } else {
+                "Requested to allow sharing".to_owned()
+            }
+        }
         Some(MessageAttachment::InfoCard { badge, title, .. }) => {
             if title.is_empty() {
                 badge.clone()
@@ -2387,6 +2415,22 @@ fn format_message_action(
             )
         }
         enums::MessageAction::SuggestProfilePhoto(_) => "Suggested a profile photo".to_owned(),
+        enums::MessageAction::NoForwardsToggle(t) => {
+            if t.new_value {
+                "Restricted sharing and forwarding in this chat".to_owned()
+            } else {
+                "Re-enabled sharing and forwarding in this chat".to_owned()
+            }
+        }
+        enums::MessageAction::NoForwardsRequest(req) => {
+            if req.expired {
+                "Sharing restriction request expired".to_owned()
+            } else if req.new_value {
+                "Requested to restrict sharing and forwarding in this chat".to_owned()
+            } else {
+                "Requested to allow sharing and forwarding in this chat".to_owned()
+            }
+        }
         _ => "Service message".to_owned(),
     }
 }

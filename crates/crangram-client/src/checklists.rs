@@ -27,6 +27,54 @@ pub struct ChecklistItemView {
     pub completed_date: Option<i32>,
 }
 
+const ASSIGNEE_PREFIX: &str = " [Assigned: ";
+
+/// Splits a checklist task title into `(base_title, optional_assignee)` when an assignment marker is present (`L480`).
+#[must_use]
+pub fn parse_checklist_task_assignee(title: &str) -> (&str, Option<&str>) {
+    if let Some(stripped) = title.strip_suffix(']')
+        && let Some((base, assignee)) = stripped.rsplit_once(ASSIGNEE_PREFIX)
+    {
+        let assignee = assignee.trim();
+        if !assignee.is_empty() && !base.trim().is_empty() {
+            return (base.trim_end(), Some(assignee));
+        }
+    }
+    (title, None)
+}
+
+/// Formats a checklist task title with an optional assignee while respecting [`MAX_CHECKLIST_ITEM_CHARS`] (`L480`).
+#[must_use]
+pub fn format_checklist_task_with_assignee(base_title: &str, assignee: Option<&str>) -> String {
+    let (clean_base, _) = parse_checklist_task_assignee(base_title.trim());
+    let Some(raw_assignee) = assignee.map(str::trim).filter(|s| !s.is_empty()) else {
+        return clean_base.to_owned();
+    };
+    let suffix = format!("{ASSIGNEE_PREFIX}{raw_assignee}]");
+    let suffix_chars = suffix.chars().count();
+    let max_base_chars = MAX_CHECKLIST_ITEM_CHARS.saturating_sub(suffix_chars);
+    let trimmed_base: String = clean_base.chars().take(max_base_chars).collect();
+    format!("{}{suffix}", trimmed_base.trim_end())
+}
+
+/// Human-readable assignment or reassignment notice emitted when a checklist task owner changes (`L480`).
+#[must_use]
+pub fn checklist_assignment_notice(
+    task_title: &str,
+    previous_assignee: Option<&str>,
+    next_assignee: Option<&str>,
+) -> String {
+    let (clean_task, _) = parse_checklist_task_assignee(task_title);
+    match (previous_assignee, next_assignee) {
+        (Some(prev), Some(next)) if prev != next => {
+            format!("Reassigned \"{clean_task}\" from {prev} to {next}")
+        }
+        (_, Some(next)) => format!("Assigned \"{clean_task}\" to {next}"),
+        (Some(prev), None) => format!("Unassigned \"{clean_task}\" (was {prev})"),
+        (None, None) => format!("Updated task \"{clean_task}\""),
+    }
+}
+
 /// Draft payload for creating a new collaborative checklist (`inputMediaTodo`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChecklistDraft {

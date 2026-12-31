@@ -21,6 +21,7 @@ use crate::{
 };
 
 const MAX_POSTS_PER_CHAT: usize = 32;
+const DEFAULT_EPHEMERAL_TTL_SECS: i64 = 120;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GroupEphemeralStore {
@@ -39,7 +40,12 @@ pub(crate) struct GroupEphemeralStore {
 }
 
 impl GroupEphemeralStore {
-    pub(crate) fn snapshot_for(&self, active_chat: Option<ChatId>) -> GroupEphemeralState {
+    pub(crate) fn snapshot_for(
+        &self,
+        active_chat: Option<ChatId>,
+        self_user_id: Option<i64>,
+        now_secs: i64,
+    ) -> GroupEphemeralState {
         let welcome_messages = self
             .open_chat
             .and_then(|c| self.welcome_by_chat.get(&c.stable_key()))
@@ -48,8 +54,14 @@ impl GroupEphemeralStore {
         let posts_chat = self.open_chat.or(active_chat);
         let temporary_posts = posts_chat
             .and_then(|c| self.temporary_by_chat.get(&c.stable_key()))
-            .cloned()
-            .unwrap_or_default();
+            .map_or_default(|list| {
+                list.iter()
+                    .filter(|item| {
+                        item.is_visible_to(self_user_id) && !item.is_expired_at(now_secs)
+                    })
+                    .cloned()
+                    .collect()
+            });
         GroupEphemeralState {
             open_chat: self.open_chat,
             open_chat_title: self.open_chat_title.clone(),
@@ -92,6 +104,18 @@ impl GroupEphemeralStore {
         if let Some(list) = self.temporary_by_chat.get_mut(&key) {
             list.retain(|m| !ids.contains(&m.id));
         }
+    }
+
+    pub(crate) fn prune_expired(&mut self, now_secs: i64) -> bool {
+        let mut removed = false;
+        for list in self.temporary_by_chat.values_mut() {
+            let before = list.len();
+            list.retain(|item| !item.is_expired_at(now_secs));
+            if list.len() != before {
+                removed = true;
+            }
+        }
+        removed
     }
 }
 
@@ -490,22 +514,26 @@ fn decode_ephemeral_message(
         msg.message.clone()
     };
     let buttons = decode_buttons(msg.reply_markup.as_ref());
+    let role = if msg.welcome_template {
+        EphemeralMessageRole::WelcomeTemplate
+    } else {
+        EphemeralMessageRole::TemporaryPost
+    };
+    let expires_at_secs = (role == EphemeralMessageRole::TemporaryPost)
+        .then(|| i64::from(msg.date).saturating_add(DEFAULT_EPHEMERAL_TTL_SECS));
     EphemeralPostItem {
         id: msg.id,
         chat,
         from,
         receiver_id: msg.receiver_id,
         outgoing: msg.out,
-        role: if msg.welcome_template {
-            EphemeralMessageRole::WelcomeTemplate
-        } else {
-            EphemeralMessageRole::TemporaryPost
-        },
+        role,
         date: msg.date,
         text,
         noforwards: msg.noforwards,
         anchor_msg_id: msg.anchor_msg_id,
         buttons,
+        expires_at_secs,
     }
 }
 

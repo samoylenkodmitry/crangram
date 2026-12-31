@@ -69,6 +69,7 @@ pub(super) fn prepare(
             message_id: Some(selection.message_id),
             author,
         })),
+        todo_item_id: None,
     };
     Ok((header, preview))
 }

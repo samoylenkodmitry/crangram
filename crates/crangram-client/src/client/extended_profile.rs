@@ -57,6 +57,7 @@ pub(crate) fn populate_user_extended(
         common_chats_loaded: false,
         common_chats_loading: false,
         common_chats_has_more: full.common_chats_count > 0,
+        private_no_forwards: None,
     }
 }
 

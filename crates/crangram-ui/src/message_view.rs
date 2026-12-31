@@ -723,7 +723,13 @@ pub(crate) fn MessagePane(
     let topic_list = rememberLazyListState();
     let forum_topics = msgs_slice.forum_topics;
     let forum_manage = msgs_slice.forum_manage;
+    let forum_topic_layout = msgs_slice.forum_topic_layout;
     let active_forum_topic_id = msgs_slice.active_forum_topic_id;
+    let group_ephemeral = vm
+        .get()
+        .group_ephemeral()
+        .collectAsStateWithLifecycle()
+        .get();
     let has_pinned_entry = !is_secret
         && !topics_open
         && (!pinned_messages.is_empty()
@@ -1152,6 +1158,7 @@ pub(crate) fn MessagePane(
         let unread_alerts_col = unread_alerts.clone();
         let forum_topics_page = Arc::clone(&forum_topics);
         let forum_manage_page = forum_manage.clone();
+        let group_ephemeral_top = Arc::clone(&group_ephemeral);
         let topic_title = topic_title.clone();
         let history_error = history_error.clone();
         let search_col = in_chat_search.clone();
@@ -1180,6 +1187,7 @@ pub(crate) fn MessagePane(
                             topics: Arc::clone(&forum_topics_page),
                             paging: forum_paging,
                             manage: forum_manage_page.clone(),
+                            layout: forum_topic_layout,
                         },
                         topic_list,
                         CoveredEdges {
@@ -1489,6 +1497,14 @@ pub(crate) fn MessagePane(
                 );
                 if saved_chat && !search_open {
                     saved_sheet::SavedButton(vm, palette);
+                }
+                if is_group && !topics_open && !group_ephemeral_top.temporary_posts.is_empty() {
+                    crate::private_ephemeral_banner::PrivateBotResponsesBanner(
+                        chat_id,
+                        group_ephemeral_top.temporary_posts.clone(),
+                        palette,
+                        vm,
+                    );
                 }
                 let last_error = rememberLatest(history_error.clone());
                 Unfolding(history_error.is_some(), move || {
@@ -2905,9 +2921,36 @@ fn MessageItemRowContent(
                                                         single_line_options(),
                                                     );
                                                 }
+                                                let reply_text = if let Some(todo_id) =
+                                                    excerpt.todo_item_id
+                                                {
+                                                    let live_msgs = vm
+                                                        .get()
+                                                        .ui_state()
+                                                        .collectAsStateWithLifecycle()
+                                                        .read(|st| {
+                                                            Arc::clone(&st.messages.active_messages)
+                                                        });
+                                                    crate::checklist_item_actions::resolve_checklist_reply_label(
+                                                        &live_msgs,
+                                                        reply_id,
+                                                        todo_id,
+                                                        &excerpt.text,
+                                                    )
+                                                } else {
+                                                    excerpt.text.to_string()
+                                                };
+                                                let reply_text_mod =
+                                                    if let Some(todo_id) = excerpt.todo_item_id {
+                                                        Modifier::empty().test_tag(format!(
+                                                            "reply-todo-link-{msg_id}-{todo_id}"
+                                                        ))
+                                                    } else {
+                                                        Modifier::empty()
+                                                    };
                                                 TextWithOptions(
-                                                    excerpt.text.to_string(),
-                                                    Modifier::empty(),
+                                                    reply_text,
+                                                    reply_text_mod,
                                                     text_style(12.5, FontWeight::NORMAL, reply_fg),
                                                     single_line_options(),
                                                 );
@@ -2954,6 +2997,74 @@ fn MessageItemRowContent(
                                     palette,
                                     vm,
                                     media_vm,
+                                );
+                            }
+                            if !chat_id.is_secret()
+                                && msg_body.attachment.is_none()
+                                && crangram_client::is_interactive_emoji(&msg_body.text)
+                            {
+                                let glyph = msg_body.text.trim().to_owned();
+                                let active_play = vm
+                                    .get()
+                                    .ui_state()
+                                    .collectAsStateWithLifecycle()
+                                    .read(|st| st.messages.interactive_emoji.clone())
+                                    .filter(|p| p.chat == chat_id && p.message_id == msg_id);
+                                let reduced_motion =
+                                    cranpose::prelude::local_accessibility_options()
+                                        .current()
+                                        .reduce_motion;
+                                let play_for_row = active_play;
+                                Row(
+                                    Modifier::empty().fill_max_width().padding_vertical(2.0),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        let g = glyph.clone();
+                                        PillButton(
+                                            format!("{g} Play Effect"),
+                                            palette.surface_elevated,
+                                            palette.accent_text,
+                                            Modifier::empty()
+                                                .test_tag(format!("interactive-emoji-{msg_id}")),
+                                            move || {
+                                                vm.get().on_trigger_interactive_emoji(
+                                                    chat_id,
+                                                    msg_id,
+                                                    g.clone(),
+                                                );
+                                            },
+                                        );
+                                        if let Some(play) = play_for_row.clone() {
+                                            let motion_tag = if reduced_motion {
+                                                "Reduced motion"
+                                            } else {
+                                                "Full motion"
+                                            };
+                                            let sync_tag = if play.seen_by_peer {
+                                                " · Watched together"
+                                            } else if play.from_peer {
+                                                " · Synced from peer"
+                                            } else {
+                                                ""
+                                            };
+                                            Text(
+                                                format!(
+                                                    "Playing ×{} ({motion_tag}{sync_tag})",
+                                                    play.tap_count
+                                                ),
+                                                Modifier::empty().test_tag(format!(
+                                                    "interactive-emoji-effect-{msg_id}"
+                                                )),
+                                                text_style(
+                                                    11.5,
+                                                    FontWeight::SEMI_BOLD,
+                                                    palette.accent_text,
+                                                ),
+                                            );
+                                        }
+                                    },
                                 );
                             }
                             if let Some(fc) = msg_body.fact_check.clone() {
@@ -5109,7 +5220,14 @@ fn RecordingBar(
     let vr = recording.voice_recorder;
     let phase = vr.phase;
     let locked = vr.locked;
-    let secs = vr.duration_secs.max(recording.recording_secs);
+    let total_secs = vr.duration_secs.max(recording.recording_secs);
+    let secs = if vr.trimmed_duration_secs > 0 {
+        vr.trimmed_duration_secs
+    } else {
+        total_secs
+    };
+    let trim_start = vr.trim_start;
+    let trim_end = vr.trim_end;
     let level = vr.level.max(recording.recording_level).clamp(0.0, 1.0);
     let progress = vr.preview_progress.clamp(0.0, 1.0);
     let has_audio = vr.has_audio;
@@ -5235,6 +5353,11 @@ fn RecordingBar(
                     );
                 },
             );
+            if has_audio && phase != crangram_client::VoiceRecordingPhase::Recording {
+                crate::voice_trim_controls::VoiceTrimControls(
+                    trim_start, trim_end, total_secs, secs, palette, vm,
+                );
+            }
             FlowRow(
                 Modifier::empty().fill_max_width(),
                 FlowSpec::new()

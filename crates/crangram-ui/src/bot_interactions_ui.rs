@@ -13,7 +13,7 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     prelude::{
         Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, rememberMutableStateOf,
+        TextWithOptions, VerticalAlignment, composable, local_uri_handler, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -21,6 +21,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    inline_button_confirm::{InlineButtonConfirmDialog, PendingButtonConfirmation},
     list_actions::ActionDialog,
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
@@ -29,6 +30,12 @@ use crate::{
         single_line_options,
     },
 };
+
+#[derive(Clone, PartialEq, Eq)]
+struct PendingInlineAction {
+    confirmation: PendingButtonConfirmation,
+    action: InlineButtonAction,
+}
 
 #[composable]
 pub(crate) fn MessageInlineKeyboardView(
@@ -40,6 +47,40 @@ pub(crate) fn MessageInlineKeyboardView(
     vm: Handle<ChatViewModel>,
 ) {
     let local_notice = rememberMutableStateOf(|| None::<String>);
+    let pending_confirm = rememberMutableStateOf(|| None::<PendingInlineAction>);
+
+    if let Some(pending) = pending_confirm.get() {
+        let confirmed_action = pending.action.clone();
+        let uri_handler = local_uri_handler().current();
+        InlineButtonConfirmDialog(
+            pending.confirmation,
+            palette,
+            Callback::new(move || {
+                match &confirmed_action {
+                    InlineButtonAction::Url(url) => {
+                        local_notice.set(None);
+                        if crangram_client::parse_telegram_link(url).is_some() {
+                            vm.get().on_open_telegram_link(url.clone());
+                        } else {
+                            let _ = uri_handler.open_uri(url);
+                        }
+                    }
+                    InlineButtonAction::CopyText(text) => {
+                        clipboard_write_text(text);
+                        local_notice.set(Some("Copied to clipboard.".into()));
+                    }
+                    InlineButtonAction::Callback { data, .. } => {
+                        local_notice.set(None);
+                        vm.get()
+                            .on_invoke_inline_callback(chat, message_id, data.clone());
+                    }
+                    _ => {}
+                }
+                pending_confirm.set(None);
+            }),
+            Callback::new(move || pending_confirm.set(None)),
+        );
+    }
 
     Column(
         Modifier::empty()
@@ -76,9 +117,18 @@ pub(crate) fn MessageInlineKeyboardView(
                                         requires_password,
                                     } => {
                                         if *requires_password {
-                                            local_notice.set(Some(
-                                                "This bot action requires 2FA confirmation.".into(),
-                                            ));
+                                            let preview = String::from_utf8_lossy(data);
+                                            pending_confirm.set(Some(PendingInlineAction {
+                                                confirmation:
+                                                    PendingButtonConfirmation::BotCallback {
+                                                        label: title_for_app.clone(),
+                                                        summary: format!(
+                                                            "Callback payload: {preview}"
+                                                        ),
+                                                        requires_password: true,
+                                                    },
+                                                action: action.clone(),
+                                            }));
                                         } else {
                                             local_notice.set(None);
                                             vm.get().on_invoke_inline_callback(
@@ -90,7 +140,13 @@ pub(crate) fn MessageInlineKeyboardView(
                                     }
                                     InlineButtonAction::Url(url) => {
                                         local_notice.set(None);
-                                        vm.get().on_open_telegram_link(url.clone());
+                                        pending_confirm.set(Some(PendingInlineAction {
+                                            confirmation: PendingButtonConfirmation::ExternalUrl {
+                                                label: title_for_app.clone(),
+                                                url: url.clone(),
+                                            },
+                                            action: action.clone(),
+                                        }));
                                     }
                                     InlineButtonAction::UrlAuth { url, button_id, .. } => {
                                         local_notice.set(None);
@@ -116,8 +172,14 @@ pub(crate) fn MessageInlineKeyboardView(
                                         );
                                     }
                                     InlineButtonAction::CopyText(text) => {
-                                        clipboard_write_text(text);
-                                        local_notice.set(Some("Copied to clipboard.".into()));
+                                        local_notice.set(None);
+                                        pending_confirm.set(Some(PendingInlineAction {
+                                            confirmation: PendingButtonConfirmation::CopyText {
+                                                label: title_for_app.clone(),
+                                                text: text.clone(),
+                                            },
+                                            action: action.clone(),
+                                        }));
                                     }
                                     InlineButtonAction::UserProfile(uid) => {
                                         local_notice.set(None);

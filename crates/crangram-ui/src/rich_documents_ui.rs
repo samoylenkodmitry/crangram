@@ -250,6 +250,8 @@ fn RichDocumentComposerDialog(
     vm: Handle<RichDocumentsViewModel>,
 ) {
     let md_initial = composer.initial_markdown.clone();
+    let undo_history = rememberMutableStateOf(Vec::<String>::new);
+    let last_recorded_md = rememberMutableStateOf(|| md_initial.clone());
     let markdown_field = remember(move || TextFieldState::new(md_initial)).with(|s| *s);
     let rtl_state = rememberMutableStateOf(|| composer.initial_rtl);
     let buttons_state = rememberMutableStateOf(|| composer.initial_buttons.clone());
@@ -322,15 +324,92 @@ fn RichDocumentComposerDialog(
                                 );
                             }
 
+                            let current_md = markdown_field.text();
+                            let prev_recorded = last_recorded_md.get();
+                            if current_md != prev_recorded {
+                                let mut stack = undo_history.get();
+                                if stack.last().map(String::as_str) != Some(prev_recorded.as_str())
+                                {
+                                    stack.push(prev_recorded);
+                                    if stack.len() > 24 {
+                                        stack.remove(0);
+                                    }
+                                    undo_history.set(stack);
+                                }
+                                last_recorded_md.set(current_md.clone());
+                            }
+                            let structure_summary = summarize_rich_blocks(&current_md);
+
                             StyledTextField(
                                 markdown_field,
                                 InputFieldSpec::single_line(
-                                    "Markdown (**bold**, [Date](tg://date?unix=...))",
+                                    "Markdown (# Heading, | Table |, - List, ![Media](...))",
                                 ),
                                 Modifier::empty()
                                     .fill_max_width()
                                     .test_tag("rich-doc-markdown-input"),
                                 palette,
+                            );
+
+                            Text(
+                                structure_summary,
+                                Modifier::empty().test_tag("rich-doc-structure-preview"),
+                                text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
+                            );
+
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                                move || {
+                                    let push_snippet = move |snippet: &str| {
+                                        let before = markdown_field.text();
+                                        let mut stack = undo_history.get();
+                                        stack.push(before.clone());
+                                        undo_history.set(stack);
+                                        let next = if before.is_empty() {
+                                            snippet.to_owned()
+                                        } else {
+                                            format!("{before}\n{snippet}")
+                                        };
+                                        markdown_field.set_text(&next);
+                                        last_recorded_md.set(next);
+                                    };
+                                    PillButton(
+                                        "+ Heading".into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("rich-doc-insert-heading"),
+                                        move || push_snippet("# Section Heading"),
+                                    );
+                                    PillButton(
+                                        "+ Table".into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("rich-doc-insert-table"),
+                                        move || {
+                                            push_snippet(
+                                                "| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |",
+                                            );
+                                        },
+                                    );
+                                    PillButton(
+                                        "+ List".into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("rich-doc-insert-list"),
+                                        move || push_snippet("- First item\n- Second item"),
+                                    );
+                                    PillButton(
+                                        "+ Media".into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("rich-doc-insert-media"),
+                                        move || {
+                                            push_snippet("![Attachment](tg://media?kind=photo)");
+                                        },
+                                    );
+                                },
                             );
 
                             Row(
@@ -357,19 +436,38 @@ fn RichDocumentComposerDialog(
                                         palette.accent_text,
                                         Modifier::empty().test_tag("rich-doc-insert-date"),
                                         move || {
+                                            let before = markdown_field.text();
+                                            let mut stack = undo_history.get();
+                                            stack.push(before.clone());
+                                            undo_history.set(stack);
                                             let now = (cranpose_services::unix_time_secs() as i64)
                                                 .max(1_760_000_000);
                                             let token = format!(
                                                 "[Event](tg://date?unix={now}&flags=long_date,short_time)"
                                             );
-                                            let needs_space = !markdown_field.text().is_empty();
-                                            markdown_field.edit(|buf| {
-                                                if needs_space {
-                                                    buf.insert(&format!(" {token}"));
-                                                } else {
-                                                    buf.insert(&token);
-                                                }
-                                            });
+                                            let next = if before.is_empty() {
+                                                token
+                                            } else {
+                                                format!("{before} {token}")
+                                            };
+                                            markdown_field.set_text(&next);
+                                            last_recorded_md.set(next);
+                                        },
+                                    );
+                                    let can_undo = !undo_history.get().is_empty();
+                                    PillButtonEnabled(
+                                        "Undo".into(),
+                                        palette.surface,
+                                        palette.text_primary,
+                                        can_undo,
+                                        Modifier::empty().test_tag("rich-doc-undo"),
+                                        move || {
+                                            let mut stack = undo_history.get();
+                                            if let Some(previous) = stack.pop() {
+                                                undo_history.set(stack);
+                                                last_recorded_md.set(previous.clone());
+                                                markdown_field.set_text(&previous);
+                                            }
                                         },
                                     );
                                 },
@@ -566,6 +664,30 @@ fn RichDocumentComposerDialog(
             );
         },
     );
+}
+
+fn summarize_rich_blocks(markdown: &str) -> String {
+    let mut headings = 0usize;
+    let mut table_rows = 0usize;
+    let mut list_items = 0usize;
+    let mut media_embeds = 0usize;
+    for raw in markdown.lines() {
+        let line = raw.trim();
+        if line.starts_with('#') {
+            headings += 1;
+        } else if line.starts_with('|') && line.ends_with('|') {
+            table_rows += 1;
+        } else if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("1. ") {
+            list_items += 1;
+        }
+        if line.contains("![") {
+            media_embeds += 1;
+        }
+    }
+    let tables = usize::from(table_rows >= 2);
+    format!(
+        "Blocks: {headings} heading(s) · {tables} table(s) · {list_items} list item(s) · {media_embeds} media embed(s)"
+    )
 }
 
 fn button_colors(

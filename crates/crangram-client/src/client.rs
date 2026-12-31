@@ -1521,6 +1521,11 @@ pub struct TelegramClient {
     pub(crate) top_peers: crate::TopPeersState,
     pub(crate) top_peer_store: top_peers::TopPeerStore,
     pub(crate) active_folder_id: i32,
+    pub(crate) default_folder_id: Option<i32>,
+    pub(crate) folder_manually_selected: bool,
+    pub(crate) forum_topic_layout: crate::ForumTopicLayout,
+    pub(crate) private_no_forwards_by_chat: HashMap<i64, crate::PrivateNoForwardsState>,
+    pub(crate) interactive_emoji: Option<crate::InteractiveEmojiPlayback>,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) peek_chat: Option<ChatId>,
     pub(crate) peek_loading: bool,
@@ -1763,6 +1768,15 @@ impl TelegramClient {
                 None
             })
             .unwrap_or_default();
+        let default_folder_id = crate::storage::load_default_launch_folder_for_session(&session)
+            .unwrap_or_else(|err| {
+                log::warn!("failed to load default launch folder: {err}");
+                None
+            });
+        let forum_topic_layout = crate::storage::load_forum_topic_layout().unwrap_or_else(|err| {
+            log::warn!("failed to load forum topic layout: {err}");
+            crate::ForumTopicLayout::VerticalList
+        });
         let contacts_sync_enabled =
             contacts_manage::load_persisted_sync_opt_in_for_session(&session);
         let data_usage = data_usage::DataUsageRuntime::for_session(&session);
@@ -1958,7 +1972,12 @@ impl TelegramClient {
             folder_editor: crate::FolderEditorState::default(),
             top_peers: crate::TopPeersState::default(),
             top_peer_store: top_peers::TopPeerStore::default(),
-            active_folder_id: 0,
+            active_folder_id: default_folder_id.unwrap_or(0),
+            default_folder_id,
+            folder_manually_selected: false,
+            forum_topic_layout,
+            private_no_forwards_by_chat: HashMap::new(),
+            interactive_emoji: None,
             active_chat: None,
             peek_chat: None,
             peek_loading: false,
@@ -2118,8 +2137,80 @@ impl TelegramClient {
             }
             ClientCommand::SelectFolder(folder_id) => {
                 self.active_folder_id = folder_id;
+                self.folder_manually_selected = true;
                 self.mark_dirty_slices(DirtySlices::DIALOGS);
             }
+            ClientCommand::SetDefaultLaunchFolder(folder_id) => {
+                let normalized = folder_id.filter(|&id| id > 0);
+                self.default_folder_id = normalized;
+                if let Err(err) = crate::storage::save_default_launch_folder_for_session(
+                    &self.session,
+                    normalized,
+                ) {
+                    log::warn!("failed to save default launch folder: {err}");
+                }
+                self.status_banner = Some(match normalized {
+                    Some(id) => {
+                        let name = self
+                            .folders
+                            .iter()
+                            .find(|tab| tab.id == id)
+                            .map_or_else(|| format!("Folder #{id}"), |tab| tab.title.clone());
+                        format!("Default folder at launch set to {name}")
+                    }
+                    None => "Default folder at launch reset to All Chats".to_owned(),
+                });
+                self.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));
+            }
+            ClientCommand::SetForumTopicLayout(layout) => {
+                self.forum_topic_layout = layout;
+                if let Err(err) = crate::storage::save_forum_topic_layout(layout) {
+                    log::warn!("failed to save forum topic layout: {err}");
+                }
+                self.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
+            ClientCommand::TogglePrivateNoForwards {
+                chat,
+                enabled,
+                request_msg_id,
+            } => {
+                let protection = if enabled {
+                    chat_settings::ContentProtection::Protected
+                } else {
+                    chat_settings::ContentProtection::Allowed
+                };
+                chat_settings::handle_toggle_private_no_forwards(
+                    self,
+                    chat,
+                    protection,
+                    request_msg_id,
+                );
+            }
+            ClientCommand::AssignChecklistItem {
+                chat,
+                message_id,
+                item_id,
+                assignee_name,
+            } => checklists::handle_assign_item(self, chat, message_id, item_id, assignee_name),
+            ClientCommand::SendChecklistItemReply {
+                chat,
+                reply_to_msg_id,
+                todo_item_id,
+                text,
+                delivery,
+            } => checklists::handle_send_item_reply(
+                self,
+                chat,
+                reply_to_msg_id,
+                todo_item_id,
+                text,
+                delivery,
+            ),
+            ClientCommand::TriggerInteractiveEmoji {
+                chat,
+                message_id,
+                emoticon,
+            } => messaging::handle_trigger_interactive_emoji(self, chat, message_id, emoticon),
             ClientCommand::SaveFolder(rule) => folders::handle_save_folder(self, rule),
             ClientCommand::DeleteFolder(id) => folders::handle_delete_folder(self, id),
             ClientCommand::ReorderFolders(order) => folders::handle_reorder_folders(self, order),
@@ -2310,6 +2401,9 @@ impl TelegramClient {
             }
             ClientCommand::SeekVoiceRecordingPreview { fraction } => {
                 voice_recorder::handle_seek_preview(self, fraction);
+            }
+            ClientCommand::SetVoiceRecordingTrim { start, end } => {
+                voice_recorder::handle_set_trim(self, start, end);
             }
             ClientCommand::SendRoundVideo { target, video } => {
                 voice_recorder::handle_send_round_video(self, target, *video);
@@ -4196,6 +4290,9 @@ impl TelegramClient {
             secret::tick_secret_ttl(self, now_ms);
             messaging::prune_typing(self, now_ms);
             mutes::tick_expired(self, (now_ms / 1000) as i32);
+            if self.group_ephemeral.prune_expired((now_ms / 1000) as i64) {
+                self.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
         }
 
         if self
@@ -7091,6 +7188,7 @@ impl TelegramClient {
                 .shared_folders
                 .clone_from(&self.shared_folders);
             self.cached_snapshot.active_folder_id = self.active_folder_id;
+            self.cached_snapshot.default_folder_id = self.default_folder_id;
             self.cached_snapshot.folder_rules = folders::snapshot_folder_rules(self);
             self.cached_snapshot.folder_editor = self.folder_editor.clone();
             self.cached_snapshot.dialogs = dialogs;
@@ -7270,8 +7368,24 @@ impl TelegramClient {
             self.cached_snapshot
                 .album_composer
                 .clone_from(&self.album_store.state);
+            let now_secs = cranpose_services::unix_time_secs() as i64;
             self.cached_snapshot.group_ephemeral =
-                self.group_ephemeral.snapshot_for(self.active_chat);
+                self.group_ephemeral
+                    .snapshot_for(self.active_chat, self.session.user_id, now_secs);
+            self.cached_snapshot.forum_topic_layout = self.forum_topic_layout;
+            self.cached_snapshot.active_private_no_forwards = self
+                .active_chat
+                .filter(|chat| matches!(chat, ChatId::User(_)))
+                .and_then(|chat| {
+                    self.private_no_forwards_by_chat
+                        .get(&chat.stable_key())
+                        .copied()
+                });
+            self.cached_snapshot.interactive_emoji = self
+                .interactive_emoji
+                .as_ref()
+                .filter(|play| Some(play.chat) == self.active_chat)
+                .cloned();
             self.cached_snapshot
                 .venue_search
                 .clone_from(&self.venue_search);
@@ -7589,6 +7703,10 @@ fn empty_snapshot() -> AppSnapshot {
         folder_editor: crate::FolderEditorState::default(),
         shared_folders: crate::SharedFoldersState::default(),
         active_folder_id: 0,
+        default_folder_id: None,
+        forum_topic_layout: crate::ForumTopicLayout::VerticalList,
+        active_private_no_forwards: None,
+        interactive_emoji: None,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),
         dialog_batch: None,

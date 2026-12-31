@@ -159,6 +159,11 @@ impl AttachmentTarget {
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
     PickEditedMedia(DraftTarget, AttachmentOptions),
+    EditGif {
+        target: DraftTarget,
+        file_name: String,
+        preview_bytes: Option<Vec<u8>>,
+    },
     PickRoundVideo(DraftTarget, AttachmentOptions),
     PickContactPhoto {
         user_id: i64,

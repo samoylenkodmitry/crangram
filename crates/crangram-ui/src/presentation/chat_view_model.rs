@@ -1027,6 +1027,20 @@ impl ChatViewModel {
             .send(AppEvent::PickEditedMedia(draft_target, options));
     }
 
+    pub(crate) fn on_edit_gif(
+        &self,
+        chat: ChatId,
+        file_name: String,
+        preview_bytes: Option<Vec<u8>>,
+    ) {
+        let draft_target = self.ui_state.value().draft_target(chat);
+        self.messages.send(AppEvent::EditGif {
+            target: draft_target,
+            file_name,
+            preview_bytes,
+        });
+    }
+
     pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
         let (target, options) = self.attachment(chat, AttachmentKind::Media);
         let draft_target = match target {
@@ -1979,6 +1993,100 @@ impl ChatViewModel {
     pub(crate) fn on_seek_voice_recording_preview(&self, fraction: f32) {
         self.telegram
             .dispatch(ClientCommand::SeekVoiceRecordingPreview { fraction });
+    }
+
+    pub(crate) fn on_set_voice_recording_trim(&self, start: f32, end: f32) {
+        self.telegram
+            .dispatch(ClientCommand::SetVoiceRecordingTrim { start, end });
+    }
+
+    pub(crate) fn on_set_forum_topic_layout(&self, layout: crangram_client::ForumTopicLayout) {
+        self.telegram
+            .dispatch(ClientCommand::SetForumTopicLayout(layout));
+    }
+
+    pub(crate) fn on_toggle_private_no_forwards(
+        &self,
+        chat: ChatId,
+        action: crate::private_no_forwards_ui::PrivateSharingAction,
+        request_msg_id: Option<i32>,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::TogglePrivateNoForwards {
+                chat,
+                enabled: action == crate::private_no_forwards_ui::PrivateSharingAction::Restrict,
+                request_msg_id,
+            });
+    }
+
+    pub(crate) fn on_assign_checklist_item(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        item_id: i32,
+        assignee_name: Option<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::AssignChecklistItem {
+            chat,
+            message_id,
+            item_id,
+            assignee_name,
+        });
+    }
+
+    pub(crate) fn on_send_checklist_item_reply(
+        &self,
+        chat: ChatId,
+        reply_to_msg_id: i64,
+        todo_item_id: i32,
+        text: String,
+        delivery: SendDeliveryMode,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SendChecklistItemReply {
+                chat,
+                reply_to_msg_id,
+                todo_item_id,
+                text,
+                delivery,
+            });
+    }
+
+    pub(crate) fn on_trigger_interactive_emoji(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        emoticon: String,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::TriggerInteractiveEmoji {
+                chat,
+                message_id,
+                emoticon,
+            });
+    }
+
+    pub(crate) fn group_ephemeral(&self) -> StateFlow<Arc<crangram_client::GroupEphemeralState>> {
+        self.telegram.group_ephemeral()
+    }
+
+    pub(crate) fn on_delete_temporary_ephemeral_post(
+        &self,
+        chat: ChatId,
+        msg_id: i32,
+        receiver_user_id: Option<i64>,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteTemporaryEphemeralPost {
+                chat,
+                msg_id,
+                receiver_user_id,
+            });
+    }
+
+    pub(crate) fn on_invoke_ephemeral_callback(&self, chat: ChatId, msg_id: i32, data: Vec<u8>) {
+        self.telegram
+            .dispatch(ClientCommand::InvokeEphemeralCallback { chat, msg_id, data });
     }
 
     pub(crate) fn on_stop_and_send_voice_recording(&self, chat: ChatId) {
