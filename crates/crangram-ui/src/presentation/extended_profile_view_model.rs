@@ -52,12 +52,27 @@ impl ExtendedProfileViewModel {
         });
     }
 
-    pub(crate) fn on_save_emoji_status(&self, document_id: Option<i64>) {
+    pub(crate) fn on_status_visible(&self, chat: crangram_client::ChatId, document: i64) {
+        self.telegram.dispatch(ClientCommand::LoadInlineEmoji {
+            chat,
+            documents: vec![document],
+        });
+    }
+
+    pub(crate) fn on_open_statuses(&self, list: crangram_client::EmojiStatusList) {
         self.telegram
-            .dispatch(ClientCommand::UpdateAccountEmojiStatus {
-                document_id,
-                until: None,
-            });
+            .dispatch(ClientCommand::LoadEmojiStatuses(list));
+    }
+
+    pub(crate) fn emoji_assets(
+        &self,
+    ) -> StateFlow<std::sync::Arc<crangram_client::EffectsDiceEmojiState>> {
+        self.telegram.effects_dice_emoji()
+    }
+
+    pub(crate) fn on_save_emoji_status(&self, document_id: Option<i64>, until: Option<i32>) {
+        self.telegram
+            .dispatch(ClientCommand::UpdateAccountEmojiStatus { document_id, until });
     }
 
     pub(crate) fn on_remove_music(&self, doc_id: i64, access_hash: i64, file_reference: Vec<u8>) {

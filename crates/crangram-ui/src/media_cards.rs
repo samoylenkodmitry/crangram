@@ -1840,27 +1840,6 @@ pub(crate) struct GeoLiveViewData {
     pub(crate) outgoing: bool,
 }
 
-// Recalculate the interval on lifecycle restart. An extension cancels the old deadline.
-#[composable]
-fn rememberLiveShareActive(deadline: Option<i64>) -> bool {
-    use cranpose_coroflow::FlowCollect;
-    let Some(seconds) = deadline.and_then(|time| u64::try_from(time).ok()) else {
-        return false;
-    };
-    let end = seconds.saturating_mul(1000);
-    key(end, move || {
-        coroflow::flow(async move |emitter| {
-            let remaining = end.saturating_sub(cranpose_services::unix_time_ms());
-            if remaining > 0 {
-                coroflow::delay(Duration::from_millis(remaining)).await;
-            }
-            emitter.emit(false).await;
-        })
-        .collectAsStateWithLifecycle(cranpose_services::unix_time_ms() < end)
-        .get()
-    })
-}
-
 #[composable]
 pub(crate) fn GeoLiveAttachment(
     data: GeoLiveViewData,
@@ -1870,7 +1849,7 @@ pub(crate) fn GeoLiveAttachment(
     let uri = local_uri_handler().current();
     let maps_url = format!("https://maps.google.com/?q={:.5},{:.5}", data.lat, data.lon);
     let deadline = crangram_client::live_location_deadline(data.sent_date, data.period_secs);
-    let active = rememberLiveShareActive(deadline);
+    let active = crate::deadline::rememberBeforeDeadline(deadline);
     let editable = active && data.outgoing && data.message_id > 0;
     let editing = key((data.chat, data.message_id, editable), || {
         rememberMutableStateOf(|| false)

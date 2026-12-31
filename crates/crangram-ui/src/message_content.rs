@@ -389,6 +389,82 @@ fn entity_style(
     }
 }
 
+#[composable]
+pub(crate) fn CustomEmojiIcon(
+    doc_id: i64,
+    fallback: String,
+    raw: Option<SharedBytes>,
+    palette: CrangramPalette,
+) {
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .rounded_corners(4.0)
+            .background(palette.accent_soft)
+            .test_tag(format!("custom-emoji-{doc_id}")),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            if let Some(bytes) = raw.clone() {
+                if is_lottie_payload(bytes.as_slice())
+                    && let Ok(composition) = rememberLottieComposition(bytes.as_slice())
+                {
+                    let lottie_mod = Modifier::empty()
+                        .fill_max_size()
+                        .test_tag(format!("custom-emoji-lottie-{doc_id}"));
+                    if crate::motion::is_motion_reduced() {
+                        LottieAnimationAtProgress(composition, 0.0, lottie_mod);
+                    } else {
+                        LottieAnimation(composition, lottie_mod, LottiePlaybackConfig::default());
+                    }
+                    return;
+                }
+                if crangram_client::is_webm_payload(bytes.as_slice()) {
+                    let webm_alt = fallback.clone();
+                    Box(
+                        Modifier::empty()
+                            .fill_max_size()
+                            .test_tag(format!("custom-emoji-webm-{doc_id}")),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            WebmStickerCanvas(bytes.clone(), webm_alt.clone(), 13.0, palette);
+                        },
+                    );
+                    return;
+                }
+                let req = ImageRequest::bytes(format!("custom-emoji-img-{doc_id}"), bytes.to_arc());
+                let fb = fallback.clone();
+                let err_fb = fallback.clone();
+                AsyncImage(
+                    req,
+                    Some(fallback.clone()),
+                    Modifier::empty().fill_max_size(),
+                    ContentScale::Fit,
+                    move || {
+                        Text(
+                            fb.clone(),
+                            Modifier::empty(),
+                            text_style(13.0, FontWeight::NORMAL, palette.text_primary),
+                        );
+                    },
+                    move |_| {
+                        Text(
+                            err_fb.clone(),
+                            Modifier::empty(),
+                            text_style(13.0, FontWeight::NORMAL, palette.text_primary),
+                        );
+                    },
+                );
+            } else {
+                Text(
+                    fallback.clone(),
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::NORMAL, palette.text_primary),
+                );
+            }
+        },
+    );
+}
+
 fn build_inline_custom_emoji_text(
     vm: Handle<ChatViewModel>,
     text: &str,
@@ -456,94 +532,7 @@ fn build_inline_custom_emoji_text(
                         .collectAsStateWithLifecycle()
                         .get();
                     let raw = state.inline_thumbnails.get(&doc_id).cloned();
-                    Box(
-                        Modifier::empty()
-                            .fill_max_size()
-                            .rounded_corners(4.0)
-                            .background(palette.accent_soft)
-                            .test_tag(format!("custom-emoji-{doc_id}")),
-                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                        move || {
-                            if let Some(bytes) = raw.clone() {
-                                if is_lottie_payload(bytes.as_slice())
-                                    && let Ok(composition) =
-                                        rememberLottieComposition(bytes.as_slice())
-                                {
-                                    let lottie_mod = Modifier::empty()
-                                        .fill_max_size()
-                                        .test_tag(format!("custom-emoji-lottie-{doc_id}"));
-                                    if crate::motion::is_motion_reduced() {
-                                        LottieAnimationAtProgress(composition, 0.0, lottie_mod);
-                                    } else {
-                                        LottieAnimation(
-                                            composition,
-                                            lottie_mod,
-                                            LottiePlaybackConfig::default(),
-                                        );
-                                    }
-                                    return;
-                                }
-                                if crangram_client::is_webm_payload(bytes.as_slice()) {
-                                    let webm_alt = fallback.clone();
-                                    Box(
-                                        Modifier::empty()
-                                            .fill_max_size()
-                                            .test_tag(format!("custom-emoji-webm-{doc_id}")),
-                                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                                        move || {
-                                            WebmStickerCanvas(
-                                                bytes.clone(),
-                                                webm_alt.clone(),
-                                                13.0,
-                                                palette,
-                                            );
-                                        },
-                                    );
-                                    return;
-                                }
-                                let req = ImageRequest::bytes(
-                                    format!("custom-emoji-img-{doc_id}"),
-                                    bytes.to_arc(),
-                                );
-                                let fb = fallback.clone();
-                                let err_fb = fallback.clone();
-                                AsyncImage(
-                                    req,
-                                    Some(fallback.clone()),
-                                    Modifier::empty().fill_max_size(),
-                                    ContentScale::Fit,
-                                    move || {
-                                        Text(
-                                            fb.clone(),
-                                            Modifier::empty(),
-                                            text_style(
-                                                13.0,
-                                                FontWeight::NORMAL,
-                                                palette.text_primary,
-                                            ),
-                                        );
-                                    },
-                                    move |_| {
-                                        Text(
-                                            err_fb.clone(),
-                                            Modifier::empty(),
-                                            text_style(
-                                                13.0,
-                                                FontWeight::NORMAL,
-                                                palette.text_primary,
-                                            ),
-                                        );
-                                    },
-                                );
-                            } else {
-                                Text(
-                                    fallback.clone(),
-                                    Modifier::empty(),
-                                    text_style(13.0, FontWeight::NORMAL, palette.text_primary),
-                                );
-                            }
-                        },
-                    );
+                    CustomEmojiIcon(doc_id, fallback, raw, palette);
                 }),
             ));
         }

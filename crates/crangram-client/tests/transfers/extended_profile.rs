@@ -1221,3 +1221,220 @@ fn contact_photo_guard_survives_profile_reopen_and_home_dc_migration() {
     assert_eq!(*lock(&final_parts), 1);
     assert_eq!(*lock(&final_rpcs), 1);
 }
+
+fn status_profile() -> Reply {
+    let id = super::support::ACCOUNT;
+    Reply::Result(
+        types::users::UserFull {
+            full_user: sample_user_full(id, None, None, None, None, 0),
+            chats: vec![],
+            users: vec![sample_user(id, 0, "Self", true, None, None)],
+        }
+        .to_bytes(),
+    )
+}
+
+fn status_list(ids: &[i64]) -> Vec<u8> {
+    let statuses = ids
+        .iter()
+        .map(|&document_id| {
+            enums::EmojiStatus::EmojiStatus(types::EmojiStatus {
+                document_id,
+                until: None,
+            })
+        })
+        .collect();
+    types::account::EmojiStatuses { hash: 7, statuses }.to_bytes()
+}
+
+#[test]
+fn emoji_status_picker_uses_telegram_order_and_only_saves_a_future_expiry() {
+    use crangram_client::{EmojiStatusList, StatusChoices};
+    use crangram_tl::api::functions::{
+        account::GetDefaultEmojiStatuses, messages::GetCustomEmojiDocuments,
+    };
+    let expires = i32::try_from(crangram_client::schedule_now() + 3600).expect("future timestamp");
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&updates);
+    let mut app = SignedIn::new(move |query| {
+        if GetFullUser::from_bytes(query).is_ok() {
+            return status_profile();
+        }
+        if GetDefaultEmojiStatuses::from_bytes(query).is_ok() {
+            return Reply::Result(status_list(&[911, 0, 812, 911]));
+        }
+        if let Ok(request) = GetCustomEmojiDocuments::from_bytes(query) {
+            assert_eq!(request.document_id, [911, 812]);
+            return Reply::Result(
+                vec![
+                    super::effects_dice_emoji::custom_emoji_doc(812, "🌊"),
+                    super::effects_dice_emoji::custom_emoji_doc(911, "🌙"),
+                ]
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = UpdateEmojiStatus::from_bytes(query) {
+            lock(&sent).push(req.emoji_status);
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadSelfExtendedProfile);
+    assert!(app.tick_until(|c| c.snapshot_ref().self_extended_profile.loaded));
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Suggested));
+    assert!(app.tick_until(|c|matches!(&c.snapshot_ref().self_extended_profile.status_choices,StatusChoices::Ready(_,entries) if entries.iter().all(|item|!item.alt.is_empty()))));
+    let StatusChoices::Ready(EmojiStatusList::Suggested, choices) = &app
+        .client
+        .snapshot_ref()
+        .self_extended_profile
+        .status_choices
+    else {
+        panic!("expected status choices")
+    };
+    assert_eq!(
+        choices
+            .iter()
+            .map(|item| (item.document_id, item.alt.as_str()))
+            .collect::<Vec<_>>(),
+        [(911, "🌙"), (812, "🌊")]
+    );
+    for (document_id, until) in [(Some(0), None), (Some(911), Some(1)), (None, Some(expires))] {
+        app.client
+            .dispatch(ClientCommand::UpdateAccountEmojiStatus { document_id, until });
+        app.client.tick();
+        assert!(
+            app.client
+                .snapshot_ref()
+                .self_extended_profile
+                .error
+                .is_some()
+        );
+    }
+    assert!(lock(&updates).is_empty());
+    let until = Some(expires);
+    app.client
+        .dispatch(ClientCommand::UpdateAccountEmojiStatus {
+            document_id: Some(911),
+            until,
+        });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .self_extended_profile
+            .emoji_status
+            .as_ref()
+            .is_some_and(|s| s.document_id == 911 && s.until == until)
+    }));
+    app.client
+        .dispatch(ClientCommand::UpdateAccountEmojiStatus {
+            document_id: None,
+            until: None,
+        });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .self_extended_profile
+            .emoji_status
+            .is_none()
+    }));
+    assert!(
+        matches!(lock(&updates).as_slice(),[enums::EmojiStatus::EmojiStatus(item), enums::EmojiStatus::Empty(_)] if item.document_id==911 && item.until==until)
+    );
+}
+
+#[test]
+fn recently_used_statuses_ignore_stale_results_and_accept_remote_profile_changes() {
+    use crangram_client::{EmojiStatusList, StatusChoices};
+    use crangram_tl::api::functions::{
+        account::{GetDefaultEmojiStatuses, GetRecentEmojiStatuses},
+        messages::SetTyping,
+    };
+    let held = Arc::new(Mutex::new(false));
+    let sent = Arc::clone(&held);
+    let mut requests = 0;
+    let mut app = SignedIn::new(move |data| {
+        if GetFullUser::from_bytes(data).is_ok() {
+            return status_profile();
+        }
+        if GetDefaultEmojiStatuses::from_bytes(data).is_ok() {
+            assert!(!*lock(&sent));
+            *lock(&sent) = true;
+            return Reply::Hold;
+        }
+        if GetRecentEmojiStatuses::from_bytes(data).is_ok() {
+            requests += 1;
+            return match requests {
+                1 => Reply::Error(400, "METHOD_INVALID".into()),
+                2 => Reply::Result(status_list(&[])),
+                _ => Reply::Disconnect,
+            };
+        }
+        if SetTyping::from_bytes(data).is_ok() {
+            *lock(&sent) = false;
+            return Reply::FlushOldestHeldResult(status_list(&[424]));
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadSelfExtendedProfile);
+    assert!(app.tick_until(|c| c.snapshot_ref().self_extended_profile.loaded));
+    for _ in 0..2 {
+        app.client
+            .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Suggested));
+    }
+    assert!(app.tick_until(|_| *lock(&held)));
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Recent));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().self_extended_profile.status_choices
+            == StatusChoices::Failed(EmojiStatusList::Recent))
+    );
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Recent));
+    assert!(app.tick_until(|c|matches!(&c.snapshot_ref().self_extended_profile.status_choices,StatusChoices::Ready(EmojiStatusList::Recent,choices) if choices.is_empty())));
+    app.client
+        .dispatch(ClientCommand::SendTyping(super::support::CHAT));
+    assert!(app.tick_until(|_| !*lock(&held)));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .self_extended_profile
+            .status_choices,
+        StatusChoices::Ready(EmojiStatusList::Recent, vec![])
+    );
+    for (emoji_status, expected) in [
+        (
+            enums::EmojiStatus::EmojiStatus(types::EmojiStatus {
+                document_id: 365,
+                until: None,
+            }),
+            Some(365),
+        ),
+        (enums::EmojiStatus::Empty(types::EmojiStatusEmpty), None),
+    ] {
+        app.deliver(
+            types::UpdateShort {
+                date: 0,
+                update: enums::Update::UserEmojiStatus(types::UpdateUserEmojiStatus {
+                    user_id: super::support::ACCOUNT,
+                    emoji_status,
+                }),
+            }
+            .to_bytes(),
+        );
+        assert_eq!(
+            app.client
+                .snapshot_ref()
+                .self_extended_profile
+                .emoji_status
+                .as_ref()
+                .map(|status| status.document_id),
+            expected
+        );
+    }
+    app.client
+        .dispatch(ClientCommand::LoadEmojiStatuses(EmojiStatusList::Recent));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().self_extended_profile.status_choices
+            == StatusChoices::Failed(EmojiStatusList::Recent))
+    );
+}

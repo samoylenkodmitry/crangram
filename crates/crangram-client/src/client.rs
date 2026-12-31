@@ -30,6 +30,7 @@ mod downloads;
 mod effect_playback;
 mod effect_previews;
 mod effects_dice_emoji;
+mod emoji_status;
 mod emoji_suggestions;
 mod ephemeral_media;
 mod gift;
@@ -455,6 +456,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
     },
+    StatusChoices(u64),
     GetSelfExtendedProfile {
         seq: u64,
     },
@@ -1708,6 +1710,7 @@ pub struct TelegramClient {
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
     common_chats_seq: u64,
     saved_music_seq: u64,
+    status_choices_seq: u64,
     self_extended_seq: u64,
     stars_balance_seq: u64,
     limits_seq: u64,
@@ -2174,6 +2177,7 @@ impl TelegramClient {
             deep_link_preview: crate::DeepLinkPreviewState::default(),
             common_chats_seq: 0,
             saved_music_seq: 0,
+            status_choices_seq: 0,
             self_extended_seq: 0,
             stars_balance_seq: 0,
             limits_seq: 0,
@@ -3172,6 +3176,7 @@ impl TelegramClient {
             ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
             ClientCommand::LoadAccountLimits => account_limits::load(self),
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
+            ClientCommand::LoadEmojiStatuses(list) => emoji_status::load(self, list),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
             }
@@ -6042,6 +6047,7 @@ impl TelegramClient {
                     self, chat, message_id, body,
                 );
             }
+            PendingRpc::StatusChoices(seq) => emoji_status::finish(self, seq, Some(body)),
             PendingRpc::GetSelfExtendedProfile { seq } => {
                 extended_profile::on_self_extended_result(self, seq, body);
             }
@@ -6456,6 +6462,7 @@ impl TelegramClient {
             | PendingRpc::GetSavedMusic { .. }
             | PendingRpc::UploadContactProfilePhoto { .. }
             | PendingRpc::AcceptSuggestedProfilePhoto { .. }
+            | PendingRpc::StatusChoices(_)
             | PendingRpc::GetSelfExtendedProfile { .. }
             | PendingRpc::SaveProfileMusic { .. }
             | PendingRpc::UpdateBirthday { .. }
@@ -6483,6 +6490,10 @@ impl TelegramClient {
             }
             PendingRpc::AcceptSuggestedProfilePhoto { .. } => {
                 extended_profile::on_accept_suggested_profile_photo_error(self, &error);
+                return;
+            }
+            PendingRpc::StatusChoices(seq) => {
+                emoji_status::finish(self, seq, None);
                 return;
             }
             PendingRpc::GetSelfExtendedProfile { seq } => {

@@ -54,8 +54,7 @@ fn open_extended_profile_from_settings(robot: &mut support::Robot) {
     robot.wait_for_motion();
 }
 
-#[test]
-fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_photo() {
+fn peer_profile() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.profile = Some(AccountProfile {
         premium: false,
@@ -142,10 +141,44 @@ fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_pho
         },
     });
 
+    snap
+}
+
+#[test]
+fn a_visible_profile_status_expires_without_another_account_update() {
+    use std::time::Duration;
+    let mut snap = peer_profile();
+    let now = crangram_client::schedule_now();
+    let status = snap
+        .chat_info
+        .as_mut()
+        .expect("profile")
+        .extended
+        .emoji_status
+        .as_mut()
+        .expect("status");
+    status.until = i32::try_from(now + 120).ok();
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_with_scheduler(snap, |_| {}, Some(Rc::clone(&time)));
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("info-status-collectible").assert_exists();
+    time.advance_time_by(Duration::from_secs(122));
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("info-status-collectible").exists());
+    robot.find_by_tag("info-birthday").assert_exists();
+}
+
+#[test]
+fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_photo() {
+    let snap = peer_profile();
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
+    robot.find_by_tag("info-status-collectible").assert_exists();
+    assert!(commands.borrow().iter().any(|cmd|matches!(cmd,ClientCommand::LoadInlineEmoji{chat:ChatId::User(401),documents} if documents==&[555])));
     robot.find_by_tag("info-extended-section").assert_exists();
     robot.find_by_tag("info-birthday").assert_exists();
     robot.find_by_text("May 14, 1995").assert_exists();
@@ -308,4 +341,89 @@ fn settings_extended_profile_guards_unloaded_validates_birthday_and_links_channe
             ..
         }
     )));
+}
+
+#[test]
+fn emoji_status_options_and_expiry_require_a_separate_save() {
+    use crangram_client::{CustomEmojiMatch, EmojiStatusList, StatusChoices};
+    let snap = settings_snapshot(SelfExtendedProfileState {
+        loaded: true,
+        status_choices: StatusChoices::Ready(
+            EmojiStatusList::Suggested,
+            vec![CustomEmojiMatch {
+                document_id: 911,
+                alt: "🌙".into(),
+            }],
+        ),
+        ..Default::default()
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::UpdateAccountEmojiStatus { document_id, until } = cmd {
+            sink.borrow_mut().push((document_id, until));
+        }
+    });
+    open_extended_profile_from_settings(&mut robot);
+    let dialog = robot
+        .find_by_tag("extended-profile-dialog")
+        .bounds()
+        .expect("profile");
+    let mut tap = |tag: &str| {
+        if tag.starts_with("ext-") {
+            scroll_to(&mut robot, tag, dialog.y + dialog.height - 16.0);
+        }
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    tap("ext-status-option-911");
+    let start = crangram_client::schedule_now();
+    tap("ext-status-expiry");
+    tap("schedule-next");
+    tap("schedule-apply");
+    assert!(commands.borrow().is_empty());
+    tap("ext-emoji-status-save");
+    assert!(
+        matches!(commands.borrow().as_slice(),[(Some(911),Some(until))] if i64::from(*until)>start)
+    );
+    tap("ext-status-no-expiry");
+    tap("ext-emoji-status-save");
+    tap("ext-emoji-status-clear");
+    assert_eq!(&commands.borrow()[1..], [(Some(911), None), (None, None)]);
+}
+
+#[test]
+fn failed_status_list_can_retry_or_switch_without_mutating_the_profile() {
+    use crangram_client::{EmojiStatusList, StatusChoices};
+    let snap = settings_snapshot(SelfExtendedProfileState {
+        loaded: true,
+        status_choices: StatusChoices::Failed(EmojiStatusList::Recent),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&requests);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::LoadEmojiStatuses(list) => log.borrow_mut().push(list),
+        ClientCommand::UpdateAccountEmojiStatus { .. } => panic!("unexpected profile change"),
+        _ => {}
+    });
+    open_extended_profile_from_settings(&mut robot);
+    let dialog = robot
+        .find_by_tag("extended-profile-dialog")
+        .bounds()
+        .expect("profile");
+    scroll_to(
+        &mut robot,
+        "ext-status-hint",
+        dialog.y + dialog.height - 16.0,
+    );
+    robot.find_by_text("Tap the list to retry.").assert_exists();
+    for tag in ["ext-status-recent", "ext-status-suggested"] {
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    }
+    assert_eq!(
+        *requests.borrow(),
+        [EmojiStatusList::Recent, EmojiStatusList::Suggested]
+    );
 }

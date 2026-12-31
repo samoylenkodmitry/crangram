@@ -438,9 +438,10 @@ pub use discussion::{
 };
 pub use error::ClientError;
 pub use extended_profile::{
-    CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
+    CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusList, EmojiStatusSummary,
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
     ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
+    StatusChoices,
 };
 pub use group_moderation::{
     AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
