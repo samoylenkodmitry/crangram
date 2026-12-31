@@ -944,6 +944,21 @@ pub enum MessageAttachment {
         lon: f64,
         /// Live sharing period in seconds.
         period_secs: i32,
+        /// Active arrival / proximity alert radius in meters, if set.
+        proximity_radius: Option<i32>,
+    },
+    /// Message media from a newer Telegram schema requiring a client update (`L323`).
+    Unsupported,
+    /// Suggested profile photo sent by a contact (`messageActionSuggestProfilePhoto`, `L703`).
+    SuggestedProfilePhoto {
+        /// Telegram photo ID passed to `photos.updateProfilePhoto`.
+        photo_id: i64,
+        /// Telegram photo access hash.
+        access_hash: i64,
+        /// Telegram file reference bytes.
+        file_reference: Vec<u8>,
+        /// Whether the signed-in user already accepted this suggested photo.
+        accepted: bool,
     },
     /// Structured summary card for specialized Telegram media (ToDo, Story, Giveaway, Game, Invoice, PaidMedia).
     InfoCard {
@@ -3281,6 +3296,19 @@ pub enum ClientCommand {
         /// Optional image bytes when uploading.
         bytes: Option<Vec<u8>>,
     },
+    /// Accepts a contact's suggested profile photo via `photos.updateProfilePhoto` (`L703`).
+    AcceptSuggestedProfilePhoto {
+        /// Chat containing the suggestion service message.
+        chat: ChatId,
+        /// Message ID of the suggestion bubble.
+        message_id: i64,
+        /// Telegram photo ID.
+        photo_id: i64,
+        /// Telegram photo access hash.
+        access_hash: i64,
+        /// Telegram file reference bytes.
+        file_reference: Vec<u8>,
+    },
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
@@ -3681,6 +3709,10 @@ pub enum ClientCommand {
     ResetPeerNotifyException(ChatId),
     /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
     ResetAllNotifySettings,
+    /// Loads reaction and visible poll-vote notification settings (`account.getReactionsNotifySettings`).
+    LoadReactionsNotifySettings,
+    /// Updates reaction and visible poll-vote notification settings (`account.setReactionsNotifySettings`).
+    UpdateReactionsNotifySettings(crate::ReactionsNotifyConfig),
     /// Loads saved custom notification sounds (`account.getSavedRingtones`, `C10`).
     LoadSavedRingtones,
     /// Uploads an audio clip as a custom Telegram notification sound (`account.uploadRingtone`, `C10`).
@@ -4042,6 +4074,17 @@ pub enum ClientCommand {
         user_id: i64,
         /// Custom member tag (`0..=16` chars).
         rank: String,
+    },
+    /// Transfers group or channel ownership to an eligible administrator (`messages.editChatCreator`, `L798`).
+    TransferGroupOwnership {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Destination administrator user ID.
+        user_id: i64,
+        /// Optional two-step verification password (required when account 2FA is enabled).
+        password: Option<String>,
+        /// Whether to remain in or leave the group after ownership transfer confirms.
+        departure: crate::OwnershipTransferDeparture,
     },
     /// Checks whether a candidate account username is available (`account.checkUsername`, `D06`).
     CheckAccountUsername(String),
@@ -4502,6 +4545,18 @@ pub enum ClientCommand {
     SetMiniAppCloseGuard(crate::MiniAppCloseGuard),
     /// Extends the active Mini App session (`messages.prolongWebView`).
     ProlongMiniAppSession,
+    /// Minimizes the active Mini App into the docked switcher without discarding its state.
+    MinimizeMiniApp,
+    /// Restores a minimized Mini App by index, minimizing any currently active Mini App first.
+    RestoreMiniApp {
+        /// Zero-based index inside [`crate::MiniAppsState::minimized_sessions`].
+        index: usize,
+    },
+    /// Dismisses one minimized Mini App by index without affecting other open sessions.
+    DismissMinimizedMiniApp {
+        /// Zero-based index inside [`crate::MiniAppsState::minimized_sessions`].
+        index: usize,
+    },
     /// Loads the account's registered passkeys (`account.getPasskeys`).
     LoadPasskeys,
     /// Requests passkey registration options from Telegram (`account.initPasskeyRegistration`).

@@ -209,6 +209,8 @@ pub struct MiniAppsState {
     pub launching: bool,
     /// Active launched Mini App session, if open.
     pub active_session: Option<ActiveMiniAppSession>,
+    /// Minimized Mini App sessions kept alive for quick switching without losing state.
+    pub minimized_sessions: Vec<ActiveMiniAppSession>,
     /// Transient confirmation banner inside Mini App UI.
     pub status_message: Option<String>,
     /// Last Mini App validation or RPC error, if any.

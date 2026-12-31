@@ -511,6 +511,68 @@ pub(crate) fn on_contact_photo_upload_failed(c: &mut TelegramClient, user_id: i6
     set_contact_photo_status(c, user_id, "Failed to upload contact profile photo.");
 }
 
+pub(crate) fn handle_accept_suggested_profile_photo(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    photo_id: i64,
+    access_hash: i64,
+    file_reference: Vec<u8>,
+) {
+    if !c.link.is_ready() {
+        c.status_banner = Some("Reconnect to apply suggested profile photo".into());
+        c.mark_dirty();
+        return;
+    }
+    let req = functions::photos::UpdateProfilePhoto {
+        fallback: false,
+        bot: None,
+        id: enums::InputPhoto::InputPhoto(types::InputPhoto {
+            id: photo_id,
+            access_hash,
+            file_reference,
+        }),
+    };
+    if let Err(err) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::AcceptSuggestedProfilePhoto { chat, message_id },
+    ) {
+        c.status_banner = Some(err);
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn on_accept_suggested_profile_photo_result(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    body: &[u8],
+) {
+    let Ok(resp) = types::photos::Photo::from_bytes(body) else {
+        c.status_banner = Some("Unexpected profile photo reply from Telegram".into());
+        c.mark_dirty();
+        return;
+    };
+    sync::ingest_users_chats(c, &resp.users, &[]);
+    let key = chat.stable_key();
+    if let Some(list) = c.messages.get_mut(&key)
+        && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+        && let Some(crate::model::MessageAttachment::SuggestedProfilePhoto { accepted, .. }) =
+            &mut msg.attachment
+    {
+        *accepted = true;
+    }
+    c.status_banner = Some("Profile photo updated from suggestion".into());
+    c.mark_dirty();
+}
+
+pub(crate) fn on_accept_suggested_profile_photo_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+    c.status_banner = Some(format_rpc_error(err));
+    c.mark_dirty();
+}
+
 pub(crate) fn handle_load_self_extended(c: &mut TelegramClient) {
     if c.self_extended_profile.loading {
         return;

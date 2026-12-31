@@ -10,8 +10,9 @@ use cranpose_services::unix_time_secs;
 use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, sync, tracked_rpc};
 use crate::{
     ChatId, ContactShareDraft, DirtySlices, LiveLocationAction, LocationShareDraft,
-    LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, VenueSearchResult,
-    VenueShareDraft, is_live_location_active, model::MessageAttachment, validate_coordinates,
+    LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, ProximityValidationMode,
+    VenueSearchResult, VenueShareDraft, is_live_location_active, model::MessageAttachment,
+    validate_coordinates, validate_proximity_radius,
 };
 
 #[derive(Clone, Debug)]
@@ -539,13 +540,19 @@ pub(crate) fn handle_update_live_location(
         c.mark_dirty();
         return;
     }
-    let (stopped, geo_point, heading) = match action {
+    let (stopped, geo_point, heading, proximity_notification_radius) = match action {
         LiveLocationAction::Stop => (
             true,
             enums::InputGeoPoint::Empty(types::InputGeoPointEmpty),
             None,
+            None,
         ),
-        LiveLocationAction::Update { lat, lon, heading } => {
+        LiveLocationAction::Update {
+            lat,
+            lon,
+            heading,
+            proximity_radius,
+        } => {
             if let Err(err) = validate_coordinates(lat, lon) {
                 c.status_banner = Some(err);
                 c.mark_dirty();
@@ -558,6 +565,13 @@ pub(crate) fn handle_update_live_location(
                 c.mark_dirty();
                 return;
             }
+            if let Err(err) =
+                validate_proximity_radius(proximity_radius, ProximityValidationMode::AllowClear)
+            {
+                c.status_banner = Some(err);
+                c.mark_dirty();
+                return;
+            }
             (
                 false,
                 enums::InputGeoPoint::InputGeoPoint(types::InputGeoPoint {
@@ -566,6 +580,7 @@ pub(crate) fn handle_update_live_location(
                     accuracy_radius: None,
                 }),
                 heading,
+                proximity_radius,
             )
         }
     };
@@ -590,7 +605,7 @@ pub(crate) fn handle_update_live_location(
                 geo_point,
                 heading,
                 period: None,
-                proximity_notification_radius: None,
+                proximity_notification_radius,
             },
         ))),
         reply_markup: None,
@@ -620,8 +635,26 @@ pub(crate) fn on_edit_live_location_result(
         sync::handle_updates_bytes(c, body, now_ms);
     }
     apply_confirmed_live_location(c, &pending);
-    if matches!(pending.action, LiveLocationAction::Stop) {
-        c.status_banner = Some("Live location stopped".into());
+    match pending.action {
+        LiveLocationAction::Stop => {
+            c.status_banner = Some("Live location stopped".into());
+        }
+        LiveLocationAction::Update {
+            proximity_radius: Some(0),
+            ..
+        } => {
+            c.status_banner = Some("Arrival alert cancelled".into());
+        }
+        LiveLocationAction::Update {
+            proximity_radius: Some(r),
+            ..
+        } => {
+            c.status_banner = Some(format!(
+                "Arrival alert set to {}",
+                crate::format_proximity_radius(r)
+            ));
+        }
+        LiveLocationAction::Update { .. } => {}
     }
     c.mark_dirty();
 }
@@ -739,6 +772,7 @@ fn update_attachment(attachment: &mut Option<MessageAttachment>, action: LiveLoc
         lat,
         lon,
         period_secs,
+        proximity_radius,
     }) = attachment
     else {
         return;
@@ -746,14 +780,19 @@ fn update_attachment(attachment: &mut Option<MessageAttachment>, action: LiveLoc
     match action {
         LiveLocationAction::Stop => {
             *period_secs = 0;
+            *proximity_radius = None;
         }
         LiveLocationAction::Update {
             lat: new_lat,
             lon: new_lon,
+            proximity_radius: next_radius,
             ..
         } => {
             *lat = new_lat;
             *lon = new_lon;
+            if let Some(radius) = next_radius {
+                *proximity_radius = (radius > 0).then_some(radius);
+            }
         }
     }
 }

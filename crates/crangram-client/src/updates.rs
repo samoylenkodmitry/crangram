@@ -1882,6 +1882,19 @@ pub fn extract_chat_message(
                 .as_ref()
                 .map_or_else(String::new, |peer| peer_display_name(users, chats, peer));
             let text = format_message_action(&s.action, users, chats);
+            let suggested_attachment = match &s.action {
+                enums::MessageAction::SuggestProfilePhoto(action) => match &action.photo {
+                    enums::Photo::Photo(photo) => Some(MessageAttachment::SuggestedProfilePhoto {
+                        photo_id: photo.id,
+                        access_hash: photo.access_hash,
+                        file_reference: photo.file_reference.clone(),
+                        accepted: false,
+                    }),
+                    enums::Photo::Empty(_) => None,
+                },
+                _ => None,
+            };
+            let is_service = suggested_attachment.is_none();
             let chat_msg = ChatMessage {
                 protected: true,
                 comments: None,
@@ -1901,10 +1914,10 @@ pub fn extract_chat_message(
                 reply_preview: None,
                 delivery: DeliveryState::Read,
                 reactions: Vec::new(),
-                attachment: None,
+                attachment: suggested_attachment,
                 ttl_seconds: 0,
                 ttl_remaining_secs: None,
-                is_service: true,
+                is_service,
                 views: None,
                 post_author: None,
                 grouped_id: None,
@@ -2142,6 +2155,10 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
             }
         }
         Some(MessageAttachment::GeoLive { .. }) => "Live location".to_owned(),
+        Some(MessageAttachment::Unsupported) => "Unsupported message — update CranGram".to_owned(),
+        Some(MessageAttachment::SuggestedProfilePhoto { .. }) => {
+            "Suggested a profile photo".to_owned()
+        }
         Some(MessageAttachment::InfoCard { badge, title, .. }) => {
             if title.is_empty() {
                 badge.clone()
@@ -2369,6 +2386,7 @@ fn format_message_action(
                 if added == 1 { "task" } else { "tasks" }
             )
         }
+        enums::MessageAction::SuggestProfilePhoto(_) => "Suggested a profile photo".to_owned(),
         _ => "Service message".to_owned(),
     }
 }
@@ -2661,6 +2679,7 @@ pub(crate) fn extract_media(
                     lat: pt.lat,
                     lon: pt.long,
                     period_secs: g.period,
+                    proximity_radius: g.proximity_notification_radius.filter(|&r| r > 0),
                 }),
                 None,
                 None,
@@ -2749,15 +2768,7 @@ pub(crate) fn extract_media(
             None,
             None,
         ),
-        enums::MessageMedia::Unsupported(_) => (
-            Some(MessageAttachment::InfoCard {
-                badge: "MEDIA".to_owned(),
-                title: "Unsupported attachment".to_owned(),
-                subtitle: String::new(),
-            }),
-            None,
-            None,
-        ),
+        enums::MessageMedia::Unsupported(_) => (Some(MessageAttachment::Unsupported), None, None),
         enums::MessageMedia::Widget(w) => (
             Some(MessageAttachment::InfoCard {
                 badge: "WIDGET".to_owned(),

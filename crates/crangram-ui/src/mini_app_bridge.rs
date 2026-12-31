@@ -68,6 +68,8 @@ pub(crate) enum MiniAppBridgeEvent {
     OpenTgLink { path_full: String },
     RequestTheme,
     RequestViewport,
+    AddToHomeScreen,
+    CheckHomeScreenStatus,
     Unknown,
 }
 
@@ -126,6 +128,8 @@ pub(crate) fn parse_bridge_message(payload: &str) -> Option<MiniAppBridgeEvent> 
         }
         "web_app_request_theme" => MiniAppBridgeEvent::RequestTheme,
         "web_app_request_viewport" => MiniAppBridgeEvent::RequestViewport,
+        "web_app_add_to_home_screen" => MiniAppBridgeEvent::AddToHomeScreen,
+        "web_app_check_home_screen" => MiniAppBridgeEvent::CheckHomeScreenStatus,
         _ => MiniAppBridgeEvent::Unknown,
     })
 }
@@ -160,6 +164,10 @@ pub(crate) fn viewport_changed_js(viewport: MiniAppViewport) -> String {
 
 pub(crate) fn simple_event_js(event_type: &str) -> String {
     receive_event_js(event_type, &json!({}))
+}
+
+pub(crate) fn home_screen_checked_js(status: &str) -> String {
+    receive_event_js("home_screen_checked", &json!({ "status": status }))
 }
 
 fn receive_event_js(event_type: &str, data: &Value) -> String {

@@ -63,6 +63,7 @@ fn AccountShares(services: Handle<AppServices>) {
                 lat,
                 lon,
                 period_secs,
+                ..
             }) = msg.attachment
             {
                 let expires_at = i64::from(msg.date).saturating_add(i64::from(period_secs));
@@ -215,6 +216,7 @@ fn ActiveLiveLocationTracker(
                         lat: fix.latitude,
                         lon: fix.longitude,
                         heading,
+                        proximity_radius: None,
                     },
                 });
         }

@@ -43,13 +43,27 @@ const LIVE_DURATION_PRESETS: [(&str, i32, &str); 3] = [
     ("8 hours", 28_800, "location-period-28800"),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const PROXIMITY_RADIUS_PRESETS: [(&str, Option<i32>, &str); 6] = [
+    ("Off", None, "location-proximity-off"),
+    ("100 m", Some(100), "location-proximity-100"),
+    ("500 m", Some(500), "location-proximity-500"),
+    ("1 km", Some(1_000), "location-proximity-1000"),
+    ("2 km", Some(2_000), "location-proximity-2000"),
+    ("5 km", Some(5_000), "location-proximity-5000"),
+];
+
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum LocationTarget {
     Send {
         reply_to_id: Option<i64>,
         topic_id: Option<i32>,
     },
-    Update(i64),
+    Update {
+        message_id: i64,
+        lat: f64,
+        lon: f64,
+        proximity_radius: Option<i32>,
+    },
 }
 
 #[composable]
@@ -61,12 +75,21 @@ pub(crate) fn LocationPickerDialog(
     on_close: Callback,
 ) {
     let keyboard = cranpose::prelude::window_insets().ime.bottom > 0.0;
-    let updating = matches!(target, LocationTarget::Update(_));
+    let (updating, current_coords, initial_proximity) = match target {
+        LocationTarget::Send { .. } => (false, None, None),
+        LocationTarget::Update {
+            lat,
+            lon,
+            proximity_radius,
+            ..
+        } => (true, Some((lat, lon)), proximity_radius),
+    };
     let lat_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let lon_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let venue_query_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let mode_tab = rememberMutableStateOf(|| ShareModeTab::Static);
     let period_secs = rememberMutableStateOf(|| 3_600i32);
+    let proximity_radius = rememberMutableStateOf(move || initial_proximity);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let requesting_gps = rememberMutableStateOf(|| false);
     let gps_reading = rememberLocation(if requesting_gps.get() {
@@ -105,9 +128,14 @@ pub(crate) fn LocationPickerDialog(
             let lat_text = lat_field.text();
             let lon_text = lon_field.text();
             let fields_empty = lat_text.trim().is_empty() && lon_text.trim().is_empty();
-            let parsed_coords = parse_coordinates(&lat_text, &lon_text);
+            let parsed_coords = if fields_empty && let Some(existing) = current_coords {
+                Ok(existing)
+            } else {
+                parse_coordinates(&lat_text, &lon_text)
+            };
             let mode = mode_tab.get();
             let chosen_period = period_secs.get();
+            let chosen_proximity = proximity_radius.get();
             let can_submit = parsed_coords.is_ok();
             let validation_error = if fields_empty {
                 None
@@ -301,7 +329,7 @@ pub(crate) fn LocationPickerDialog(
                                 },
                             );
 
-                            if mode == ShareModeTab::Live {
+                            if mode == ShareModeTab::Live && !updating {
                                 Text(
                                     "Share Live Duration",
                                     Modifier::empty(),
@@ -320,6 +348,33 @@ pub(crate) fn LocationPickerDialog(
                                                 tag,
                                                 palette,
                                                 Callback::new(move || period_secs.set(secs)),
+                                            );
+                                        }
+                                    },
+                                );
+                            }
+
+                            if updating || mode == ShareModeTab::Live {
+                                Text(
+                                    "Arrival / Proximity Alert",
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                                );
+                                FlowRow(
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("location-proximity-presets"),
+                                    FlowSpec::new()
+                                        .main_axis_spacing(8.0)
+                                        .cross_axis_spacing(6.0),
+                                    move || {
+                                        for (label, radius, tag) in PROXIMITY_RADIUS_PRESETS {
+                                            ModeChip(
+                                                label,
+                                                chosen_proximity == radius,
+                                                tag,
+                                                palette,
+                                                Callback::new(move || proximity_radius.set(radius)),
                                             );
                                         }
                                     },
@@ -385,7 +440,17 @@ pub(crate) fn LocationPickerDialog(
                                         return;
                                     };
                                     match target {
-                                        LocationTarget::Update(message_id) => {
+                                        LocationTarget::Update {
+                                            message_id,
+                                            proximity_radius: previous_radius,
+                                            ..
+                                        } => {
+                                            let next_proximity =
+                                                if chosen_proximity == previous_radius {
+                                                    None
+                                                } else {
+                                                    Some(chosen_proximity.unwrap_or(0))
+                                                };
                                             vm.get().on_update_live_location(
                                                 chat,
                                                 message_id,
@@ -393,6 +458,7 @@ pub(crate) fn LocationPickerDialog(
                                                     lat,
                                                     lon,
                                                     heading: None,
+                                                    proximity_radius: next_proximity,
                                                 },
                                             );
                                         }
@@ -405,7 +471,7 @@ pub(crate) fn LocationPickerDialog(
                                                 ShareModeTab::Live => LocationShareMode::Live {
                                                     period_secs: chosen_period,
                                                     heading: None,
-                                                    proximity_radius: None,
+                                                    proximity_radius: chosen_proximity,
                                                 },
                                             };
                                             vm.get().on_send_location(LocationShareDraft {

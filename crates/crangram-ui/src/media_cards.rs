@@ -11,12 +11,13 @@ use cranpose::{
     AsyncImage, LottieAnimation, LottieAnimationAtProgress, LottiePlaybackConfig,
     liquid::LiquidMotion,
     prelude::{
-        Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
-        ContentScale, CornerRadii, ImageBitmap, ImageRequest, LaunchedEffect, LinearArrangement,
-        LinkedText, Modifier, Point, Rect, Row, RowSpec, Size, Text, TextFieldState, TextOptions,
-        TextOverflow, TextWithOptions, VerticalAlignment, composable, expand_horizontally, fade_in,
-        fade_out, key, local_uri_handler, remember, rememberLottieComposition,
-        rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
+        Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, ClickableText, Color, Column,
+        ColumnSpec, ContentScale, CornerRadii, ImageBitmap, ImageRequest, LaunchedEffect,
+        LinearArrangement, LinkedText, Modifier, Point, Rect, Row, RowSpec, Size, Text,
+        TextFieldState, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment, composable,
+        expand_horizontally, fade_in, fade_out, key, local_uri_handler, remember,
+        rememberLottieComposition, rememberMutableStateOf, scale_in, scale_out,
+        shrink_horizontally,
     },
     text::{AnnotatedString, FontWeight, LinkAnnotation},
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
@@ -1083,9 +1084,9 @@ pub(crate) fn PollAttachment(
                     .rounded_corners(12.0)
                     .test_tag(format!("poll-opt-{opt_idx}"));
                 let can_tap = !closed && !(revoting_blocked && has_voted);
-                if can_tap {
+                let option_tap = if can_tap {
                     let bytes_click = opt_bytes;
-                    item_mod = item_mod.clickable(move |_: Point| {
+                    let cb = Callback::new(move || {
                         if multi_pick_mode {
                             let mut next = pending_multi.get_non_reactive();
                             if let Some(pos) = next.iter().position(|o| o == &bytes_click) {
@@ -1103,7 +1104,12 @@ pub(crate) fn PollAttachment(
                             vm.get().on_vote_poll(chat, message_id, next_opts);
                         }
                     });
-                }
+                    let row_cb = cb.clone();
+                    item_mod = item_mod.clickable(move |_: Point| row_cb.call());
+                    Some(cb)
+                } else {
+                    None
+                };
                 Column(
                     item_mod.padding_symmetric(10.0, 7.0),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
@@ -1111,6 +1117,7 @@ pub(crate) fn PollAttachment(
                         let lbl = opt_text.clone();
                         let lbl_entities = opt_entities.clone();
                         let row_media = opt_media.clone();
+                        let text_tap = option_tap.clone();
                         Row(
                             Modifier::empty().fill_max_width(),
                             RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
@@ -1145,8 +1152,12 @@ pub(crate) fn PollAttachment(
                                 PollRichText(
                                     lbl.clone(),
                                     lbl_entities.clone(),
-                                    PollTextInteraction::Static,
-                                    Modifier::empty().weight(1.0),
+                                    PollTextInteraction::InteractiveOption {
+                                        on_non_link_tap: text_tap.clone(),
+                                    },
+                                    Modifier::empty()
+                                        .weight(1.0)
+                                        .test_tag(format!("poll-opt-text-{opt_idx}")),
                                     text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
                                     palette,
                                     vm,
@@ -1475,10 +1486,10 @@ fn PollOptionMediaThumb(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 enum PollTextInteraction {
-    Static,
     InteractiveLinks,
+    InteractiveOption { on_non_link_tap: Option<Callback> },
 }
 
 #[composable]
@@ -1495,21 +1506,84 @@ fn PollRichText(
         Text(text, modifier, style);
         return;
     }
-    let has_links = interaction == PollTextInteraction::InteractiveLinks
-        && entities
-            .iter()
-            .any(|span| matches!(span.kind, TextStyleKind::Link(_)));
+    let has_links = entities
+        .iter()
+        .any(|span| matches!(span.kind, TextStyleKind::Link(_)));
     let annotated = build_poll_annotated(&text, &entities, palette, vm);
     if !has_links {
         Text(annotated, modifier, style);
         return;
     }
     let uri = local_uri_handler().current();
-    LinkedText(annotated, modifier, style, move |url| {
-        if url.starts_with("https://") || url.starts_with("http://") {
-            let _ = uri.open_uri(url);
+    match interaction {
+        PollTextInteraction::InteractiveLinks => {
+            LinkedText(annotated, modifier, style, move |url| {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let _ = uri.open_uri(url);
+                }
+            });
         }
-    });
+        PollTextInteraction::InteractiveOption { on_non_link_tap } => {
+            let text_for_links = annotated.clone();
+            let text_for_semantics = annotated.clone();
+            let uri_sem = Rc::clone(&uri);
+            let modifier = modifier.stable_semantics(move |config| {
+                for link in text_for_semantics.get_link_annotations(0, text_for_semantics.len()) {
+                    let shown = text_for_semantics
+                        .text()
+                        .get(link.range.clone())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    match &link.item {
+                        LinkAnnotation::Url(url) => {
+                            let label = format!("Open {}", shown.unwrap_or(url));
+                            let target = url.clone();
+                            let uri_click = Rc::clone(&uri_sem);
+                            config
+                                .custom_actions
+                                .push(cranpose::SemanticsCustomAction::new(label, move || {
+                                    if target.starts_with("https://")
+                                        || target.starts_with("http://")
+                                    {
+                                        let _ = uri_click.open_uri(&target);
+                                    }
+                                }));
+                        }
+                        LinkAnnotation::Clickable { tag, handler } => {
+                            let label = format!("Open {}", shown.unwrap_or(tag));
+                            let handler = Rc::clone(handler);
+                            config
+                                .custom_actions
+                                .push(cranpose::SemanticsCustomAction::new(label, move || {
+                                    handler();
+                                }));
+                        }
+                    }
+                }
+            });
+            ClickableText(annotated, modifier, style, move |offset| {
+                let mut opened_link = false;
+                for ann in text_for_links
+                    .get_link_annotations(offset, offset + 1)
+                    .into_iter()
+                    .filter(|ann| ann.range.contains(&offset))
+                {
+                    opened_link = true;
+                    match &ann.item {
+                        LinkAnnotation::Url(url) => {
+                            if url.starts_with("https://") || url.starts_with("http://") {
+                                let _ = uri.open_uri(url);
+                            }
+                        }
+                        LinkAnnotation::Clickable { handler, .. } => handler(),
+                    }
+                }
+                if !opened_link && let Some(tap) = &on_non_link_tap {
+                    tap.call();
+                }
+            });
+        }
+    }
 }
 
 fn build_poll_annotated(
@@ -1744,6 +1818,7 @@ pub(crate) struct GeoLiveViewData {
     pub(crate) lat: f64,
     pub(crate) lon: f64,
     pub(crate) period_secs: i32,
+    pub(crate) proximity_radius: Option<i32>,
     pub(crate) outgoing: bool,
 }
 
@@ -1827,6 +1902,17 @@ pub(crate) fn GeoLiveAttachment(
                 Modifier::empty(),
                 text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
             );
+            if active && let Some(radius) = data.proximity_radius.filter(|&r| r > 0) {
+                Text(
+                    format!(
+                        "Arrival alert: within {}",
+                        crangram_client::format_proximity_radius(radius)
+                    ),
+                    Modifier::empty()
+                        .test_tag(format!("geo-live-proximity-badge-{}", data.message_id)),
+                    text_style(11.5, FontWeight::SEMI_BOLD, palette.accent_text),
+                );
+            }
             let url_row = maps_url.clone();
             let uri_row = Rc::clone(&uri);
             FlowRow(
@@ -1857,6 +1943,29 @@ pub(crate) fn GeoLiveAttachment(
                                 .test_tag(format!("geo-live-edit-{}", data.message_id)),
                             move || editing.set(true),
                         );
+                        if data.proximity_radius.is_some_and(|r| r > 0) {
+                            PillButton(
+                                "Cancel Alert".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty().test_tag(format!(
+                                    "geo-live-proximity-clear-{}",
+                                    data.message_id
+                                )),
+                                move || {
+                                    vm.get().on_update_live_location(
+                                        data.chat,
+                                        data.message_id,
+                                        crangram_client::LiveLocationAction::Update {
+                                            lat: data.lat,
+                                            lon: data.lon,
+                                            heading: None,
+                                            proximity_radius: Some(0),
+                                        },
+                                    );
+                                },
+                            );
+                        }
                         PillButton(
                             "Stop Sharing".into(),
                             palette.danger_soft,
@@ -1880,13 +1989,218 @@ pub(crate) fn GeoLiveAttachment(
         ViewModelStoreOwner(move || {
             crate::location_contact_dialog::LocationPickerDialog(
                 data.chat,
-                crate::location_contact_dialog::LocationTarget::Update(data.message_id),
+                crate::location_contact_dialog::LocationTarget::Update {
+                    message_id: data.message_id,
+                    lat: data.lat,
+                    lon: data.lon,
+                    proximity_radius: data.proximity_radius,
+                },
                 vm,
                 palette,
                 Callback::new(move || editing.set(false)),
             );
         });
     }
+}
+
+const OFFICIAL_UPDATE_RELEASES_URL: &str =
+    "https://github.com/samoylenkodmitry/crangram/releases/latest";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnsupportedViewData {
+    pub(crate) message_id: i64,
+    pub(crate) outgoing: bool,
+}
+
+#[composable]
+pub(crate) fn UnsupportedAttachment(data: UnsupportedViewData, palette: CrangramPalette) {
+    let message_id = data.message_id;
+    let uri = local_uri_handler().current();
+    let update_feedback = rememberMutableStateOf(|| Option::<String>::None);
+    let card_bg = if data.outgoing {
+        palette.bubble_out_doc_bg
+    } else {
+        palette.code_bg
+    };
+    let badge_color = if data.outgoing {
+        palette.bubble_out_link
+    } else {
+        palette.accent_text
+    };
+    Column(
+        Modifier::empty()
+            .width_in(210.0, 310.0)
+            .background(card_bg)
+            .rounded_corners(12.0)
+            .padding(10.0)
+            .test_tag(format!("unsupported-message-card-{message_id}")),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                "UPDATE REQUIRED",
+                Modifier::empty(),
+                text_style(10.5, FontWeight::BOLD, badge_color),
+            );
+            Text(
+                "Unsupported message",
+                Modifier::empty(),
+                text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+            Text(
+                "This message uses a newer Telegram feature. Update CranGram to view it.",
+                Modifier::empty(),
+                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+            let uri_primary = Rc::clone(&uri);
+            let uri_releases = Rc::clone(&uri);
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(8.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    let uri_btn = Rc::clone(&uri_primary);
+                    PillButton(
+                        "Update CranGram".into(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        Modifier::empty().test_tag(format!("unsupported-update-btn-{message_id}")),
+                        move || {
+                            let release_source = cranpose_services::GitHubReleaseUpdate::new(
+                                "samoylenkodmitry/crangram",
+                                env!("CARGO_PKG_VERSION"),
+                                "",
+                            );
+                            if cranpose_services::app_update_checks_supported()
+                                && cranpose_services::check_for_app_update(&release_source).is_ok()
+                            {
+                                update_feedback
+                                    .set(Some("Checking for CranGram updates…".to_owned()));
+                            } else if let Err(err) = uri_btn.open_uri(OFFICIAL_UPDATE_RELEASES_URL)
+                            {
+                                update_feedback
+                                    .set(Some(format!("Could not open update link: {err}")));
+                            } else {
+                                update_feedback.set(Some(
+                                    "Opened official CranGram releases page.".to_owned(),
+                                ));
+                            }
+                        },
+                    );
+                    let uri_link = Rc::clone(&uri_releases);
+                    PillButton(
+                        "Official Releases".into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty()
+                            .test_tag(format!("unsupported-releases-link-{message_id}")),
+                        move || {
+                            if let Err(err) = uri_link.open_uri(OFFICIAL_UPDATE_RELEASES_URL) {
+                                update_feedback
+                                    .set(Some(format!("Could not open update link: {err}")));
+                            }
+                        },
+                    );
+                },
+            );
+            if let Some(msg) = update_feedback.get() {
+                Text(
+                    msg,
+                    Modifier::empty().test_tag(format!("unsupported-update-feedback-{message_id}")),
+                    text_style(11.0, FontWeight::MEDIUM, palette.accent_text),
+                );
+            }
+        },
+    );
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SuggestedProfilePhotoViewData {
+    pub(crate) chat: ChatId,
+    pub(crate) message_id: i64,
+    pub(crate) photo_id: i64,
+    pub(crate) access_hash: i64,
+    pub(crate) file_reference: Vec<u8>,
+    pub(crate) accepted: bool,
+    pub(crate) outgoing: bool,
+}
+
+#[composable]
+pub(crate) fn SuggestedProfilePhotoAttachment(
+    data: SuggestedProfilePhotoViewData,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let card_bg = if data.outgoing {
+        palette.bubble_out_doc_bg
+    } else {
+        palette.code_bg
+    };
+    let badge_color = if data.outgoing {
+        palette.bubble_out_link
+    } else {
+        palette.accent_text
+    };
+    let message_id = data.message_id;
+    let chat = data.chat;
+    let photo_id = data.photo_id;
+    let access_hash = data.access_hash;
+    let file_reference = data.file_reference;
+    let accepted = data.accepted;
+    let outgoing = data.outgoing;
+    Column(
+        Modifier::empty()
+            .width_in(210.0, 310.0)
+            .background(card_bg)
+            .rounded_corners(12.0)
+            .padding(10.0)
+            .test_tag(format!("suggested-photo-card-{message_id}")),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                "PROFILE PHOTO SUGGESTION",
+                Modifier::empty(),
+                text_style(10.5, FontWeight::BOLD, badge_color),
+            );
+            Text(
+                if outgoing {
+                    "You suggested a new profile photo."
+                } else if accepted {
+                    "You applied this suggested profile photo."
+                } else {
+                    "A contact suggested this photo for your profile."
+                },
+                Modifier::empty(),
+                text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
+            );
+            if !outgoing && !accepted {
+                let file_ref = file_reference.clone();
+                PillButton(
+                    "Set as Profile Photo".into(),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(format!("suggested-photo-accept-{message_id}")),
+                    move || {
+                        vm.get().on_accept_suggested_profile_photo(
+                            chat,
+                            message_id,
+                            photo_id,
+                            access_hash,
+                            file_ref.clone(),
+                        );
+                    },
+                );
+            } else if accepted {
+                Text(
+                    "Applied to your profile",
+                    Modifier::empty().test_tag(format!("suggested-photo-accepted-{message_id}")),
+                    text_style(11.5, FontWeight::SEMI_BOLD, palette.accent_text),
+                );
+            }
+        },
+    );
 }
 
 #[composable]

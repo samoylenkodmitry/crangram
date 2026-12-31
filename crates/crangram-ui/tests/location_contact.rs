@@ -185,6 +185,7 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
         lat: 12.3456,
         lon: 23.4567,
         period_secs: 3_600,
+        proximity_radius: None,
     });
 
     let mut outgoing_stopped = snap.active_messages[0].clone();
@@ -196,6 +197,7 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
         lat: 12.3456,
         lon: 23.4567,
         period_secs: 0,
+        proximity_radius: None,
     });
 
     let mut outgoing_expired = snap.active_messages[0].clone();
@@ -207,6 +209,7 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
         lat: 12.3456,
         lon: 23.4567,
         period_secs: 3_600,
+        proximity_radius: None,
     });
 
     let mut incoming_live = snap.active_messages[0].clone();
@@ -218,6 +221,7 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
         lat: 48.8566,
         lon: 2.3522,
         period_secs: 900,
+        proximity_radius: None,
     });
 
     snap.active_messages = vec![

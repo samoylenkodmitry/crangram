@@ -333,6 +333,16 @@ pub struct RestrictedMemberEntry {
     pub restrictions: MemberRestrictions,
 }
 
+/// Whether the former owner stays in or leaves the group after transferring ownership (`L798`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwnershipTransferDeparture {
+    /// Remain a member/administrator after ownership transfer.
+    #[default]
+    StayInGroup,
+    /// Leave the group or channel immediately once transfer confirms.
+    LeaveGroup,
+}
+
 /// Complete moderation state exposed to `GroupModerationDialog`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupModerationState {
@@ -360,6 +370,12 @@ pub struct GroupModerationState {
     pub can_add_admins: bool,
     /// Whether the logged-in user can edit member tags/ranks.
     pub can_manage_ranks: bool,
+    /// Logged-in user's ID when known, used for self-assigned custom tags (`L797`).
+    pub self_user_id: Option<i64>,
+    /// Whether the logged-in user is the creator/owner of this group or channel (`L798`).
+    pub is_creator: bool,
+    /// Logged-in user's current custom tag/rank in this group, if known.
+    pub self_rank: String,
     /// Default member permissions (`messages.editChatDefaultBannedRights`).
     pub default_restrictions: MemberRestrictions,
     /// Loaded administrators and creator.
@@ -374,6 +390,16 @@ pub struct GroupModerationState {
     pub banned: Vec<RestrictedMemberEntry>,
     /// Whether more banned members exist on Telegram.
     pub has_more_banned: bool,
+}
+
+impl GroupModerationState {
+    /// Whether the logged-in user can edit their own custom tag in this group (`L797`).
+    #[must_use]
+    pub const fn can_edit_self_rank(&self) -> bool {
+        !self.is_broadcast
+            && self.self_user_id.is_some()
+            && (self.can_manage_ranks || !self.default_restrictions.edit_rank)
+    }
 }
 
 /// Validates that a slow-mode interval matches one of Telegram's supported presets.

@@ -382,8 +382,8 @@ pub use extended_profile::{
 };
 pub use group_moderation::{
     AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
-    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
-    validate_custom_title, validate_slow_mode_seconds,
+    MemberRestrictions, ModerationParticipantKind, OwnershipTransferDeparture,
+    RestrictedMemberEntry, SLOW_MODE_PRESETS, validate_custom_title, validate_slow_mode_seconds,
 };
 pub use instant_view::{
     InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
@@ -396,8 +396,10 @@ pub use invite_links::{
 };
 pub use location_contact::{
     ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
-    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, VenueSearchResult, VenueSearchState,
-    VenueShareDraft, is_live_location_active, live_location_deadline, validate_coordinates,
+    MAX_LIVE_LOCATION_SECS, MAX_PROXIMITY_RADIUS_METERS, MIN_LIVE_LOCATION_SECS,
+    MIN_PROXIMITY_RADIUS_METERS, ProximityValidationMode, VenueSearchResult, VenueSearchState,
+    VenueShareDraft, format_proximity_radius, is_live_location_active, live_location_deadline,
+    validate_coordinates, validate_proximity_radius,
 };
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
@@ -407,7 +409,8 @@ pub use model::*;
 pub use notify_settings::{
     NotificationQuickAction, NotifyCategory, NotifyExceptionEntry, NotifyMutePreset,
     NotifySettingsPatch, NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget,
-    PeerNotifyConfig, RingtoneSaveAction, SavedRingtone,
+    PeerNotifyConfig, ReactionAlertAudience, ReactionsNotifyConfig, RingtoneSaveAction,
+    SavedRingtone,
 };
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,

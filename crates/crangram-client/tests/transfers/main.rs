@@ -14,6 +14,7 @@ mod notifications;
 mod notify_settings;
 mod offline_composer;
 mod outbox_edits;
+mod parity_wave2;
 mod photos;
 mod pinned_list;
 mod reactions;

@@ -4,7 +4,7 @@
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
     AdminPermissions, ChatId, ClientCommand, GroupModerationState, MemberRestrictions,
-    ModerationParticipantKind,
+    ModerationParticipantKind, OwnershipTransferDeparture,
 };
 
 use crate::data::TelegramRepository;
@@ -85,5 +85,21 @@ impl GroupModerationViewModel {
             user_id,
             rank,
         });
+    }
+
+    pub(crate) fn on_transfer_ownership(
+        &self,
+        chat: ChatId,
+        user_id: i64,
+        password: Option<String>,
+        departure: OwnershipTransferDeparture,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::TransferGroupOwnership {
+                chat,
+                user_id,
+                password,
+                departure,
+            });
     }
 }

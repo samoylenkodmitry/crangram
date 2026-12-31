@@ -195,6 +195,7 @@ fn ForwardContents(
     let search_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let comment_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let selected = rememberMutableStateOf(Vec::<ChatId>::new);
+    let moved_notice = rememberMutableStateOf(|| false);
     let hide_author = rememberMutableStateOf(|| false);
     let hide_captions = rememberMutableStateOf(|| false);
     CollectFlow(
@@ -273,6 +274,13 @@ fn ForwardContents(
                     .test_tag("forward-search"),
                 palette,
             );
+            if moved_notice.get() && chosen_ids.is_empty() {
+                Text(
+                    "Recipient cleared — your comment and forward options were kept.",
+                    Modifier::empty().test_tag("forward-moved-banner"),
+                    text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+                );
+            }
             if !chosen_ids.is_empty() {
                 let pool = Arc::clone(&all_rows);
                 let chips = chosen_ids.clone();
@@ -372,6 +380,7 @@ fn ForwardContents(
                                                     next.push(id);
                                                 }
                                                 selected.set(next);
+                                                moved_notice.set(false);
                                             })
                                             .padding_symmetric(12.0, 10.0),
                                         RowSpec::new()
@@ -454,6 +463,13 @@ fn ForwardContents(
                 );
             }
 
+            if moved_notice.get() && chosen_ids.is_empty() {
+                Text(
+                    "Recipient cleared — your comment and forward options were kept.",
+                    Modifier::empty().test_tag("forward-moved-banner"),
+                    text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+                );
+            }
             if !chosen_ids.is_empty() {
                 StyledTextField(
                     comment_field,
@@ -472,10 +488,29 @@ fn ForwardContents(
                 } else {
                     format!("Forward to {} chats?", chosen_ids.len())
                 };
-                Text(
-                    summary,
-                    Modifier::empty(),
-                    text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        Text(
+                            summary.clone(),
+                            Modifier::empty().weight(1.0),
+                            text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                        );
+                        PillButton(
+                            "Change recipient".to_owned(),
+                            palette.surface,
+                            palette.accent_text,
+                            Modifier::empty().test_tag("forward-change-recipient"),
+                            move || {
+                                selected.set(Vec::new());
+                                search_field.set_text("");
+                                moved_notice.set(true);
+                            },
+                        );
+                    },
                 );
                 let send_label = if chosen_ids.len() == 1 {
                     "Send".to_owned()

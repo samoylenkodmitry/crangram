@@ -2,6 +2,7 @@
 
 mod account_lifecycle;
 mod accounts;
+mod app_icon_prefs;
 pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
@@ -17,6 +18,7 @@ mod passkeys;
 mod power_night_prefs;
 mod profile_media;
 mod proxy_diagnostics;
+mod reaction_alerts;
 mod storage_usage;
 mod translation;
 mod two_step;

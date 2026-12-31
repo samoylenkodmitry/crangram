@@ -287,6 +287,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
             lat: 12.5,
             lon: 79.0,
             heading: None,
+            proximity_radius: None,
         },
     });
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
@@ -307,6 +308,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
             lat: 44.8200,
             lon: 20.4700,
             heading: Some(90),
+            proximity_radius: None,
         },
     });
     app.client.tick();
@@ -315,7 +317,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
             m.id == 501
                 && matches!(
                     m.attachment,
-                    Some(MessageAttachment::GeoLive { lat, lon, period_secs })
+                    Some(MessageAttachment::GeoLive { lat, lon, period_secs, .. })
                         if (lat - 44.8200).abs() < 1e-6
                             && (lon - 20.4700).abs() < 1e-6
                             && period_secs == 3_600

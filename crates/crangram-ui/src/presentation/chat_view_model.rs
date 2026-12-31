@@ -1206,6 +1206,24 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_accept_suggested_profile_photo(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        photo_id: i64,
+        access_hash: i64,
+        file_reference: Vec<u8>,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::AcceptSuggestedProfilePhoto {
+                chat,
+                message_id,
+                photo_id,
+                access_hash,
+                file_reference,
+            });
+    }
+
     pub(crate) fn on_close_poll(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::ClosePoll { chat, message_id });

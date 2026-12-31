@@ -424,6 +424,10 @@ pub(crate) enum PendingRpc {
         user_id: i64,
         action: crate::ContactPhotoAction,
     },
+    AcceptSuggestedProfilePhoto {
+        chat: ChatId,
+        message_id: i64,
+    },
     GetSelfExtendedProfile {
         seq: u64,
     },
@@ -847,6 +851,8 @@ pub(crate) enum PendingRpc {
     },
     ResetPeerNotifyException(ChatId),
     ResetNotifySettings,
+    GetReactionsNotifySettings,
+    SetReactionsNotifySettings(Box<crate::ReactionsNotifyConfig>),
     GetSavedRingtones,
     UploadRingtone,
     SaveRingtone {
@@ -1014,6 +1020,12 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         user_id: i64,
         rank: String,
+    },
+    TransferOwnershipPassword(Box<group_moderation::TransferOwnershipPending>),
+    TransferOwnershipCommit {
+        chat: ChatId,
+        user_id: i64,
+        departure: crate::OwnershipTransferDeparture,
     },
     CheckAccountUsername {
         seq: u64,
@@ -2855,6 +2867,22 @@ impl TelegramClient {
             } => {
                 extended_profile::handle_set_contact_photo(self, user_id, action, file_name, bytes);
             }
+            ClientCommand::AcceptSuggestedProfilePhoto {
+                chat,
+                message_id,
+                photo_id,
+                access_hash,
+                file_reference,
+            } => {
+                extended_profile::handle_accept_suggested_profile_photo(
+                    self,
+                    chat,
+                    message_id,
+                    photo_id,
+                    access_hash,
+                    file_reference,
+                );
+            }
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
             }
@@ -3202,6 +3230,12 @@ impl TelegramClient {
             ClientCommand::ResetAllNotifySettings => {
                 notify_settings::handle_reset_all(self);
             }
+            ClientCommand::LoadReactionsNotifySettings => {
+                notify_settings::handle_load_reactions(self);
+            }
+            ClientCommand::UpdateReactionsNotifySettings(config) => {
+                notify_settings::handle_update_reactions(self, config);
+            }
             ClientCommand::LoadSavedRingtones => {
                 ringtones::handle_load_ringtones(self);
             }
@@ -3444,6 +3478,16 @@ impl TelegramClient {
                 rank,
             } => {
                 group_moderation::handle_edit_member_rank(self, chat, user_id, rank);
+            }
+            ClientCommand::TransferGroupOwnership {
+                chat,
+                user_id,
+                password,
+                departure,
+            } => {
+                group_moderation::handle_transfer_ownership(
+                    self, chat, user_id, password, departure,
+                );
             }
             ClientCommand::CheckAccountUsername(username) => {
                 profile_media::handle_check_username(self, username);
@@ -3919,6 +3963,15 @@ impl TelegramClient {
             }
             ClientCommand::ProlongMiniAppSession => {
                 mini_apps::prolong_session(self);
+            }
+            ClientCommand::MinimizeMiniApp => {
+                mini_apps::minimize_active(self);
+            }
+            ClientCommand::RestoreMiniApp { index } => {
+                mini_apps::restore_minimized(self, index);
+            }
+            ClientCommand::DismissMinimizedMiniApp { index } => {
+                mini_apps::dismiss_minimized(self, index);
             }
             ClientCommand::LoadPasskeys => {
                 passkeys::load_passkeys(self);
@@ -4980,6 +5033,12 @@ impl TelegramClient {
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_result(self, body);
             }
+            PendingRpc::GetReactionsNotifySettings => {
+                notify_settings::on_reactions_load_result(self, body);
+            }
+            PendingRpc::SetReactionsNotifySettings(config) => {
+                notify_settings::on_reactions_update_result(self, *config, body);
+            }
             PendingRpc::GetSavedRingtones => {
                 ringtones::on_load_ringtones_result(self, body);
             }
@@ -5172,6 +5231,18 @@ impl TelegramClient {
             } => {
                 group_moderation::on_edit_member_rank_result(
                     self, chat, user_id, rank, body, now_ms,
+                );
+            }
+            PendingRpc::TransferOwnershipPassword(pending) => {
+                group_moderation::on_transfer_password_result(self, *pending, body);
+            }
+            PendingRpc::TransferOwnershipCommit {
+                chat,
+                user_id,
+                departure,
+            } => {
+                group_moderation::on_transfer_ownership_result(
+                    self, chat, user_id, departure, body, now_ms,
                 );
             }
             PendingRpc::CheckAccountUsername { seq, username } => {
@@ -5430,6 +5501,11 @@ impl TelegramClient {
             }
             PendingRpc::UploadContactProfilePhoto { user_id, action } => {
                 extended_profile::on_contact_photo_result(self, user_id, action, body);
+            }
+            PendingRpc::AcceptSuggestedProfilePhoto { chat, message_id } => {
+                extended_profile::on_accept_suggested_profile_photo_result(
+                    self, chat, message_id, body,
+                );
             }
             PendingRpc::GetSelfExtendedProfile { seq } => {
                 extended_profile::on_self_extended_result(self, seq, body);
@@ -5814,6 +5890,7 @@ impl TelegramClient {
             PendingRpc::GetCommonChats { .. }
             | PendingRpc::GetSavedMusic { .. }
             | PendingRpc::UploadContactProfilePhoto { .. }
+            | PendingRpc::AcceptSuggestedProfilePhoto { .. }
             | PendingRpc::GetSelfExtendedProfile { .. }
             | PendingRpc::SaveProfileMusic { .. }
             | PendingRpc::UpdateBirthday { .. }
@@ -5837,6 +5914,10 @@ impl TelegramClient {
             }
             PendingRpc::UploadContactProfilePhoto { user_id, .. } => {
                 extended_profile::on_contact_photo_error(self, user_id, &error);
+                return;
+            }
+            PendingRpc::AcceptSuggestedProfilePhoto { .. } => {
+                extended_profile::on_accept_suggested_profile_photo_error(self, &error);
                 return;
             }
             PendingRpc::GetSelfExtendedProfile { seq } => {
@@ -6091,6 +6172,14 @@ impl TelegramClient {
                 notify_settings::on_reset_all_error(self, &error);
                 return;
             }
+            PendingRpc::GetReactionsNotifySettings => {
+                notify_settings::on_reactions_load_error(self, &error);
+                return;
+            }
+            PendingRpc::SetReactionsNotifySettings(_) => {
+                notify_settings::on_reactions_update_error(self, &error);
+                return;
+            }
             PendingRpc::GetSavedRingtones => {
                 ringtones::on_load_ringtones_error(self, &error);
                 return;
@@ -6278,8 +6367,13 @@ impl TelegramClient {
             }
             PendingRpc::EditDefaultBannedRights { chat, .. }
             | PendingRpc::ToggleSlowMode { chat, .. }
-            | PendingRpc::EditMemberRank { chat, .. } => {
+            | PendingRpc::EditMemberRank { chat, .. }
+            | PendingRpc::TransferOwnershipCommit { chat, .. } => {
                 group_moderation::on_mutation_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::TransferOwnershipPassword(pending) => {
+                group_moderation::on_mutation_error(self, pending.chat, &error);
                 return;
             }
             PendingRpc::EditAdminRole(pending) | PendingRpc::EditBasicGroupAdmin(pending) => {

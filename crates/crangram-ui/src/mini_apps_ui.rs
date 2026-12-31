@@ -27,7 +27,12 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
     mini_app_bridge::{
         MiniAppBridgeEvent, MiniAppMainButton, MiniAppViewport, TELEGRAM_WEBVIEW_INIT_SCRIPT,
-        parse_bridge_message, simple_event_js, theme_changed_js, viewport_changed_js,
+        home_screen_checked_js, parse_bridge_message, simple_event_js, theme_changed_js,
+        viewport_changed_js,
+    },
+    mini_apps_dock::{
+        MiniAppShortcutSection, MiniAppSwitcherStrip, MinimizedMiniAppsTray, ShortcutFeedback,
+        pin_mini_app_shortcut,
     },
     presentation::MiniAppsViewModel,
     theme::{CrangramPalette, text_style},
@@ -64,7 +69,16 @@ pub(crate) fn MiniAppsSlot(services: Handle<AppServices>, palette: CrangramPalet
             };
             MiniAppPermissionDialog(prompt, activity, vm, palette);
         } else if let Some(session) = state.active_session {
-            ActiveMiniAppDialog(session, state.status_message, state.error, vm, palette);
+            ActiveMiniAppDialog(
+                session,
+                state.minimized_sessions,
+                state.status_message,
+                state.error,
+                vm,
+                palette,
+            );
+        } else if !state.minimized_sessions.is_empty() {
+            MinimizedMiniAppsTray(state.minimized_sessions, vm, palette);
         }
     });
 }
@@ -247,6 +261,7 @@ fn mini_app_viewport(height: f32, is_expanded: bool) -> MiniAppViewport {
 #[composable]
 fn ActiveMiniAppDialog(
     session: ActiveMiniAppSession,
+    minimized_sessions: Vec<ActiveMiniAppSession>,
     status_message: Option<String>,
     error: Option<String>,
     vm: Handle<MiniAppsViewModel>,
@@ -259,12 +274,14 @@ fn ActiveMiniAppDialog(
     let back_visible = rememberMutableStateOf(|| false);
     let main_button = rememberMutableStateOf(MiniAppMainButton::default);
     let bridge_ready = rememberMutableStateOf(|| false);
+    let shortcut_feedback = rememberMutableStateOf(|| ShortcutFeedback::None);
     let measured_height = remember(|| Rc::new(Cell::new(0.0_f32))).with(Rc::clone);
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| vm.get().on_request_close(),
         move || {
             let session = session.clone();
+            let minimized_sessions = minimized_sessions.clone();
             let status_message = status_message.clone();
             let error = error.clone();
             let host = host.clone();
@@ -273,6 +290,7 @@ fn ActiveMiniAppDialog(
             BoxWithConstraints(Modifier::empty(), move |outer| {
                 let window_max_height = outer.constraints().max_height;
                 let session = session.clone();
+                let minimized_sessions = minimized_sessions.clone();
                 let status_message = status_message.clone();
                 let error = error.clone();
                 let host = host.clone();
@@ -290,6 +308,8 @@ fn ActiveMiniAppDialog(
                     .clip_to_bounds(),
                     BoxSpec::new(),
                     move || {
+                        let session_for_actions = session.clone();
+                        let minimized_for_strip = minimized_sessions.clone();
                         let title = session.title.clone();
                         let bot_name = session.bot_name.clone();
                         let url = session.url.clone();
@@ -355,14 +375,34 @@ fn ActiveMiniAppDialog(
                                                 );
                                             },
                                         );
-                                        VectorIconButton(
-                                            IconKind::Close,
-                                            IconButtonSpec::round(
-                                                palette.surface,
-                                                palette.text_secondary,
-                                                34.0,
-                                            ),
-                                            move || vm.get().on_request_close(),
+                                        Row(
+                                            Modifier::empty(),
+                                            RowSpec::new()
+                                                .horizontal_arrangement(
+                                                    LinearArrangement::SpacedBy(6.0),
+                                                )
+                                                .vertical_alignment(
+                                                    VerticalAlignment::CenterVertically,
+                                                ),
+                                            move || {
+                                                PillButton(
+                                                    "Minimize".to_owned(),
+                                                    palette.surface,
+                                                    palette.text_primary,
+                                                    Modifier::empty()
+                                                        .test_tag("mini-app-minimize-btn"),
+                                                    move || vm.get().on_minimize(),
+                                                );
+                                                VectorIconButton(
+                                                    IconKind::Close,
+                                                    IconButtonSpec::round(
+                                                        palette.surface,
+                                                        palette.text_secondary,
+                                                        34.0,
+                                                    ),
+                                                    move || vm.get().on_request_close(),
+                                                );
+                                            },
                                         );
                                     },
                                 );
@@ -398,6 +438,7 @@ fn ActiveMiniAppDialog(
                                 );
                                 let box_controller = controller.clone();
                                 let box_measured = Rc::clone(&measured_height);
+                                let session_for_bridge = session_for_actions.clone();
                                 Box(
                                     Modifier::empty()
                                         .fill_max_width()
@@ -411,6 +452,7 @@ fn ActiveMiniAppDialog(
                                         let url_webview = url_box.clone();
                                         let col_controller = box_controller.clone();
                                         let col_measured = Rc::clone(&box_measured);
+                                        let col_session = session_for_bridge.clone();
                                         Column(
                                             Modifier::empty().fill_max_width(),
                                             ColumnSpec::new().vertical_arrangement(
@@ -421,6 +463,7 @@ fn ActiveMiniAppDialog(
                                                     let slot_url = url_webview.clone();
                                                     let slot_ctrl = col_controller.clone();
                                                     let slot_measured = Rc::clone(&col_measured);
+                                                    let slot_session = col_session.clone();
                                                     let is_active = bridge_ready.get()
                                                         || matches!(
                                                             web_state.get(),
@@ -456,6 +499,8 @@ fn ActiveMiniAppDialog(
                                                             let event_ctrl = slot_ctrl.clone();
                                                             let event_measured =
                                                                 Rc::clone(&slot_measured);
+                                                            let event_session =
+                                                                slot_session.clone();
                                                             let uri_bridge =
                                                                 local_uri_handler().current();
                                                             let haptics = local_haptics().current();
@@ -611,6 +656,31 @@ fn ActiveMiniAppDialog(
                                                                                     ),
                                                                                 );
                                                                             }
+                                                                            MiniAppBridgeEvent::AddToHomeScreen => {
+                                                                                let (fb, ev) =
+                                                                                    pin_mini_app_shortcut(
+                                                                                        &event_session,
+                                                                                    );
+                                                                                shortcut_feedback
+                                                                                    .set(fb);
+                                                                                event_ctrl.eval_js(
+                                                                                    simple_event_js(
+                                                                                        ev,
+                                                                                    ),
+                                                                                );
+                                                                            }
+                                                                            MiniAppBridgeEvent::CheckHomeScreenStatus => {
+                                                                                let status = if cranpose_services::home_shortcut_supported() {
+                                                                                    "unknown"
+                                                                                } else {
+                                                                                    "unsupported"
+                                                                                };
+                                                                                event_ctrl.eval_js(
+                                                                                    home_screen_checked_js(
+                                                                                        status,
+                                                                                    ),
+                                                                                );
+                                                                            }
                                                                             MiniAppBridgeEvent::Unknown => {}
                                                                         }
                                                                         }
@@ -706,6 +776,12 @@ fn ActiveMiniAppDialog(
                                         );
                                     },
                                 );
+                                MiniAppShortcutSection(
+                                    session_for_actions.clone(),
+                                    shortcut_feedback,
+                                    palette,
+                                );
+                                MiniAppSwitcherStrip(minimized_for_strip.clone(), vm, palette);
                                 let require_confirm = guard == MiniAppCloseGuard::RequireConfirm;
                                 Row(
                                     Modifier::empty().fill_max_width(),

@@ -234,6 +234,10 @@ fn audio_bar_modifier(
 #[composable]
 fn AudioBarActions(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
     let spec = IconButtonSpec::compact(Color::TRANSPARENT, palette.text_secondary, 30.0);
+    crate::media_route_controls::MediaRouteControl(
+        crate::media_route_controls::RouteControlSurface::AudioBar,
+        palette,
+    );
     VectorIconButtonWithModifier(
         IconKind::Menu,
         spec,
@@ -560,6 +564,10 @@ fn VideoControlsBar(
                 light_fg,
                 Modifier::empty().test_tag("video-pip-btn"),
                 move || media_vm.get().on_toggle_video_pip(),
+            );
+            crate::media_route_controls::MediaRouteControl(
+                crate::media_route_controls::RouteControlSurface::VideoOverlay,
+                palette,
             );
         },
     );

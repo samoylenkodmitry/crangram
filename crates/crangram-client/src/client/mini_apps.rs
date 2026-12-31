@@ -260,6 +260,55 @@ pub(super) fn set_close_guard(c: &mut TelegramClient, guard: MiniAppCloseGuard) 
     }
 }
 
+const MAX_MINIMIZED_MINI_APPS: usize = 8;
+
+fn park_minimized_session(list: &mut Vec<ActiveMiniAppSession>, mut session: ActiveMiniAppSession) {
+    session.close_confirmation_pending = false;
+    list.retain(|existing| {
+        !(existing.chat == session.chat
+            && existing.bot_id == session.bot_id
+            && existing.url == session.url)
+    });
+    list.push(session);
+    if list.len() > MAX_MINIMIZED_MINI_APPS {
+        let excess = list.len() - MAX_MINIMIZED_MINI_APPS;
+        list.drain(..excess);
+    }
+}
+
+pub(super) fn minimize_active(c: &mut TelegramClient) {
+    let Some(session) = c.mini_apps.active_session.take() else {
+        return;
+    };
+    let title = session.title.clone();
+    park_minimized_session(&mut c.mini_apps.minimized_sessions, session);
+    c.mini_apps.status_message = Some(format!("Minimized {title}"));
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(super) fn restore_minimized(c: &mut TelegramClient, index: usize) {
+    if index >= c.mini_apps.minimized_sessions.len() {
+        return;
+    }
+    let restored = c.mini_apps.minimized_sessions.remove(index);
+    if let Some(current) = c.mini_apps.active_session.take() {
+        park_minimized_session(&mut c.mini_apps.minimized_sessions, current);
+    }
+    let title = restored.title.clone();
+    c.mini_apps.active_session = Some(restored);
+    c.mini_apps.status_message = Some(format!("Restored {title}"));
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(super) fn dismiss_minimized(c: &mut TelegramClient, index: usize) {
+    if index >= c.mini_apps.minimized_sessions.len() {
+        return;
+    }
+    let removed = c.mini_apps.minimized_sessions.remove(index);
+    c.mini_apps.status_message = Some(format!("Closed {}", removed.title));
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
 pub(super) fn prolong_session(c: &mut TelegramClient) {
     let Some(session) = c.mini_apps.active_session.as_ref() else {
         return;
@@ -402,6 +451,14 @@ pub(super) fn on_mini_app_launched(
     match types::WebViewResultUrl::deserialize_boxed(&mut r) {
         Ok(res) => match validate_mini_app_url(&res.url) {
             Ok(safe_url) => {
+                if let Some(previous) = c.mini_apps.active_session.take() {
+                    park_minimized_session(&mut c.mini_apps.minimized_sessions, previous);
+                }
+                c.mini_apps.minimized_sessions.retain(|existing| {
+                    !(existing.chat == pending.chat
+                        && existing.bot_id == pending.bot_id
+                        && existing.url == safe_url)
+                });
                 c.mini_apps.active_session = Some(ActiveMiniAppSession {
                     chat: pending.chat,
                     bot_id: pending.bot_id,

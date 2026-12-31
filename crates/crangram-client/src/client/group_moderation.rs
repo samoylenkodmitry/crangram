@@ -12,8 +12,8 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, format_rpc_error, sync, tracked_rpc};
 use crate::{
     AdminMemberEntry, AdminPermissions, ChatId, DirtySlices, GroupModerationState,
-    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, validate_custom_title,
-    validate_slow_mode_seconds,
+    MemberRestrictions, ModerationParticipantKind, OwnershipTransferDeparture,
+    RestrictedMemberEntry, validate_custom_title, validate_slow_mode_seconds,
 };
 
 const PARTICIPANTS_PAGE_LIMIT: i32 = 50;
@@ -39,6 +39,14 @@ pub(crate) struct EditBannedPending {
     pub(crate) restrictions: MemberRestrictions,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TransferOwnershipPending {
+    pub(crate) chat: ChatId,
+    pub(crate) user_id: i64,
+    pub(crate) password: Option<String>,
+    pub(crate) departure: OwnershipTransferDeparture,
+}
+
 pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
     if matches!(chat, ChatId::User(_) | ChatId::Secret(_)) {
         return;
@@ -51,6 +59,7 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
     let can_ban_users = rec.as_ref().is_some_and(|r| r.can_ban_users);
     let can_add_admins = rec.as_ref().is_some_and(|r| r.can_add_admins);
     let can_manage_ranks = rec.as_ref().is_some_and(|r| r.can_manage_ranks);
+    let is_creator = rec.as_ref().is_some_and(|r| r.is_creator);
     let default_restrictions = rec
         .as_ref()
         .and_then(|r| r.default_banned_rights)
@@ -70,6 +79,9 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
         can_ban_users,
         can_add_admins,
         can_manage_ranks,
+        self_user_id: c.session.user_id,
+        is_creator,
+        self_rank: String::new(),
         default_restrictions,
         admins: Vec::new(),
         has_more_admins: false,
@@ -291,6 +303,7 @@ pub(crate) fn on_moderation_full_result(c: &mut TelegramClient, chat: ChatId, bo
             c.group_moderation.can_ban_users = rec.can_ban_users;
             c.group_moderation.can_add_admins = rec.can_add_admins;
             c.group_moderation.can_manage_ranks = rec.can_manage_ranks;
+            c.group_moderation.is_creator = rec.is_creator;
             if let Some(defaults) = rec.default_banned_rights {
                 c.group_moderation.default_restrictions = defaults;
             }
@@ -298,8 +311,10 @@ pub(crate) fn on_moderation_full_result(c: &mut TelegramClient, chat: ChatId, bo
             c.group_moderation.can_ban_users = false;
             c.group_moderation.can_add_admins = false;
             c.group_moderation.can_manage_ranks = false;
+            c.group_moderation.is_creator = false;
         }
     }
+    sync_self_moderation_fields(c);
     let still_loading = has_pending_loads(&c.pending_rpcs, chat);
     c.group_moderation.loading = still_loading;
     if !still_loading {
@@ -357,6 +372,7 @@ pub(crate) fn on_moderation_participants_result(
                     }
                 }
             }
+            sync_self_moderation_fields(c);
             let progressed =
                 mode == ParticipantPageMode::Replace || c.group_moderation.admins.len() > prev_len;
             c.group_moderation.has_more_admins = page_non_empty
@@ -788,7 +804,7 @@ pub(crate) fn handle_edit_member_rank(
     user_id: i64,
     raw_rank: String,
 ) {
-    if !require_rank_permission(c, chat) {
+    if !require_rank_permission_for(c, chat, user_id) {
         return;
     }
     let clean_rank = match validate_custom_title(&raw_rank) {
@@ -860,6 +876,9 @@ pub(crate) fn on_edit_member_rank_result(
             if entry.user_id == user_id {
                 entry.rank.clone_from(&rank);
             }
+        }
+        if c.session.user_id == Some(user_id) {
+            c.group_moderation.self_rank.clone_from(&rank);
         }
         c.group_moderation.error = None;
         c.group_moderation.status_message = Some(if rank.is_empty() {
@@ -998,15 +1017,213 @@ fn require_admin_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
     true
 }
 
-fn require_rank_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
+fn require_rank_permission_for(c: &mut TelegramClient, chat: ChatId, user_id: i64) -> bool {
     if !require_mutation_target(c, chat) {
         return false;
     }
-    if !c.group_moderation.can_manage_ranks {
+    let self_allowed =
+        c.session.user_id == Some(user_id) && c.group_moderation.can_edit_self_rank();
+    if !c.group_moderation.can_manage_ranks && !self_allowed {
         set_error(c, "You do not have permission to edit member tags");
         return false;
     }
     true
+}
+
+fn sync_self_moderation_fields(c: &mut TelegramClient) {
+    let Some(me) = c.session.user_id else {
+        return;
+    };
+    c.group_moderation.self_user_id = Some(me);
+    if let Some(admin) = c.group_moderation.admins.iter().find(|a| a.user_id == me) {
+        if admin.is_creator {
+            c.group_moderation.is_creator = true;
+        }
+        c.group_moderation.self_rank.clone_from(&admin.rank);
+    }
+}
+
+pub(crate) fn handle_transfer_ownership(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    user_id: i64,
+    password: Option<String>,
+    departure: OwnershipTransferDeparture,
+) {
+    if !require_mutation_target(c, chat) {
+        return;
+    }
+    if !c.group_moderation.is_creator {
+        set_error(c, "Only the group creator can transfer ownership");
+        return;
+    }
+    if c.session.user_id == Some(user_id) {
+        set_error(c, "Choose another administrator to receive ownership");
+        return;
+    }
+    if !c.link.is_ready() {
+        set_error(c, "Reconnect to transfer ownership");
+        return;
+    }
+    if c.input_peer_for(chat).is_none() {
+        set_error(c, "Chat peer is unavailable");
+        return;
+    }
+    if resolve_input_user(c, user_id).is_none() {
+        set_error(
+            c,
+            "Administrator identity is unavailable — reload participants first",
+        );
+        return;
+    }
+
+    c.group_moderation.busy = true;
+    c.group_moderation.error = None;
+    c.group_moderation.status_message = None;
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &functions::account::GetPassword,
+        PendingRpc::TransferOwnershipPassword(Box::new(TransferOwnershipPending {
+            chat,
+            user_id,
+            password,
+            departure,
+        })),
+    ) {
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
+        c.group_moderation.error = Some(reason);
+    }
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+}
+
+pub(crate) fn on_transfer_password_result(
+    c: &mut TelegramClient,
+    pending: TransferOwnershipPending,
+    body: &[u8],
+) {
+    let Ok(pwd) = types::account::Password::from_bytes(body) else {
+        fail_mutation(
+            c,
+            pending.chat,
+            "Unexpected 2FA password state from Telegram".into(),
+        );
+        return;
+    };
+    let srp = match super::two_step::build_current_password_check(&pwd, pending.password.as_deref())
+    {
+        Ok(check) => check,
+        Err(reason) => {
+            fail_mutation(c, pending.chat, reason);
+            return;
+        }
+    };
+    let Some(peer) = c.input_peer_for(pending.chat) else {
+        fail_mutation(c, pending.chat, "Chat peer is unavailable".into());
+        return;
+    };
+    let Some(target_user) = resolve_input_user(c, pending.user_id) else {
+        fail_mutation(
+            c,
+            pending.chat,
+            "Administrator identity is unavailable".into(),
+        );
+        return;
+    };
+    let req = functions::messages::EditChatCreator {
+        peer,
+        user_id: target_user,
+        password: srp,
+    };
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::TransferOwnershipCommit {
+            chat: pending.chat,
+            user_id: pending.user_id,
+            departure: pending.departure,
+        },
+    ) {
+        fail_mutation(c, pending.chat, reason);
+    }
+}
+
+pub(crate) fn on_transfer_ownership_result(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    user_id: i64,
+    departure: OwnershipTransferDeparture,
+    body: &[u8],
+    now_ms: u64,
+) {
+    if enums::Updates::from_bytes(body).is_err() {
+        fail_mutation(
+            c,
+            chat,
+            "Unexpected ownership transfer reply from Telegram".into(),
+        );
+        return;
+    }
+    sync::handle_updates_bytes(c, body, now_ms);
+    if let ChatId::Group(cid) | ChatId::Channel(cid) = chat
+        && let Some(rec) = c.chats.get_mut(&cid)
+    {
+        rec.is_creator = false;
+    }
+    let leaving = departure == OwnershipTransferDeparture::LeaveGroup;
+    if c.group_moderation.chat == Some(chat) {
+        c.group_moderation.is_creator = false;
+        for admin in &mut c.group_moderation.admins {
+            admin.is_creator = admin.user_id == user_id;
+            if admin.is_creator {
+                admin.can_edit = false;
+            }
+        }
+        c.group_moderation.error = None;
+        c.group_moderation.status_message = Some(if leaving {
+            "Ownership transferred — leaving group…".into()
+        } else {
+            "Ownership transferred".into()
+        });
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    }
+    if leaving {
+        leave_chat_after_transfer(c, chat);
+    }
+}
+
+fn leave_chat_after_transfer(c: &mut TelegramClient, chat: ChatId) {
+    match chat {
+        ChatId::Channel(cid) => {
+            if let Some(channel) = c.input_channel_for(cid) {
+                let req = functions::channels::LeaveChannel { channel };
+                c.send_rpc_tracked(
+                    &req,
+                    PendingRpc::UpdateChannelMembership {
+                        chat,
+                        action: crate::ChannelMembershipAction::Leave,
+                    },
+                );
+            }
+        }
+        ChatId::Group(cid) => {
+            let req = functions::messages::DeleteChatUser {
+                revoke_history: false,
+                chat_id: cid,
+                user_id: enums::InputUser::Self_(types::InputUserSelf),
+            };
+            c.send_rpc_tracked(
+                &req,
+                PendingRpc::UpdateChannelMembership {
+                    chat,
+                    action: crate::ChannelMembershipAction::Leave,
+                },
+            );
+        }
+        _ => {}
+    }
 }
 
 fn set_error(c: &mut TelegramClient, message: &str) {
@@ -1172,7 +1389,11 @@ fn has_pending_mutations(pending: &HashMap<i64, PendingRpc>, chat: ChatId) -> bo
             PendingRpc::EditDefaultBannedRights { chat: target, .. }
                 | PendingRpc::ToggleSlowMode { chat: target, .. }
                 | PendingRpc::EditMemberRank { chat: target, .. }
+                | PendingRpc::TransferOwnershipCommit { chat: target, .. }
                 if *target == chat
+        ) || matches!(
+            p,
+            PendingRpc::TransferOwnershipPassword(p) if p.chat == chat
         ) || matches!(
             p,
             PendingRpc::EditAdminRole(p) | PendingRpc::EditBasicGroupAdmin(p) if p.chat == chat

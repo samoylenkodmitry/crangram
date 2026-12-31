@@ -37,8 +37,10 @@ use crate::{
     media_cards::{
         AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoLiveViewData,
         GeoPointAttachment, InfoCardAttachment, InfoCardViewData, MediaSpoilerVeil, PollAttachment,
-        PollViewData, StickerAttachment, VenueAttachment, VenueViewData, VideoAttachment,
-        VideoViewData, WebPageAttachment, WebPageViewData, WebmStickerCanvas, is_lottie_payload,
+        PollViewData, StickerAttachment, SuggestedProfilePhotoAttachment,
+        SuggestedProfilePhotoViewData, UnsupportedAttachment, UnsupportedViewData, VenueAttachment,
+        VenueViewData, VideoAttachment, VideoViewData, WebPageAttachment, WebPageViewData,
+        WebmStickerCanvas, is_lottie_payload,
     },
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
@@ -1463,6 +1465,7 @@ pub(crate) fn AttachmentView(
             lat,
             lon,
             period_secs,
+            proximity_radius,
         } => GeoLiveAttachment(
             GeoLiveViewData {
                 chat: ctx.chat,
@@ -1471,6 +1474,32 @@ pub(crate) fn AttachmentView(
                 lat,
                 lon,
                 period_secs,
+                proximity_radius,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+            vm,
+        ),
+        MessageAttachment::Unsupported => UnsupportedAttachment(
+            UnsupportedViewData {
+                message_id: ctx.message_id,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+        ),
+        MessageAttachment::SuggestedProfilePhoto {
+            photo_id,
+            access_hash,
+            file_reference,
+            accepted,
+        } => SuggestedProfilePhotoAttachment(
+            SuggestedProfilePhotoViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                photo_id,
+                access_hash,
+                file_reference,
+                accepted,
                 outgoing: ctx.outgoing,
             },
             palette,
