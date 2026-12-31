@@ -605,6 +605,12 @@ fn a_recovered_album_caption_is_attached_to_the_edited_tile() {
     assert!(robot.find_by_tag("resume-edit").click());
     robot.wait_for_motion();
     assert!(sent.borrow().is_empty());
+    assert!(robot.find_by_tag("composer").click());
+    let input = robot
+        .shell_mut()
+        .ime_editor_state()
+        .expect("caption editor");
+    assert_eq!(input.text, "New caption");
     assert!(
         robot
             .shell_mut()
