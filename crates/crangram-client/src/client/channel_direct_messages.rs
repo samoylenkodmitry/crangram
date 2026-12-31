@@ -7,7 +7,10 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::{PendingRpc, TelegramClient, random_i64, sync};
+mod pricing;
+pub(super) use pricing::{InboxRequests, check_price, on_price};
+
+use super::{PendingRpc, TelegramClient, random_i64, sync, tracked_rpc};
 use crate::{
     channel_direct_messages::{
         ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
@@ -48,16 +51,33 @@ pub(super) fn refresh_price(c: &mut TelegramClient, updated: ChatId) {
         return;
     }
     let price = inbox_price(c, channel, inbox);
-    if c.channel_dm.price_stars != price {
+    if let ChatId::Channel(id) = channel
+        && let Some(rec) = c.chats.get(&id)
+        && (rec.manages_direct_messages == c.channel_dm.subscriber
+            || (!rec.is_monoforum && rec.linked_monoforum_id.map(ChatId::Channel) != inbox))
+    {
+        close_inbox(c);
+        return;
+    }
+    if c.channel_dm_requests.advertised != price {
+        c.channel_dm_requests.advertised = price;
+        c.channel_dm_requests.check = None;
+        c.channel_dm.quote = None;
+        c.channel_dm.checking_price = false;
+        c.channel_dm.price_failed = false;
         if c.channel_dm.error == c.channel_dm.price_notice() {
             c.channel_dm.error = None;
         }
         c.channel_dm.price_stars = price;
+        if price.is_some() && c.channel_dm.subscriber {
+            check_price(c);
+        }
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
 }
 
 pub(super) fn open_inbox(c: &mut TelegramClient, channel: ChatId) {
+    c.channel_dm_requests = InboxRequests::default();
     let ChatId::Channel(chan_id) = channel else {
         c.channel_dm = ChannelDirectMessagesState {
             error: Some("Direct messages inbox is only available for channels.".to_owned()),
@@ -82,16 +102,32 @@ pub(super) fn open_inbox(c: &mut TelegramClient, channel: ChatId) {
         }
     });
 
+    let subscriber =
+        monoforum_chat.is_some() && rec.as_ref().is_some_and(|r| !r.manages_direct_messages);
+    c.channel_dm_requests.advertised = inbox_price(c, channel, monoforum_chat);
     c.channel_dm = ChannelDirectMessagesState {
         channel: Some(channel),
+        subscriber,
         channel_title: title,
         monoforum_chat,
         inbox_enabled,
         can_manage_inbox,
-        price_stars: inbox_price(c, channel, monoforum_chat),
-        loading_threads: monoforum_chat.is_some(),
+        price_stars: c.channel_dm_requests.advertised,
+        loading_threads: !subscriber && monoforum_chat.is_some(),
         ..ChannelDirectMessagesState::default()
     };
+    if subscriber {
+        c.channel_dm.active_peer = c.session.user_id.map(ChatId::User);
+        let resolved = monoforum_chat.and_then(|id| c.input_peer_for(id)).is_some();
+        if resolved {
+            load_subscriber_history(c);
+        }
+        if !resolved || c.channel_dm.price_stars.is_some() {
+            check_price(c);
+        }
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+        return;
+    }
 
     // Refresh posting identities (`channels.getSendAs`) alongside the inbox so replies
     // and suggested posts honor the user's selected identity.
@@ -121,7 +157,44 @@ pub(super) fn open_inbox(c: &mut TelegramClient, channel: ChatId) {
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
+fn load_subscriber_history(c: &mut TelegramClient) {
+    let (Some(monoforum_chat), Some(peer)) =
+        (c.channel_dm.monoforum_chat, c.channel_dm.active_peer)
+    else {
+        return;
+    };
+    let Some(parent) = c.input_peer_for(monoforum_chat) else {
+        return;
+    };
+    let req = functions::messages::GetHistory {
+        peer: parent,
+        offset_id: 0,
+        offset_date: 0,
+        add_offset: 0,
+        limit: MAX_HISTORY_PAGE,
+        max_id: 0,
+        min_id: 0,
+        hash: 0,
+    };
+    match tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::GetChannelDirectHistory {
+            monoforum_chat,
+            peer,
+        },
+    ) {
+        Ok(id) => {
+            c.channel_dm.loading_messages = true;
+            c.channel_dm_requests.history = Some(id);
+        }
+        Err(reason) => c.channel_dm.error = Some(reason),
+    }
+}
+
 pub(super) fn close_inbox(c: &mut TelegramClient) {
+    c.channel_dm_requests = InboxRequests::default();
     if c.channel_dm.channel.is_some() || c.channel_dm.error.is_some() {
         c.channel_dm = ChannelDirectMessagesState::default();
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -173,6 +246,9 @@ pub(super) fn set_inbox_permission(
 }
 
 pub(super) fn open_thread(c: &mut TelegramClient, peer: ChatId) {
+    if c.channel_dm.subscriber {
+        return;
+    }
     let Some(mf_chat) = c.channel_dm.monoforum_chat else {
         c.channel_dm.error = Some("No direct-message inbox is linked to this channel.".to_owned());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -232,8 +308,21 @@ pub(super) fn send_direct_message(
     peer: ChatId,
     text: String,
     kind: ChannelDirectMessageKind,
+    quote: Option<crate::ChannelMessageQuote>,
 ) {
-    if let Some(notice) = c.channel_dm.price_notice() {
+    if c.channel_dm.sending {
+        return;
+    }
+    let allow_paid_stars = match pricing::allowed_amount(c, quote) {
+        Ok(amount) => amount,
+        Err(reason) => {
+            c.channel_dm.error = Some(reason);
+            c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+            return;
+        }
+    };
+    if c.channel_dm.active_peer != Some(peer) {
+        let notice = "Open the conversation before sending.".into();
         c.channel_dm.error = Some(notice);
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
@@ -269,9 +358,11 @@ pub(super) fn send_direct_message(
             })
         }
     };
+    let subscriber = c.channel_dm.subscriber;
     let send_as = c
         .channel_dm
         .channel
+        .filter(|_| !subscriber)
         .and_then(|chan| super::send_as::input_peer_for(c, chan));
     let req = functions::messages::SendMessage {
         no_webpage: false,
@@ -283,7 +374,7 @@ pub(super) fn send_direct_message(
         invert_media: false,
         allow_paid_floodskip: false,
         peer: mf_peer,
-        reply_to: Some(enums::InputReplyTo::MonoForum(
+        reply_to: (!subscriber).then_some(enums::InputReplyTo::MonoForum(
             types::InputReplyToMonoForum {
                 monoforum_peer_id: thread_peer,
             },
@@ -297,21 +388,34 @@ pub(super) fn send_direct_message(
         send_as,
         quick_reply_shortcut: None,
         effect: None,
-        allow_paid_stars: None,
+        allow_paid_stars,
         suggested_post,
         rich_message: None,
     };
-    c.channel_dm.sending = true;
+    c.channel_dm.quote = None;
     c.channel_dm.error = None;
     c.channel_dm.status_message = None;
-    c.send_rpc_tracked(
+    match tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
         &req,
         PendingRpc::SendChannelDirectMessage {
             monoforum_chat: mf_chat,
             peer,
             kind,
         },
-    );
+    ) {
+        Ok(id) => {
+            c.channel_dm_requests.send = Some(id);
+            c.channel_dm.sending = true;
+        }
+        Err(reason) => {
+            c.channel_dm.error = Some(reason);
+            if quote.is_some() {
+                pricing::price_failed(c);
+            }
+        }
+    }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
@@ -392,6 +496,7 @@ pub(super) fn on_threads_loaded(c: &mut TelegramClient, monoforum_chat: ChatId, 
 
 pub(super) fn on_history_loaded(
     c: &mut TelegramClient,
+    id: i64,
     monoforum_chat: ChatId,
     peer: ChatId,
     body: &[u8],
@@ -400,6 +505,10 @@ pub(super) fn on_history_loaded(
     {
         return;
     }
+    if c.channel_dm.subscriber && c.channel_dm_requests.history != Some(id) {
+        return;
+    }
+    c.channel_dm_requests.history = None;
     c.channel_dm.loading_messages = false;
     let (raw_msgs, users, chats) = match enums::messages::Messages::from_bytes(body) {
         Ok(enums::messages::Messages::Messages(m)) => (m.messages, m.users, m.chats),
@@ -448,7 +557,9 @@ pub(super) fn on_history_loaded(
         .collect();
     decoded.sort_by_key(|m| m.id);
     c.channel_dm.messages = decoded;
-    c.channel_dm.error = None;
+    if !c.channel_dm.subscriber {
+        c.channel_dm.error = None;
+    }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
@@ -493,6 +604,7 @@ pub(super) fn on_permission_updated(
     if c.channel_dm.channel == Some(channel) {
         c.channel_dm.inbox_enabled = enabled;
         c.channel_dm.price_stars = None;
+        c.channel_dm_requests.advertised = None;
         c.channel_dm.error = None;
         c.channel_dm.status_message = Some(if enabled {
             "Free channel direct messages enabled.".to_owned()
@@ -505,23 +617,44 @@ pub(super) fn on_permission_updated(
 
 pub(super) fn on_message_sent(
     c: &mut TelegramClient,
+    id: i64,
     monoforum_chat: ChatId,
     peer: ChatId,
     kind: ChannelDirectMessageKind,
     body: &[u8],
     now_ms: u64,
 ) {
-    sync::handle_updates_bytes(c, body, now_ms);
+    let updates = enums::Updates::from_bytes(body);
+    let confirmed = updates.is_ok();
+    if let Ok(updates) = updates {
+        sync::process_updates(c, updates, now_ms);
+    }
+    if c.channel_dm_requests.send != Some(id) {
+        return;
+    }
+    c.channel_dm_requests.send = None;
     c.channel_dm.sending = false;
+    if c.channel_dm.subscriber && c.channel_dm.price_stars.is_some() {
+        check_price(c);
+    }
+    if !confirmed {
+        c.channel_dm.error =
+            Some("Telegram did not confirm the send. Check history before retrying.".into());
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+        return;
+    }
     if c.channel_dm.monoforum_chat == Some(monoforum_chat) {
         c.channel_dm.error = None;
+        c.channel_dm.last_sent = Some(id);
         c.channel_dm.status_message = Some(match kind {
             ChannelDirectMessageKind::DirectMessage => "Direct message sent.".to_owned(),
             ChannelDirectMessageKind::FreeSuggestedPost { .. } => {
                 "Suggested post submitted for channel review.".to_owned()
             }
         });
-        if c.channel_dm.active_peer == Some(peer) {
+        if c.channel_dm.subscriber {
+            load_subscriber_history(c);
+        } else if c.channel_dm.active_peer == Some(peer) {
             open_thread(c, peer);
             return;
         }
@@ -594,12 +727,56 @@ pub(crate) fn on_read_monoforum_outbox_update(
     }
 }
 
-pub(super) fn on_rpc_error(c: &mut TelegramClient, pending: &PendingRpc, error: &RpcErrorInfo) {
+pub(super) fn on_rpc_error(
+    c: &mut TelegramClient,
+    id: i64,
+    pending: &PendingRpc,
+    error: &RpcErrorInfo,
+) {
     match pending {
+        PendingRpc::ChannelMessagePrice { .. } => {
+            if c.channel_dm_requests.check == Some(id) {
+                pricing::price_failed(c);
+            }
+            return;
+        }
         PendingRpc::GetChannelDirectThreads { .. } => c.channel_dm.loading_threads = false,
-        PendingRpc::GetChannelDirectHistory { .. } => c.channel_dm.loading_messages = false,
+        PendingRpc::GetChannelDirectHistory {
+            monoforum_chat,
+            peer,
+        } => {
+            if c.channel_dm.monoforum_chat != Some(*monoforum_chat)
+                || c.channel_dm.active_peer != Some(*peer)
+                || (c.channel_dm.subscriber && c.channel_dm_requests.history != Some(id))
+            {
+                return;
+            }
+            c.channel_dm_requests.history = None;
+            c.channel_dm.loading_messages = false;
+        }
         PendingRpc::SetChannelInboxPermission { .. } => c.channel_dm.updating_permission = false,
-        PendingRpc::SendChannelDirectMessage { .. } => c.channel_dm.sending = false,
+        PendingRpc::SendChannelDirectMessage { .. } => {
+            if c.channel_dm_requests.send != Some(id) {
+                return;
+            }
+            c.channel_dm_requests.send = None;
+            c.channel_dm.sending = false;
+            if c.channel_dm.subscriber {
+                let changed = error.message.starts_with("ALLOW_PAYMENT_REQUIRED");
+                c.channel_dm.error = Some(if changed {
+                    "The price changed. Review the new price before sending.".into()
+                } else if error.message == "BALANCE_TOO_LOW" {
+                    "You do not have enough Stars to send this message.".into()
+                } else {
+                    format_rpc_error(error)
+                });
+                if changed || c.channel_dm.price_stars.is_some() {
+                    check_price(c);
+                }
+                c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+                return;
+            }
+        }
         PendingRpc::ReviewSuggestedPost { msg_id, .. }
             if c.channel_dm.reviewing_msg_id == Some(*msg_id) =>
         {
@@ -612,6 +789,17 @@ pub(super) fn on_rpc_error(c: &mut TelegramClient, pending: &PendingRpc, error: 
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    c.channel_dm_requests.send = None;
+    c.channel_dm_requests.history = None;
+    if c.channel_dm.subscriber
+        && (c.channel_dm.checking_price || c.channel_dm.price_stars.is_some())
+    {
+        pricing::price_failed(c);
+    }
+    if c.channel_dm.sending {
+        c.channel_dm.error =
+            Some("Connection lost. Check the conversation before retrying.".into());
+    }
     let changed = c.channel_dm.loading_threads
         || c.channel_dm.loading_messages
         || c.channel_dm.sending
@@ -628,6 +816,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.channel_dm_requests = InboxRequests::default();
     c.channel_dm = ChannelDirectMessagesState::default();
 }
 

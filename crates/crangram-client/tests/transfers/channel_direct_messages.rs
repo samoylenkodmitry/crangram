@@ -549,8 +549,7 @@ fn channel_inbox_permission_keeps_zero_stars_and_paid_channel_is_refused() {
     );
     assert!(app.tick_until(|c| {
         let inbox = &c.snapshot_ref().channel_direct_messages;
-        inbox.price_notice().as_deref() == Some("1 Star per message. Paid sending is unavailable.")
-            && inbox.error.is_none()
+        inbox.price_notice().as_deref() == Some("1 Star per message.") && inbox.error.is_none()
     }));
 
     // Admin enabling free direct messages always sends send_paid_messages_stars = 0.
@@ -568,5 +567,248 @@ fn channel_inbox_permission_keeps_zero_stars_and_paid_channel_is_refused() {
             .channel_direct_messages
             .price_stars
             .is_none()
+    );
+}
+
+fn inbox_update(stars: i64) -> Vec<u8> {
+    let mut chats = vec![
+        sample_channel(BROADCAST_ID, "Channel", false, Some(MONOFORUM_ID), None),
+        sample_channel(MONOFORUM_ID, "Inbox", true, Some(BROADCAST_ID), Some(stars)),
+    ];
+    for chat in &mut chats {
+        if let enums::Chat::Channel(channel) = chat {
+            channel.creator = false;
+        }
+    }
+    types::Updates {
+        updates: vec![],
+        users: vec![],
+        chats,
+        date: 1_760_000_501,
+        seq: 0,
+    }
+    .to_bytes()
+}
+
+fn inbox_price_reply(id: i64, stars: Option<i64>) -> Reply {
+    let mut reply = super::reactions::channel_full_with_reactions(id, None);
+    let enums::ChatFull::ChannelFull(channel) = &mut reply.full_chat else {
+        unreachable!()
+    };
+    channel.send_paid_messages_stars = stars;
+    reply.chats.clear();
+    Reply::Result(reply.to_bytes())
+}
+
+fn open_subscriber_inbox(app: &mut SignedIn) {
+    app.deliver(inbox_update(50));
+    app.client.dispatch(ClientCommand::OpenChannelDirectInbox {
+        channel: ChatId::Channel(BROADCAST_ID),
+    });
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .channel_direct_messages
+            .active_peer,
+        Some(ChatId::User(crate::support::ACCOUNT))
+    );
+}
+
+fn sent_update() -> Reply {
+    Reply::Result(
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![],
+            date: 1_760_000_502,
+            seq: 0,
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn subscriber_exemption_allows_a_first_message_without_charging_or_admin_routing() {
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = functions::channels::GetFullChannel::from_bytes(data) {
+            assert!(
+                matches!(req.channel, enums::InputChannel::InputChannel(ref ch) if ch.channel_id == MONOFORUM_ID)
+            );
+            return inbox_price_reply(MONOFORUM_ID, Some(0));
+        }
+        assert!(functions::messages::GetSavedDialogs::from_bytes(data).is_err());
+        assert!(functions::messages::GetSavedHistory::from_bytes(data).is_err());
+        if functions::messages::GetHistory::from_bytes(data).is_ok() {
+            return Reply::Result(crate::support::history(&[]));
+        }
+        if let Ok(req) = functions::messages::SendMessage::from_bytes(data) {
+            assert!(
+                matches!(req.peer, enums::InputPeer::Channel(ref ch) if ch.channel_id == MONOFORUM_ID)
+            );
+            assert!(req.reply_to.is_none() && req.send_as.is_none());
+            assert_eq!(req.allow_paid_stars, None);
+            assert_eq!(req.message, "First message");
+            return sent_update();
+        }
+        Reply::Silence
+    });
+    open_subscriber_inbox(&mut app);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .channel_direct_messages
+            .price_stars
+            .is_none()
+    }));
+    app.client
+        .dispatch(ClientCommand::SendChannelDirectMessage {
+            peer: ChatId::User(crate::support::ACCOUNT),
+            text: "First message".into(),
+            kind: ChannelDirectMessageKind::DirectMessage,
+        });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .channel_direct_messages
+            .status_message
+            .as_deref()
+            == Some("Direct message sent.")
+    }));
+}
+
+fn verified_quote(app: &mut SignedIn, expected: u64) -> crangram_client::ChannelMessageQuote {
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .channel_direct_messages
+            .quote
+            .is_some_and(|q| q.stars.get() == expected)
+    }));
+    app.client
+        .snapshot_ref()
+        .channel_direct_messages
+        .quote
+        .expect("subscriber quote")
+}
+
+#[test]
+fn price_change_requires_new_approval_and_each_approval_can_fund_only_one_message() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&attempts);
+    let mut prices = [12, 17, 17, 17].into_iter();
+    let mut app = SignedIn::new(move |data| {
+        if functions::channels::GetFullChannel::from_bytes(data).is_ok() {
+            return inbox_price_reply(MONOFORUM_ID, prices.next());
+        }
+        if let Ok(req) = functions::messages::SendMessage::from_bytes(data) {
+            assert!(
+                matches!(req.peer, enums::InputPeer::Channel(ref ch) if ch.channel_id == MONOFORUM_ID)
+            );
+            assert!(
+                req.reply_to.is_none() && req.send_as.is_none() && req.suggested_post.is_none()
+            );
+            let mut sent = log.lock().expect("attempts");
+            sent.push((req.message, req.allow_paid_stars));
+            return if sent.len() == 1 {
+                Reply::Error(403, "ALLOW_PAYMENT_REQUIRED_17".into())
+            } else {
+                sent_update()
+            };
+        }
+        Reply::Silence
+    });
+    open_subscriber_inbox(&mut app);
+    let original = verified_quote(&mut app, 12);
+    let confirm = |quote| ClientCommand::ConfirmChannelMessage {
+        quote,
+        text: "My draft".into(),
+    };
+    app.client
+        .dispatch(ClientCommand::SendChannelDirectMessage {
+            peer: original.sender,
+            text: "No consent".into(),
+            kind: ChannelDirectMessageKind::DirectMessage,
+        });
+    let mut wrong = original;
+    wrong.inbox = ChatId::Channel(BROADCAST_ID);
+    app.client.dispatch(confirm(wrong));
+    app.client.tick();
+    assert!(attempts.lock().expect("attempts").is_empty());
+    app.client.dispatch(confirm(original));
+    app.client.dispatch(confirm(original));
+    let new_price = verified_quote(&mut app, 17);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .channel_direct_messages
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("price changed"))
+    );
+    assert_eq!(
+        attempts.lock().expect("attempts").as_slice(),
+        &[("My draft".into(), Some(12))]
+    );
+    app.client.dispatch(confirm(original));
+    app.client.dispatch(confirm(new_price));
+    assert!(app.tick_until(|c| c.snapshot_ref().channel_direct_messages.last_sent.is_some()));
+    let next = verified_quote(&mut app, 17);
+    assert_ne!(new_price, next);
+    app.client.dispatch(confirm(new_price));
+    app.client.tick();
+    app.client.dispatch(ClientCommand::CloseChannelDirectInbox);
+    app.client.dispatch(ClientCommand::OpenChannelDirectInbox {
+        channel: original.channel,
+    });
+    app.client.tick();
+    assert_ne!(next, verified_quote(&mut app, 17));
+    app.client.dispatch(confirm(next));
+    app.client.tick();
+    assert_eq!(
+        attempts.lock().expect("attempts").as_slice(),
+        &[("My draft".into(), Some(12)), ("My draft".into(), Some(17))]
+    );
+}
+
+#[test]
+fn mismatched_price_and_negative_price_need_manual_retry_and_public_updates_invalidate_consent() {
+    let mut replies = [
+        (BROADCAST_ID, 1),
+        (MONOFORUM_ID, -1),
+        (MONOFORUM_ID, 6),
+        (MONOFORUM_ID, 9),
+    ]
+    .into_iter();
+    let mut app = SignedIn::new(move |data| {
+        if functions::channels::GetFullChannel::from_bytes(data).is_ok() {
+            let (id, amount) = replies.next().expect("no automatic retry");
+            return inbox_price_reply(id, Some(amount));
+        }
+        assert!(functions::messages::SendMessage::from_bytes(data).is_err());
+        Reply::Silence
+    });
+    open_subscriber_inbox(&mut app);
+    for _ in 0..2 {
+        assert!(app.tick_until(|c| c.snapshot_ref().channel_direct_messages.price_failed));
+        assert!(
+            app.client
+                .snapshot_ref()
+                .channel_direct_messages
+                .quote
+                .is_none()
+        );
+        app.client
+            .dispatch(ClientCommand::RefreshChannelMessagePrice);
+        app.client.tick();
+    }
+    let old = verified_quote(&mut app, 6);
+    app.deliver(inbox_update(9));
+    let current = verified_quote(&mut app, 9);
+    app.client.dispatch(ClientCommand::ConfirmChannelMessage {
+        quote: old,
+        text: "Old".into(),
+    });
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().channel_direct_messages.quote,
+        Some(current)
     );
 }

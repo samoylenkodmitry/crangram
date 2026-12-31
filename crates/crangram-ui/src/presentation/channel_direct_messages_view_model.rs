@@ -55,6 +55,20 @@ impl ChannelDirectMessagesViewModel {
             .dispatch(ClientCommand::OpenChannelDirectThread { peer });
     }
 
+    pub(crate) fn on_refresh_price(&self) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshChannelMessagePrice);
+    }
+
+    pub(crate) fn on_confirm_message(
+        &self,
+        quote: crangram_client::ChannelMessageQuote,
+        text: String,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmChannelMessage { quote, text });
+    }
+
     pub(crate) fn on_send_message(
         &self,
         peer: ChatId,

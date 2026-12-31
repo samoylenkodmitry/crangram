@@ -97,6 +97,29 @@ pub struct ChannelDirectMessage {
     pub suggested_post: Option<SuggestedPostView>,
 }
 
+/// A single-use sender price from Telegram for one subscriber message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelMessageQuote {
+    /// Broadcast selected by the sender.
+    pub channel: ChatId,
+    /// Destination of the message.
+    pub inbox: ChatId,
+    /// Personal account whose exemption was checked.
+    pub sender: ChatId,
+    /// Maximum charge for this one message.
+    pub stars: std::num::NonZeroU64,
+    /// Identifies this price check across changes and reopenings.
+    pub revision: i64,
+}
+
+impl ChannelMessageQuote {
+    /// Amount for the payment confirmation.
+    #[must_use]
+    pub fn amount(self) -> String {
+        crate::invoice::stars_label(self.stars.get())
+    }
+}
+
 /// Public snapshot slice for channel direct messages, suggested posts, and inbox settings (`G09`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChannelDirectMessagesState {
@@ -110,6 +133,14 @@ pub struct ChannelDirectMessagesState {
     pub inbox_enabled: bool,
     /// Whether the signed-in user has admin rights to toggle channel inbox permissions.
     pub can_manage_inbox: bool,
+    /// Subscribers have one conversation and no admin topic selector.
+    pub subscriber: bool,
+    /// A full channel request is checking the current account's price.
+    pub checking_price: bool,
+    /// Price confirmed for this subscriber. Public prices never authorize payment.
+    pub quote: Option<ChannelMessageQuote>,
+    /// The sender price could not be established. Block sends until a fresh check.
+    pub price_failed: bool,
     /// Price of one message in the linked inbox. Free inboxes have no price.
     pub price_stars: Option<std::num::NonZeroU64>,
     /// Whether `messages.getSavedDialogs` is loading the monoforum inbox threads.
@@ -122,6 +153,8 @@ pub struct ChannelDirectMessagesState {
     pub loading_messages: bool,
     /// Messages in the currently open thread.
     pub messages: Vec<ChannelDirectMessage>,
+    /// Request ID of the last confirmed send, for clearing only its submitted draft.
+    pub last_sent: Option<i64>,
     /// Whether sending a direct message or free suggested post is in flight.
     pub sending: bool,
     /// Whether `channels.updatePaidMessagesPrice` is in flight.
@@ -139,6 +172,6 @@ impl ChannelDirectMessagesState {
     #[must_use]
     pub fn price_notice(&self) -> Option<String> {
         let price = crate::invoice::stars_label(self.price_stars?.get());
-        Some(format!("{price} per message. Paid sending is unavailable."))
+        Some(format!("{price} per message."))
     }
 }

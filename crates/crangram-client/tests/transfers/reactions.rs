@@ -128,7 +128,7 @@ fn channel_record(id: i64, title: &str) -> enums::Chat {
     }))
 }
 
-fn channel_full_with_reactions(
+pub(super) fn channel_full_with_reactions(
     id: i64,
     available_reactions: Option<enums::ChatReactions>,
 ) -> types::messages::ChatFull {

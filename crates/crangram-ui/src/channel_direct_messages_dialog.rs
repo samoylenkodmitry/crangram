@@ -9,9 +9,9 @@ use crangram_client::{
 };
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
-        ScrollState, Text, TextFieldState, VerticalAlignment, composable, remember,
-        rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier,
+        Row, RowSpec, ScrollState, Text, TextFieldState, VerticalAlignment, composable, key,
+        remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
@@ -24,8 +24,8 @@ use crate::{
     presentation::ChannelDirectMessagesViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
-        CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-        glass_modal_modifier,
+        Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
+        StyledTextField, glass_modal_modifier,
     },
 };
 
@@ -39,10 +39,76 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
         return;
     };
     let send_as = vm.get().send_as().collectAsStateWithLifecycle().get();
-    let reply_field = remember(|| TextFieldState::new("")).with(|s| *s);
-    let as_suggested = rememberMutableStateOf(|| false);
+    let (reply_field, as_suggested, submitted) = key((channel, state.active_peer), || {
+        (
+            remember(|| TextFieldState::new("")).with(|s| *s),
+            rememberMutableStateOf(|| false),
+            rememberMutableStateOf(|| None::<String>),
+        )
+    });
+    let last_sent = state.last_sent;
+    LaunchedEffect(last_sent, async move |_| {
+        if last_sent.is_some()
+            && let Some(sent) = submitted.get()
+        {
+            if reply_field.text() == sent {
+                reply_field.set_text("");
+            }
+            submitted.set(None);
+        }
+    });
+    let review = key(state.quote.map(|q| q.revision), || {
+        rememberMutableStateOf(|| None::<String>)
+    });
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
+    if let (Some(quote), Some(body)) = (state.quote, review.get()) {
+        let title = state.channel_title.clone();
+        crate::payment_receipt::InvoiceDialog(
+            "channel-dm-review",
+            palette,
+            Callback::new(move || review.set(None)),
+            move || {
+                Text(
+                    format!("Send to {title} for {}?", quote.amount()),
+                    Modifier::empty(),
+                    text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                );
+                Text(
+                    body.clone(),
+                    Modifier::empty().test_tag("channel-dm-review-text"),
+                    text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
+                );
+                PillButton(
+                    format!("Pay {} and send", quote.amount()),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("channel-dm-pay"),
+                    move || {
+                        if let Some(text) = review.get() {
+                            review.set(None);
+                            if text == reply_field.text() {
+                                submitted.set(Some(text.clone()));
+                                vm.get().on_confirm_message(quote, text);
+                            }
+                        }
+                    },
+                );
+                PillButton(
+                    "Cancel".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("channel-dm-cancel"),
+                    move || review.set(None),
+                );
+            },
+        );
+        return;
+    }
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| vm.get().on_close(),
@@ -96,11 +162,28 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
                                 },
                             );
 
-                            if let Some(notice) = st.price_notice() {
+                            if let Some(notice) = st.price_notice()
+                                && (st.subscriber || st.active_peer.is_none())
+                            {
                                 Text(
                                     notice,
                                     Modifier::empty().test_tag("channel-dm-paid-notice"),
                                     text_style(12.0, FontWeight::MEDIUM, palette.warning_amber),
+                                );
+                            }
+                            if st.checking_price {
+                                Text(
+                                    "Checking your price…",
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                                );
+                            } else if st.price_failed {
+                                PillButton(
+                                    "Retry price check".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag("channel-dm-price-retry"),
+                                    move || vm.get().on_refresh_price(),
                                 );
                             }
                             if let Some(err) = &st.error
@@ -180,6 +263,8 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
                             }
 
                             if let Some(sa_state) = sa
+                                && !st.subscriber
+                                && sa_state.chat == channel
                                 && !sa_state.peers.is_empty()
                             {
                                 let selected = sa_state.selected;
@@ -278,7 +363,7 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
                                         move || vm.get().on_open_thread(peer),
                                     );
                                 }
-                            } else {
+                            } else if !st.subscriber {
                                 Text(
                                     "No direct message threads in this channel inbox yet.",
                                     Modifier::empty().test_tag("channel-dm-empty"),
@@ -311,39 +396,54 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
 
                                 StyledTextField(
                                     reply_field,
-                                    InputFieldSpec::single_line(if as_suggested.get() {
-                                        "Write a free suggested post…"
-                                    } else {
-                                        "Reply in channel inbox…"
-                                    }),
+                                    InputFieldSpec::single_line(
+                                        if as_suggested.get()
+                                            && (!st.subscriber || st.price_stars.is_none())
+                                        {
+                                            "Write a free suggested post…"
+                                        } else {
+                                            "Reply in channel inbox…"
+                                        },
+                                    ),
                                     Modifier::empty()
                                         .fill_max_width()
                                         .test_tag("channel-dm-input"),
                                     palette,
                                 );
                                 let sending = st.sending;
-                                let blocked_paid = st.price_stars.is_some();
+                                let quote = st.quote;
+                                let blocked_paid = st.checking_price
+                                    || st.price_failed
+                                    || (st.price_stars.is_some()
+                                        && st.subscriber
+                                        && quote.is_none());
+                                let can_suggest = !st.subscriber || st.price_stars.is_none();
                                 Row(
                                     Modifier::empty().fill_max_width(),
                                     RowSpec::new()
                                         .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                                     move || {
-                                        let suggest = as_suggested.get();
-                                        PillButton(
-                                            if suggest {
-                                                "Mode: Free Suggest"
-                                            } else {
-                                                "Mode: Direct Msg"
-                                            }
-                                            .into(),
-                                            palette.surface,
-                                            palette.accent_text,
-                                            Modifier::empty().test_tag("channel-dm-mode-toggle"),
-                                            move || as_suggested.set(!suggest),
-                                        );
+                                        let suggest = can_suggest && as_suggested.get();
+                                        if can_suggest {
+                                            PillButton(
+                                                if suggest {
+                                                    "Mode: Free Suggest"
+                                                } else {
+                                                    "Mode: Direct Msg"
+                                                }
+                                                .into(),
+                                                palette.surface,
+                                                palette.accent_text,
+                                                Modifier::empty()
+                                                    .test_tag("channel-dm-mode-toggle"),
+                                                move || as_suggested.set(!suggest),
+                                            );
+                                        }
                                         PillButtonEnabled(
                                             if sending {
                                                 "Sending…".into()
+                                            } else if let Some(q) = quote {
+                                                format!("Review · {}", q.amount())
                                             } else if suggest {
                                                 "Submit Post".into()
                                             } else {
@@ -351,13 +451,21 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
                                             },
                                             palette.accent,
                                             palette.text_on_accent,
-                                            !sending && !blocked_paid,
+                                            !sending
+                                                && !blocked_paid
+                                                && (quote.is_none()
+                                                    || !reply_field.text().trim().is_empty()),
                                             Modifier::empty()
                                                 .weight(1.0)
                                                 .test_tag("channel-dm-send"),
                                             move || {
                                                 let body = reply_field.text();
-                                                let kind = if as_suggested.get() {
+                                                if quote.is_some() {
+                                                    review.set(Some(body));
+                                                    return;
+                                                }
+                                                submitted.set(Some(body.clone()));
+                                                let kind = if suggest {
                                                     ChannelDirectMessageKind::FreeSuggestedPost {
                                                         schedule_date: None,
                                                     }
