@@ -563,7 +563,7 @@ pub(crate) fn MessagePane(
     let unseen_below = rememberMutableStateOf(|| 0_u32);
     let last_marked = rememberMutableStateOf(|| None::<(DraftTarget, i64)>);
     let last_tail_id = rememberMutableStateOf(|| None::<(ChatId, i64)>);
-    let last_jumped_id = rememberMutableStateOf(|| None::<i64>);
+    let last_jumped_id = rememberMutableStateOf(|| None);
     let anchored_unread = rememberMutableStateOf(|| false);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
@@ -726,6 +726,7 @@ pub(crate) fn MessagePane(
     let can_pin = pinned_list.can_pin && !is_secret;
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
+    let jump_media_time = msgs_slice.jump_media_time;
     let message_read_by = msgs_slice.message_read_by;
     let unread_alerts = msgs_slice.unread_alerts;
     // Keep the topic position while the message timeline occupies the pane.
@@ -1051,24 +1052,30 @@ pub(crate) fn MessagePane(
     // When JumpToMessage loads an older history window containing the target, scroll & highlight it.
     let timeline_jump = Rc::clone(&timeline);
     let msgs_jump = Arc::clone(&msgs_for_list);
-    LaunchedEffect((chat_id, jump_target_id, total_items), async move |_| {
-        let Some(target) = jump_target_id else {
-            last_jumped_id.set(None);
-            return;
-        };
-        if last_jumped_id.get_non_reactive() == Some(target) {
-            return;
-        }
-        if let Some(pos) = timeline_jump
-            .iter()
-            .position(|item| item.contains_message(target, &msgs_jump))
-        {
-            last_jumped_id.set(Some(target));
-            let rev_idx = timeline_jump.len() - 1 - pos;
-            trail.loaded(target, rev_idx);
-            vm.get().on_jump_handled(chat_id, target);
-        }
-    });
+    LaunchedEffect(
+        (chat_id, jump_target_id, jump_media_time, total_items),
+        async move |_| {
+            let Some(target) = jump_target_id else {
+                last_jumped_id.set(None);
+                return;
+            };
+            if last_jumped_id.get_non_reactive() == Some((target, jump_media_time)) {
+                return;
+            }
+            if let Some(pos) = timeline_jump
+                .iter()
+                .position(|item| item.contains_message(target, &msgs_jump))
+            {
+                last_jumped_id.set(Some((target, jump_media_time)));
+                if let Some(at) = jump_media_time {
+                    media_vm.get().on_linked_playback(chat_id, target, at);
+                }
+                let rev_idx = timeline_jump.len() - 1 - pos;
+                trail.loaded(target, rev_idx);
+                vm.get().on_jump_handled(chat_id, target);
+            }
+        },
+    );
 
     let secret_ttl = secret_info.as_ref().map_or(0, |s| s.ttl_seconds);
     let pending_secret = dialog.as_ref().is_some_and(|d| d.pending_secret_request);

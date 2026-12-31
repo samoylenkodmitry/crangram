@@ -2331,6 +2331,8 @@ pub struct AppSnapshot {
     pub active_chat_participants: Vec<crate::MentionCandidate>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
+    /// Start time of the pending message link, cleared with the jump.
+    pub jump_media_time: Option<std::time::Duration>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
     /// Active interactive spam, message, or peer report flow, if open.

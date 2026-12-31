@@ -26,15 +26,18 @@ impl SearchLink {
             TelegramDeepLink::Username {
                 username,
                 message_id: None,
+                ..
             } => ("Open chat", format!("@{username}")),
             TelegramDeepLink::Username {
                 username,
                 message_id: Some(id),
+                ..
             } => ("Open message", format!("@{username} · Message {id}")),
             TelegramDeepLink::Topic {
                 username,
                 topic_id,
                 message_id,
+                ..
             } => (
                 "Open message",
                 format!("@{username} · Topic {topic_id} · Message {message_id}"),

@@ -59,6 +59,19 @@ fn cold_forum() -> SignedIn {
         {
             return Reply::Result(creation(88));
         }
+        if let Ok(req) = functions::messages::GetReplies::from_bytes(query)
+            && req.msg_id == 17
+        {
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![super::forum::message(82, 1000, "Target", Some(17))],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
         Reply::Silence
     });
     app.client.tick();
@@ -116,4 +129,49 @@ fn invalid_or_nonforum_addresses_cannot_be_shared() {
     ] {
         assert_eq!(TelegramDeepLink::forum_topic_url(chat, name, id), None);
     }
+}
+
+#[test]
+fn timed_topic_link_waits_for_the_matching_post_and_expires_with_the_jump() {
+    use std::time::Duration;
+    let chat = ChatId::Channel(FORUM);
+    let mut app = cold_forum();
+    let raw = format!("https://t.me/c/{FORUM}/17/82?t=1:23");
+    app.client.dispatch(ClientCommand::OpenTelegramLink(raw));
+    assert_eq!(app.client.snapshot().jump_media_time, None);
+    assert!(app.tick_until(|c| c.snapshot_ref().jump_target_message_id == Some(82)));
+    let at = Some(Duration::from_secs(83));
+    assert_eq!(app.client.snapshot().jump_media_time, at);
+    app.client.dispatch(ClientCommand::AcknowledgeJump {
+        chat,
+        message_id: 81,
+    });
+    app.client.tick();
+    assert_eq!(app.client.snapshot().jump_media_time, at);
+    app.client.dispatch(ClientCommand::AcknowledgeJump {
+        chat,
+        message_id: 82,
+    });
+    app.client.tick();
+    assert_eq!(app.client.snapshot().jump_media_time, None);
+    app.client.dispatch(ClientCommand::JumpToMessage {
+        chat,
+        message_id: 82,
+    });
+    app.client.tick();
+    assert_eq!(app.client.snapshot().jump_target_message_id, Some(82));
+    assert_eq!(app.client.snapshot().jump_media_time, None);
+}
+
+#[test]
+fn leaving_the_chat_cancels_a_timed_post_before_the_history_arrives() {
+    let raw = format!("tg://privatepost?channel={FORUM}&thread=17&post=82&t=1m23s");
+    let mut cancelled = cold_forum();
+    cancelled
+        .client
+        .dispatch(ClientCommand::OpenTelegramLink(raw));
+    cancelled.client.dispatch(ClientCommand::OpenChat(None));
+    cancelled.client.tick();
+    assert_eq!(cancelled.client.snapshot().jump_media_time, None);
+    assert_eq!(cancelled.client.snapshot().active_chat, None);
 }

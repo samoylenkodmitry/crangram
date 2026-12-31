@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **594 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with CranGram. The comparison includes the [v0.1.22 source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) and subsequent changes. The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **596 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with CranGram. The comparison includes the [v0.1.22 source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) and subsequent changes. The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -625,13 +625,15 @@ This audit compares **594 individual behaviors** in [Telegram’s official apps]
 ### Video and round notes
 
 <details>
-<summary>16 checks · C05 M14 M16</summary>
+<summary>18 checks · C05 M14 M16</summary>
 
 [Files](https://core.telegram.org/api/files) · [Video controls](https://telegram.org/blog/AI-sticker-search-video-improvements) · [Streaming](https://telegram.org/blog/downloads-attachments-streaming)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
 | Seek before a video finishes loading | Tested | The player requests parts from the chosen time. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| [Copy a video link at the current time](https://telegram.org/blog/ai-sticker-search-video-improvements) | Partial | The player copies a channel or group link with the current second. Forum links preserve the open topic. Protected and temporary messages hide the action. Physical clipboard checks remain open. | [Player](crates/crangram-ui/tests/media_playback.rs) · [Links](crates/crangram-client/tests/deep_links.rs) |
+| Open a [timed message link](https://core.telegram.org/api/links#message-links) | Partial | The player waits for the linked post. It accepts seconds, a minutes and seconds clock or a duration like `1h23m10s`. External app handoff and website previews still need checks. | [Navigation](crates/crangram-client/tests/transfers/topic_links.rs) · [Player](crates/crangram-ui/tests/media_playback.rs) |
 | Start at a timestamp from a caption | Tested | The first video frame starts at the selected second. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Recover a stale file reference | Tested | The stream resumes after reference renewal and stops on replacement. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Replay after clearing cache | Tested | Reopening a cleared stream starts a fresh request. | [Client](crates/crangram-client/tests/transfers/streams.rs) |

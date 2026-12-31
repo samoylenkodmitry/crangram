@@ -1,7 +1,7 @@
 //! Telegram chat, post, bot, share, proxy, sticker pack, story, folder, call, and private
 //! invite destinations. Both `https://t.me/...` and `tg://...` URL schemes are supported (`D09`).
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 /// Target scope for a bot start deep link (`?start`, `?startgroup`, `?startchannel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub enum TelegramDeepLink {
         username: String,
         /// Post to reveal after opening the chat.
         message_id: Option<i64>,
+        /// Optional start time for a playable message.
+        media_time: Option<Duration>,
     },
     /// A message inside a public forum topic.
     Topic {
@@ -76,6 +78,8 @@ pub enum TelegramDeepLink {
         topic_id: i32,
         /// ID of the actual post.
         message_id: i32,
+        /// Optional start time for a playable message.
+        media_time: Option<Duration>,
     },
     /// A message in a channel or group whose access data must already be available.
     ChannelPost {
@@ -85,6 +89,8 @@ pub enum TelegramDeepLink {
         topic_id: Option<i32>,
         /// ID of the post.
         message_id: i32,
+        /// Optional start time for a playable message.
+        media_time: Option<Duration>,
     },
     /// A private invitation (`t.me/+hash`, `t.me/joinchat/hash`, `tg://join?invite=hash`).
     Invite {
@@ -159,6 +165,23 @@ fn telegram_host(host: &str) -> bool {
 }
 
 impl TelegramDeepLink {
+    /// A link to the current video position in a public or members-only channel or forum.
+    #[must_use]
+    pub fn video_url(
+        chat: crate::ChatId,
+        public_name: Option<&str>,
+        topic_id: Option<i32>,
+        message_id: i64,
+        position: Duration,
+    ) -> Option<String> {
+        let id = i32::try_from(message_id).ok().filter(|id| *id > 0)?;
+        let path = match topic_id {
+            Some(topic) => format!("{}/{id}", Self::forum_topic_url(chat, public_name, topic)?),
+            None => Self::forum_topic_url(chat, public_name, id)?,
+        };
+        Some(format!("{path}?t={}", position.as_secs()))
+    }
+
     /// Returns the link to the creation message of a forum topic. General uses
     /// its reserved ID. A private address grants no access to nonmembers.
     /// See <https://core.telegram.org/api/links#forum-topic-links>.
@@ -204,7 +227,7 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
     let trimmed = raw.trim().trim_end_matches(['/', '.', ',', ')', ']', ';']);
     let link = trimmed.split('#').next()?;
     if let Some(user) = link.strip_prefix('@') {
-        return username(user, None, None);
+        return username(user, None, None, "");
     }
     let (address, query) = link.split_once('?').unwrap_or((link, ""));
     let (scheme, rest) = address.split_once("://").unwrap_or(("https", address));
@@ -293,8 +316,9 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
             channel_id,
             topic_id: thread,
             message_id: post?,
+            media_time: media_time(query),
         }),
-        None => username(user, thread, post),
+        None => username(user, thread, post, query),
     }
 }
 
@@ -344,12 +368,13 @@ fn native(action: &str, query: &str) -> Option<TelegramDeepLink> {
                 return Some(call);
             }
         }
-        username(domain, thread, post)
+        username(domain, thread, post, query)
     } else if action.eq_ignore_ascii_case("privatepost") {
         Some(TelegramDeepLink::ChannelPost {
             channel_id: positive(parameter(query, "channel")??)?,
             topic_id: thread,
             message_id: post?,
+            media_time: media_time(query),
         })
     } else {
         None
@@ -367,7 +392,12 @@ fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-fn username(user: &str, thread: Option<i32>, post: Option<i32>) -> Option<TelegramDeepLink> {
+fn username(
+    user: &str,
+    thread: Option<i32>,
+    post: Option<i32>,
+    query: &str,
+) -> Option<TelegramDeepLink> {
     if !valid_username(user) {
         return None;
     }
@@ -377,10 +407,12 @@ fn username(user: &str, thread: Option<i32>, post: Option<i32>) -> Option<Telegr
             username,
             topic_id,
             message_id: post?,
+            media_time: media_time(query),
         },
         None => TelegramDeepLink::Username {
             username,
             message_id: post.map(i64::from),
+            media_time: post.and_then(|_| media_time(query)),
         },
     })
 }
@@ -586,6 +618,45 @@ fn parameter<'a>(query: &'a str, name: &str) -> Option<Option<&'a str>> {
         .filter_map(|(key, value)| (key == name).then_some(value));
     let value = values.next();
     values.next().is_none().then_some(value)
+}
+
+// Ignore a malformed time without losing navigation to the message.
+fn media_time(query: &str) -> Option<Duration> {
+    // A comment points to the discussion group, not the media in the parent post.
+    if parameter(query, "comment")?.is_some() {
+        return None;
+    }
+    let raw = percent_decode(parameter(query, "t")??);
+    fn digits(value: &str) -> Option<u64> {
+        value
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| value.parse().ok())
+            .flatten()
+    }
+    fn part(value: &str) -> Option<u64> {
+        digits(value).filter(|n| value.len() <= 2 && *n < 60)
+    }
+    let seconds = if let Some((minutes, seconds)) = raw.split_once(':') {
+        digits(minutes)?
+            .checked_mul(60)?
+            .checked_add(part(seconds)?)?
+    } else if let Some(clock) = raw.strip_suffix('s') {
+        let (hours, rest) = match clock.split_once('h') {
+            Some((h, rest)) => (digits(h)?, rest),
+            None => (0, clock),
+        };
+        let (minutes, seconds) = match rest.split_once('m') {
+            Some((m, rest)) => (part(m)?, rest),
+            None => (0, rest),
+        };
+        hours
+            .checked_mul(3600)?
+            .checked_add(minutes * 60 + part(seconds)?)?
+    } else {
+        digits(&raw)?
+    };
+    Some(Duration::from_secs(seconds))
 }
 
 fn optional_id(query: &str, name: &str) -> Option<Option<i32>> {

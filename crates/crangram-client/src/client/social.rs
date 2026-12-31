@@ -89,6 +89,17 @@ pub(crate) fn on_chat_created(c: &mut TelegramClient, body: &[u8], now_ms: u64) 
     }
 }
 
+pub(crate) struct LinkDestination {
+    target: Destination,
+    media_time: Option<std::time::Duration>,
+}
+
+pub(crate) struct LinkedPlayback {
+    pub(super) chat: ChatId,
+    pub(super) message: i64,
+    pub(super) position: std::time::Duration,
+}
+
 pub(crate) enum Destination {
     Chat,
     Post(i64),
@@ -116,24 +127,32 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
         TelegramDeepLink::Username {
             username,
             message_id,
+            media_time,
         } => {
             resolve(
                 c,
                 username,
-                message_id.map_or(Destination::Chat, Destination::Post),
+                LinkDestination {
+                    target: message_id.map_or(Destination::Chat, Destination::Post),
+                    media_time,
+                },
             );
         }
         TelegramDeepLink::Topic {
             username,
             topic_id,
             message_id,
+            media_time,
         } => {
             resolve(
                 c,
                 username,
-                Destination::Topic {
-                    topic_id,
-                    message_id,
+                LinkDestination {
+                    target: Destination::Topic {
+                        topic_id,
+                        message_id,
+                    },
+                    media_time,
                 },
             );
         }
@@ -141,6 +160,7 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
             channel_id,
             topic_id,
             message_id,
+            media_time,
         } => {
             let chat = ChatId::Channel(channel_id);
             if c.access_hash_for(chat) == 0 {
@@ -156,7 +176,7 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
                 },
                 None => Destination::Post(i64::from(message_id)),
             };
-            open_destination(c, chat, target);
+            open_link(c, chat, LinkDestination { target, media_time });
         }
         TelegramDeepLink::Invite { .. }
         | TelegramDeepLink::BotStart { .. }
@@ -171,11 +191,11 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
     }
 }
 
-fn resolve(c: &mut TelegramClient, username: String, destination: Destination) {
+fn resolve(c: &mut TelegramClient, username: String, destination: LinkDestination) {
     if let Some(chat) = find_local_chat_by_username(c, &username)
         && (!matches!(chat, ChatId::Channel(_)) || c.access_hash_for(chat) != 0)
     {
-        open_destination(c, chat, destination);
+        open_link(c, chat, destination);
         return;
     }
     let req = functions::contacts::ResolveUsername {
@@ -185,14 +205,38 @@ fn resolve(c: &mut TelegramClient, username: String, destination: Destination) {
     c.send_rpc_tracked(&req, PendingRpc::ResolveUsername { destination });
 }
 
-pub(super) fn on_resolved_username(c: &mut TelegramClient, destination: Destination, body: &[u8]) {
+pub(super) fn on_resolved_username(
+    c: &mut TelegramClient,
+    destination: LinkDestination,
+    body: &[u8],
+) {
     let Ok(resolved) = types::contacts::ResolvedPeer::from_bytes(body) else {
         c.status_banner = Some("Could not resolve Telegram username".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     };
     sync::ingest_users_chats(c, &resolved.users, &resolved.chats);
-    open_destination(c, peer_to_chat_id(&resolved.peer), destination);
+    open_link(c, peer_to_chat_id(&resolved.peer), destination);
+}
+
+fn open_link(c: &mut TelegramClient, chat: ChatId, link: LinkDestination) {
+    let message = match link.target {
+        Destination::Post(id) => Some(id),
+        Destination::Topic {
+            topic_id,
+            message_id,
+        } if message_id != topic_id => Some(i64::from(message_id)),
+        _ => None,
+    };
+    open_destination(c, chat, link.target);
+    c.linked_playback = link
+        .media_time
+        .zip(message)
+        .map(|(position, message)| LinkedPlayback {
+            chat,
+            message,
+            position,
+        });
 }
 
 pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination: Destination) {

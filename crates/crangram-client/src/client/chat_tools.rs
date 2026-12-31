@@ -34,6 +34,7 @@ pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
     super::calendar::clear(c);
     c.in_chat_search = None;
     c.jump_target_message_id = None;
+    c.linked_playback = None;
 }
 
 pub(super) fn disconnect_searches(c: &mut TelegramClient) {
@@ -277,6 +278,7 @@ pub(crate) fn on_chat_search_error(c: &mut TelegramClient, chat: ChatId, query: 
 }
 
 pub(super) fn cancel_jump(c: &mut TelegramClient) {
+    c.linked_playback = None;
     c.pending_rpcs.retain(|_, rpc| {
         !matches!(
             rpc,
