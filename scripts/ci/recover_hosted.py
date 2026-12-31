@@ -1,4 +1,4 @@
-"""Retry CI or a release only when GitHub could not allocate any of the unsuccessful jobs."""
+"""Recover unassigned hosted jobs and interrupted CI runs."""
 
 import json
 import os
@@ -41,13 +41,29 @@ def current(run, repo, request):
     )
 
 
-def unassigned(job, request):
+def hosted_interruption(job, workflow, request):
     if job["conclusion"] not in ("cancelled", "failure"):
         return False
-    if job["runner_id"] or job["runner_name"] or job["steps"]:
+    path = f"check-runs/{job['id']}/annotations"
+    steps = job["steps"]
+    if not (job["runner_id"] or job["runner_name"] or steps):
+        return any("not acquired by Runner of type hosted" in note["message"] for note in request(path))
+
+    # A started release can already have published artifacts. Never replay it here.
+    if (
+        workflow != CI
+        or job["conclusion"] != "failure"
+        or job.get("runner_group_name") != "GitHub Actions"
+        or not any(step.get("status") == "in_progress" for step in steps)
+        or any(step.get("conclusion") not in (None, "success", "skipped") for step in steps)
+    ):
         return False
-    notes = request(f"check-runs/{job['id']}/annotations")
-    return any("not acquired by Runner of type hosted" in note["message"] for note in notes)
+    errors = [note for note in request(path) if note.get("annotation_level") == "failure"]
+    return (
+        len(errors) == 1
+        and errors[0].get("path") == ".github"
+        and errors[0]["message"].startswith("The hosted runner lost communication with the server.")
+    )
 
 
 def recover(repo, run_id, attempt, limit, request=api):
@@ -71,7 +87,7 @@ def recover(repo, run_id, attempt, limit, request=api):
     # A tag push skips the manual signing check. It needs no runner.
     done = ("success", "skipped") if run["path"] == RELEASE else ("success",)
     failed = [job for job in page["jobs"] if job["conclusion"] not in done]
-    if not failed or not all(unassigned(job, request) for job in failed):
+    if not failed or not all(hosted_interruption(job, run["path"], request) for job in failed):
         return False
     if not current(run, repo, request):
         return False

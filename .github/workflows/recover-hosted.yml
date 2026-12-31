@@ -1,4 +1,4 @@
-name: Recover unassigned hosted jobs
+name: Recover hosted runner interruptions
 
 on:
   workflow_run:
@@ -33,7 +33,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/ci
-      - name: Check the current run and retry jobs without a runner
+      - name: Retry eligible hosted runner interruptions
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
