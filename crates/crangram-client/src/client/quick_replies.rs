@@ -14,6 +14,7 @@ use crate::{
 pub(crate) enum Operation {
     List,
     AfterSave,
+    Manage,
     Check(String),
     Inspect(ReplyShortcut),
     Save,
@@ -35,7 +36,7 @@ fn pending(c: &TelegramClient) -> bool {
 fn begin(c: &mut TelegramClient, request: &impl TlFunction, action: Operation) {
     c.quick_replies_seq = c.quick_replies_seq.wrapping_add(1);
     let status = match action {
-        Operation::Save | Operation::AfterSave => Status::Saving,
+        Operation::Save | Operation::Manage | Operation::AfterSave => Status::Saving,
         Operation::Send => Status::Sending,
         _ => Status::Loading,
     };
@@ -60,7 +61,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, action: Action) {
         {
             let name = raw.trim();
             let name = name.strip_prefix('/').unwrap_or(name);
-            if name.is_empty() || name.contains(char::is_whitespace) {
+            if name.is_empty() || name.contains('/') || name.contains(char::is_whitespace) {
                 return publish(c, Status::Unavailable);
             }
             let request = messages::CheckQuickReplyShortcut {
@@ -83,11 +84,59 @@ pub(super) fn dispatch(c: &mut TelegramClient, action: Action) {
                 begin(c, &request, op);
             }
         }
+        Action::Manage { review, change } if matches!(&state.status, Status::Review(shown) if *shown == review) =>
+        {
+            manage(c, review.shortcut, change);
+        }
         Action::Send { chat, review } if matches!(&state.status, Status::Review(shown) if *shown == review) =>
         {
             send(c, chat, review);
         }
         _ => {}
+    }
+}
+
+fn manage(c: &mut TelegramClient, shortcut: ReplyShortcut, change: crate::ShortcutChange) {
+    use crate::ShortcutChange;
+    let entries = &c.self_extended_profile.quick_replies.entries;
+    let Some(index) = entries.iter().position(|entry| *entry == shortcut) else {
+        return;
+    };
+    let shortcut_id = shortcut.id.0;
+    match change {
+        ShortcutChange::Rename(raw) => {
+            let Some(name) = shortcut.replacement_name(entries, &raw) else {
+                return;
+            };
+            let req = messages::EditQuickReplyShortcut {
+                shortcut_id,
+                shortcut: name.to_owned(),
+            };
+            begin(c, &req, Operation::Manage);
+        }
+        ShortcutChange::Delete => {
+            begin(
+                c,
+                &messages::DeleteQuickReplyShortcut { shortcut_id },
+                Operation::Manage,
+            );
+        }
+        ShortcutChange::MoveEarlier | ShortcutChange::MoveLater => {
+            let Some(target) = (if change == ShortcutChange::MoveEarlier {
+                index.checked_sub(1)
+            } else {
+                index.checked_add(1).filter(|next| *next < entries.len())
+            }) else {
+                return;
+            };
+            let mut order: Vec<_> = entries.iter().map(|e| e.id.0).collect();
+            order.swap(index, target);
+            begin(
+                c,
+                &messages::ReorderQuickReplies { order },
+                Operation::Manage,
+            );
+        }
     }
 }
 
@@ -232,6 +281,16 @@ pub(super) fn receive(
     let next = match action {
         Operation::List | Operation::AfterSave => {
             list(c, body, matches!(action, Operation::AfterSave))
+        }
+        Operation::Manage => {
+            if matches!(bool::from_bytes(body), Ok(true)) {
+                return begin(
+                    c,
+                    &messages::GetQuickReplies { hash: 0 },
+                    Operation::AfterSave,
+                );
+            }
+            None
         }
         Operation::Inspect(shortcut) => review(c, body, shortcut),
         Operation::Check(name) => match bool::from_bytes(body) {

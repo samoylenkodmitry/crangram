@@ -324,3 +324,121 @@ fn subscription_errors_do_not_allow_a_write() {
         Status::SubscriptionRequired
     );
 }
+fn owner_list() -> Reply {
+    Reply::Result(
+        types::messages::QuickReplies {
+            quick_replies: [(27, "hello"), (9, "hours"), (16, "prices")]
+                .into_iter()
+                .map(|(shortcut_id, name)| types::QuickReply {
+                    shortcut_id,
+                    shortcut: name.into(),
+                    top_message: 23,
+                    count: 2,
+                })
+                .collect(),
+            messages: vec![],
+            chats: vec![],
+            users: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn management_uses_the_reviewed_id_and_the_complete_server_order() {
+    use crangram_client::ShortcutChange;
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&observed);
+    let mut app = SignedIn::new(move |query| {
+        if messages::GetQuickReplies::from_bytes(query).is_ok() {
+            return owner_list();
+        }
+        if messages::GetQuickReplyMessages::from_bytes(query).is_ok() {
+            return Reply::Result(parts().to_bytes());
+        }
+        if let Ok(req) = messages::EditQuickReplyShortcut::from_bytes(query) {
+            assert_eq!(req.shortcut_id, 9);
+            assert_eq!(req.shortcut, "returns");
+            lock(&sent).push("rename");
+        } else if let Ok(req) = messages::ReorderQuickReplies::from_bytes(query) {
+            let direction = match req.order.as_slice() {
+                [9, 27, 16] => "up",
+                [27, 16, 9] => "down",
+                _ => panic!("incomplete shortcut order"),
+            };
+            lock(&sent).push(direction);
+        } else if let Ok(req) = messages::DeleteQuickReplyShortcut::from_bytes(query) {
+            assert_eq!(req.shortcut_id, 9);
+            lock(&sent).push("delete");
+            return Reply::Result(false.to_bytes());
+        } else {
+            return Reply::Silence;
+        }
+        Reply::Result(true.to_bytes())
+    });
+    request(&mut app, Action::Load);
+    wait_for(&mut app, Status::Ready);
+    for change in [
+        ShortcutChange::Rename("/returns".into()),
+        ShortcutChange::MoveEarlier,
+        ShortcutChange::MoveLater,
+        ShortcutChange::Delete,
+    ] {
+        request(&mut app, Action::Inspect(ShortcutId(9)));
+        assert!(app.tick_until(|c| matches!(
+            c.snapshot_ref().self_extended_profile.quick_replies.status,
+            Status::Review(_)
+        )));
+        let Status::Review(review) = app
+            .client
+            .snapshot_ref()
+            .self_extended_profile
+            .quick_replies
+            .status
+            .clone()
+        else {
+            panic!("missing review");
+        };
+        let mut stale = review.clone();
+        stale.shortcut.count += 1;
+        request(
+            &mut app,
+            Action::Manage {
+                review: stale,
+                change: ShortcutChange::Delete,
+            },
+        );
+        request(
+            &mut app,
+            Action::Manage {
+                review: review.clone(),
+                change: ShortcutChange::Rename("PRICES".into()),
+            },
+        );
+        let deleting = change == ShortcutChange::Delete;
+        let action = Action::Manage { review, change };
+        request(&mut app, action.clone());
+        request(&mut app, action);
+        wait_for(
+            &mut app,
+            if deleting {
+                Status::RefreshRequired
+            } else {
+                Status::Saved
+            },
+        );
+    }
+    assert_eq!(
+        lock(&observed).as_slice(),
+        ["rename", "up", "down", "delete"]
+    );
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .self_extended_profile
+            .quick_replies
+            .entries
+            .len(),
+        3
+    );
+}
