@@ -92,8 +92,11 @@ pub(crate) enum GlassKnob {
     Glow,
     GlowDepth,
     Outline,
-    InnerLine,
-    Glints,
+    LensWidth,
+    LensDepth,
+    LensBulge,
+    LensLight,
+    LensCalm,
     Wave,
     ShadowStrength,
     ShadowRadius,
@@ -111,7 +114,7 @@ pub(crate) struct KnobSpec {
     pub(crate) max: f32,
 }
 
-const KNOBS: usize = 26;
+const KNOBS: usize = 29;
 
 impl GlassKnob {
     pub(crate) const ALL: [Self; KNOBS] = [
@@ -134,8 +137,11 @@ impl GlassKnob {
         Self::Glow,
         Self::GlowDepth,
         Self::Outline,
-        Self::InnerLine,
-        Self::Glints,
+        Self::LensWidth,
+        Self::LensDepth,
+        Self::LensBulge,
+        Self::LensLight,
+        Self::LensCalm,
         Self::Wave,
         Self::ShadowStrength,
         Self::ShadowRadius,
@@ -165,8 +171,11 @@ impl GlassKnob {
             Self::Glow => ("glow", "Inner glow", Edge, 0.0, 1.0),
             Self::GlowDepth => ("glow_depth", "Inner glow depth, dp", Edge, 0.5, 40.0),
             Self::Outline => ("outline", "Dark outline", Edge, 0.0, 1.0),
-            Self::InnerLine => ("inner_line", "Inner line", Edge, 0.0, 1.0),
-            Self::Glints => ("glints", "Glints", Edge, 0.0, 5.0),
+            Self::LensWidth => ("lens_width", "Drop edge, dp", Lens, 0.0, 48.0),
+            Self::LensDepth => ("lens_depth", "Drop depth, dp", Lens, 0.0, 80.0),
+            Self::LensBulge => ("lens_bulge", "Drop bulge", Lens, 0.0, 3.0),
+            Self::LensLight => ("lens_light", "Drop light", Lens, 0.0, 3.0),
+            Self::LensCalm => ("lens_calm", "Dim bright water", Lens, 0.0, 1.0),
             Self::Wave => ("wave", "Water edge, dp", Edge, 0.0, 12.0),
             Self::ShadowStrength => ("shadow_strength", "Shadow strength", Shadow, 0.0, 1.0),
             Self::ShadowRadius => ("shadow_radius", "Shadow blur, dp", Shadow, 0.0, 48.0),
@@ -216,7 +225,16 @@ impl GlassKnob {
             (Self::GlowDepth, _) => 8.0,
             (Self::Outline, Accents) => 0.3,
             (Self::Outline, _) => 0.4,
-            (Self::InnerLine | Self::Glints | Self::Wave, _) => 0.0,
+            // Tinted glass is a flat plate, not a drop.
+            (
+                Self::LensWidth
+                | Self::LensDepth
+                | Self::LensBulge
+                | Self::LensLight
+                | Self::LensCalm
+                | Self::Wave,
+                _,
+            ) => 0.0,
             (Self::ShadowStrength, _) => 0.16,
             (Self::ShadowRadius, _) => 12.0,
             (Self::ShadowOffset, _) => 3.0,

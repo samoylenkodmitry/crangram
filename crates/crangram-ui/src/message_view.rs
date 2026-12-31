@@ -94,7 +94,7 @@ use crate::{
     },
     reading_order::ReadingOrder,
     reply_trail::{JumpOrigin, ReplyTrail, rememberReplyTrail},
-    theme::{CrangramPalette, on_background, text_style},
+    theme::{CrangramPalette, text_style},
     tide::{Splash, local_tide},
     topic_layout_sheet::TopicLayoutSheet,
     topic_tabs::{OpenTopic, TopicTabs},
@@ -1900,7 +1900,7 @@ fn PillDivider(modifier: Modifier, label: String, palette: CrangramPalette) {
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let label_box = label.clone();
-            let style = on_background(style.clone(), palette);
+            let style = style.clone();
             Box(
                 place.clone().padding_symmetric(12.0, 3.0),
                 BoxSpec::new(),
@@ -2426,14 +2426,11 @@ fn ChatHeader(
                                     TextWithOptions(
                                         title_inner.clone(),
                                         Modifier::empty().weight(1.0),
-                                        on_background(
-                                            text_style(
+                                        text_style(
                                                 sizes.title,
                                                 FontWeight::BOLD,
                                                 palette.text_primary,
                                             ),
-                                            palette,
-                                        ),
                                         single_line_options(),
                                     );
                                     if verified {
@@ -2506,14 +2503,11 @@ fn ChatHeader(
                                             TextWithOptions(
                                                 line,
                                                 Modifier::empty(),
-                                                on_background(
-                                                    text_style(
+                                                text_style(
                                                         sizes.subtitle,
                                                         FontWeight::MEDIUM,
                                                         subtitle_color,
                                                     ),
-                                                    palette,
-                                                ),
                                                 single_line_options(),
                                             );
                                         },
@@ -2813,6 +2807,7 @@ fn MessageItemRowContent(
     let layout = crate::glass::BubbleLayout {
         outgoing,
         grouped_with_prev: data.grouped_with_prev,
+        seed: crate::drop_seed::DropSeed::of(msg_id),
     };
     let delivery_icon = match data.msg.delivery {
         DeliveryState::Pending => IconKind::Clock,

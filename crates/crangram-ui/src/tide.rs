@@ -8,7 +8,13 @@ use std::{
     time::Duration,
 };
 
-use cranpose::{FrameEffect, liquid::GlassRipple, prelude::*};
+use cranpose::{
+    FrameEffect,
+    liquid::{GlassLean, GlassRipple},
+    prelude::*,
+};
+
+use crate::drop_seed::DropSeed;
 
 const RINGS: usize = 3;
 // The drift angle turns once in this time while nobody touches the app.
@@ -34,6 +40,8 @@ const SQUARES: usize = SQUARES_ACROSS * 16;
 const SQUARE_SLOT: usize = 24;
 // A tapped square changes in this time.
 const SQUARE_TURN: f32 = 0.55;
+// The light of a pointer that hovers. One that presses has all of it.
+const HOVER_LIGHT: f32 = 0.42;
 // A pointer that moves further than this draws a line. It does not tap.
 const TAP_SLOP: f32 = 10.0;
 
@@ -112,13 +120,15 @@ impl TideFrame {
     }
 
     /// The waves on the edge of a glass. They are `height` dp high in still water and rise with it.
-    pub(crate) fn ripple(&self, height: f32) -> GlassRipple {
+    pub(crate) fn ripple(&self, height: f32, seed: DropSeed) -> GlassRipple {
         let stir = 1.0 + 1.4 * self.energy + (24.0 * self.surge.abs()).min(1.0);
         GlassRipple {
             height_dp: height * stir,
             length_dp: WAVE_LENGTH,
-            phase: self.wave,
+            // No two drops breathe together.
+            phase: self.wave + seed.value() * TAU,
             drop: 1.0,
+            seed: seed.value(),
         }
     }
 
@@ -282,6 +292,17 @@ impl Tide {
         self.frame.get()
     }
 
+    /// How the glass near the pointer of `frame` leans to it.
+    pub(crate) fn lean(&self, frame: &TideFrame) -> GlassLean {
+        let size = self.size.get();
+        let [x, y, light] = frame.light;
+        GlassLean {
+            finger: (x * size.width, y * size.height),
+            strength: (light / HOVER_LIGHT).min(1.0),
+            press: ((light - HOVER_LIGHT) / (1.0 - HOVER_LIGHT)).clamp(0.0, 1.0),
+        }
+    }
+
     /// Drops a ring where a message appears and stirs the water.
     pub(crate) fn splash(&self, splash: Splash) {
         let at = match splash {
@@ -363,7 +384,7 @@ impl Tide {
                 if motion.frame.light[2] < 0.05 {
                     motion.frame.light = [at.x, at.y, motion.frame.light[2]];
                 }
-                motion.light_target = [at.x, at.y, if held { 1.0 } else { 0.42 }];
+                motion.light_target = [at.x, at.y, if held { 1.0 } else { HOVER_LIGHT }];
             }),
             PointerEventKind::Scroll => self.nudge(|motion| {
                 let travel = event.scroll_delta.y / size.height.max(1.0);
@@ -372,7 +393,7 @@ impl Tide {
             }),
             PointerEventKind::Up | PointerEventKind::Cancel | PointerEventKind::Exit => {
                 let rest = match event.source {
-                    PointerSource::Mouse if event.kind == PointerEventKind::Up => 0.42,
+                    PointerSource::Mouse if event.kind == PointerEventKind::Up => HOVER_LIGHT,
                     _ => 0.0,
                 };
                 self.nudge(|motion| motion.light_target[2] = rest);

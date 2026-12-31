@@ -67,6 +67,7 @@ pub(crate) fn MediaAlbumBubble(
     let layout = crate::glass::BubbleLayout {
         outgoing,
         grouped_with_prev: data.grouped_with_prev,
+        seed: crate::drop_seed::DropSeed::of(first_id),
     };
     let delivery_icon = match last.delivery {
         DeliveryState::Pending => IconKind::Clock,

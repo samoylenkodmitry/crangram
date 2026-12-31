@@ -8,9 +8,9 @@ const TALLEST_ROCK: f32 = 0.62;
 // The bare height of the range: three cones and a long chain behind them. `p` lies on the map, and its
 // second number grows away from the lake.
 fn cones(p: vec2<f32>) -> f32 {
-    let main = 0.400 - 0.98 * length((p - vec2<f32>(0.115, 0.42)) * vec2<f32>(1.0, 0.92));
-    let left = 0.215 - 0.58 * length((p - vec2<f32>(-0.175, 0.36)) * vec2<f32>(1.0, 0.86));
-    let right = 0.240 - 0.60 * length((p - vec2<f32>(0.415, 0.40)) * vec2<f32>(1.0, 0.86));
+    let main = 0.330 - 0.80 * length((p - vec2<f32>(0.115, 0.42)) * vec2<f32>(1.0, 0.92));
+    let left = 0.170 - 0.50 * length((p - vec2<f32>(-0.175, 0.36)) * vec2<f32>(1.0, 0.86));
+    let right = 0.175 - 0.50 * length((p - vec2<f32>(0.415, 0.40)) * vec2<f32>(1.0, 0.86));
     let chain = 0.135 + 0.050 * sin(p.x * 3.3 + 0.6) + 0.024 * sin(p.x * 8.1) - 0.60 * abs(p.y - 0.60);
     let sharp = 30.0;
     return log2(exp2(main * sharp) + exp2(left * sharp) + exp2(right * sharp) + exp2(chain * sharp)) / sharp;
@@ -94,7 +94,7 @@ fn mountain(q: vec2<f32>, at: vec2<f32>, day: f32) -> vec3<f32> {
     // Cracks and drifts too small for the outline only turn the light.
     let fine = noise_slope(at * 118.0).xy * 0.27 + noise_slope(at * 260.0 + 9.0).xy * 0.17;
     let n = normalize(vec3<f32>(-slope.x / step - fine.x, 1.0, -slope.y / step - fine.y));
-    let sun = normalize(vec3<f32>(0.88, 0.30, -0.16));
+    let sun = normalize(vec3<f32>(0.90, 0.26, -0.34));
     let facing = clamp(dot(n, sun), 0.0, 1.0);
     // The rock over there takes the light of this place. One look towards the sun is enough here.
     let there = at + sun.xz * 0.048;
@@ -104,12 +104,12 @@ fn mountain(q: vec2<f32>, at: vec2<f32>, day: f32) -> vec3<f32> {
     // Snow lies where the face is not steep. It ends in tongues above the trees.
     let patchy = noise(at * 37.0);
     let snow = smoothstep(0.075, 0.150, here + 0.045 * patchy) * smoothstep(0.50, 0.66, n.y + 0.22 * patchy + 0.16 * smoothstep(0.12, 0.34, here));
-    let rock = dusk_or_day(vec3<f32>(0.0110, 0.0140, 0.0260), vec3<f32>(0.33, 0.38, 0.45), day);
-    let white = dusk_or_day(vec3<f32>(0.0250, 0.0365, 0.0860), vec3<f32>(0.56, 0.69, 0.86), day);
-    let glow = dusk_or_day(vec3<f32>(0.305, 0.118, 0.096), vec3<f32>(0.80, 0.68, 0.50), day);
+    let rock = dusk_or_day(vec3<f32>(0.0060, 0.0190, 0.0400), vec3<f32>(0.33, 0.38, 0.45), day);
+    let white = dusk_or_day(vec3<f32>(0.0200, 0.0620, 0.1350), vec3<f32>(0.56, 0.69, 0.86), day);
+    let glow = dusk_or_day(vec3<f32>(1.500, 0.460, 0.230), vec3<f32>(0.80, 0.68, 0.50), day);
     let body = mix(rock, white, snow);
     let colour = body * (0.40 + 0.75 * n.y) + glow * mix(0.20, 0.80, snow) * pow(facing, 1.3) * open;
-    let haze = dusk_or_day(vec3<f32>(0.046, 0.044, 0.082), vec3<f32>(0.86, 0.88, 0.90), day);
+    let haze = dusk_or_day(vec3<f32>(0.014, 0.044, 0.086), vec3<f32>(0.86, 0.88, 0.90), day);
     return mix(colour, haze, 0.06 + 0.72 * smoothstep(0.19, 0.0, q.y) + mix(0.10, 0.22, day) * at.y);
 }
 
@@ -146,14 +146,14 @@ fn inside(p: vec2<f32>, half: vec2<f32>, soft: f32) -> f32 {
 
 // The cabin over what lies behind it. Its lamps burn at dusk.
 fn cabin(q: vec2<f32>, behind: vec3<f32>, day: f32) -> vec3<f32> {
-    let p = q - CABIN;
+    let p = (q - CABIN) / CABIN_SIZE;
     let lamp = dusk_or_day(vec3<f32>(1.20, 0.50, 0.13), vec3<f32>(0.95, 0.74, 0.46), day);
     var colour = behind + lamp * mix(0.095, 0.0, day) * exp2(-dot(p * vec2<f32>(0.8, 1.2), p * vec2<f32>(0.8, 1.2)) * 220.0);
     if (abs(p.x) > 0.10 || p.y < -0.03 || p.y > 0.11) {
         return colour;
     }
     let soft = 0.0009;
-    let wood = dusk_or_day(vec3<f32>(0.030, 0.015, 0.009), vec3<f32>(0.42, 0.31, 0.23), day);
+    let wood = dusk_or_day(vec3<f32>(0.120, 0.044, 0.016), vec3<f32>(0.42, 0.31, 0.23), day);
     let logs = 0.82 + 0.18 * sin(p.y * 1300.0);
     colour = mix(colour, wood * logs, inside(p - vec2<f32>(0.0, 0.019), vec2<f32>(0.047, 0.019), soft));
     // The gable to the right, then the long roof with its snow.
@@ -203,8 +203,8 @@ fn land(q: vec2<f32>, day: f32) -> vec4<f32> {
     }
     // A far row of firs in the haze, a row on the shore and tall trees at both ends.
     if (q.y < 0.26) {
-        let haze = dusk_or_day(vec3<f32>(0.0165, 0.0230, 0.0400), vec3<f32>(0.64, 0.72, 0.75), day);
-        let wood = dusk_or_day(vec3<f32>(0.0030, 0.0068, 0.0088), vec3<f32>(0.27, 0.38, 0.38), day);
+        let haze = dusk_or_day(vec3<f32>(0.0050, 0.0230, 0.0300), vec3<f32>(0.64, 0.72, 0.75), day);
+        let wood = dusk_or_day(vec3<f32>(0.0020, 0.0110, 0.0100), vec3<f32>(0.27, 0.38, 0.38), day);
         let hill = shore_hill(q.x);
         let back = q.y - hill * 1.35 - 0.004;
         shown = over(shown, haze, max(pines(vec2<f32>(q.x + 0.31, back), 0.0125, 0.050, 3.0), smoothstep(0.002, -0.002, back)));
@@ -212,6 +212,9 @@ fn land(q: vec2<f32>, day: f32) -> vec4<f32> {
         let ends = smoothstep(0.22, 0.52, abs(q.x - 0.01));
         shown = over(shown, wood, pines(vec2<f32>(q.x + 0.6, q.y - hill * 0.35 + 0.004), 0.0300, 0.062 + 0.135 * ends, 17.0));
         shown = over(shown, wood * 0.85, smoothstep(0.002, -0.002, q.y - hill * 0.42));
+        // The lamps of the cabin light the grass before it.
+        let lawn = exp2(-squared((q.x - CABIN.x - 0.05) * 7.0)) * smoothstep(0.004, -0.004, q.y - hill * 0.52);
+        shown = over(shown, dusk_or_day(vec3<f32>(0.060, 0.062, 0.010), vec3<f32>(0.33, 0.42, 0.20), day) * (0.6 + 0.8 * noise(q * vec2<f32>(160.0, 420.0))), lawn);
         // The range stands behind the whole cabin.
         shown = vec4<f32>(cabin(q, shown.rgb, day) * shown.a, shown.a);
     }
@@ -228,11 +231,11 @@ fn stones(p: vec2<f32>) -> vec4<f32> {
             let id = cell + vec2<f32>(f32(x), f32(y));
             let lot = hash(id + 21.0);
             let size = 0.34 + 0.34 * lot.z;
-            let away = turned_by(p - id - 0.5 - 0.42 * (lot.xy * 2.0 - 1.0), lot.x * 6.28) * vec2<f32>(1.0, 1.25 + 0.4 * lot.y) / size;
+            let away = turned_by(p - id - 0.5 - 0.36 * (lot.xy * 2.0 - 1.0), (lot.x - 0.5) * 0.9) * vec2<f32>(1.0, 1.25 + 0.4 * lot.y) / size;
             let reach = dot(away, away);
             // A large stone lies on the small ones.
             if (reach < 1.0 && lot.z >= stone.z) {
-                stone = vec4<f32>(turned_by(away, -lot.x * 6.28), lot.z, smoothstep(1.0, 0.72, reach));
+                stone = vec4<f32>(turned_by(away, (0.5 - lot.x) * 0.9), lot.z, smoothstep(1.0, 0.72, reach));
             }
         }
     }
@@ -252,8 +255,8 @@ fn bed(x: f32, below: f32, day: f32) -> vec4<f32> {
     }
     let lit = clamp(0.62 + 0.40 * stone.x - 0.34 * stone.y, 0.0, 1.3);
     let kind = fract(stone.z * 7.3);
-    let grey = dusk_or_day(mix(vec3<f32>(0.0170, 0.0400, 0.0370), vec3<f32>(0.0700, 0.0640, 0.0400), kind), mix(vec3<f32>(0.34, 0.50, 0.48), vec3<f32>(0.66, 0.65, 0.52), kind), day);
-    let gap = dusk_or_day(vec3<f32>(0.0020, 0.0085, 0.0100), vec3<f32>(0.34, 0.50, 0.50), day);
+    let grey = dusk_or_day(mix(vec3<f32>(0.0100, 0.0800, 0.0760), vec3<f32>(0.1300, 0.1450, 0.0800), kind), mix(vec3<f32>(0.34, 0.50, 0.48), vec3<f32>(0.66, 0.65, 0.52), kind), day);
+    let gap = dusk_or_day(vec3<f32>(0.0006, 0.0180, 0.0200), vec3<f32>(0.34, 0.50, 0.50), day);
     return vec4<f32>(mix(gap, grey * lit, stone.w), 1.0);
 }
 

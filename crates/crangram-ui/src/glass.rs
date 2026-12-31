@@ -12,6 +12,7 @@ use cranpose_animation::animate_float_as_state_with_initial;
 use crate::{
     bubble_look::BubbleLook,
     data::GlassSurface,
+    drop_seed::DropSeed,
     live_glass::material,
     motion::{Entrance, colour_shift, entering},
     theme::CrangramPalette,
@@ -40,6 +41,7 @@ pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
 pub(crate) struct BubbleLayout {
     pub(crate) outgoing: bool,
     pub(crate) grouped_with_prev: bool,
+    pub(crate) seed: DropSeed,
 }
 
 impl BubbleLayout {
@@ -68,6 +70,7 @@ impl BubbleLayout {
             RoundedCornerShape::new(top, corner, corner, join)
         };
         let surface = material(GlassSurface::Bubbles)
+            .seeded(self.seed)
             .lay(Modifier::empty(), LiquidShape::Corners(shape), tint)
             .rounded_corner_shape(shape);
         if ring.3 > 0.01 {
@@ -148,7 +151,7 @@ pub(crate) fn Bubble(size: f32, palette: CrangramPalette) {
     }
     // A picture is much brighter than the water, so the rim over it needs less light.
     const SHINE: f32 = 0.4;
-    let drop = material(GlassSurface::Bubbles).dimmed(SHINE).lay(
+    let drop = material(GlassSurface::Bubbles).over_picture(SHINE).lay(
         Modifier::empty().size_points(size, size),
         LiquidShape::Circle,
         palette.surface.with_alpha(0.0),

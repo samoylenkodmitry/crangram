@@ -11,7 +11,7 @@ use crate::{
     icons::IconKind,
     list_actions::{QuickMenu, QuickMenuItem},
     presentation::DialogListViewModel,
-    theme::{CrangramPalette, centered_text_style, on_background, text_style},
+    theme::{CrangramPalette, centered_text_style, text_style},
     widgets::{AvatarSpec, Callback, single_line_options},
 };
 
@@ -38,10 +38,7 @@ pub(crate) fn FrequentRow(
             Text(
                 "Frequent",
                 Modifier::empty().padding_each(SIDE, 2.0, SIDE, 17.0),
-                on_background(
-                    text_style(21.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                    palette,
-                ),
+                text_style(21.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
             if let Some(error) = error.clone() {
                 TextWithOptions(
@@ -129,10 +126,7 @@ fn FrequentPeer(entry: TopPeerEntry, palette: CrangramPalette, vm: Handle<Dialog
                 Modifier::empty()
                     .padding_each(4.0, 5.0, 4.0, 0.0)
                     .fill_max_width(),
-                on_background(
-                    centered_text_style(16.5, FontWeight::MEDIUM, palette.text_primary),
-                    palette,
-                ),
+                centered_text_style(16.5, FontWeight::MEDIUM, palette.text_primary),
                 single_line_options(),
             );
         },

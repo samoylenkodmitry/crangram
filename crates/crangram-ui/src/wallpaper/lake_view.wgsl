@@ -6,11 +6,12 @@ const SHORE: f32 = 0.30;
 const SKY_ROOM: f32 = 0.65;
 // The place of the light that is about to set, and of the cabin.
 const SUN: vec2<f32> = vec2<f32>(0.285, 0.045);
-const CABIN: vec2<f32> = vec2<f32>(-0.255, 0.016);
+const CABIN: vec2<f32> = vec2<f32>(-0.270, 0.022);
+const CABIN_SIZE: f32 = 1.55;
 // The light of the still land goes through eight bits. This curve leaves the dark places most of them.
 const BRIGHTEST: f32 = 1.5;
 // How many stones lie on a length of the bed.
-const BED_STONES: vec2<f32> = vec2<f32>(12.0, 9.5);
+const BED_STONES: vec2<f32> = vec2<f32>(13.0, 30.0);
 
 fn packed(light: vec3<f32>) -> vec3<f32> {
     return pow(clamp(light / BRIGHTEST, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 3.0));

@@ -7,7 +7,7 @@ use std::{
 
 use cranpose::{
     liquid::{
-        Glass, GlassContourHighlight, GlassDynamics, GlassInnerRim, GlassShadow,
+        Glass, GlassContourHighlight, GlassDynamics, GlassLens, GlassShadow,
         GlassSpecularHighlight, GlassTouch, LiquidModifierExt, LiquidShape,
     },
     prelude::*,
@@ -15,12 +15,11 @@ use cranpose::{
 
 use crate::{
     data::{GlassKnob, GlassLook, GlassStyle, GlassSurface, GlassTuning},
+    drop_seed::DropSeed,
     tide::local_tide,
 };
 
 const OUTLINE_DP: f32 = 0.34;
-// The light on the inner line comes from the upper left, and returns from the lower right.
-const INNER_LIGHT: f32 = 0.98;
 
 /// The glass of the app under this part of the UI.
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +54,10 @@ pub(crate) struct Material {
     blur: f32,
     // The share of the light on the rim.
     shine: f32,
+    // Whether bright places under it dim for the words on it.
+    has_words: bool,
+    // What sets its drop apart. A surface without one takes the seed of its place in the UI.
+    seed: Option<DropSeed>,
     is_dark: bool,
     reduce_transparency: bool,
 }
@@ -96,6 +99,8 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
             look: live.tuning.with(|tuning| tuning.look(surface)),
             blur: 0.0,
             shine: 1.0,
+            has_words: true,
+            seed: None,
             is_dark: live.is_dark,
             reduce_transparency: live.reduce_transparency,
         },
@@ -103,6 +108,8 @@ pub(crate) fn material(surface: GlassSurface) -> Material {
             look: GlassLook::shipped(GlassStyle::default(), surface),
             blur: 0.0,
             shine: 1.0,
+            has_words: true,
+            seed: None,
             is_dark: true,
             reduce_transparency: false,
         },
@@ -122,10 +129,20 @@ impl Material {
         }
     }
 
-    /// The same material with `share` of the light on its rim.
-    pub(crate) fn dimmed(self, share: f32) -> Self {
+    /// The same material over a picture, which stays as bright as it is and leaves `share` of the
+    /// light to the rim.
+    pub(crate) fn over_picture(self, share: f32) -> Self {
         Self {
             shine: share,
+            has_words: false,
+            ..self
+        }
+    }
+
+    /// The same material as the drop of `seed`.
+    pub(crate) fn seeded(self, seed: DropSeed) -> Self {
+        Self {
+            seed: Some(seed),
             ..self
         }
     }
@@ -134,10 +151,16 @@ impl Material {
     pub(crate) fn lay(&self, modifier: Modifier, shape: LiquidShape, tint: Color) -> Modifier {
         let glass = self.glass(shape, tint);
         let height = self.value(GlassKnob::Wave);
-        match local_tide().filter(|_| height > 0.0 && !self.reduce_transparency) {
-            Some(tide) => modifier.glass_effect_with(glass, move || GlassDynamics {
-                ripple: Some(tide.frame().ripple(height)),
-                ..GlassDynamics::default()
+        let feels = height > 0.0 || glass.lens.is_some();
+        let seed = self.seed.unwrap_or_else(DropSeed::here);
+        match local_tide().filter(|_| feels && !self.reduce_transparency) {
+            Some(tide) => modifier.glass_effect_with(glass, move || {
+                let frame = tide.frame();
+                GlassDynamics {
+                    ripple: Some(frame.ripple(height, seed)),
+                    lean: Some(tide.lean(&frame)),
+                    ..GlassDynamics::default()
+                }
             }),
             None => modifier.glass_effect(glass),
         }
@@ -196,13 +219,14 @@ impl Material {
             .touch(GlassTouch::Lift);
         glass.adaptive_frost = self.value(GlassKnob::Frost);
         glass.specular_highlight = Some(self.rim());
-        let line = self.value(GlassKnob::InnerLine) * self.shine;
-        let glint = self.value(GlassKnob::Glints) * self.shine;
-        glass.inner_rim = (line > 0.0 || glint > 0.0).then(|| GlassInnerRim {
-            depth_dp: self.value(GlassKnob::GlowDepth),
-            amount: line,
-            angle_radians: INNER_LIGHT,
-            glint,
+        let width = self.value(GlassKnob::LensWidth);
+        glass.lens = (width > 0.0).then(|| GlassLens {
+            width_dp: width,
+            thickness_dp: self.value(GlassKnob::LensDepth),
+            bulge: self.value(GlassKnob::LensBulge),
+            shine: self.value(GlassKnob::LensLight) * self.shine,
+            // Dark words need the light of the day behind them.
+            calm: if self.is_dark && self.has_words { self.value(GlassKnob::LensCalm) } else { 0.0 },
         });
         glass.contour_highlight = Some(GlassContourHighlight {
             height_dp: OUTLINE_DP,

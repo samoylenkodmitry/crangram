@@ -54,6 +54,7 @@ mod dialog_rows;
 mod dialog_snooze;
 mod dice_roll_view;
 mod drop_handler;
+mod drop_seed;
 mod dye;
 mod effects_dice_emoji_ui;
 mod emoji_suggestions_ui;

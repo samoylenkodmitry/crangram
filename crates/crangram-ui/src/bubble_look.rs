@@ -29,14 +29,14 @@ impl BubbleLook {
     }
 
     const DROP: Self = Self {
-        text: 17.0,
-        name: 16.5,
-        time: 15.0,
+        text: 18.0,
+        name: 18.0,
+        time: 15.5,
         ticks: 22.0,
-        corner: 30.0,
-        join: 30.0,
-        side: 20.0,
-        over: 13.0,
+        corner: 38.0,
+        join: 38.0,
+        side: 21.0,
+        over: 14.0,
         line_gap: 1.0,
         avatar: 64.0,
         gaps: [0.0, 4.0],
@@ -61,7 +61,7 @@ impl BubbleLook {
     /// The widest bubble in a chat of `width`.
     pub(crate) fn widest(self, width: f32) -> f32 {
         if self.is_drop {
-            (width * 0.72).clamp(200.0, 520.0)
+            (width * 0.77).clamp(200.0, 520.0)
         } else {
             (width * 0.75).clamp(210.0, 500.0)
         }

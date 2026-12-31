@@ -198,11 +198,13 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
     let glass = glass_vm.get().glass().collectAsState();
     let has_clear_glass =
         derivedStateOf(move || glass.with(|tuning| tuning.style() == GlassStyle::Clear)).get();
-    let colors = if has_clear_glass && !appearance_prefs.reduce_transparency {
+    let is_clear = has_clear_glass && !appearance_prefs.reduce_transparency;
+    let colors = if is_clear {
         colors.on_clear_glass()
     } else {
         colors
     };
+    crate::theme::set_type_on_clear_glass(is_clear.then_some(colors.window_bg));
     ApplySystemBars(colors.is_dark);
     let locked = lock_state.is_some_and(|state| !state.admits_content());
     ProtectScreenCapture(locked);

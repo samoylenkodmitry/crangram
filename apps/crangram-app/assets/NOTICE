@@ -2,6 +2,8 @@
 
 - `NotoSansMerged.ttf` and `NotoSansBold.ttf`: Google Noto Sans, licensed under
   the SIL Open Font License, Version 1.1 (OFL-1.1).
+- `NotoSansMedium.ttf`: a weight between those two, drawn from them by
+  `scripts/fonts/medium.py`, under the same licence.
 - `TwemojiMozilla.ttf`: Mozilla Twemoji COLR/CPAL color emoji font — build and
   font code under Apache License 2.0, Twemoji artwork by Twitter / jdecked
   under Creative Commons Attribution 4.0 International (CC BY 4.0).

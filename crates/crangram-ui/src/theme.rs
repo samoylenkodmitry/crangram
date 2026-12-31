@@ -417,6 +417,8 @@ pub(crate) fn identicon_shade(level: u8) -> Color {
 
 thread_local! {
     static ACTIVE_TEXT_SCALE: Cell<f32> = const { Cell::new(1.0) };
+    // The shade behind words on clear glass.
+    static ACTIVE_SHADE: Cell<Option<Color>> = const { Cell::new(None) };
 }
 
 pub(crate) fn set_active_text_scale(scale: f32) {
@@ -428,37 +430,49 @@ pub(crate) fn active_text_scale() -> f32 {
     ACTIVE_TEXT_SCALE.with(Cell::get)
 }
 
-pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
-    TextStyle::from_span_style(SpanStyle {
+/// Sets the type for clear glass over a page of the colour `page`, or for any other glass.
+///
+/// The background shows between the letters there. Heavier strokes and a soft shade in the colour
+/// of the page keep them readable over a bright spot.
+pub(crate) fn set_type_on_clear_glass(page: Option<Color>) {
+    ACTIVE_SHADE.with(|slot| slot.set(page.map(|page| page.with_alpha(0.85))));
+}
+
+fn span_style(size: f32, weight: FontWeight, color: Color) -> SpanStyle {
+    const BLUR: f32 = 5.0;
+    const TIGHT: f32 = -0.012;
+    let plain = SpanStyle {
         color: Some(color),
         font_size: TextUnit::Sp(size * active_text_scale()),
         font_weight: Some(weight),
         ..SpanStyle::default()
-    })
+    };
+    let Some(shade) = ACTIVE_SHADE.with(Cell::get) else {
+        return plain;
+    };
+    SpanStyle {
+        font_weight: Some(if weight == FontWeight::NORMAL {
+            FontWeight::MEDIUM
+        } else {
+            weight
+        }),
+        letter_spacing: TextUnit::Em(TIGHT),
+        shadow: Some(cranpose::text::Shadow {
+            color: shade,
+            offset: cranpose::prelude::Point::new(0.0, 1.0),
+            blur_radius: BLUR,
+        }),
+        ..plain
+    }
 }
 
-/// The style of words that stand on the background itself under clear glass. A soft shadow in the
-/// colour of the page keeps them readable over a bright spot.
-pub(crate) fn on_background(mut style: TextStyle, palette: CrangramPalette) -> TextStyle {
-    const BLUR: f32 = 7.0;
-    if crate::live_glass::is_clear() {
-        style.span_style.shadow = Some(cranpose::text::Shadow {
-            color: palette.window_bg.with_alpha(0.8),
-            blur_radius: BLUR,
-            ..cranpose::text::Shadow::default()
-        });
-    }
-    style
+pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
+    TextStyle::from_span_style(span_style(size, weight, color))
 }
 
 pub(crate) fn centered_text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
     TextStyle::new(
-        SpanStyle {
-            color: Some(color),
-            font_size: TextUnit::Sp(size * active_text_scale()),
-            font_weight: Some(weight),
-            ..SpanStyle::default()
-        },
+        span_style(size, weight, color),
         ParagraphStyle {
             text_align: TextAlign::Center,
             ..ParagraphStyle::default()

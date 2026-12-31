@@ -27,14 +27,14 @@ fn soft(p: vec2<f32>) -> f32 {
 
 fn sky(q: vec2<f32>, day: f32) -> vec3<f32> {
     let up = clamp(q.y / SKY_ROOM, 0.0, 1.2);
-    let zenith = dusk_or_day(vec3<f32>(0.0065, 0.0155, 0.0480), vec3<f32>(0.40, 0.58, 0.80), day);
-    let middle = dusk_or_day(vec3<f32>(0.0270, 0.0400, 0.0980), vec3<f32>(0.66, 0.77, 0.88), day);
-    let low = dusk_or_day(vec3<f32>(0.1050, 0.0620, 0.0900), vec3<f32>(0.96, 0.90, 0.84), day);
+    let zenith = dusk_or_day(vec3<f32>(0.0008, 0.0230, 0.0640), vec3<f32>(0.40, 0.58, 0.80), day);
+    let middle = dusk_or_day(vec3<f32>(0.0120, 0.0580, 0.1300), vec3<f32>(0.66, 0.77, 0.88), day);
+    let low = dusk_or_day(vec3<f32>(0.0460, 0.0880, 0.1560), vec3<f32>(0.96, 0.90, 0.84), day);
     var colour = mix(low, middle, smoothstep(0.0, 0.48, up));
     colour = mix(colour, zenith, smoothstep(0.36, 1.0, up));
-    let to_sun = (q - SUN) * vec2<f32>(0.75, 1.5);
-    let near = exp2(-dot(to_sun, to_sun) * 12.0);
-    return colour + dusk_or_day(vec3<f32>(0.200, 0.074, 0.030), vec3<f32>(0.22, 0.14, 0.05), day) * near;
+    let to_sun = (q - SUN - vec2<f32>(0.12, 0.06)) * vec2<f32>(0.9, 1.7);
+    let near = exp2(-dot(to_sun, to_sun) * 15.0);
+    return colour + dusk_or_day(vec3<f32>(0.420, 0.120, 0.060), vec3<f32>(0.22, 0.14, 0.05), day) * near;
 }
 
 fn clouds(q: vec2<f32>, day: f32, drift: f32) -> vec4<f32> {
@@ -47,9 +47,9 @@ fn clouds(q: vec2<f32>, day: f32, drift: f32) -> vec4<f32> {
     let thick = a + 0.50 * b + 0.24 * c;
     let cover = smoothstep(-0.02, 0.44, thick) * smoothstep(0.05, 0.22, q.y);
     // The low light catches the lower edge.
-    let lit = smoothstep(0.50, 0.05, thick) * exp2(-squared(q.x - SUN.x) * 3.2) * smoothstep(0.62, 0.12, q.y);
-    let shade = dusk_or_day(vec3<f32>(0.0300, 0.0340, 0.0700), vec3<f32>(0.80, 0.86, 0.93), day);
-    let edge = dusk_or_day(vec3<f32>(0.300, 0.112, 0.092), vec3<f32>(1.10, 1.00, 0.92), day);
+    let lit = smoothstep(0.50, 0.05, thick) * exp2(-squared(q.x - SUN.x - 0.12) * 9.0) * smoothstep(0.62, 0.12, q.y);
+    let shade = dusk_or_day(vec3<f32>(0.0230, 0.0520, 0.1050), vec3<f32>(0.80, 0.86, 0.93), day);
+    let edge = dusk_or_day(vec3<f32>(0.520, 0.150, 0.110), vec3<f32>(1.10, 1.00, 0.92), day);
     return vec4<f32>(mix(shade, edge, lit), cover * mix(0.80, 0.74, day));
 }
 
@@ -78,7 +78,7 @@ fn above(place: Place, q: vec2<f32>, day: f32) -> vec3<f32> {
     colour = mix(colour, veil.rgb, veil.a);
     colour = with_still(colour, still_at(place.uv + place.wave.push * 0.006 / place.scale));
     // Mist lies on the water.
-    let mist = dusk_or_day(vec3<f32>(0.050, 0.044, 0.060), vec3<f32>(0.90, 0.91, 0.90), day);
+    let mist = dusk_or_day(vec3<f32>(0.020, 0.046, 0.070), vec3<f32>(0.90, 0.91, 0.90), day);
     let rolls = 0.65 + 0.35 * soft(vec2<f32>(q.x * 5.0, q.y * 24.0) + 0.3 * turned(place.drift));
     return mix(colour, mist, mix(0.30, 0.66, day) * exp2(-q.y * 46.0) * rolls);
 }
@@ -102,7 +102,7 @@ fn running(p: vec2<f32>, turns: f32, drift: f32) -> vec2<f32> {
 // Ripples at a place on the water. `far` tells how much water one pixel holds.
 fn ripples(at: vec2<f32>, far: f32, drift: f32) -> vec2<f32> {
     // The wind blows towards the eye, so the crests lie across the view.
-    let long = at * vec2<f32>(0.36, 1.0);
+    let long = at * vec2<f32>(0.20, 1.0);
     var slope = 0.45 * turned_by(running(turned_by(long, 0.24) * 5.0, 19.0, drift), -0.24) / (1.0 + squared(far * 5.0));
     slope += 0.62 * turned_by(running(turned_by(long, -0.30) * 17.0 + 3.7, 59.0, drift), 0.30) / (1.0 + squared(far * 17.0));
     slope += 0.66 * turned_by(running(turned_by(long, 0.17) * 52.0 + 8.1, 127.0, drift), -0.17) / (1.0 + squared(far * 52.0));
@@ -127,34 +127,35 @@ fn water(place: Place, x: f32, below: f32, unit: f32, day: f32) -> vec3<f32> {
     let image = mirrored(place, seen, unit, day);
 
     // The body of the water, and the bed under its near part.
-    let deep = dusk_or_day(vec3<f32>(0.0026, 0.0190, 0.0275), vec3<f32>(0.26, 0.49, 0.56), day);
-    let shallow = dusk_or_day(vec3<f32>(0.0050, 0.0390, 0.0420), vec3<f32>(0.40, 0.66, 0.64), day);
+    let deep = dusk_or_day(vec3<f32>(0.0004, 0.0270, 0.0440), vec3<f32>(0.26, 0.49, 0.56), day);
+    let shallow = dusk_or_day(vec3<f32>(0.0008, 0.0430, 0.0490), vec3<f32>(0.40, 0.66, 0.64), day);
     var body = mix(deep, shallow, smoothstep(0.15, 1.45, below) * (0.7 + 0.3 * gust));
-    let clear = smoothstep(1.12, 1.58, below + 0.45 * abs(x));
+    let clear = smoothstep(1.20, 1.62, below + 0.30 * abs(x));
     if (clear > 0.0) {
         // The slope of the water moves the stone one sees.
         let moved = 0.055 * slope / (BED_STONES * depth) * vec2<f32>(1.0, -0.52 / depth);
         let bed = still_at(place.uv + moved * unit / place.scale);
         let web = pow(clamp(1.0 - 0.9 * abs(slope.x + 0.6 * slope.y), 0.0, 1.0), 6.0);
-        let stony = unpacked(bed.rgb) * (0.80 + 0.65 * web);
+        let stony = unpacked(bed.rgb) * (0.62 + 1.70 * web);
         body = mix(body, stony, clear * mix(0.74, 0.62, day) * bed.a);
     }
-    var colour = mix(body, image, mirror);
+    var colour = mix(body, image, mirror * mix(0.62, 1.0, day));
     // Every ripple leans towards the sky or away.
     let lean = clamp(slope.y * 0.5, -0.6, 1.0);
-    colour *= 1.0 + mix(0.55, 0.20, day) * lean;
-    colour += dusk_or_day(vec3<f32>(0.0060, 0.0150, 0.0240), vec3<f32>(0.05, 0.05, 0.04), day) * max(lean, 0.0) * exp2(-below * 0.8);
+    colour *= 1.0 + mix(0.72, 0.20, day) * lean;
+    colour += dusk_or_day(vec3<f32>(0.0040, 0.0240, 0.0380), vec3<f32>(0.05, 0.05, 0.04), day) * max(lean, 0.0) * exp2(-below * 0.8);
 
     // The last light and the lamps of the cabin run towards the eye in broken lines.
     let steep = clamp(0.5 + 0.62 * slope.y, 0.0, 1.0);
     let facet = steep * steep * steep * steep;
-    let sun_line = (x + slope.x * 0.060 - SUN.x) / (0.026 + 0.018 * below);
-    let sun_path = exp2(-sun_line * sun_line * 1.4) * exp2(-below * 1.5);
-    let gold = dusk_or_day(vec3<f32>(1.15, 0.440, 0.125), vec3<f32>(0.42, 0.36, 0.26), day);
+    let sun_line = (x + slope.x * 0.034 - SUN.x) / (0.030 + 0.014 * below);
+    let sun_path = exp2(-sun_line * sun_line * 1.4) * exp2(-below * 1.9);
+    // The far light has the colour of the peak, the near one that of a flame.
+    let gold = dusk_or_day(mix(vec3<f32>(1.90, 0.470, 0.150), vec3<f32>(1.70, 0.640, 0.110), smoothstep(0.1, 0.8, below)), vec3<f32>(0.42, 0.36, 0.26), day);
     colour += gold * sun_path * (0.05 + 1.60 * facet);
-    let lamp_line = (x + slope.x * 0.050 - CABIN.x) / (0.034 + 0.022 * below);
+    let lamp_line = (x + slope.x * 0.030 - CABIN.x) / (0.030 + 0.014 * below);
     let lamp_path = exp2(-lamp_line * lamp_line * 1.6) * exp2(-below * 4.6);
-    colour += dusk_or_day(vec3<f32>(0.42, 0.165, 0.040), vec3<f32>(0.10, 0.07, 0.04), day) * lamp_path * (0.12 + 0.95 * facet);
+    colour += dusk_or_day(vec3<f32>(1.70, 0.520, 0.045), vec3<f32>(0.10, 0.07, 0.04), day) * lamp_path * (0.12 + 0.95 * facet);
 
     // A ring lifts the light of the sky, and a finger brings a light of its own.
     let sky_shine = dusk_or_day(vec3<f32>(0.060, 0.110, 0.150), vec3<f32>(0.30, 0.30, 0.28), day);
@@ -164,7 +165,21 @@ fn water(place: Place, x: f32, below: f32, unit: f32, day: f32) -> vec3<f32> {
     return colour;
 }
 
-fn surface(place: Place) -> vec3<f32> {
+// The view leans to a finger, the near water more than the far peaks. The scene is drawn a little
+// larger than the window, so no edge of it comes into sight.
+const LEAN_ROOM: f32 = 0.024;
+
+fn leaned(seen: Place) -> Place {
+    var place = seen;
+    let finger = seen.uv + seen.lamp.xy / seen.scale - 0.5;
+    let near = mix(0.35, 1.0, smoothstep(0.1, 1.0, seen.uv.y));
+    place.uv = 0.5 + (seen.uv - 0.5) * (1.0 - LEAN_ROOM) - finger * (LEAN_ROOM * near * min(seen.lamp.z * 1.6, 1.0));
+    place.at = place.uv * seen.scale;
+    return place;
+}
+
+fn surface(seen: Place) -> vec3<f32> {
+    let place = leaned(seen);
     let day = place.day;
     let unit = scene_unit(place.scale);
     let x = (place.at.x - 0.5 * place.scale.x) / unit;

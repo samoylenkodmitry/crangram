@@ -3,6 +3,7 @@
 use cranpose::prelude::*;
 
 use crate::{
+    icons::{IconKind, VectorIcon},
     line_icons::LineIcon,
     live_glass::is_clear,
     theme::CrangramPalette,
@@ -41,9 +42,11 @@ pub(crate) fn SavedAvatar(size: f32, palette: CrangramPalette) {
                 Modifier::empty()
                     .size_points(disc, disc)
                     .rounded_corners(disc * 0.5)
-                    .background_brush(Brush::vertical_gradient(vec![TOP, BOTTOM], 0.0, disc)),
+                    .draw_behind(move |scope| {
+                        scope.draw_rect(Brush::vertical_gradient(vec![TOP, BOTTOM], 0.0, disc));
+                    }),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || crate::line_icons::LineIconView(LineIcon::Bookmark, Color::WHITE, disc * 0.5),
+                move || VectorIcon(IconKind::Line(LineIcon::Bookmark), Color::WHITE, disc * 0.5),
             );
             crate::glass::Bubble(size, palette);
         },
