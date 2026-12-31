@@ -131,6 +131,7 @@ mod cdn;
 mod channel_direct_messages;
 mod channel_feed;
 pub mod chat_settings;
+mod invoice;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
     ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
@@ -202,6 +203,8 @@ pub use emoji_suggestions::{
 };
 pub mod error;
 pub mod extended_profile;
+mod stars_balance;
+pub use stars_balance::{StarAmount, StarsBalance};
 mod fact_check;
 pub use fact_check::MessageFactCheck;
 mod folders;

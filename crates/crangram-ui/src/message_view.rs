@@ -26,8 +26,8 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
-        Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
-        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HapticFeedback,
+        Alignment, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column, ColumnSpec,
+        CornerRadii, DragAndDropTarget, DragHover, DroppedData, HapticFeedback,
         HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems,
         LazyListScope, LazyListState, LinearArrangement, Modifier, PaddingValues, Point,
         PointerEventKind, Rect, RoundedCornerShape, Row, RowSpec, Size, SwipeDismissDirection,
@@ -845,7 +845,7 @@ pub(crate) fn MessagePane(
                 });
             }
             if tail_outgoing || list_state.first_visible_item_index_non_reactive() <= 1 {
-                list_state.animate_scroll_to_item(0, 0.0);
+                trail.show_row(0, 0.0);
                 unseen_below.set(0);
             } else {
                 unseen_below.set(unseen_below.get_non_reactive().saturating_add(1));
@@ -1362,26 +1362,26 @@ pub(crate) fn MessagePane(
                                         let arrives = rememberEntrance(&arrivals_body, &msg);
                                         let on_reply = (can_post
                                             && !msg.is_service
-                                            && msg.delivery != DeliveryState::Unconfirmed)
-                                            .then(|| {
-                                                let reply_id = msg.id;
-                                                let preview_reply: String = if msg.text.is_empty() {
-                                                    "Attachment".to_owned()
-                                                } else {
-                                                    msg.text.chars().take(48).collect()
-                                                };
-                                                Callback::new(move || {
-                                                    vm.get().on_set_composer_mode(
-                                                        ComposerMode::Reply {
-                                                            message_id: reply_id,
-                                                            preview: preview_reply.clone().into(),
-                                                        },
-                                                    );
-                                                })
-                                            });
+                                            && !msg.delivery.can_recover())
+                                        .then(|| {
+                                            let reply_id = msg.id;
+                                            let preview_reply: String = if msg.text.is_empty() {
+                                                "Attachment".to_owned()
+                                            } else {
+                                                msg.text.chars().take(48).collect()
+                                            };
+                                            Callback::new(move || {
+                                                vm.get().on_set_composer_mode(
+                                                    ComposerMode::Reply {
+                                                        message_id: reply_id,
+                                                        preview: preview_reply.clone().into(),
+                                                    },
+                                                );
+                                            })
+                                        });
                                         let on_quick_react = (!is_secret
                                             && !msg.is_service
-                                            && msg.delivery != DeliveryState::Unconfirmed
+                                            && !msg.delivery.can_recover()
                                             && msg.id > 0
                                             && msg.id <= i64::from(i32::MAX))
                                         .then(|| {
@@ -1482,7 +1482,7 @@ pub(crate) fn MessagePane(
                             unseen_below.get().max(unread_count),
                             palette,
                             move || {
-                                list_state.animate_scroll_to_item(0, 0.0);
+                                trail.show_row(0, 0.0);
                                 unseen_below.set(0);
                             },
                         );
@@ -2551,7 +2551,7 @@ pub(crate) fn MessageItemRow(
         CenteredPillDivider(data.msg.text, palette.sidebar_bg, palette.text_secondary);
         return;
     }
-    let unconfirmed = data.msg.outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
+    let unconfirmed = data.msg.outgoing && data.msg.delivery.can_recover();
     let selecting = !data.selected_ids.get().ids.is_empty();
     let Some(on_reply) = data.on_reply.clone().filter(|_| !unconfirmed && !selecting) else {
         MessageItemRowContent(
@@ -2628,7 +2628,7 @@ fn MessageItemRowContent(
     let haptics = local_haptics().current();
 
     let outgoing = data.msg.outgoing;
-    let unconfirmed = outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
+    let unconfirmed = outgoing && data.msg.delivery.can_recover();
     let msg_id = data.msg.id;
     let bubble_bg = if outgoing {
         palette.bubble_out
@@ -2648,11 +2648,13 @@ fn MessageItemRowContent(
         DeliveryState::Pending => IconKind::Clock,
         DeliveryState::Sent => IconKind::Check,
         DeliveryState::Read => IconKind::DoubleCheck,
-        DeliveryState::Failed | DeliveryState::Unconfirmed => IconKind::Alert,
+        DeliveryState::Failed | DeliveryState::UploadPaused | DeliveryState::Unconfirmed => {
+            IconKind::Alert
+        }
     };
     let delivery_color = if matches!(
         data.msg.delivery,
-        DeliveryState::Failed | DeliveryState::Unconfirmed
+        DeliveryState::Failed | DeliveryState::UploadPaused | DeliveryState::Unconfirmed
     ) {
         palette.danger_red
     } else {
@@ -3203,6 +3205,7 @@ fn MessageItemRowContent(
                                     unconfirmed_message::UnconfirmedMessage(
                                         chat_id,
                                         msg_id,
+                                        msg_body.delivery,
                                         local_document,
                                         palette,
                                         vm,

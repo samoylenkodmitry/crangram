@@ -415,6 +415,14 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::SetDefaultReaction(reaction));
     }
 
+    pub(crate) fn account_details(&self) -> StateFlow<crangram_client::SelfExtendedProfileState> {
+        self.telegram.self_extended_profile()
+    }
+
+    pub(crate) fn on_load_stars(&self) {
+        self.telegram.dispatch(ClientCommand::LoadStarsBalance);
+    }
+
     pub(crate) fn on_load_sessions(&self) {
         self.telegram.dispatch(ClientCommand::LoadActiveSessions);
     }

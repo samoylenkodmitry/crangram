@@ -91,6 +91,7 @@ mod rich_documents;
 mod ringtones;
 mod scheduled;
 mod scheduled_edits;
+mod stars_balance;
 pub(crate) use sync::media_object_id;
 mod scheduled_text;
 mod search_history;
@@ -548,6 +549,7 @@ pub(crate) enum PendingRpc {
         slug: String,
     },
     Devices(devices::Request),
+    StarsBalance(u64),
     Websites(websites::Request),
     GetAllStickers,
     GetStickerSet {
@@ -1680,6 +1682,7 @@ pub struct TelegramClient {
     common_chats_seq: u64,
     saved_music_seq: u64,
     self_extended_seq: u64,
+    stars_balance_seq: u64,
     pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
     pub(crate) active_contact_photo_users: HashSet<i64>,
     forward_batches: HashMap<u64, forwarding::ForwardBatchProgress>,
@@ -2139,6 +2142,7 @@ impl TelegramClient {
             common_chats_seq: 0,
             saved_music_seq: 0,
             self_extended_seq: 0,
+            stars_balance_seq: 0,
             self_extended_profile: crate::SelfExtendedProfileState::default(),
             active_contact_photo_users: HashSet::new(),
             forward_batches: HashMap::new(),
@@ -3118,6 +3122,7 @@ impl TelegramClient {
                     file_reference,
                 );
             }
+            ClientCommand::LoadStarsBalance => stars_balance::load(self),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
             }
@@ -4991,6 +4996,7 @@ impl TelegramClient {
                 social::on_invite_imported(self, seq, body, now_ms);
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
+            PendingRpc::StarsBalance(seq) => stars_balance::receive(self, seq, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
             PendingRpc::GetStickerSet { set_id } => {
@@ -5751,6 +5757,8 @@ impl TelegramClient {
                 let ack = UploadAck::decode(body);
                 if let Some(payload) = self.media.on_upload_result(job_id, ack) {
                     transfers::on_upload_payload_error(self, payload);
+                } else {
+                    outgoing::checkpoint(self, job_id);
                 }
             }
             PendingRpc::GetDhConfig => secret::on_dh_config(self, body),
@@ -6474,6 +6482,10 @@ impl TelegramClient {
             }
             PendingRpc::GetDefaultHistoryTtl | PendingRpc::SetDefaultHistoryTtl { .. } => {
                 history_cleanup::on_default_history_ttl_error(self, &error);
+                return;
+            }
+            PendingRpc::StarsBalance(seq) => {
+                stars_balance::failed(self, seq);
                 return;
             }
             PendingRpc::Devices(request) => {

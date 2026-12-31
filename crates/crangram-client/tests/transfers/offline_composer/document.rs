@@ -290,7 +290,7 @@ fn retry_after_restart_keeps_the_caption_reply_and_silent_flag_during_part_repai
     assert_eq!(finished(&mut app), DeliveryState::Sent);
 }
 
-fn deliver_late_receipt(app: &mut SignedIn, random_id: i64) {
+pub(super) fn deliver_late_receipt(app: &mut SignedIn, random_id: i64) {
     use crangram_tl::api::{enums, types};
     app.deliver(
         types::UpdateShort {

@@ -426,12 +426,7 @@ pub(super) fn on_rich_message_loaded(
                 reader.error = None;
             }
         }
-        super::bot_interactions::ingest_message_markup(
-            c,
-            chat,
-            message_id,
-            m.reply_markup.as_ref(),
-        );
+        super::bot_interactions::ingest_message_markup(c, chat, message_id, &m);
     } else if let Some(reader) = c.rich_docs.open_reader.as_mut()
         && reader.chat == chat
         && reader.message_id == message_id

@@ -43,6 +43,7 @@ mod media_editor_view_model;
 mod media_player_view_model;
 mod media_target;
 pub(crate) use media_target::MediaTarget;
+mod incoming_link_view_model;
 mod member_actions_view_model;
 mod mini_apps_view_model;
 mod new_chat_view_model;
@@ -103,6 +104,7 @@ pub(crate) use group_call_view_model::GroupCallViewModel;
 pub(crate) use group_ephemeral_view_model::GroupEphemeralViewModel;
 pub(crate) use group_moderation_view_model::GroupModerationViewModel;
 pub(crate) use inactivity_editor::InactivityEditor;
+pub(crate) use incoming_link_view_model::IncomingLinkViewModel;
 pub(crate) use instant_view_view_model::InstantViewViewModel;
 pub(crate) use localization_view_model::LocalizationViewModel;
 pub(crate) use media_editor_view_model::{

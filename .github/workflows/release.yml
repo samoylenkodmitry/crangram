@@ -59,7 +59,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake libasound2-dev libdbus-1-dev libgtk-3-dev libudev-dev libwayland-dev \
+            cmake desktop-file-utils libglib2.0-bin libasound2-dev libdbus-1-dev libgtk-3-dev libudev-dev libwayland-dev \
             libwebkit2gtk-4.1-dev libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xinput-dev libxkbcommon-dev pkg-config
       - name: Give curl the token for the GitHub API
@@ -122,6 +122,7 @@ jobs:
             cp "target/${TARGET}/release/${EXECUTABLE}" "$package/"
             cp assets/icon/crangram-512.png "$package/dev.cranpose.crangram.png"
             cp platform/linux/dev.cranpose.crangram.desktop "$package/"
+            python3 -B scripts/release/check_linux_links.py "$package/dev.cranpose.crangram.desktop"
           else
             cp "target/${TARGET}/release/${EXECUTABLE}" "$package/"
             cp assets/icon/crangram.ico "$package/"
@@ -198,8 +199,10 @@ jobs:
           set -euo pipefail
           for apk in platform/android/app/build/outputs/apk/release/app-*-release.apk; do
             "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk" | tee -a certs.txt
-            "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" |
-              python3 scripts/release/check_android_speech.py
+            manifest="$RUNNER_TEMP/crangram-manifest.xml"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$manifest"
+            python3 scripts/release/check_android_speech.py < "$manifest"
+            python3 scripts/release/check_android_links.py < "$manifest"
           done
           grep -q "CN=CranGram" certs.txt || { echo "APK is not signed with the CranGram release key" >&2; exit 1; }
       - name: Stage Android APKs

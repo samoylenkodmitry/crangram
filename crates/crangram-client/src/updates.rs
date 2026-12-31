@@ -189,8 +189,8 @@ pub struct ChatRecord {
     pub is_monoforum: bool,
     /// Linked direct-messages monoforum ID (`Channel.linked_monoforum_id`), if any.
     pub linked_monoforum_id: Option<i64>,
-    /// Whether this channel currently requires paid Telegram Stars for direct messages.
-    pub requires_paid_stars: bool,
+    /// Positive price per message reported by Telegram for this channel or inbox.
+    pub message_price_stars: Option<std::num::NonZeroU64>,
     /// Whether this megagroup has Telegram Forum Topics enabled.
     pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
@@ -726,7 +726,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 broadcast_messages_allowed: false,
                 is_monoforum: false,
                 linked_monoforum_id: None,
-                requires_paid_stars: false,
+                message_price_stars: None,
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
@@ -856,7 +856,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 broadcast_messages_allowed: c.broadcast_messages_allowed,
                 is_monoforum: c.monoforum,
                 linked_monoforum_id: c.linked_monoforum_id,
-                requires_paid_stars: c.send_paid_messages_stars.is_some_and(|stars| stars > 0),
+                message_price_stars: c
+                    .send_paid_messages_stars
+                    .and_then(|amount| u64::try_from(amount).ok())
+                    .and_then(std::num::NonZeroU64::new),
                 is_forum: c.forum,
                 can_post,
                 can_pin,
@@ -921,7 +924,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             broadcast_messages_allowed: false,
             is_monoforum: false,
             linked_monoforum_id: None,
-            requires_paid_stars: false,
+            message_price_stars: None,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -967,7 +970,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             broadcast_messages_allowed: false,
             is_monoforum: c.monoforum,
             linked_monoforum_id: None,
-            requires_paid_stars: false,
+            message_price_stars: None,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -1015,7 +1018,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 broadcast_messages_allowed: false,
                 is_monoforum: false,
                 linked_monoforum_id: None,
-                requires_paid_stars: false,
+                message_price_stars: None,
                 is_forum: false,
                 can_post: false,
                 can_pin: false,
@@ -1071,7 +1074,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             broadcast_messages_allowed: false,
             is_monoforum: false,
             linked_monoforum_id: None,
-            requires_paid_stars: false,
+            message_price_stars: None,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -2316,6 +2319,22 @@ fn format_message_action(
     _chats: &HashMap<i64, ChatRecord>,
 ) -> String {
     match action {
+        enums::MessageAction::PaymentSent(payment) => {
+            let label = if payment.recurring_used {
+                "Subscription renewed"
+            } else if payment.recurring_init {
+                "Subscription started"
+            } else {
+                "Payment sent"
+            };
+            crate::invoice::payment(label, &payment.currency, payment.total_amount)
+        }
+        enums::MessageAction::PaymentSentMe(payment) => {
+            crate::invoice::payment("Payment received", &payment.currency, payment.total_amount)
+        }
+        enums::MessageAction::PaymentRefunded(payment) => {
+            crate::invoice::payment("Payment refunded", &payment.currency, payment.total_amount)
+        }
         enums::MessageAction::PhoneCall(call) => {
             let kind = if call.video {
                 "Video call"
@@ -2853,18 +2872,7 @@ pub(crate) fn extract_media(
             None,
             None,
         ),
-        enums::MessageMedia::Invoice(inv) => (
-            Some(MessageAttachment::InfoCard {
-                badge: "INVOICE".to_owned(),
-                title: inv.title.clone(),
-                subtitle: format!(
-                    "{} {} · {}",
-                    inv.total_amount, inv.currency, inv.description
-                ),
-            }),
-            None,
-            None,
-        ),
+        enums::MessageMedia::Invoice(inv) => (Some(crate::invoice::preview(inv)), None, None),
         enums::MessageMedia::PaidMedia(pm) => (
             Some(MessageAttachment::InfoCard {
                 badge: "PAID MEDIA".to_owned(),

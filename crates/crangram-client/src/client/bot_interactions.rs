@@ -98,16 +98,26 @@ pub(crate) fn ingest_message_markup(
     c: &mut TelegramClient,
     chat: ChatId,
     message_id: i64,
-    markup: Option<&enums::ReplyMarkup>,
+    message: &types::Message,
 ) {
     let key = chat.stable_key();
-    let Some(markup) = markup else {
+    let Some(markup) = message.reply_markup.as_ref() else {
         c.bot_store.remove_inline_keyboard(key, message_id);
         return;
     };
     match markup {
         enums::ReplyMarkup::ReplyInlineMarkup(inline) => {
-            let rows = decode_inline_rows(&inline.rows);
+            let mut rows = decode_inline_rows(&inline.rows);
+            if let Some(enums::MessageMedia::Invoice(invoice)) = message.media.as_ref()
+                && let Some(receipt) = crate::invoice::receipt(invoice)
+                && let Some(button) = rows
+                    .iter_mut()
+                    .flatten()
+                    .find(|button| button.action == InlineButtonAction::Buy)
+            {
+                button.text = "Receipt".into();
+                button.action = InlineButtonAction::Receipt(receipt);
+            }
             if rows.is_empty() {
                 c.bot_store.remove_inline_keyboard(key, message_id);
             } else {

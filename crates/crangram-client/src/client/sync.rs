@@ -1122,6 +1122,7 @@ pub(crate) fn process_updates(c: &mut TelegramClient, updates: enums::Updates, n
 pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, now_ms: u64) {
     let now_secs = unix_time_secs() as i32;
     match upd {
+        enums::Update::StarsBalance(update) => super::stars_balance::changed(c, &update.balance),
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);
         }
@@ -1755,6 +1756,7 @@ pub(crate) fn ingest_users_chats(
                 c.mark_dirty_slices(DirtySlices::CHAT_INFO);
             }
             c.chats.insert(rec.id, rec);
+            super::channel_direct_messages::refresh_price(c, cid);
             super::group_moderation::refresh_rights(c, cid);
             if prev_protected != Some(new_protected) {
                 let protection = if new_protected {
@@ -1996,12 +1998,7 @@ pub(crate) fn ingest_message(
                 effect_id,
             );
         }
-        super::bot_interactions::ingest_message_markup(
-            c,
-            extracted.chat,
-            extracted.message.id,
-            m.reply_markup.as_ref(),
-        );
+        super::bot_interactions::ingest_message_markup(c, extracted.chat, extracted.message.id, m);
         super::rich_documents::ingest_message_rich_doc(
             c,
             extracted.chat,

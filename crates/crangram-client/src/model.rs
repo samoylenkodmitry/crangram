@@ -1114,10 +1114,20 @@ pub enum DeliveryState {
     Sent,
     /// Read by the peer.
     Read,
+    /// An incomplete document upload awaits an explicit resume or dismissal.
+    UploadPaused,
     /// The cloud message lost its receipt. The original request can be retried.
     Unconfirmed,
     /// Failed to send.
     Failed,
+}
+
+impl DeliveryState {
+    /// Whether the local outbox offers a retry or dismissal for this state.
+    #[must_use]
+    pub const fn can_recover(self) -> bool {
+        matches!(self, Self::UploadPaused | Self::Unconfirmed)
+    }
 }
 
 /// An ordinary cloud edit that needs review after a missing receipt.
@@ -1215,7 +1225,7 @@ impl ChatMessage {
         if !self.outgoing
             || !matches!(
                 self.delivery,
-                DeliveryState::Pending | DeliveryState::Unconfirmed
+                DeliveryState::Pending | DeliveryState::UploadPaused | DeliveryState::Unconfirmed
             )
         {
             return None;
@@ -3622,6 +3632,8 @@ pub enum ClientCommand {
         /// Telegram file reference bytes.
         file_reference: Vec<u8>,
     },
+    /// Requests the current account's read-only Telegram Stars balance.
+    LoadStarsBalance,
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).

@@ -75,6 +75,7 @@ pub(super) fn save(
         target,
         row,
         &Document {
+            stage: document::Stage::Submitted,
             file_id,
             kind,
             silent: request.silent,
@@ -91,6 +92,7 @@ pub(in crate::client) enum DocumentProblem {
 
 impl DocumentProblem {
     pub(in crate::client) fn report(self, c: &mut TelegramClient, chat: crate::ChatId, id: i64) {
+        let mut paused = false;
         // A temporary storage error should leave Retry available.
         if !matches!(self, Self::Unreadable)
             && let Some(row) = c
@@ -99,12 +101,15 @@ impl DocumentProblem {
                 .and_then(|rows| rows.iter_mut().find(|row| row.id == id && row.outgoing))
             && let Some(MessageAttachment::Document { downloaded, .. }) = &mut row.attachment
         {
+            paused = row.delivery == crate::DeliveryState::UploadPaused;
             *downloaded = false;
             // Keep the receipt record, but never restore a rejected cache entry as available.
             storage::discard_upload(&mut c.cached_media_keys, chat, id);
         }
         c.status_banner = Some(
             match self {
+                Self::Missing if paused => "The original file is unavailable. Attach it again.",
+                Self::Changed if paused => "The original file has changed. Attach it again.",
                 Self::Missing => "The original file is unavailable. Telegram may still deliver it.",
                 Self::Changed => "The original file has changed. Telegram may still deliver it.",
                 Self::Unreadable => "CranGram could not read the file. Try again.",

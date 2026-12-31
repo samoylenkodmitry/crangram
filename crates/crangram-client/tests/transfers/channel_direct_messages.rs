@@ -504,11 +504,13 @@ fn channel_inbox_permission_keeps_zero_stars_and_paid_channel_is_refused() {
         channel: ChatId::Channel(BROADCAST_ID),
     });
     app.client.tick();
-    assert!(
+    assert_eq!(
         app.client
             .snapshot()
             .channel_direct_messages
-            .channel_requires_paid_stars
+            .price_stars
+            .map(std::num::NonZeroU64::get),
+        Some(50)
     );
 
     // Sending to a paid Stars channel is refused honestly.
@@ -525,8 +527,31 @@ fn channel_inbox_permission_keeps_zero_stars_and_paid_channel_is_refused() {
             .channel_direct_messages
             .error
             .as_deref()
-            .is_some_and(|e| e.contains("Stars"))
+            .is_some_and(|e| e.contains("50 Stars"))
     );
+
+    // The price of a linked inbox takes precedence over the broadcast record.
+    app.deliver(
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![sample_channel(
+                MONOFORUM_ID,
+                "Inbox",
+                true,
+                Some(BROADCAST_ID),
+                Some(1),
+            )],
+            date: 1_760_000_499,
+            seq: 0,
+        }
+        .to_bytes(),
+    );
+    assert!(app.tick_until(|c| {
+        let inbox = &c.snapshot_ref().channel_direct_messages;
+        inbox.price_notice().as_deref() == Some("1 Star per message. Paid sending is unavailable.")
+            && inbox.error.is_none()
+    }));
 
     // Admin enabling free direct messages always sends send_paid_messages_stars = 0.
     app.client
@@ -538,9 +563,10 @@ fn channel_inbox_permission_keeps_zero_stars_and_paid_channel_is_refused() {
     assert!(app.tick_until(|_| seen_perm.lock().expect("lock").is_some()));
     assert_eq!(*seen_perm.lock().expect("lock"), Some((true, 0)));
     assert!(
-        !app.client
+        app.client
             .snapshot()
             .channel_direct_messages
-            .channel_requires_paid_stars
+            .price_stars
+            .is_none()
     );
 }
