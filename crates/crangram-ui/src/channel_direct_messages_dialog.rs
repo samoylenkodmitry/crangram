@@ -96,14 +96,16 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
                                 },
                             );
 
-                            if st.channel_requires_paid_stars {
+                            if let Some(notice) = st.price_notice() {
                                 Text(
-                                    "This channel requires paid Telegram Stars for direct messages (not supported in CranGram).",
+                                    notice,
                                     Modifier::empty().test_tag("channel-dm-paid-notice"),
                                     text_style(12.0, FontWeight::MEDIUM, palette.warning_amber),
                                 );
                             }
-                            if let Some(err) = &st.error {
+                            if let Some(err) = &st.error
+                                && st.price_notice().as_ref() != Some(err)
+                            {
                                 Text(
                                     err.clone(),
                                     Modifier::empty().test_tag("channel-dm-error"),
@@ -320,7 +322,7 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
                                     palette,
                                 );
                                 let sending = st.sending;
-                                let blocked_paid = st.channel_requires_paid_stars;
+                                let blocked_paid = st.price_stars.is_some();
                                 Row(
                                     Modifier::empty().fill_max_width(),
                                     RowSpec::new()

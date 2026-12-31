@@ -110,8 +110,8 @@ pub struct ChannelDirectMessagesState {
     pub inbox_enabled: bool,
     /// Whether the signed-in user has admin rights to toggle channel inbox permissions.
     pub can_manage_inbox: bool,
-    /// Whether the channel currently enforces paid Telegram Stars for direct messages.
-    pub channel_requires_paid_stars: bool,
+    /// Price of one message in the linked inbox. Free inboxes have no price.
+    pub price_stars: Option<std::num::NonZeroU64>,
     /// Whether `messages.getSavedDialogs` is loading the monoforum inbox threads.
     pub loading_threads: bool,
     /// Subscriber threads inside the channel's monoforum inbox.
@@ -132,4 +132,13 @@ pub struct ChannelDirectMessagesState {
     pub status_message: Option<String>,
     /// Latest validation, free-policy refusal, or RPC error.
     pub error: Option<String>,
+}
+
+impl ChannelDirectMessagesState {
+    /// Describe the current price without offering to pay it.
+    #[must_use]
+    pub fn price_notice(&self) -> Option<String> {
+        let price = crate::invoice::stars_label(self.price_stars?.get());
+        Some(format!("{price} per message. Paid sending is unavailable."))
+    }
 }

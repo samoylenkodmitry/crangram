@@ -180,3 +180,36 @@ fn bot_start_commands_reply_keyboard_and_inline_results_dispatch_commands() {
         ClientCommand::DismissReplyKeyboard { chat } if *chat == CHAT
     )));
 }
+
+#[test]
+fn a_receipt_opens_the_existing_message_without_dispatching_a_purchase() {
+    let mut snap = conversation();
+    snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::InfoCard {
+        badge: "TEST RECEIPT".into(),
+        title: "Notebook".into(),
+        subtitle: "1.45 USD".into(),
+    });
+    snap.bot_inline_keyboards.push((
+        1,
+        MessageInlineKeyboard {
+            rows: vec![vec![InlineKeyboardButton {
+                text: "Receipt".into(),
+                action: InlineButtonAction::Receipt(13),
+            }]],
+        },
+    ));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.find_by_text("TEST RECEIPT").assert_exists();
+    robot.find_by_text("1.45 USD").assert_exists();
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("inline-btn-1-0-0").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [ClientCommand::JumpToMessage {
+            chat: CHAT,
+            message_id: 13
+        }]
+    ));
+}

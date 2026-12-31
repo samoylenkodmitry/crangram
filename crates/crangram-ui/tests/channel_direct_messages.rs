@@ -25,7 +25,7 @@ fn channel_direct_inbox_dialog_toggles_permission_reviews_suggestions_and_sends(
         monoforum_chat: Some(ChatId::Channel(7_700)),
         inbox_enabled: true,
         can_manage_inbox: true,
-        channel_requires_paid_stars: false,
+        price_stars: None,
         threads: vec![ChannelDirectThreadSummary {
             peer: subscriber,
             title: "Alice".into(),
@@ -104,4 +104,32 @@ fn channel_direct_inbox_dialog_toggles_permission_reviews_suggestions_and_sends(
             ..
         } if *peer == subscriber
     )));
+}
+
+#[test]
+fn a_paid_inbox_discloses_the_price_and_disables_sending() {
+    let mut snap = conversation();
+    snap.channel_direct_messages = ChannelDirectMessagesState {
+        channel: Some(ChatId::Channel(7_100)),
+        channel_title: "Daily Updates".into(),
+        monoforum_chat: Some(ChatId::Channel(7_700)),
+        inbox_enabled: true,
+        active_peer: Some(ChatId::User(4_200)),
+        price_stars: std::num::NonZeroU64::new(50),
+        ..Default::default()
+    };
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot
+        .find_by_text("50 Stars per message. Paid sending is unavailable.")
+        .assert_exists();
+    assert!(robot.find_by_tag("channel-dm-send").click());
+    robot.wait_for_motion();
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendChannelDirectMessage { .. }))
+    );
 }

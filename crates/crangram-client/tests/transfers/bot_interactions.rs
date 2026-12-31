@@ -175,6 +175,27 @@ fn bot_message(
     }))
 }
 
+fn paid_invoice(peer: enums::Peer, markup: enums::ReplyMarkup) -> enums::Message {
+    let mut msg = bot_message(10, peer, "", markup);
+    if let enums::Message::Message(item) = &mut msg {
+        item.media = Some(enums::MessageMedia::Invoice(Box::new(
+            types::MessageMediaInvoice {
+                title: "Notebook".into(),
+                description: "Hardcover".into(),
+                currency: "USD".into(),
+                total_amount: 145,
+                receipt_msg_id: Some(13),
+                shipping_address_requested: false,
+                test: true,
+                photo: None,
+                start_param: String::new(),
+                extended_media: None,
+            },
+        )));
+    }
+    msg
+}
+
 #[test]
 fn bot_discovery_start_reply_keyboard_and_inline_callbacks() {
     let bot_peer = enums::Peer::User(types::PeerUser { user_id: 901 });
@@ -394,6 +415,7 @@ fn bot_discovery_start_reply_keyboard_and_inline_callbacks() {
             });
             let slice = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
                 messages: vec![
+                    paid_invoice(bot_peer.clone(), inline_markup.clone()),
                     bot_message(11, bot_peer.clone(), "Choose action:", inline_markup),
                     bot_message(12, bot_peer.clone(), "Confirm?", reply_kb),
                 ],
@@ -476,6 +498,15 @@ fn bot_discovery_start_reply_keyboard_and_inline_callbacks() {
         .1;
     assert_eq!(kb11.rows[0].len(), 3);
     assert_eq!(kb11.rows[0][2].action, InlineButtonAction::Buy);
+    let receipt = &snap
+        .bot_inline_keyboards
+        .iter()
+        .find(|(id, _)| *id == 10)
+        .expect("invoice keyboard")
+        .1
+        .rows[0][2];
+    assert_eq!(receipt.text, "Receipt");
+    assert_eq!(receipt.action, InlineButtonAction::Receipt(13));
 
     // 2. StartBot sends start_param.
     app.client.dispatch(ClientCommand::StartBot {

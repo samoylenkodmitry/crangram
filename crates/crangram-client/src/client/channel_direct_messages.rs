@@ -22,6 +22,41 @@ use crate::{
 const MAX_THREADS_PAGE: i32 = 40;
 const MAX_HISTORY_PAGE: i32 = 40;
 
+// Telegram places the price on the linked monoforum. Prefer that record,
+// including an explicit free inbox, when both records have arrived.
+fn inbox_price(
+    c: &TelegramClient,
+    channel: ChatId,
+    inbox: Option<ChatId>,
+) -> Option<std::num::NonZeroU64> {
+    let record = |id| match id {
+        ChatId::Channel(id) => c.chats.get(&id),
+        _ => None,
+    };
+    inbox
+        .and_then(record)
+        .or_else(|| record(channel))
+        .and_then(|rec| rec.message_price_stars)
+}
+
+pub(super) fn refresh_price(c: &mut TelegramClient, updated: ChatId) {
+    let Some(channel) = c.channel_dm.channel else {
+        return;
+    };
+    let inbox = c.channel_dm.monoforum_chat;
+    if updated != channel && Some(updated) != inbox {
+        return;
+    }
+    let price = inbox_price(c, channel, inbox);
+    if c.channel_dm.price_stars != price {
+        if c.channel_dm.error == c.channel_dm.price_notice() {
+            c.channel_dm.error = None;
+        }
+        c.channel_dm.price_stars = price;
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    }
+}
+
 pub(super) fn open_inbox(c: &mut TelegramClient, channel: ChatId) {
     let ChatId::Channel(chan_id) = channel else {
         c.channel_dm = ChannelDirectMessagesState {
@@ -39,7 +74,6 @@ pub(super) fn open_inbox(c: &mut TelegramClient, channel: ChatId) {
     let can_manage_inbox = rec
         .as_ref()
         .is_some_and(|r| r.is_creator || r.can_change_info);
-    let channel_requires_paid_stars = rec.as_ref().is_some_and(|r| r.requires_paid_stars);
     let monoforum_chat = rec.as_ref().and_then(|r| {
         if r.is_monoforum {
             Some(ChatId::Channel(r.id))
@@ -54,7 +88,7 @@ pub(super) fn open_inbox(c: &mut TelegramClient, channel: ChatId) {
         monoforum_chat,
         inbox_enabled,
         can_manage_inbox,
-        channel_requires_paid_stars,
+        price_stars: inbox_price(c, channel, monoforum_chat),
         loading_threads: monoforum_chat.is_some(),
         ..ChannelDirectMessagesState::default()
     };
@@ -199,11 +233,8 @@ pub(super) fn send_direct_message(
     text: String,
     kind: ChannelDirectMessageKind,
 ) {
-    if c.channel_dm.channel_requires_paid_stars {
-        c.channel_dm.error = Some(
-            "This channel requires paid Telegram Stars for direct messages, which CranGram does not authorize."
-                .to_owned(),
-        );
+    if let Some(notice) = c.channel_dm.price_notice() {
+        c.channel_dm.error = Some(notice);
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
     }
@@ -452,11 +483,16 @@ pub(super) fn on_permission_updated(
         && let Some(rec) = c.chats.get_mut(&chan_id)
     {
         rec.broadcast_messages_allowed = enabled;
-        rec.requires_paid_stars = false;
+        rec.message_price_stars = None;
+        if let Some(linked) = rec.linked_monoforum_id
+            && let Some(inbox) = c.chats.get_mut(&linked)
+        {
+            inbox.message_price_stars = None;
+        }
     }
     if c.channel_dm.channel == Some(channel) {
         c.channel_dm.inbox_enabled = enabled;
-        c.channel_dm.channel_requires_paid_stars = false;
+        c.channel_dm.price_stars = None;
         c.channel_dm.error = None;
         c.channel_dm.status_message = Some(if enabled {
             "Free channel direct messages enabled.".to_owned()

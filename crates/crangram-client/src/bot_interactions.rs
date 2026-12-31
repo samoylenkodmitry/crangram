@@ -126,6 +126,8 @@ pub enum InlineButtonAction {
     Game,
     /// Paid checkout button (never auto-authorized; surfaced honestly as unsupported paid action).
     Buy,
+    /// Open an existing receipt in this conversation without initiating checkout.
+    Receipt(i64),
     /// Disabled / non-interactive button.
     Disabled,
 }
