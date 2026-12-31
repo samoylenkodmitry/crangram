@@ -5448,7 +5448,7 @@ impl TelegramClient {
             }
             PendingRpc::ReviewSuggestedPost { msg_id, decision } => {
                 channel_direct_messages::on_suggested_post_reviewed(
-                    self, msg_id, decision, body, now_ms,
+                    self, req_msg_id, msg_id, decision, body, now_ms,
                 );
             }
             PendingRpc::GetWelcomeMessages { chat } => {

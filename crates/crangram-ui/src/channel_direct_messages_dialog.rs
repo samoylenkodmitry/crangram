@@ -492,6 +492,13 @@ fn ChannelDirectMessageCard(
                 Modifier::empty(),
                 text_style(13.0, FontWeight::NORMAL, palette.text_primary),
             );
+            if let Some(fee) = msg.fee_label() {
+                Text(
+                    fee,
+                    Modifier::empty().test_tag(format!("channel-dm-fee-{msg_id}")),
+                    text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+                );
+            }
             if let Some(sp) = msg.suggested_post {
                 let badge = match (sp.status, sp.requires_payment) {
                     (SuggestedPostStatus::Pending, true) => {
@@ -506,7 +513,7 @@ fn ChannelDirectMessageCard(
                     Modifier::empty().test_tag(format!("suggested-post-badge-{msg_id}")),
                     text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
                 );
-                if sp.status == SuggestedPostStatus::Pending {
+                if msg.can_review() {
                     Row(
                         Modifier::empty().fill_max_width(),
                         RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
@@ -520,7 +527,7 @@ fn ChannelDirectMessageCard(
                                     },
                                     palette.accent,
                                     palette.text_on_accent,
-                                    !reviewing,
+                                    reviewing_msg_id.is_none(),
                                     Modifier::empty()
                                         .test_tag(format!("suggested-post-approve-{msg_id}")),
                                     move || {
@@ -537,7 +544,7 @@ fn ChannelDirectMessageCard(
                                 "Reject".into(),
                                 palette.danger_soft,
                                 palette.danger_red,
-                                !reviewing,
+                                reviewing_msg_id.is_none(),
                                 Modifier::empty()
                                     .test_tag(format!("suggested-post-reject-{msg_id}")),
                                 move || {
