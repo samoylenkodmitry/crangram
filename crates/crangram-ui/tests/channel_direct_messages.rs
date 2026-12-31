@@ -115,15 +115,14 @@ fn a_paid_inbox_discloses_the_price_and_disables_sending() {
         monoforum_chat: Some(ChatId::Channel(7_700)),
         inbox_enabled: true,
         active_peer: Some(ChatId::User(4_200)),
+        subscriber: true,
         price_stars: std::num::NonZeroU64::new(50),
         ..Default::default()
     };
     let sent = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    robot
-        .find_by_text("50 Stars per message. Paid sending is unavailable.")
-        .assert_exists();
+    robot.find_by_text("50 Stars per message.").assert_exists();
     assert!(robot.find_by_tag("channel-dm-send").click());
     robot.wait_for_motion();
     assert!(
@@ -132,4 +131,112 @@ fn a_paid_inbox_discloses_the_price_and_disables_sending() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::SendChannelDirectMessage { .. }))
     );
+}
+
+#[test]
+fn subscriber_reviews_one_draft_and_rechecks_after_a_price_change() {
+    use coroflow::MutableStateFlow;
+    use crangram_client::ChannelMessageQuote;
+    let mut snap = conversation();
+    let quote = ChannelMessageQuote {
+        channel: ChatId::Channel(7_100),
+        inbox: ChatId::Channel(7_700),
+        sender: ChatId::User(5),
+        stars: std::num::NonZeroU64::new(12).expect("Stars"),
+        revision: 1,
+    };
+    snap.channel_direct_messages = ChannelDirectMessagesState {
+        channel: Some(quote.channel),
+        channel_title: "Daily Updates".into(),
+        monoforum_chat: Some(quote.inbox),
+        inbox_enabled: true,
+        subscriber: true,
+        active_peer: Some(quote.sender),
+        price_stars: Some(quote.stars),
+        quote: Some(quote),
+        ..Default::default()
+    };
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let updates = MutableStateFlow::new(snap.clone());
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    assert!(!robot.find_by_tag("channel-dm-empty").exists());
+    assert!(!robot.find_by_tag("channel-dm-mode-toggle").exists());
+    assert!(robot.find_by_tag("channel-dm-input").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("A first question"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("channel-dm-send").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Send to Daily Updates for 12 Stars?")
+        .assert_exists();
+    robot.find_by_text("A first question").assert_exists();
+    assert!(robot.find_by_tag("channel-dm-cancel").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("channel-dm-send").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("channel-dm-pay").assert_exists();
+    let revised = ChannelMessageQuote {
+        stars: std::num::NonZeroU64::new(1).expect("Star"),
+        revision: 2,
+        ..quote
+    };
+    snap.channel_direct_messages.price_stars = Some(revised.stars);
+    snap.channel_direct_messages.quote = Some(revised);
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("channel-dm-pay").exists());
+    assert!(!sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::ConfirmChannelMessage { .. }
+            | ClientCommand::SendChannelDirectMessage { .. }
+    )));
+    assert!(robot.find_by_tag("channel-dm-send").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Pay 1 Star and send").assert_exists();
+    assert!(robot.find_by_tag("channel-dm-pay").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::ConfirmChannelMessage { quote, text } =>
+                    Some((*quote, text.as_str())),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![(revised, "A first question")]
+    );
+    snap.channel_direct_messages.quote = None;
+    snap.channel_direct_messages.price_failed = true;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("channel-dm-price-retry").click());
+    robot.wait_for_motion();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::RefreshChannelMessagePrice))
+    );
+    snap.channel_direct_messages.price_failed = false;
+    snap.channel_direct_messages.quote = Some(ChannelMessageQuote {
+        revision: 3,
+        ..revised
+    });
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("channel-dm-send").click());
+    robot.wait_for_motion();
+    robot.find_by_text("A first question").assert_exists();
+    assert!(robot.find_by_tag("channel-dm-pay").click());
+    robot.wait_for_motion();
+    snap.channel_direct_messages.last_sent = Some(42);
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("channel-dm-send").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("channel-dm-pay").exists());
 }

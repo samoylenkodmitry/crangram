@@ -5358,6 +5358,15 @@ pub enum ClientCommand {
         /// Subscriber or sender peer inside the monoforum.
         peer: ChatId,
     },
+    /// Rechecks the signed-in subscriber's current price without sending.
+    RefreshChannelMessagePrice,
+    /// Sends exactly one subscriber message after explicit price confirmation.
+    ConfirmChannelMessage {
+        /// Original quote shown on the confirmation screen.
+        quote: crate::ChannelMessageQuote,
+        /// The reviewed message.
+        text: String,
+    },
     /// Sends a direct message or free suggested post into a channel inbox thread.
     SendChannelDirectMessage {
         /// Subscriber peer inside the monoforum.

@@ -174,8 +174,8 @@ pub use paid_media::PaidPreviewItem;
 mod payment_receipt;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
-    ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
-    SuggestedPostView,
+    ChannelDirectThreadSummary, ChannelInboxPermission, ChannelMessageQuote, SuggestedPostDecision,
+    SuggestedPostStatus, SuggestedPostView,
 };
 pub use channel_feed::{
     ChannelFeedAvailability, ChannelFeedDensity, ChannelFeedState, ChannelFeedTab,

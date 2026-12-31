@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **696 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **699 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 535 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 538 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -857,7 +857,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Keep post permissions independent | Tested | Identical comment and channel message numbers cannot share rights. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Open a reply alert after restart | Device | Verify thread routing, focus and read state on phones. | [Client](crates/crangram-client/tests/transfers/comments.rs) |
 | Mute or unmute a channel | Tested | The chat menu changes the current mute state. | [UI](crates/crangram-ui/tests/chat_menu.rs) |
-| Open a channel direct inbox | Tested | The dialog checks inbox permissions and sends a message. | [UI](crates/crangram-ui/tests/channel_direct_messages.rs) |
+| Open a channel direct inbox | Tested | Subscribers open their own history and can start a conversation. Administrators can select a subscriber thread. | [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [UI](crates/crangram-ui/tests/channel_direct_messages.rs) |
 | Review a free suggested post | Tested | The inbox exposes review actions. | [UI](crates/crangram-ui/tests/channel_direct_messages.rs) · [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
 | Negotiate a paid suggested post | Eligibility | Check price, currency, schedule and refund conditions separately. | — |
 | View channel and post statistics | Tested | The panel requests graphs and individual post statistics. | [UI](crates/crangram-ui/tests/chat_stats.rs) |
@@ -1100,7 +1100,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>56 checks · E01–E03</summary>
+<summary>59 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1158,7 +1158,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Send without a fee after a waiver | Tested | An explicit zero price restores the draft. The outgoing text request carries no spending authorization. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Check a [Premium contact requirement](https://core.telegram.org/api/privacy) | Tested | The private chat checks the full profile before blocking contact. An eligible account can use the composer. Ordinary chats skip the extra lookup. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |
 | Retry a private contact check | Tested | A failed lookup or a response for another user keeps sending disabled. Retry preserves the draft. Repeated requests share a lookup. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
-| Send a paid message | Partial | The [linked channel inbox](https://core.telegram.org/api/paid-messages) shows the Stars price per message and updates it when the price changes. Paid sends remain disabled in both private chats and channel inboxes. Confirmation and payment still need support. | [Price changes](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [Send guard](crates/crangram-ui/tests/channel_direct_messages.rs) |
+| Check a channel message fee | Tested | CranGram checks the [subscriber price](https://core.telegram.org/api/paid-messages) when the composer opens. A zero price lets this account send for free. Unverified prices cannot authorize spending. | [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
+| Confirm one channel message | Tested | Review the recipient, text and Stars charge. Cancel keeps the draft. A price change dismisses the old review. | [UI](crates/crangram-ui/tests/channel_direct_messages.rs) |
+| Limit a channel payment to one send | Tested | Only explicit confirmation adds a Stars limit to the request. A stale approval cannot fund a new send. Telegram price errors trigger a new lookup without resending. | [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
+| Send a paid message | Partial | Channel inboxes support subscriber text with an explicit Stars limit. Private chat payment and live billing checks remain open. | [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [Review](crates/crangram-ui/tests/channel_direct_messages.rs) |
 | Send a paid reaction | Eligibility | Check identity visibility, amount and undo. | — |
 | Join a paid channel | Eligibility | The current invitation preview refuses a paid subscription. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
 | Identify a paid message refund | Tested | The receipt shows the number of refunded messages and the amount in Stars. | [Client](crates/crangram-client/tests/media_playback.rs) |

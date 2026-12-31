@@ -202,6 +202,8 @@ pub struct ChatRecord {
     pub linked_community_id: Option<i64>,
     /// Whether this broadcast channel allows subscribers to send direct messages.
     pub broadcast_messages_allowed: bool,
+    /// Whether this account can read and reply to all direct-message topics.
+    pub manages_direct_messages: bool,
     /// Whether this channel record is a direct-messages monoforum inbox.
     pub is_monoforum: bool,
     /// Linked direct-messages monoforum ID (`Channel.linked_monoforum_id`), if any.
@@ -743,6 +745,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 collapsed_in_dialogs: false,
                 linked_community_id: None,
                 broadcast_messages_allowed: false,
+                manages_direct_messages: false,
                 is_monoforum: false,
                 linked_monoforum_id: None,
                 message_price_stars: None,
@@ -873,6 +876,12 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 collapsed_in_dialogs: false,
                 linked_community_id: c.linked_community_id,
                 broadcast_messages_allowed: c.broadcast_messages_allowed,
+                manages_direct_messages: !c.min
+                    && !c.left
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|rights| rights.manage_direct_messages)),
                 is_monoforum: c.monoforum,
                 linked_monoforum_id: c.linked_monoforum_id,
                 message_price_stars: c
@@ -941,6 +950,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             collapsed_in_dialogs: false,
             linked_community_id: None,
             broadcast_messages_allowed: false,
+            manages_direct_messages: false,
             is_monoforum: false,
             linked_monoforum_id: None,
             message_price_stars: None,
@@ -987,6 +997,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             collapsed_in_dialogs: false,
             linked_community_id: None,
             broadcast_messages_allowed: false,
+            manages_direct_messages: false,
             is_monoforum: c.monoforum,
             linked_monoforum_id: None,
             message_price_stars: None,
@@ -1035,6 +1046,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 collapsed_in_dialogs: c.collapsed_in_dialogs,
                 linked_community_id: None,
                 broadcast_messages_allowed: false,
+                manages_direct_messages: false,
                 is_monoforum: false,
                 linked_monoforum_id: None,
                 message_price_stars: None,
@@ -1091,6 +1103,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             collapsed_in_dialogs: false,
             linked_community_id: None,
             broadcast_messages_allowed: false,
+            manages_direct_messages: false,
             is_monoforum: false,
             linked_monoforum_id: None,
             message_price_stars: None,

@@ -716,6 +716,9 @@ pub(crate) enum PendingRpc {
     SendAlbum {
         batch_id: u64,
     },
+    ChannelMessagePrice {
+        target: i64,
+    },
     GetChannelDirectThreads {
         monoforum_chat: ChatId,
     },
@@ -1735,6 +1738,7 @@ pub struct TelegramClient {
     pub(crate) poll_uploads: polls::PollUploadStore,
     pub(crate) edited_video_covers: media_editor::EditedVideoCoverStore,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
+    channel_dm_requests: channel_direct_messages::InboxRequests,
     pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
     pub(crate) venue_search: crate::VenueSearchState,
     pub(crate) venue_search_seq: u64,
@@ -2212,6 +2216,7 @@ impl TelegramClient {
             poll_uploads: polls::PollUploadStore::default(),
             edited_video_covers: media_editor::EditedVideoCoverStore::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
+            channel_dm_requests: channel_direct_messages::InboxRequests::default(),
             group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
             venue_search: crate::VenueSearchState::default(),
             venue_search_seq: 0,
@@ -4620,7 +4625,17 @@ impl TelegramClient {
                 channel_direct_messages::open_thread(self, peer);
             }
             ClientCommand::SendChannelDirectMessage { peer, text, kind } => {
-                channel_direct_messages::send_direct_message(self, peer, text, kind);
+                channel_direct_messages::send_direct_message(self, peer, text, kind, None);
+            }
+            ClientCommand::RefreshChannelMessagePrice => channel_direct_messages::check_price(self),
+            ClientCommand::ConfirmChannelMessage { quote, text } => {
+                channel_direct_messages::send_direct_message(
+                    self,
+                    quote.sender,
+                    text,
+                    crate::ChannelDirectMessageKind::DirectMessage,
+                    Some(quote),
+                );
             }
             ClientCommand::ReviewSuggestedPost { msg_id, decision } => {
                 channel_direct_messages::review_suggested_post(self, msg_id, decision);
@@ -5372,6 +5387,9 @@ impl TelegramClient {
             PendingRpc::SendAlbum { batch_id } => {
                 album_composer::on_send_album_result(self, batch_id, body, now_ms);
             }
+            PendingRpc::ChannelMessagePrice { target } => {
+                channel_direct_messages::on_price(self, req_msg_id, target, body);
+            }
             PendingRpc::GetChannelDirectThreads { monoforum_chat } => {
                 channel_direct_messages::on_threads_loaded(self, monoforum_chat, body);
             }
@@ -5379,7 +5397,13 @@ impl TelegramClient {
                 monoforum_chat,
                 peer,
             } => {
-                channel_direct_messages::on_history_loaded(self, monoforum_chat, peer, body);
+                channel_direct_messages::on_history_loaded(
+                    self,
+                    req_msg_id,
+                    monoforum_chat,
+                    peer,
+                    body,
+                );
             }
             PendingRpc::ReadChannelDirectHistory {
                 monoforum_chat,
@@ -5403,6 +5427,7 @@ impl TelegramClient {
             } => {
                 channel_direct_messages::on_message_sent(
                     self,
+                    req_msg_id,
                     monoforum_chat,
                     peer,
                     kind,
@@ -7447,7 +7472,8 @@ impl TelegramClient {
                 }
                 return;
             }
-            PendingRpc::GetChannelDirectThreads { .. }
+            PendingRpc::ChannelMessagePrice { .. }
+            | PendingRpc::GetChannelDirectThreads { .. }
             | PendingRpc::GetChannelDirectHistory { .. }
             | PendingRpc::ReadChannelDirectHistory { .. }
             | PendingRpc::SetChannelInboxPermission { .. }
@@ -7456,7 +7482,7 @@ impl TelegramClient {
                 if let Some(target_dc) = error.migrate_dc() {
                     auth::handle_migration_error(self, &pending, target_dc);
                 } else {
-                    channel_direct_messages::on_rpc_error(self, &pending, &error);
+                    channel_direct_messages::on_rpc_error(self, req_msg_id, &pending, &error);
                 }
                 return;
             }
