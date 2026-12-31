@@ -145,6 +145,120 @@ fn test_rgba_png(width: u32, height: u32) -> Vec<u8> {
     encode_png(&img, 6).expect("encode test png")
 }
 
+fn edited_photo(spec: MediaEditSpec, width: u32, height: u32) -> ClientCommand {
+    ClientCommand::SendEditedMedia {
+        target: DraftTarget {
+            chat: ChatId::User(PEER_USER_ID),
+            topic_id: None,
+        },
+        request: Box::new(EditedMediaRequest {
+            effect_id: None,
+            file_name: "sample.png".into(),
+            mime_type: "image/png".into(),
+            bytes: test_rgba_png(width, height),
+            decoded_rgba: None,
+            caption: "Draft".into(),
+            spec,
+            reply: None,
+            delivery: crangram_client::SendDeliveryMode::Normal,
+        }),
+    }
+}
+
+fn photo_session(mut handle: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body)
+            && req.folder_id != Some(1)
+        {
+            return dialogs_reply();
+        }
+        handle(body)
+    });
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    app
+}
+
+#[test]
+fn live_photo_does_not_upload_a_still_when_the_companion_is_invalid_or_rejected() {
+    use crangram_client::{LivePhotoMode, SharedBytes};
+    let mut app = photo_session(|body| {
+        if SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if crangram_tl::api::functions::messages::UploadMedia::from_bytes(body).is_ok() {
+            return Reply::Result(enums::MessageMedia::Empty(types::MessageMediaEmpty).to_bytes());
+        }
+        assert!(
+            SendMedia::from_bytes(body).is_err(),
+            "missing video cannot send a photo"
+        );
+        Reply::Silence
+    });
+    let request = |clip| {
+        edited_photo(
+            MediaEditSpec {
+                live_photo: LivePhotoMode::Motion,
+                live_video_bytes: clip,
+                ..MediaEditSpec::default()
+            },
+            16,
+            16,
+        )
+    };
+    for clip in [None, Some(SharedBytes::from(b"ftypisom".to_vec()))] {
+        app.client.dispatch(request(clip));
+        app.client.tick();
+        assert!(app.client.snapshot_ref().active_messages.is_empty());
+        assert!(
+            app.client
+                .snapshot_ref()
+                .status_banner
+                .as_deref()
+                .is_some_and(|s| s.contains("valid MP4"))
+        );
+    }
+    let clip = synthetic_multi_keyframe_mp4(4, 250, 64, 64);
+    app.client.dispatch(request(Some(SharedBytes::from(clip))));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|s| s.contains("did not accept the motion clip"))
+    }));
+}
+
+#[test]
+fn photo_quality_changes_upload_dimensions_without_upscaling_the_original() {
+    for (quality, width, expected) in [
+        (MediaQuality::Standard, 2800, 1280),
+        (MediaQuality::High, 2800, 2560),
+        (MediaQuality::High, 360, 360),
+    ] {
+        let uploaded = Arc::new(Mutex::new(Vec::new()));
+        let capture = Arc::clone(&uploaded);
+        let mut app = photo_session(move |body| {
+            if let Ok(part) = SaveFilePart::from_bytes(body) {
+                lock(&capture).extend_from_slice(&part.bytes);
+                return Reply::Result(true.to_bytes());
+            }
+            Reply::Silence
+        });
+        app.client.dispatch(edited_photo(
+            MediaEditSpec {
+                quality,
+                ..MediaEditSpec::default()
+            },
+            width,
+            width / 8,
+        ));
+        assert!(app.tick_until(|_| decode_png(&lock(&uploaded)).is_ok()));
+        let image = decode_png(&lock(&uploaded)).expect("uploaded photo");
+        assert_eq!((image.width, image.height), (expected, expected / 8));
+    }
+}
+
 #[test]
 fn send_edited_media_crops_rotates_draws_scales_and_sets_spoiler_and_invert_media() {
     let uploaded_bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -643,7 +757,12 @@ fn muted_gif_rejects_unsupported_input_without_exposing_the_original() {
     );
 }
 
-fn synthetic_multi_keyframe_mp4(frame_count: usize, step_ms: u64, w: u32, h: u32) -> Vec<u8> {
+pub(super) fn synthetic_multi_keyframe_mp4(
+    frame_count: usize,
+    step_ms: u64,
+    w: u32,
+    h: u32,
+) -> Vec<u8> {
     let frames: Vec<crangram_client::CapturedRgbaFrame> = (0..frame_count)
         .map(|idx| {
             let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
