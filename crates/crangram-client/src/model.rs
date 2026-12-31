@@ -1008,6 +1008,8 @@ pub enum MessageAttachment {
         /// Whether the request expired before acceptance.
         expired: bool,
     },
+    /// Protected album containing originals for every item.
+    PaidAlbum(crate::PaidAlbum),
     /// Paid post with server-supplied previews only. No original media is available.
     PaidPreview {
         /// Total price for the post.
@@ -2600,6 +2602,17 @@ pub enum ClientCommand {
     LoadMoreDialogs,
     /// Loads older messages for the active chat.
     LoadOlderHistory,
+    /// Loads a protected photo while its page is visible.
+    OpenPaidPhoto(crate::PaidPhoto),
+    /// Cancels a photo load when that page leaves composition.
+    ClosePaidPhoto(crate::PaidPhoto),
+    /// Streams one protected video from the selected album.
+    PlayPaidVideo {
+        /// Current post and selected file.
+        item: crate::PaidItem,
+        /// Seekable media source for this player.
+        stream: MediaStream,
+    },
     /// Rechecks visible locked posts after reconnecting without starting a purchase.
     RefreshPaidPreviews {
         /// Conversation currently in view.

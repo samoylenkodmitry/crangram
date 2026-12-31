@@ -69,6 +69,45 @@ fn rememberStreamItem(stream: &crangram_client::MediaStream, mime: &str) -> Medi
     })
 }
 
+#[composable]
+pub(crate) fn PaidAlbumVideo(
+    key: crangram_client::PaidItem,
+    video: crangram_client::PaidVideo,
+    vm: Handle<crate::presentation::ChatViewModel>,
+    palette: CrangramPalette,
+    bounds: Modifier,
+) {
+    #[cfg(feature = "video")]
+    {
+        let stream = rememberKeyed((key, video.size), |(item, size)| {
+            crangram_client::MediaStream::new(item.chat, item.message_id, *size)
+        });
+        let media = rememberStreamItem(&stream, &video.mime_type);
+        LaunchedEffect(stream.clone(), async move |_| {
+            vm.get().on_paid_video(key, stream);
+        });
+        let player = rememberPlayer();
+        PlayMedia(player.clone(), media, MediaPlayback::Once);
+        VideoPlayer(
+            player,
+            bounds.test_tag("paid-video-player"),
+            VideoPlayerSpec::new("Album".to_owned()).with_scrub_preview(true),
+            || {},
+            || {},
+        );
+        let _ = palette;
+    }
+    #[cfg(not(feature = "video"))]
+    {
+        let _ = (key, video, vm);
+        Text(
+            "Video playback unavailable",
+            bounds,
+            text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+        );
+    }
+}
+
 fn build_audio_metadata(audio: &ActiveAudio, artwork: MediaArtwork) -> MediaMetadata {
     let mut metadata = MediaMetadata::titled(&audio.title).artwork(artwork);
     if let Some(artist) = audio.performer.as_deref() {

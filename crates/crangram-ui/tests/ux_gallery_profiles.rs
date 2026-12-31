@@ -854,3 +854,193 @@ fn reconnect_refreshes_only_stale_previews_inside_the_viewport() {
     robot.wait_for_motion();
     assert_eq!(sent.borrow().as_slice(), &[(CHAT, vec![120])]);
 }
+
+use crangram_tl::api::{enums, types};
+fn album_photo(id: i32) -> enums::MessageMedia {
+    enums::MessageMedia::Photo(types::MessageMediaPhoto {
+        spoiler: false,
+        live_photo: false,
+        photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+            has_stickers: false,
+            id: i64::from(id),
+            access_hash: 1,
+            file_reference: vec![1],
+            date: 1_700_000_000,
+            sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                r#type: "x".to_owned(),
+                w: 800,
+                h: 600,
+                size: 128,
+            }))],
+            video_sizes: None,
+            dc_id: 2,
+        }))),
+        ttl_seconds: None,
+        video: None,
+    })
+}
+#[cfg(feature = "video")]
+fn album_video(id: i32) -> enums::MessageMedia {
+    enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+        nopremium: false,
+        spoiler: false,
+        video: true,
+        round: false,
+        voice: false,
+        document: Some(enums::Document::Document(Box::new(types::Document {
+            id: i64::from(id),
+            access_hash: 1,
+            file_reference: vec![1],
+            date: 1_700_000_000,
+            mime_type: "video/mp4".to_owned(),
+            size: 2048,
+            thumbs: None,
+            video_thumbs: None,
+            dc_id: 2,
+            attributes: vec![enums::DocumentAttribute::Video(Box::new(
+                types::DocumentAttributeVideo {
+                    round_message: false,
+                    supports_streaming: true,
+                    nosound: false,
+                    duration: 5400.0,
+                    w: 1920,
+                    h: 1080,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                },
+            ))],
+        }))),
+        alt_documents: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }))
+}
+fn unlocked_album(last: enums::MessageMedia) -> ChatMessage {
+    let mut post = photo_message(17, "Full album");
+    let items = [album_photo(301), last].map(|media| {
+        enums::MessageExtendedMedia::MessageExtendedMedia(Box::new(types::MessageExtendedMedia {
+            media: Box::new(media),
+        }))
+    });
+    post.protected = true;
+    post.attachment = Some(MessageAttachment::PaidAlbum(
+        crangram_client::PaidAlbum::from_extended(CHAT, post.id, &items).expect("complete album"),
+    ));
+    post
+}
+
+#[test]
+fn a_protected_album_opens_the_tapped_original_and_releases_it_on_page_change() {
+    use crangram_client::PaidFile;
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    snap.active_messages = vec![unlocked_album(album_photo(302))];
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    let opened = || {
+        commands
+            .borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::OpenPaidPhoto(request) => Some(request.key().file),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let closed = || {
+        commands
+            .borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::ClosePaidPhoto(request) => Some(request.key().file),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(opened().is_empty());
+    assert!(robot.find_by_tag("paid-tile-17-1").click());
+    robot.wait_until(std::time::Duration::from_secs(2), |r| {
+        r.find_by_text("2 of 2").exists() && !opened().is_empty()
+    });
+    robot.find_by_text("2 of 2").assert_exists();
+    assert_eq!(opened(), [PaidFile::Photo(302)]);
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    assert!(!robot.find_by_tag("gallery-share").exists());
+    assert!(robot.find_by_tag("paid-thumb-17-0").click());
+    robot.wait_until(std::time::Duration::from_secs(2), |r| {
+        r.find_by_text("1 of 2").exists() && !closed().is_empty()
+    });
+    robot.find_by_text("1 of 2").assert_exists();
+    assert_eq!(opened(), [PaidFile::Photo(302), PaidFile::Photo(301)]);
+    assert_eq!(closed(), [PaidFile::Photo(302)]);
+    assert!(robot.find_by_tag("gallery-close").click());
+    robot.wait_until(std::time::Duration::from_secs(2), |r| {
+        !r.find_by_tag("media-gallery-modal").exists() && closed().len() == 2
+    });
+    assert_eq!(closed(), opened());
+}
+
+#[cfg(feature = "video")]
+#[test]
+fn a_paid_video_opens_a_seekable_player_without_export_or_photo_actions() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    snap.active_messages = vec![unlocked_album(album_video(303))];
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("paid-tile-17-1").click());
+    robot.wait_until(std::time::Duration::from_secs(2), |r| {
+        r.find_by_tag("paid-video-player").exists()
+            && commands
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::PlayPaidVideo { .. }))
+    });
+    robot.find_by_tag("paid-video-player").assert_exists();
+    assert!(commands.borrow().iter().any(|cmd|matches!(cmd,ClientCommand::PlayPaidVideo{item,stream} if item.index==1 && item.file==crangram_client::PaidFile::Video(303) && stream.size()==2048)));
+    for tag in [
+        "gallery-save-btn",
+        "gallery-share",
+        "gallery-more",
+        "gallery-scale",
+    ] {
+        assert!(!robot.find_by_tag(tag).exists(), "{tag}");
+    }
+}
+
+#[test]
+fn swiping_to_a_covered_paid_page_requests_nothing_before_reveal() {
+    let mut next = album_photo(304);
+    let enums::MessageMedia::Photo(photo) = &mut next else {
+        panic!("photo")
+    };
+    photo.spoiler = true;
+    let mut snap = conversation();
+    snap.active_messages = vec![unlocked_album(next)];
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    let requested = || {
+        commands.borrow().iter().any(
+            |cmd| matches!(cmd,ClientCommand::OpenPaidPhoto(request) if request.key().index==1),
+        )
+    };
+    assert!(robot.find_by_tag("paid-tile-17-0").click());
+    robot.wait_until(std::time::Duration::from_secs(2), |r| {
+        r.find_by_text("1 of 2").exists() && r.find_by_tag("gallery-stage").exists()
+    });
+    let stage = robot.find_by_tag("gallery-stage").bounds().expect("album");
+    let y = stage.height * 0.5;
+    robot.drag(stage.width * 0.9, y, stage.width * 0.1, y);
+    robot.wait_until(std::time::Duration::from_secs(2), |r| {
+        r.find_by_tag("gallery-reveal-17").exists() && r.find_by_text("2 of 2").exists()
+    });
+    robot.find_by_text("2 of 2").assert_exists();
+    assert!(!requested());
+    assert!(robot.find_by_tag("gallery-reveal-17").click());
+    robot.wait_until(std::time::Duration::from_secs(2), |_| requested());
+    assert!(requested());
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+}

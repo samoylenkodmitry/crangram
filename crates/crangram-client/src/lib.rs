@@ -139,6 +139,10 @@ pub use checkout::{
     PriceLine, ShippingChoice,
 };
 mod invoice;
+mod paid_album;
+pub use paid_album::{
+    PaidAlbum, PaidAlbumItem, PaidFile, PaidItem, PaidPhoto, PaidPhotoState, PaidVideo,
+};
 mod paid_media;
 pub use paid_media::PaidPreviewItem;
 mod payment_receipt;

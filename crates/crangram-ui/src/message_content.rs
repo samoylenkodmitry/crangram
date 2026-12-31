@@ -1553,6 +1553,9 @@ pub(crate) fn AttachmentView(
             palette,
             vm,
         ),
+        MessageAttachment::PaidAlbum(album) => {
+            crate::media_gallery::PaidAlbumCard(album, ctx.max_width, palette, vm);
+        }
         MessageAttachment::PaidPreview { price, items } => {
             PaidPreviewCard(price, items, palette);
         }
