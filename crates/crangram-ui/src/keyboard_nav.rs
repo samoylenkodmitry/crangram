@@ -17,7 +17,7 @@ use crate::{
     widgets::{Callback, GlassHairline, PillButton, glass_modal_modifier},
 };
 
-/// Ordered keyboard focus regions across the root CranGram workspace (`L1038`).
+// Ordered keyboard focus regions across the root CranGram workspace (L1038).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum KeyboardFocusRegion {
     #[default]
@@ -56,7 +56,7 @@ impl KeyboardFocusRegion {
     }
 }
 
-/// Direction to move keyboard focus between top-level workspace panes.
+// Direction to move keyboard focus between top-level workspace panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusCycleDirection {
     Forward,

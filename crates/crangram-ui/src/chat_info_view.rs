@@ -1067,6 +1067,18 @@ fn ChatInfoContents(
                                             .value()
                                             .is_some_and(|p| p.user_id == uid)
                                 );
+                                crate::chat_info_extended::ExtendedProfileSection(
+                                    Arc::clone(&info),
+                                    if expanded {
+                                        crate::chat_info_extended::ExtendedProfileMode::Expanded
+                                    } else {
+                                        crate::chat_info_extended::ExtendedProfileMode::Compact
+                                    },
+                                    services,
+                                    messages,
+                                    palette,
+                                );
+
                                 if is_user && !is_self_profile {
                                     let next_enabled = !private_no_forwards.my_enabled;
                                     crate::private_no_forwards_ui::PrivateNoForwardsProfileCard(
@@ -1084,18 +1096,6 @@ fn ChatInfoContents(
                                         }),
                                     );
                                 }
-
-                                crate::chat_info_extended::ExtendedProfileSection(
-                                    Arc::clone(&info),
-                                    if expanded {
-                                        crate::chat_info_extended::ExtendedProfileMode::Expanded
-                                    } else {
-                                        crate::chat_info_extended::ExtendedProfileMode::Compact
-                                    },
-                                    services,
-                                    messages,
-                                    palette,
-                                );
 
                                 if !is_user && !chat.is_secret() {
                                     PillButton(
