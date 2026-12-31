@@ -8,3 +8,6 @@ platform/android/build/
 platform/android/*/build/
 platform/android/local.properties
 platform/android/.kotlin/
+
+# Python
+__pycache__/
