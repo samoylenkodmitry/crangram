@@ -238,3 +238,122 @@ fn moderation_readonly_disables_default_permissions_slowmode_and_noneditable_adm
         *commands.borrow()
     );
 }
+
+#[test]
+fn losing_admin_rights_cancels_the_open_demotion_even_if_rights_return() {
+    let group = ChatId::Channel(830);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(group));
+    snap.group_moderation = GroupModerationState {
+        chat: Some(group),
+        loaded: true,
+        can_add_admins: true,
+        admins: vec![AdminMemberEntry {
+            user_id: 303,
+            name: "Moderator".into(),
+            username: None,
+            is_creator: false,
+            can_edit: true,
+            rank: "Mod".into(),
+            rights: AdminPermissions::default(),
+        }],
+        ..Default::default()
+    };
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(cmd, ClientCommand::EditAdminRole { .. }));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    assert!(robot.find_by_tag("mod-tab-admins").click());
+    robot.wait_for_motion();
+    for revoke_target in [false, true] {
+        assert!(robot.find_by_tag("mod-admin-demote-303").click());
+        robot.wait_for_motion();
+        robot
+            .find_by_tag("mod-admin-demote-confirm-303")
+            .assert_exists();
+        let mut revoked = snap.clone();
+        if revoke_target {
+            revoked.group_moderation.admins[0].can_edit = false;
+        } else {
+            revoked.group_moderation.can_add_admins = false;
+        }
+        updates.set(revoked);
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("mod-admin-demote-confirm-303").exists());
+        updates.set(snap.clone());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("mod-admin-demote-confirm-303").exists());
+        robot.find_by_tag("mod-admin-demote-303").assert_exists();
+    }
+}
+
+#[test]
+fn moderation_rechecks_a_member_who_became_a_protected_administrator() {
+    let group = ChatId::Channel(831);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(group));
+    snap.group_moderation = GroupModerationState {
+        chat: Some(group),
+        loaded: true,
+        can_ban_users: true,
+        can_manage_ranks: true,
+        restricted: vec![RestrictedMemberEntry {
+            user_id: 402,
+            name: "Member".into(),
+            username: None,
+            banned: false,
+            rank: "".into(),
+            restrictions: MemberRestrictions {
+                send_media: true,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::EditMemberRank { .. } | ClientCommand::EditMemberRestriction { .. }
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    assert!(robot.find_by_tag("mod-tab-restricted").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("mod-member-ban-402").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("mod-member-ban-confirm-402")
+        .assert_exists();
+    let mut locked = snap.clone();
+    locked.group_moderation.admins.push(AdminMemberEntry {
+        user_id: 402,
+        name: "Member".into(),
+        username: None,
+        is_creator: false,
+        can_edit: false,
+        rank: "Admin".into(),
+        rights: AdminPermissions::default(),
+    });
+    updates.set(locked);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("mod-member-ban-confirm-402").exists());
+    assert!(!robot.find_by_tag("mod-member-tag-input-402").exists());
+    for tag in [
+        "mod-member-save-tag-402",
+        "mod-member-ban-402",
+        "mod-member-unrestrict-402",
+    ] {
+        let _ = robot.find_by_tag(tag).click();
+        robot.wait_for_motion();
+    }
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("mod-member-ban-confirm-402").exists());
+    robot
+        .find_by_tag("mod-member-tag-input-402")
+        .assert_exists();
+}

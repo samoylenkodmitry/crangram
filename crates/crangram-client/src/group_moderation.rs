@@ -399,6 +399,16 @@ pub struct GroupModerationState {
 }
 
 impl GroupModerationState {
+    /// A member action cannot target the current user, owner or a protected administrator.
+    #[must_use]
+    pub fn can_target_member(&self, user_id: i64) -> bool {
+        self.self_user_id != Some(user_id)
+            && !self
+                .admins
+                .iter()
+                .any(|a| a.user_id == user_id && (a.is_creator || !a.can_edit))
+    }
+
     /// Whether the logged-in user can edit their own custom tag in this group (`L797`).
     #[must_use]
     pub const fn can_edit_self_rank(&self) -> bool {

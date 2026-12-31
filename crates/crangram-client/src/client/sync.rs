@@ -1751,6 +1751,7 @@ pub(crate) fn ingest_users_chats(
             let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
             let new_protected = rec.protected;
             c.chats.insert(rec.id, rec);
+            super::group_moderation::refresh_rights(c, cid);
             if prev_protected != Some(new_protected) {
                 let protection = if new_protected {
                     super::chat_settings::ContentProtection::Protected
