@@ -50,15 +50,16 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 - [#204](https://github.com/samoylenkodmitry/crangram/pull/204) adds timed mutes to the [forum menu](crates/crangram-ui/tests/forum_topics.rs). The [client](crates/crangram-client/tests/transfers/topic_actions.rs) checks the server response before changing the topic. See G02 in #39.
 - [#205](https://github.com/samoylenkodmitry/crangram/pull/205) adds a confirmation step. [Incoming Telegram links](crates/crangram-ui/tests/notification_taps.rs) show a destination and the active account before navigation. A change of account dismisses the prompt. See M16 and X04 in #39.
 - [Resume upload](crates/crangram-client/tests/transfers/offline_composer/resume.rs) continues an interrupted cloud document after a restart. The [composer](crates/crangram-ui/tests/composer.rs) distinguishes a paused upload from a missing delivery receipt. See A12 in #39.
+- Invoice previews use [Telegram’s currency metadata](https://core.telegram.org/bots/payments/currencies.json). Receipt buttons open the existing message. Channel inboxes show the current Stars price for a direct message. Checkout and paid sending remain disabled. See E02 and E03 in #39.
 
 **How to read the tables**
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
 | Tested | 436 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
-| Partial | 32 | CranGram implements part of the workflow. The row names the remaining check. |
+| Partial | 35 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
-| Eligibility | 36 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
+| Eligibility | 33 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
@@ -1024,7 +1025,7 @@ The [offline suite at #205](https://github.com/samoylenkodmitry/crangram/pull/20
 | Drop files from the desktop | Device | Check mixed file types and the destination after a chat switch. | [UI](crates/crangram-ui/tests/search_paste.rs) |
 | Paste an image or styled clipboard text | Device | Check actual OS clipboard formats and preserved entities. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
 | Share into CranGram from another app | Tested | Cranpose incoming content opens a destination picker to send shared text or files while deduplicating desktop drops. | [UI](crates/crangram-ui/tests/chat_translate_and_incoming_share.rs) |
-| Open registered links from another app | Device | Android and the Apple apps declare `tg://`. Android also requests Telegram web links. The OS decides which app receives a link. Test real launches and the desktop associations on each platform. | [Manifest checks](scripts/ci/test_incoming_links.py) · [UI](crates/crangram-ui/tests/notification_taps.rs) |
+| Open registered links from another app | Device | Android, Apple and [Linux](platform/linux/dev.cranpose.crangram.desktop) declare `tg://`. The release workflow checks [GIO launch](scripts/release/check_linux_links.py) with and without a link. Android also requests Telegram web links. The OS decides which app receives a link. Test real launches and the desktop associations on each platform. | [Manifest checks](scripts/ci/test_incoming_links.py) · [UI](crates/crangram-ui/tests/notification_taps.rs) |
 
 </details>
 
@@ -1093,12 +1094,12 @@ The [offline suite at #205](https://github.com/samoylenkodmitry/crangram/pull/20
 | Manage a subscription | Eligibility | Check renewal, cancellation and the storefront for the selected platform. | — |
 | Redeem or send a gift subscription | Eligibility | Check recipient identity and gift code validity. | — |
 | Set an animated emoji status | Eligibility | Check expiration and account rights. | — |
-| Preview an invoice | Eligibility | The existing Buy guard prevents unsupported checkout. | [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Preview an invoice | Partial | [Invoice cards](https://core.telegram.org/constructor/messageMediaInvoice) show the total in currency units or Stars. They identify test invoices and shipping address requests. Extended paid media and checkout remain unavailable. | [Prices](crates/crangram-client/tests/media_playback.rs) · [Checkout guard](crates/crangram-ui/tests/bot_interactions.rs) |
 | Choose shipping and payment details | Eligibility | Check consent and the final price before submission. | — |
-| Find a receipt or request a refund | Eligibility | Check the provider route and transaction history. | — |
+| Find a receipt or request a refund | Partial | The Receipt button opens the receipt in the same chat. [Service messages](crates/crangram-client/tests/media_playback.rs) show payments, renewals and refunds. The detailed provider view and refund requests remain unavailable. | [Keyboard](crates/crangram-client/tests/transfers/bot_interactions.rs) · [Navigation](crates/crangram-ui/tests/bot_interactions.rs) |
 | View a Stars balance or buy Stars | Eligibility | Check balance, history and spending confirmations. | — |
 | Unlock a paid media item | Eligibility | Check preview restrictions and cancelled purchases. | — |
-| Send a paid message | Eligibility | Check the per-message price, exceptions and explicit acceptance. | — |
+| Send a paid message | Partial | The [linked channel inbox](https://core.telegram.org/api/paid-messages) shows the Stars price per message and updates it when the price changes. Paid sends remain disabled. Private peer prices and exceptions still need support. | [Price changes](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [Send guard](crates/crangram-ui/tests/channel_direct_messages.rs) |
 | Send a paid reaction | Eligibility | Check identity visibility, amount and undo. | — |
 | Join a paid channel | Eligibility | The current invitation preview refuses a paid subscription. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
 
@@ -1178,6 +1179,15 @@ The [offline suite at #205](https://github.com/samoylenkodmitry/crangram/pull/20
 | Android | Signed APKs for arm64-v8a, armeabi-v7a, x86_64 and x86 |
 | iOS | Unsigned device IPA and a separate simulator app ZIP. Device installation requires signing. |
 | CranOS | [CranOS](https://github.com/samoylenkodmitry/cranos) embeds the client with `--no-default-features`. |
+
+Linux users can register CranGram as a Telegram link handler. The desktop session must have the extracted executable on its PATH. The desktop entry accepts one Telegram URL. The desktop decides which app handles the link.
+
+~~~sh
+install -Dm755 crangram "$HOME/.local/bin/crangram"
+install -Dm644 dev.cranpose.crangram.png "$HOME/.local/share/icons/hicolor/512x512/apps/dev.cranpose.crangram.png"
+install -Dm644 dev.cranpose.crangram.desktop "$HOME/.local/share/applications/dev.cranpose.crangram.desktop"
+update-desktop-database "$HOME/.local/share/applications"
+~~~
 
 ## Tooling
 

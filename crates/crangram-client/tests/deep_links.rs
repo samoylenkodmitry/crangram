@@ -288,6 +288,13 @@ fn message_times_follow_telegram_links_and_preserve_the_exact_post() {
 
     use crangram_client::ChatId;
     let at = Duration::from_millis(4_990_895);
+    // GIO may add a slash between the action and the query.
+    let launched = parse_telegram_link("tg://resolve/?domain=public_test&post=45&t=1m23s");
+    assert!(launched.is_some());
+    assert_eq!(
+        launched,
+        parse_telegram_link("https://t.me/public_test/45?t=83")
+    );
     for time in ["4990", "83:10", "83%3A10", "1h23m10s"] {
         let target = parse_telegram_link(&format!("https://t.me/public_test/17/82?t={time}"));
         assert_eq!(

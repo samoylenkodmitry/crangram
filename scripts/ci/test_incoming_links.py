@@ -6,12 +6,16 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from scripts.release.check_android_links import ANDROID, check
+from scripts.release.check_linux_links import check as check_linux
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "platform/android/app/src/main/AndroidManifest.xml"
 
 
 class IncomingLinks(unittest.TestCase):
+    def test_linux_opens_one_telegram_url_without_claiming_web_links(self):
+        check_linux(ROOT / "platform/linux/dev.cranpose.crangram.desktop")
+
     def test_apple_opens_telegram_urls_without_claiming_browser_schemes(self):
         for path in ("ios/Info.plist", "platform/macos/Info.plist"):
             with self.subTest(path=path):
