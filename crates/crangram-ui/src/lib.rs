@@ -107,6 +107,7 @@ mod mini_apps_ui;
 mod motion;
 mod passport_dialog;
 mod paste_handler;
+mod payment_receipt;
 mod peer_notify_dialog;
 mod photo_request;
 mod pinned_sheet;

@@ -227,6 +227,8 @@ pub struct BotChatState {
     pub callback_in_flight: Option<(ChatId, i64)>,
     /// Most recent callback toast or modal alert.
     pub callback_feedback: Option<BotCallbackFeedback>,
+    /// Receipt shown for a paid invoice in this conversation.
+    pub receipt: Option<crate::PaymentReceipt>,
     /// Live `@bot query` inline results state.
     pub inline_query: InlineQueryState,
     /// Whether `messages.startBot` is currently in flight.

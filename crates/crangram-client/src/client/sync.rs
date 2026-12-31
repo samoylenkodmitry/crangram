@@ -161,6 +161,7 @@ pub(super) fn open_chat(
     if c.active_chat != chat {
         super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
+        super::payment_receipt::close(c);
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
         super::chat_info::handle_close_chat_info(c);

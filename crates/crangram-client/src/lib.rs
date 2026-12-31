@@ -132,6 +132,7 @@ mod channel_direct_messages;
 mod channel_feed;
 pub mod chat_settings;
 mod invoice;
+mod payment_receipt;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
     ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
@@ -142,6 +143,7 @@ pub use channel_feed::{
     FeedChannelVisibility, FeedInterestCategory, FeedPostEntry, FeedPostFeedback,
     HiddenFeedChannel,
 };
+pub use payment_receipt::{PaymentReceipt, ReceiptDetails, ReceiptStatus};
 mod chat_stats;
 pub use chat_stats::{
     BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,
