@@ -535,6 +535,9 @@ pub(crate) enum PendingRpc {
         short_name: String,
         kind: crate::StickerPackKind,
     },
+    CheckGiftCode {
+        seq: u64,
+    },
     DeepLinkCheckFolderInvite {
         seq: u64,
         slug: String,
@@ -5991,6 +5994,7 @@ impl TelegramClient {
             } => {
                 deep_link_preview::on_check_sticker_pack_result(self, seq, short_name, kind, body);
             }
+            PendingRpc::CheckGiftCode { seq } => deep_link_preview::gift_checked(self, seq, body),
             PendingRpc::DeepLinkCheckFolderInvite { seq, slug } => {
                 deep_link_preview::on_check_folder_invite_result(self, seq, slug, body);
             }
@@ -6536,6 +6540,9 @@ impl TelegramClient {
                     self.mark_dirty();
                 }
                 return;
+            }
+            PendingRpc::CheckGiftCode { seq } if error.migrate_dc().is_none() => {
+                deep_link_preview::gift_unavailable(self, seq);
             }
             PendingRpc::CheckChatInvite { seq, .. }
             | PendingRpc::ResolveDeepLink { seq, .. }

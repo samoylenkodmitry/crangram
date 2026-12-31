@@ -34,13 +34,14 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
     c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
     let seq = c.deep_link_seq;
     let safe_raw = match &link {
-        TelegramDeepLink::Proxy { server, port, .. } => format!("proxy://{server}:{port}"),
-        _ => raw,
+        TelegramDeepLink::Proxy { server, port, .. } => Some(format!("proxy://{server}:{port}")),
+        TelegramDeepLink::GiftCode(_) => None,
+        _ => Some(raw),
     };
     c.deep_link_preview = DeepLinkPreviewState {
         loading: false,
         busy: false,
-        raw_link: Some(safe_raw),
+        raw_link: safe_raw,
         preview: None,
         status_message: None,
         error: None,
@@ -125,6 +126,21 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
                 },
             ) {
                 fail_load(c, seq, err);
+                return;
+            }
+        }
+        TelegramDeepLink::GiftCode(code) => {
+            c.deep_link_preview.loading = true;
+            let request = functions::payments::CheckGiftCode { slug: code.0 };
+            if tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
+                &request,
+                PendingRpc::CheckGiftCode { seq },
+            )
+            .is_err()
+            {
+                gift_unavailable(c, seq);
                 return;
             }
         }
@@ -493,6 +509,59 @@ pub(crate) fn on_check_folder_invite_result(
             });
         }
     }
+    c.mark_dirty_slices(DirtySlices::DEEP_LINK);
+}
+
+pub(super) fn gift_unavailable(c: &mut TelegramClient, seq: u64) {
+    fail_load(c, seq, "Telegram could not verify this gift code.".into());
+}
+
+pub(super) fn gift_checked(c: &mut TelegramClient, seq: u64, body: &[u8]) {
+    use crate::deep_link_preview::GiftRecipient;
+    if c.deep_link_seq != seq {
+        return;
+    }
+    let Some(gift) = types::payments::CheckedGiftCode::from_bytes(body)
+        .ok()
+        .filter(|g| g.days > 0)
+    else {
+        gift_unavailable(c, seq);
+        return;
+    };
+    let name = |id| {
+        gift.users
+            .iter()
+            .filter_map(|user| extract_user_record(user, gift.date))
+            .find(|user| user.id == id)
+            .map(|user| user.display_name())
+    };
+    let sender = gift
+        .from_id
+        .as_ref()
+        .map(peer_to_chat_id)
+        .and_then(|peer| match peer {
+            ChatId::User(id) => name(id),
+            ChatId::Group(id) | ChatId::Channel(id) => gift
+                .chats
+                .iter()
+                .filter_map(extract_chat_record)
+                .find(|room| room.id == id && room.is_channel == matches!(peer, ChatId::Channel(_)))
+                .map(|room| room.title),
+            ChatId::Secret(_) => None,
+        });
+    let recipient = match gift.to_id {
+        None => GiftRecipient::Unspecified,
+        Some(id) if Some(id) == c.session.user_id => GiftRecipient::CurrentAccount,
+        Some(id) => GiftRecipient::Other(name(id)),
+    };
+    c.deep_link_preview.loading = false;
+    c.deep_link_preview.preview = Some(DeepLinkPreview::GiftCode {
+        days: gift.days,
+        sender,
+        recipient,
+        used: gift.used_date.is_some(),
+        giveaway: gift.via_giveaway,
+    });
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 

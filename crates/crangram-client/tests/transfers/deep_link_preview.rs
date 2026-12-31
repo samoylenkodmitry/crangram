@@ -814,3 +814,132 @@ fn share_intent_protects_existing_draft_via_draft_target_and_late_start_bot_cann
     ));
     assert_eq!(app.client.snapshot_ref().active_chat, Some(alice));
 }
+
+#[test]
+fn premium_gift_links_reject_extra_segments_and_hide_the_value_from_diagnostics() {
+    use crangram_client::{TelegramDeepLink, parse_telegram_link};
+    let link = parse_telegram_link("https://t.me/giftcode/Sample_1-X").expect("gift");
+    assert!(matches!(link, TelegramDeepLink::GiftCode(_)));
+    assert_eq!(
+        Some(link.clone()),
+        parse_telegram_link("tg://giftcode?slug=Sample_1-X")
+    );
+    assert!(!format!("{link:?}").contains("Sample_1-X"));
+    for malformed in [
+        "https://t.me/giftcode/",
+        "https://t.me/giftcode/x/y",
+        "tg://giftcode?slug=A&slug=B",
+        "tg://giftcode?slug=a%2Fb",
+    ] {
+        assert!(parse_telegram_link(malformed).is_none());
+    }
+}
+
+#[test]
+fn gift_preview_is_read_only_and_marks_the_intended_account_and_prior_use() {
+    use crangram_client::deep_link_preview::GiftRecipient;
+    use crangram_tl::api::functions::payments::{ApplyGiftCode, CheckGiftCode};
+    let mut app = SignedIn::new(|query| {
+        assert!(ApplyGiftCode::from_bytes(query).is_err());
+        let Ok(request) = CheckGiftCode::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        let used = match request.slug.as_str() {
+            "SyntheticOne" => false,
+            "SyntheticTwo" => true,
+            _ => return Reply::Error(400, "GIFT_SLUG_INVALID".into()),
+        };
+        Reply::Result(checked_gift(used))
+    });
+    for (url, used, recipient) in [
+        (
+            "https://t.me/giftcode/SyntheticOne",
+            false,
+            GiftRecipient::CurrentAccount,
+        ),
+        (
+            "tg://giftcode?slug=SyntheticTwo",
+            true,
+            GiftRecipient::Other(Some("Other".into())),
+        ),
+    ] {
+        app.client
+            .dispatch(ClientCommand::OpenTelegramLink(url.into()));
+        assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.preview.is_some()));
+        let state = &app.client.snapshot_ref().deep_link_preview;
+        assert!(state.raw_link.is_none());
+        assert_eq!(
+            state.preview,
+            Some(DeepLinkPreview::GiftCode {
+                days: 90,
+                sender: Some("Reader Club".into()),
+                recipient,
+                used,
+                giveaway: !used
+            })
+        );
+        app.client.dispatch(ClientCommand::CloseDeepLinkPreview);
+        app.client.tick();
+        assert!(!app.client.snapshot_ref().deep_link_preview.is_open());
+    }
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "tg://giftcode?slug=Unavailable".into(),
+    ));
+    assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.error.is_some()));
+    let state = &app.client.snapshot_ref().deep_link_preview;
+    assert!(state.preview.is_none() && !state.loading && state.raw_link.is_none());
+    assert_eq!(
+        state.error.as_deref(),
+        Some("Telegram could not verify this gift code.")
+    );
+}
+
+fn checked_gift(used: bool) -> Vec<u8> {
+    types::payments::CheckedGiftCode {
+        via_giveaway: !used,
+        from_id: Some(enums::Peer::Channel(types::PeerChannel { channel_id: 42 })),
+        giveaway_msg_id: None,
+        to_id: Some(if used { 83 } else { super::support::ACCOUNT }),
+        date: 1700000000,
+        days: 90,
+        used_date: used.then_some(1700000001),
+        chats: vec![sample_channel(42, 482, "Reader Club", None)],
+        users: vec![sample_user(83, 987, "Other", None, false)],
+    }
+    .to_bytes()
+}
+
+#[test]
+fn a_late_gift_response_cannot_replace_a_newer_share_preview() {
+    use crangram_tl::api::functions::{messages::SetTyping, payments::CheckGiftCode};
+    let held = Arc::new(Mutex::new(false));
+    let received = Arc::clone(&held);
+    let mut app = SignedIn::new(move |query| {
+        if CheckGiftCode::from_bytes(query).is_ok() {
+            *lock(&received) = true;
+            return Reply::Hold;
+        }
+        if SetTyping::from_bytes(query).is_ok() {
+            *lock(&received) = false;
+            return Reply::FlushOldestHeldResult(checked_gift(false));
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "tg://giftcode?slug=DelayedExample".into(),
+    ));
+    assert!(app.tick_until(|_| *lock(&held)));
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/share/url?url=https%3A%2F%2Fexample.org".into(),
+    ));
+    app.client
+        .dispatch(ClientCommand::SendTyping(super::support::CHAT));
+    assert!(app.tick_until(|_| !*lock(&held)));
+    app.client.tick();
+    let state = &app.client.snapshot_ref().deep_link_preview;
+    assert!(matches!(
+        state.preview,
+        Some(DeepLinkPreview::ShareIntent { .. })
+    ));
+    assert!(state.error.is_none());
+}
