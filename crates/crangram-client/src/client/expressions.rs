@@ -208,14 +208,25 @@ pub(crate) fn handle_send_existing_document_with_reply(
     if chat.is_secret() || !c.link.is_ready() {
         return;
     }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
+    let media = existing_document(doc_id, access_hash, file_reference, false);
     let random_id = random_i64();
-    let media = enums::InputMedia::Document(Box::new(types::InputMediaDocument {
-        spoiler: false,
+    if let Some(mut req) = super::transfers::upload_request(c, chat, media, "", random_id, reply_to)
+    {
+        req.update_stickersets_order = true;
+        c.send_rpc_tracked(&req, PendingRpc::SendMedia { chat, random_id });
+    }
+}
+
+fn existing_document(
+    id: i64,
+    access_hash: i64,
+    file_reference: Vec<u8>,
+    spoiler: bool,
+) -> enums::InputMedia {
+    enums::InputMedia::Document(Box::new(types::InputMediaDocument {
+        spoiler,
         id: enums::InputDocument::InputDocument(types::InputDocument {
-            id: doc_id,
+            id,
             access_hash,
             file_reference,
         }),
@@ -223,31 +234,74 @@ pub(crate) fn handle_send_existing_document_with_reply(
         video_timestamp: None,
         ttl_seconds: None,
         query: None,
-    }));
-    let req = functions::messages::SendMedia {
-        silent: false,
-        background: false,
-        clear_draft: false,
-        noforwards: false,
-        update_stickersets_order: true,
-        invert_media: false,
-        allow_paid_floodskip: false,
-        peer,
-        reply_to,
-        media,
-        message: String::new(),
-        random_id,
-        reply_markup: None,
-        entities: None,
-        schedule_date: None,
-        schedule_repeat_period: None,
-        send_as: super::send_as::input_peer_for(c, chat),
-        quick_reply_shortcut: None,
-        effect: None,
-        allow_paid_stars: None,
-        suggested_post: None,
+    }))
+}
+
+pub(super) fn send_edited_gif(
+    c: &mut TelegramClient,
+    target: super::DraftTarget,
+    draft: crate::EditedGifRequest,
+) -> super::DispatchFeedback {
+    use super::{DispatchFeedback, transfers::UploadChoice};
+    let chat = target.chat;
+    if chat.is_secret() || target != super::DraftTarget::active(c, chat) {
+        return DispatchFeedback::rejected(
+            c,
+            "Choose the GIF again in the destination chat.".into(),
+        );
+    }
+    if let Err(reason) = super::effects_dice_emoji::validate_media_effect(c, chat, draft.effect_id)
+    {
+        return DispatchFeedback::rejected(c, reason.into());
+    }
+    let choice =
+        UploadChoice::from_draft(draft.reply, crate::AttachmentKind::Media, draft.delivery);
+    let reply = match choice.prepare(c, target) {
+        Ok(reply) => reply,
+        Err(reason) => return DispatchFeedback::rejected(c, reason.into()),
     };
-    c.send_rpc_tracked(&req, PendingRpc::SendMedia { chat, random_id });
+    // A new catalog can revoke the selection or refresh its file reference.
+    let results = c
+        .sticker_gif_catalog
+        .gif_search_results
+        .iter()
+        .filter_map(|item| item.doc.as_ref());
+    let Some(doc) = c
+        .expression_picker
+        .saved_gifs
+        .iter()
+        .chain(results)
+        .find(|doc| doc.doc_id == draft.doc_id)
+    else {
+        return DispatchFeedback::rejected(
+            c,
+            "This GIF is no longer available. Choose it again.".into(),
+        );
+    };
+    let media = existing_document(
+        doc.doc_id,
+        doc.access_hash,
+        doc.file_reference.clone(),
+        draft.spoiler == crate::MediaSpoilerMode::Spoiler,
+    );
+    let random_id = random_i64();
+    let Some(mut request) =
+        super::transfers::upload_request(c, chat, media, &draft.caption, random_id, reply.header)
+    else {
+        return DispatchFeedback::rejected(c, "Open this chat again to send the GIF.".into());
+    };
+    request.invert_media =
+        !request.message.is_empty() && draft.placement == crate::CaptionPlacement::Above;
+    request.effect = draft.effect_id;
+    if draft.delivery.schedule_date().is_some() {
+        return super::scheduled::send_attachment(c, target, request, draft.delivery);
+    }
+    request.silent = draft.delivery == crate::SendDeliveryMode::Silent;
+    let pending = PendingRpc::SendMedia { chat, random_id };
+    match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending) {
+        Ok(_) => DispatchFeedback::Handled,
+        Err(reason) => DispatchFeedback::rejected(c, reason),
+    }
 }
 
 pub(crate) fn handle_load_message_read_by(c: &mut TelegramClient, chat: ChatId, message_id: i64) {

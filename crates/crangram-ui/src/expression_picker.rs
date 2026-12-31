@@ -23,7 +23,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     motion::rememberTouch,
-    presentation::ChatViewModel,
+    presentation::{ChatViewModel, GifPreview},
     stickers_gifs_ui::StickerPackManagerDialog,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -645,7 +645,7 @@ fn GifSearchTile(
     let result_id = item.id.clone();
     let tag_id = item.id.clone();
     let thumb = item.thumb_bytes.clone();
-    let doc = item.doc.clone();
+    let doc = item.doc;
     Box(
         Modifier::empty()
             .size_points(96.0, 68.0)
@@ -708,31 +708,45 @@ fn GifSearchTile(
                     },
                 );
             }
-            let edit_thumb = thumb.as_ref().map(|b| b.as_slice().to_vec());
-            let edit_tag = tag_id.clone();
-            Box(
-                Modifier::empty()
-                    .align(Alignment::BOTTOM_END)
-                    .padding(3.0)
-                    .background(palette.scrim)
-                    .rounded_corners(5.0)
-                    .padding_symmetric(5.0, 2.0)
-                    .clickable(move |_: Point| {
-                        vm.get().on_edit_gif(
-                            chat_id,
-                            format!("gif_{edit_tag}.png"),
-                            edit_thumb.clone(),
-                        );
-                    })
-                    .test_tag(format!("gif-search-edit-{tag_id}")),
-                BoxSpec::new(),
-                move || {
-                    Text(
-                        "Edit",
-                        Modifier::empty(),
-                        text_style(9.5, FontWeight::BOLD, palette.text_on_accent),
-                    );
-                },
+            if let Some(gif) = &doc {
+                GifEditAction(
+                    chat_id,
+                    GifPreview::from(gif),
+                    format!("gif-search-edit-{tag_id}"),
+                    palette,
+                    vm,
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn GifEditAction(
+    chat: ChatId,
+    gif: GifPreview,
+    tag: String,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    if !vm.get().can_edit_gif(chat) {
+        return;
+    }
+    Box(
+        Modifier::empty()
+            .align(Alignment::BOTTOM_END)
+            .padding(4.0)
+            .background(palette.scrim)
+            .rounded_corners(5.0)
+            .padding_symmetric(5.0, 2.0)
+            .clickable(move |_: Point| vm.get().on_edit_gif(chat, gif.clone()))
+            .test_tag(tag),
+        BoxSpec::new(),
+        move || {
+            Text(
+                "Edit",
+                Modifier::empty(),
+                text_style(9.5, FontWeight::BOLD, palette.text_on_accent),
             );
         },
     );
@@ -747,6 +761,7 @@ fn GifTile(
 ) {
     let doc_id = gif.doc_id;
     let hash = gif.access_hash;
+    let preview = GifPreview::from(&gif);
     let file_ref = gif.file_reference;
     let unsave_ref = file_ref.clone();
     let thumb = gif.thumb_bytes;
@@ -791,30 +806,12 @@ fn GifTile(
                     );
                 },
             );
-            let edit_thumb = thumb.as_ref().map(|b| b.as_slice().to_vec());
-            Box(
-                Modifier::empty()
-                    .align(Alignment::BOTTOM_END)
-                    .padding(4.0)
-                    .background(palette.scrim)
-                    .rounded_corners(5.0)
-                    .padding_symmetric(5.0, 2.0)
-                    .clickable(move |_: Point| {
-                        vm.get().on_edit_gif(
-                            chat_id,
-                            format!("gif_{doc_id}.png"),
-                            edit_thumb.clone(),
-                        );
-                    })
-                    .test_tag(format!("gif-edit-{doc_id}")),
-                BoxSpec::new(),
-                move || {
-                    Text(
-                        "Edit",
-                        Modifier::empty(),
-                        text_style(9.5, FontWeight::BOLD, palette.text_on_accent),
-                    );
-                },
+            GifEditAction(
+                chat_id,
+                preview.clone(),
+                format!("gif-edit-{doc_id}"),
+                palette,
+                vm,
             );
             let remove_ref = unsave_ref.clone();
             Box(

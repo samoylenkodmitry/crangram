@@ -2608,6 +2608,9 @@ impl TelegramClient {
                     String::new(),
                 );
             }
+            ClientCommand::SendEditedGif { target, request } => {
+                return expressions::send_edited_gif(self, target, request);
+            }
             ClientCommand::SendEditedMedia { target, request } => {
                 return media_editor::handle_send_edited_media(self, target, *request);
             }

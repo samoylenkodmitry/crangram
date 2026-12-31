@@ -70,7 +70,7 @@ pub(crate) use admin_log_view_model::AdminLogViewModel;
 pub(crate) use ai_assist_view_model::AiAssistViewModel;
 pub(crate) use album_composer_view_model::AlbumComposerViewModel;
 pub(crate) use app_messages::{
-    AppEvent, AppMessages, AttachmentKind, AttachmentTarget, NewChatStart,
+    AppEvent, AppMessages, AttachmentKind, AttachmentTarget, GifPreview, NewChatStart,
 };
 pub(crate) use appearance_prefs_view_model::AppearancePrefsViewModel;
 pub(crate) use archive_settings_view_model::ArchiveSettingsViewModel;

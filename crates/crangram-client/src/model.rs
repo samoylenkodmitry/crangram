@@ -2849,6 +2849,13 @@ pub enum ClientCommand {
         /// Edited media payload and edit specification.
         request: Box<crate::EditedMediaRequest>,
     },
+    /// Sends an original Telegram animation with caption or spoiler edits.
+    SendEditedGif {
+        /// Destination captured when the editor opened.
+        target: crate::client::DraftTarget,
+        /// Options for the existing animation.
+        request: crate::EditedGifRequest,
+    },
     /// Starts recording a voice note through `cranpose_audio::open_microphone`.
     StartVoiceRecording,
     /// Stops recording and sends the `.ogg` Opus voice note.

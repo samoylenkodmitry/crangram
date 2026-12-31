@@ -572,6 +572,26 @@ impl RgbaImage {
     }
 }
 
+/// Edits to a Telegram GIF. The client resolves the document from the picker.
+/// Thumbnail pixels never represent a sendable attachment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditedGifRequest {
+    /// Original document from saved GIFs or the current inline results.
+    pub doc_id: i64,
+    /// Caption with Telegram formatting.
+    pub caption: String,
+    /// Caption position relative to the animation.
+    pub placement: CaptionPlacement,
+    /// Tap to reveal the animation.
+    pub spoiler: MediaSpoilerMode,
+    /// Selected message or passage to quote.
+    pub reply: Option<DraftReply>,
+    /// Delivery choice captured when opening the editor.
+    pub delivery: crate::SendDeliveryMode,
+    /// Optional private chat effect.
+    pub effect_id: Option<i64>,
+}
+
 /// Request payload dispatched when sending media from the pre-send editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditedMediaRequest {

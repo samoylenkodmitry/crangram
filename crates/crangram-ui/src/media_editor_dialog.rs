@@ -79,10 +79,12 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
         else {
             return;
         };
-        if session.decoded_rgba.is_none() {
+        if session.decoded_rgba.is_none()
+            && let Some(original) = session.original()
+        {
             let decode_req = ImageRequest::bytes(
-                content_image_key("media-editor-src", &session.original_bytes),
-                session.original_bytes.to_arc(),
+                content_image_key("media-editor-src", original),
+                original.to_arc(),
             );
             let state = rememberAsyncImage(decode_req).value();
             if let ImageLoadState::Ready(bitmap) = state
@@ -98,7 +100,7 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
 
         let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
         let caption_state = remember(|| TextFieldState::new("")).with(|s| *s);
-        let media_kind = if session.mime_type.starts_with("video/") {
+        let media_kind = if session.is_video() {
             EditorMediaKind::Video
         } else {
             EditorMediaKind::Photo
@@ -108,7 +110,8 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
             EditorMediaKind::Photo => EditorToolTab::CropRotate,
         });
         let badge = media_editor_summary_badge(&session);
-        let photo_quality = (media_kind == EditorMediaKind::Photo
+        let photo_quality = (!session.is_gif()
+            && media_kind == EditorMediaKind::Photo
             && session.spec.delivery == MediaDeliveryFormat::CompressedPhoto)
             .then_some(session.spec.quality);
 
@@ -174,6 +177,10 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                                         caption_state,
                                         palette,
                                     );
+                                    if session_col.is_gif() {
+                                        OptionsTool(editor_vm, session_col.clone(), palette);
+                                        return;
+                                    }
                                     MediaEditorToolTabs(
                                         active_tab,
                                         media_kind,
@@ -277,6 +284,17 @@ fn MediaEditorHeader(
 }
 
 #[composable]
+fn GifPreviewUnavailable(palette: CrangramPalette) {
+    Text(
+        "No preview available. Send the original GIF.".to_owned(),
+        Modifier::empty()
+            .padding(12.0)
+            .test_tag("media-editor-gif-no-preview"),
+        text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+    );
+}
+
+#[composable]
 fn MediaEditorPreview(
     editor_vm: Handle<MediaEditorViewModel>,
     session: MediaEditorSession,
@@ -291,6 +309,7 @@ fn MediaEditorPreview(
     let strokes = Rc::new(session.spec.strokes.clone());
     let overlays = Rc::new(session.spec.overlays.clone());
     let selected_overlay = session.selected_overlay;
+    let gif_preview = session.is_gif();
     let preview_size = rememberMutableStateOf(|| Size {
         width: 260.0,
         height: 112.0,
@@ -312,10 +331,12 @@ fn MediaEditorPreview(
                     text_style(13.0, FontWeight::NORMAL, palette.text_primary),
                 );
             }
-            let preview_req = ImageRequest::bytes(
-                content_image_key("media-editor-preview", &session.preview_bytes),
-                session.preview_bytes.to_arc(),
-            );
+            let preview_req = session.preview_bytes.as_ref().map(|bytes| {
+                ImageRequest::bytes(
+                    content_image_key("media-editor-preview", bytes),
+                    bytes.to_arc(),
+                )
+            });
             let strokes_draw = Rc::clone(&strokes);
             let overlays_click = Rc::clone(&overlays);
             let overlays_draw = Rc::clone(&overlays);
@@ -350,14 +371,30 @@ fn MediaEditorPreview(
                     }),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    AsyncImage(
-                        preview_req.clone(),
-                        Some("Edited media preview".to_owned()),
-                        Modifier::empty().fill_max_size(),
-                        ContentScale::Fit,
-                        || {},
-                        |_| {},
-                    );
+                    if let Some(request) = preview_req.clone() {
+                        let gif = gif_preview;
+                        AsyncImage(
+                            request,
+                            Some(
+                                if gif {
+                                    "GIF thumbnail"
+                                } else {
+                                    "Edited media preview"
+                                }
+                                .into(),
+                            ),
+                            Modifier::empty().fill_max_size(),
+                            ContentScale::Fit,
+                            || {},
+                            move |_| {
+                                if gif {
+                                    GifPreviewUnavailable(palette);
+                                }
+                            },
+                        );
+                    } else {
+                        GifPreviewUnavailable(palette);
+                    }
                     let strokes_canvas = Rc::clone(&strokes_draw);
                     let overlays_canvas = Rc::clone(&overlays_draw);
                     Canvas(Modifier::empty().fill_max_size(), move |scope| {
@@ -769,7 +806,8 @@ fn OptionsTool(
     let caption_above = session.spec.caption_placement == CaptionPlacement::Above;
     let as_file = session.spec.delivery == MediaDeliveryFormat::OriginalFile;
     let muted_gif = session.spec.delivery == MediaDeliveryFormat::MutedGif;
-    let is_video = session.mime_type.starts_with("video/");
+    let is_video = session.is_video();
+    let gif = session.is_gif();
     let active_quality = session.spec.quality;
 
     Column(
@@ -820,6 +858,9 @@ fn OptionsTool(
                         Modifier::empty().test_tag("media-editor-caption-placement-toggle"),
                         move || editor_vm.get().on_toggle_caption_placement(),
                     );
+                    if gif {
+                        return;
+                    }
                     PillButton(
                         if as_file {
                             "Send: File".to_owned()
@@ -866,6 +907,9 @@ fn OptionsTool(
                     }
                 },
             );
+            if gif {
+                return;
+            }
             FlowRow(
                 Modifier::empty().fill_max_width(),
                 FlowSpec::new()
@@ -908,6 +952,7 @@ fn MediaEditorFooter(
     let can_send = session.can_send();
     let action = match session.target.delivery {
         crangram_client::SendDeliveryMode::Silent => "Send silently",
+        crangram_client::SendDeliveryMode::Normal if session.is_gif() => "Send GIF",
         crangram_client::SendDeliveryMode::Normal => "Send Media",
         crangram_client::SendDeliveryMode::WhenOnline => "When online",
         crangram_client::SendDeliveryMode::Recurring { .. }
