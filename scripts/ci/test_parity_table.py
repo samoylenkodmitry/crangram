@@ -1,5 +1,6 @@
 """Check the published comparison as a reader sees it, without network access."""
 
+from collections import Counter
 import re
 import unittest
 from pathlib import Path
@@ -14,7 +15,12 @@ class ParityTable(unittest.TestCase):
         section = readme.split("\n## Feature Parity", 1)[1].split("\n## ", 1)[0]
         intro, *areas = section.split("\n### ")
         total = int(re.search(r"(\d+) individual behaviors", intro)[1])
-        statuses = set(re.findall(r"^\| ([^|]+?) \| ", intro, re.M)[2:])
+        statuses = {
+            name: int(amount)
+            for name, amount in re.findall(r"^\| ([^|]+?) \| (\d+) \|", intro, re.M)
+        }
+        observed = Counter()
+        self.assertEqual(int(re.search(r"(\d+) areas", intro)[1]), len(areas))
         links = re.findall(r"\]\(#([^)]+)\)", intro)
         self.assertEqual(len(links), len(areas), "Check the area index")
         self.assertEqual(len(links), len(set(links)), "Duplicate area link")
@@ -35,12 +41,14 @@ class ParityTable(unittest.TestCase):
                 action, status, _, evidence = cells
                 self.assertTrue(all(cells), action)
                 self.assertIn(status, statuses, action)
+                observed[status] += 1
                 if status in ("Tested", "Later PR") or status.startswith("In v"):
                     self.assertIn("](", evidence, action)
                 for path in re.findall(r"\]\((crates/[^)#]+)", row):
                     self.assertTrue((ROOT / path).is_file(), f"{action} links to {path}")
             count += len(rows)
         self.assertEqual(count, total, "Check the comparison total")
+        self.assertEqual(dict(observed), statuses, "Check the status totals")
 
 
 if __name__ == "__main__":
