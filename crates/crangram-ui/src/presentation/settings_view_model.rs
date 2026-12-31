@@ -428,6 +428,21 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::ChangeBusinessLink { original, change });
     }
 
+    pub(crate) fn on_open_business_hours(&self) {
+        self.page.set(super::SettingsPage::BusinessHours);
+        self.telegram
+            .dispatch(ClientCommand::LoadSelfExtendedProfile);
+        self.telegram.dispatch(ClientCommand::LoadBusinessTimezones);
+    }
+
+    pub(crate) fn business_hours_editor(
+        &self,
+        scope: MainScope,
+        previous: Option<crangram_client::BusinessSchedule>,
+    ) -> super::BusinessHoursEditor {
+        super::BusinessHoursEditor::new(scope, self.telegram.clone(), previous)
+    }
+
     pub(crate) fn on_open_business_address(&self) {
         self.page.set(super::SettingsPage::BusinessAddress);
         self.telegram

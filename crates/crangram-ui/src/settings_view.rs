@@ -9,6 +9,7 @@ mod archive;
 mod blocked;
 mod business_address;
 mod business_fields;
+mod business_hours;
 mod business_links;
 mod business_replies;
 mod data_portability;
@@ -106,6 +107,9 @@ pub(crate) fn SettingsDialog(
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
             return websites::WebsitesDialog(data.websites, vm, palette);
+        }
+        crate::presentation::SettingsPage::BusinessHours => {
+            return business_hours::BusinessHoursPage(vm, palette);
         }
         crate::presentation::SettingsPage::BusinessAddress => {
             return business_address::BusinessAddressPage(vm, palette);
@@ -431,6 +435,15 @@ pub(crate) fn SettingsDialog(
                                         .fill_max_width()
                                         .test_tag("settings-business-address"),
                                     move || vm.get().on_open_business_address(),
+                                );
+                                PillButton(
+                                    "Business hours".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-business-hours"),
+                                    move || vm.get().on_open_business_hours(),
                                 );
                                 PillButton(
                                     "Accounts".to_string(),

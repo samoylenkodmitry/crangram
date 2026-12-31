@@ -581,7 +581,9 @@ pub(crate) fn handle_load_self_extended(c: &mut TelegramClient) {
         || c.pending_rpcs.values().any(|request| {
             matches!(
                 request,
-                PendingRpc::UpdateBusinessReply(_) | PendingRpc::UpdateBusinessAddress(_)
+                PendingRpc::UpdateBusinessReply(_)
+                    | PendingRpc::UpdateBusinessAddress(_)
+                    | PendingRpc::UpdateBusinessHours(_)
             )
         })
     {
@@ -590,6 +592,8 @@ pub(crate) fn handle_load_self_extended(c: &mut TelegramClient) {
     refresh_eligible_channels(c);
     c.self_extended_seq = c.self_extended_seq.wrapping_add(1);
     let seq = c.self_extended_seq;
+    // Keep cached values visible, but require a successful refresh before new edits.
+    c.self_extended_profile.loaded = false;
     c.self_extended_profile.loading = true;
     c.self_extended_profile.error = None;
     let req = functions::users::GetFullUser {
@@ -626,6 +630,10 @@ pub(crate) fn on_self_extended_result(c: &mut TelegramClient, seq: u64, body: &[
     let self_user = c.session.user_id.and_then(|uid| c.users.get(&uid));
     c.self_extended_profile.loaded = true;
     super::business_reply::read(&mut c.self_extended_profile, full);
+    c.self_extended_profile.business_schedule = full
+        .business_work_hours
+        .as_ref()
+        .and_then(crate::BusinessSchedule::read);
     let (address, pin) = crate::BusinessProfile::place(full);
     c.self_extended_profile.business_address =
         address.and_then(|value| crate::BusinessAddress::new(&value, pin).ok());
@@ -938,6 +946,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     super::stars_balance::failed(c, c.stars_balance_seq);
     super::account_limits::finish(c, c.limits_seq, None);
     super::business_zone::finish(c, c.business_zone_seq, None);
+    super::business_hours::zones(c, None);
     super::emoji_status::finish(c, c.status_choices_seq, None);
     super::stars_history::failed(c, c.stars_history_seq);
     super::stars_history::subscriptions_failed(c, c.stars_subscriptions_seq);

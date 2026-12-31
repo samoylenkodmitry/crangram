@@ -47,8 +47,7 @@ fn settings_profile_media_checks_saves_toggles_and_reorders_usernames() {
 
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-profile-media").click());
-    robot.wait_for_motion();
+    click_in_list(&mut robot, "settings-sheet", "settings-profile-media");
 
     robot.find_by_tag("profile-media-dialog").assert_exists();
     assert!(
@@ -139,8 +138,7 @@ fn settings_profile_media_manages_photo_history_visibility_and_2step_delete() {
 
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-profile-media").click());
-    robot.wait_for_motion();
+    click_in_list(&mut robot, "settings-sheet", "settings-profile-media");
 
     robot.find_by_tag("profile-photo-card-501").assert_exists();
     robot.find_by_tag("profile-photo-card-502").assert_exists();
@@ -1024,16 +1022,26 @@ fn address_page(
     snap.self_extended_profile.loaded = true;
     snap.appearance_prefs.text_scale_percent = 130;
     snap.self_extended_profile.business_address = previous;
+    business_editor(snap, "settings-business-address")
+}
+
+fn business_editor(
+    snap: crangram_client::AppSnapshot,
+    tag: &str,
+) -> (support::Robot, Rc<RefCell<Vec<ClientCommand>>>) {
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| {
-        if matches!(cmd, ClientCommand::UpdateBusinessAddress { .. }) {
+        if matches!(
+            cmd,
+            ClientCommand::UpdateBusinessAddress { .. } | ClientCommand::UpdateBusinessHours { .. }
+        ) {
             sink.borrow_mut().push(cmd);
         }
     });
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-business-address").click());
+    assert!(robot.find_by_tag(tag).click());
     robot.wait_for_motion();
     robot.set_viewport(320, 568);
     robot.wait_for_motion();
@@ -1041,10 +1049,11 @@ fn address_page(
 }
 
 fn address_click(robot: &mut support::Robot, tag: &str) {
-    let area = robot
-        .find_by_tag("business-address-list")
-        .bounds()
-        .expect("address list");
+    click_in_list(robot, "business-address-list", tag);
+}
+
+fn click_in_list(robot: &mut support::Robot, list: &str, tag: &str) {
+    let area = robot.find_by_tag(list).bounds().expect("scrollable list");
     scroll_to(robot, tag, area.y + area.height);
     assert!(robot.find_by_tag(tag).click(), "{tag}");
     robot.wait_for_motion();
@@ -1098,4 +1107,98 @@ fn business_address_removal_can_be_cancelled_and_requires_the_original_value() {
     assert!(
         matches!(commands.borrow().as_slice(),[ClientCommand::UpdateBusinessAddress{previous:Some(old),address:None}] if old==&place)
     );
+}
+
+fn hours_page(
+    previous: Option<crangram_client::BusinessSchedule>,
+) -> (support::Robot, Rc<RefCell<Vec<ClientCommand>>>) {
+    let mut snap = business_settings();
+    snap.appearance_prefs.text_scale_percent = 130;
+    let state = &mut snap.self_extended_profile;
+    state.loaded = true;
+    state.business_timezones = crangram_client::BusinessTimezones::Ready(
+        vec!["Asia/Tokyo".into(), "Europe/Belgrade".into()].into(),
+    );
+    state.business_hours_set = previous.is_some();
+    state.business_schedule = previous;
+    business_editor(snap, "settings-business-hours")
+}
+
+#[test]
+fn business_hours_show_local_breaks_and_send_only_after_confirmation() {
+    let (mut robot, commands) = hours_page(None);
+    let click =
+        |robot: &mut support::Robot, tag: &str| click_in_list(robot, "business-hours-list", tag);
+    click(&mut robot, "business-hours-zone");
+    assert!(robot.find_by_tag("hours-search").click());
+    assert!(robot.shell_mut().on_paste("belg"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Asia/Tokyo").exists());
+    assert!(robot.find_by_tag("hours-zone-choice").click());
+    robot.wait_for_motion();
+    click(&mut robot, "hours-mon");
+    assert!(robot.shell_mut().on_paste("9:00-12:00,13:00-18:00"));
+    robot.wait_for_motion();
+    click(&mut robot, "business-hours-review");
+    assert!(
+        robot
+            .find_by_text("Publish these hours in Europe/Belgrade?")
+            .exists()
+    );
+    click(&mut robot, "business-hours-cancel");
+    assert!(commands.borrow().is_empty());
+    click(&mut robot, "business-hours-review");
+    click(&mut robot, "business-hours-confirm");
+    let log = commands.borrow();
+    let [
+        ClientCommand::UpdateBusinessHours {
+            previous: None,
+            hours: Some(week),
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one publish")
+    };
+    assert_eq!(week.timezone(), "Europe/Belgrade");
+    assert_eq!(week.daily_ranges()[0], "09:00-12:00, 13:00-18:00");
+}
+
+#[test]
+fn business_hours_removal_needs_its_own_review() {
+    let previous = crangram_client::BusinessSchedule::parse("Asia/Tokyo", ["00:00-24:00"; 7])
+        .expect("public schedule");
+    let (mut robot, commands) = hours_page(Some(previous.clone()));
+    for tag in [
+        "business-hours-remove",
+        "business-hours-cancel",
+        "business-hours-remove",
+        "business-hours-confirm",
+    ] {
+        assert!(commands.borrow().is_empty());
+        click_in_list(&mut robot, "business-hours-list", tag);
+    }
+    assert!(
+        matches!(commands.borrow().as_slice(),[ClientCommand::UpdateBusinessHours{previous:Some(old),hours:None}] if old==&previous)
+    );
+}
+
+#[test]
+fn business_hours_do_not_treat_an_empty_or_invalid_day_as_a_removal() {
+    let previous = crangram_client::BusinessSchedule::parse(
+        "Asia/Tokyo",
+        ["", "09:00-12:00", "", "", "", "", ""],
+    )
+    .expect("weekly hours");
+    let (mut robot, commands) = hours_page(Some(previous));
+    click_in_list(&mut robot, "business-hours-list", "hours-mon");
+    assert!(robot.shell_mut().on_paste("24:45-00:10"));
+    robot.wait_for_motion();
+    click_in_list(&mut robot, "business-hours-list", "business-hours-review");
+    assert!(
+        robot
+            .find_by_text("Enter a valid time in 24-hour format.")
+            .exists()
+    );
+    assert!(!robot.find_by_tag("business-hours-confirm").exists());
+    assert!(commands.borrow().is_empty());
 }

@@ -17,7 +17,7 @@ use crate::{
     widgets::{PillButton, PillButtonEnabled},
 };
 
-const WEEKDAYS: [&str; 7] = [
+pub(crate) const WEEKDAYS: [&str; 7] = [
     "Monday",
     "Tuesday",
     "Wednesday",

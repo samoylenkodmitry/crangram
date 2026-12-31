@@ -50,6 +50,7 @@ mod ai_assist;
 mod album_composer;
 mod bot_management;
 mod business_address;
+mod business_hours;
 mod business_links;
 mod business_reply;
 mod calendar;
@@ -472,6 +473,8 @@ pub(crate) enum PendingRpc {
     },
     UpdateBusinessReply(crate::BusinessReplyChange),
     UpdateBusinessAddress(Option<crate::BusinessAddress>),
+    BusinessTimezones,
+    UpdateBusinessHours(Option<crate::BusinessSchedule>),
     UpdateBirthday {
         birthday: Option<crate::ProfileBirthday>,
     },
@@ -3274,6 +3277,10 @@ impl TelegramClient {
             ClientCommand::LoadEmojiStatuses(list) => emoji_status::load(self, list),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
+            }
+            ClientCommand::LoadBusinessTimezones => business_hours::load(self),
+            ClientCommand::UpdateBusinessHours { previous, hours } => {
+                business_hours::update(self, previous, hours);
             }
             ClientCommand::UpdateBusinessAddress { previous, address } => {
                 business_address::update(self, previous, address);
@@ -6177,6 +6184,8 @@ impl TelegramClient {
             PendingRpc::GetSelfExtendedProfile { seq } => {
                 extended_profile::on_self_extended_result(self, seq, body);
             }
+            PendingRpc::BusinessTimezones => business_hours::zones(self, Some(body)),
+            PendingRpc::UpdateBusinessHours(hours) => business_hours::finish(self, hours, body),
             PendingRpc::UpdateBusinessAddress(address) => {
                 business_address::finish(self, address, body);
             }
@@ -6602,6 +6611,8 @@ impl TelegramClient {
             | PendingRpc::BusinessZone(_)
             | PendingRpc::StatusChoices(_)
             | PendingRpc::GetSelfExtendedProfile { .. }
+            | PendingRpc::BusinessTimezones
+            | PendingRpc::UpdateBusinessHours(_)
             | PendingRpc::UpdateBusinessAddress(_)
             | PendingRpc::UpdateBusinessReply(_)
             | PendingRpc::SaveProfileMusic { .. }
@@ -6652,7 +6663,12 @@ impl TelegramClient {
                 extended_profile::on_self_extended_error(self, seq, &error);
                 return;
             }
-            PendingRpc::UpdateBusinessAddress(_)
+            PendingRpc::BusinessTimezones => {
+                business_hours::zones(self, None);
+                return;
+            }
+            PendingRpc::UpdateBusinessHours(_)
+            | PendingRpc::UpdateBusinessAddress(_)
             | PendingRpc::UpdateBusinessReply(_)
             | PendingRpc::SaveProfileMusic { .. }
             | PendingRpc::UpdateBirthday { .. }

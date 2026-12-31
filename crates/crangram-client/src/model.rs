@@ -3748,6 +3748,15 @@ pub enum ClientCommand {
     QuickReply(crate::QuickReplyAction),
     /// Change a greeting or away rule in the owner's Telegram Business settings.
     UpdateBusinessReply(crate::BusinessReplyChange),
+    /// Load the time zones available for the business hours editor.
+    LoadBusinessTimezones,
+    /// Publish a reviewed schedule or remove the existing hours.
+    UpdateBusinessHours {
+        /// Published schedule at the time of review.
+        previous: Option<crate::BusinessSchedule>,
+        /// Replacement or explicit removal.
+        hours: Option<crate::BusinessSchedule>,
+    },
     /// Change the reviewed public location of the signed-in business.
     UpdateBusinessAddress {
         /// Address at the time of review.

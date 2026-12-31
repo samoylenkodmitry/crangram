@@ -1,8 +1,8 @@
 //! Published business details from Telegram user profiles.
 use crangram_tl::api::{enums, types};
 
-const DAY: i32 = 24 * 60;
-const WEEK: i32 = 7 * DAY;
+pub(crate) const DAY: i32 = 24 * 60;
+pub(crate) const WEEK: i32 = 7 * DAY;
 
 /// Telegram's latest business location and schedule for a contact.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -159,7 +159,7 @@ impl BusinessHours {
     }
 }
 
-fn split_week(intervals: impl Iterator<Item = (i32, i32)>) -> [Vec<OpeningInterval>; 7] {
+pub(crate) fn split_week(intervals: impl Iterator<Item = (i32, i32)>) -> [Vec<OpeningInterval>; 7] {
     let mut days: [Vec<OpeningInterval>; 7] = Default::default();
     for (mut from, until) in intervals {
         // Splitting first handles both overnight openings and Sunday wraparound.

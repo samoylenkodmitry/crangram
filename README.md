@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **673 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **680 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 512 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 519 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 414 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 415 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -200,12 +200,14 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Chat list and navigation
 
 <details>
-<summary>18 checks · D01–D04 D10 X03</summary>
+<summary>20 checks · D01–D04 D10 X03</summary>
 
 [Folders](https://core.telegram.org/api/folders) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Chat folders](https://telegram.org/blog/folders) · [Clients and source](https://telegram.org/apps)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
+| Reach folders from the header | Tested | Folder tabs fit between the menu and search controls at 320 logical pixels with 130% text. The first chat uses the full width. | [Layout](crates/crangram-ui/tests/chat_list.rs) |
+| See scroll position during motion | Tested | The chat list shows the scroll bar during a drag and hides it at rest. | [List](crates/crangram-ui/tests/chat_list.rs) |
 | Switch folders with a swipe | Tested | A horizontal swipe moves between adjacent folders. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Jump to a distant folder | In v0.1.20 | A tap selects a distant folder. The selected tab stays visible after a rename or a badge resize. Tests cover rotation at 130% text size and manual scrolling. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Return to each folder position | Tested | Opening a chat preserves the folder scroll position. | [UI](crates/crangram-ui/tests/chat_list.rs) |
@@ -250,12 +252,13 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Search and discovery
 
 <details>
-<summary>19 checks · S01–S07 D11</summary>
+<summary>20 checks · S01–S07 D11</summary>
 
 [Search](https://core.telegram.org/api/search) · [Mentions](https://core.telegram.org/api/mentions) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Public posts](https://telegram.org/blog/post-search-story-albums-and-more)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
+| Recognize Saved Messages in recent searches | Tested | The account keeps its Saved Messages label after a status change. The list and recent searches use a dedicated icon. | [Client](crates/crangram-client/tests/transfers/saved_chat.rs) · [Search](crates/crangram-ui/tests/top_peers.rs) |
 | Search local and remote contacts | Tested | The directory ignores late results and avoids duplicates. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Search by handle | Tested | A local username match works before remote completion. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Page global results | Tested | The client preserves message scope and rank across pages. | [Client](crates/crangram-client/tests/transfers/global_search.rs) |
@@ -1043,19 +1046,20 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Appearance and accessibility
 
 <details>
-<summary>17 checks · X01–X04</summary>
+<summary>18 checks · X01–X04</summary>
 
 [Themes](https://core.telegram.org/api/themes) · [Wallpapers](https://core.telegram.org/api/wallpapers) · [Power saving](https://telegram.org/blog/power-saving) · [Mobile design](https://telegram.org/blog/new-design-ai-summaries) · [iOS client](https://github.com/TelegramMessenger/Telegram-iOS) · [Android client](https://github.com/TelegramMessenger/Telegram-Android) · [Desktop client](https://github.com/telegramdesktop/tdesktop)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
 | Change chat wallpaper or theme | Tested | The profile applies local or Telegram wallpaper settings. | [UI](crates/crangram-ui/tests/appearance_prefs.rs) |
-| Keep a shader background after restart | Tested | The selected background and tint survive a restart. | [UI](crates/crangram-ui/tests/backgrounds.rs) |
+| Keep a shader background after restart | Tested | The Lake and Marble shaders persist across restarts. The tint also persists. | [UI](crates/crangram-ui/tests/backgrounds.rs) |
+| Switch between Clear and Tinted glass | Tested | The app remembers the chosen glass after restart. Each style retains its own slider values. | [Settings](crates/crangram-ui/tests/glass_tuning.rs) |
 | Adjust one glass surface | Tested | The editor saves per-surface changes and provides comparison and reset. | [UI](crates/crangram-ui/tests/glass_tuning.rs) |
 | Respond to a touch on glass | Tested | The touch test exercises buttons, bars and bubbles. | [UI](crates/crangram-ui/tests/glass_touch.rs) |
 | Match a highlight to a grouped message | In v0.1.21 | The message and album glass follow the smaller corners on the sender’s side. The highlight uses the same outline. | [UI](crates/crangram-ui/tests/glass_touch.rs) · [Cranpose](https://github.com/samoylenkodmitry/Cranpose/pull/4064) |
 | Scroll under translucent folder tabs | Tested | The list test checks blur behind the tabs. | [UI](crates/crangram-ui/tests/chat_list.rs) |
-| Fade chat content at the upper edge | Tested | Chat rows fade under the header and composer. | [UI](crates/crangram-ui/tests/chat_list.rs) |
+| Fade chat content at the upper edge | Tested | Scrolling chat rows fade under the header alone. The bottom edge stays clear. | [UI](crates/crangram-ui/tests/chat_list.rs) |
 | Keep the discussion header legible | Tested | The refresh control retains its frosted backing. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Cover content beneath calendars | Tested | History and send calendars blur underlying text. | [UI](crates/crangram-ui/tests/chat_menu.rs) |
 | Use the full video viewport | Tested | The player background reaches beneath system bars. | [UI](crates/crangram-ui/tests/media_playback.rs) |
@@ -1192,7 +1196,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Business and automation
 
 <details>
-<summary>28 checks · E05 E08</summary>
+<summary>31 checks · E05 E08</summary>
 
 [Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
 
@@ -1202,7 +1206,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Expand weekly business hours | Tested | The profile labels the business time zone and [open state at refresh](https://core.telegram.org/constructor/businessWorkHours). It respects the clock format, keeps breaks and splits overnight periods at midnight, including Sunday into Monday. | [Intervals](crates/crangram-client/tests/transfers/extended_profile.rs) · [Profile](crates/crangram-ui/tests/extended_profile.rs) |
 | Switch to local business hours | Tested | Show my local time uses the current offsets from [Telegram](https://core.telegram.org/method/help.getTimezonesList) and the device. The original schedule stays visible if a lookup fails. The conversion applies current offsets to the whole week. | [Time zones](crates/crangram-client/tests/transfers/extended_profile.rs) · [Toggle](crates/crangram-ui/tests/extended_profile.rs) |
 | Edit a [business address](https://core.telegram.org/method/account.updateBusinessLocation) | Tested | Owners can enter coordinates or request a location once. The form shows the public address and optional pin before publication. Removal requires confirmation. | [Client](crates/crangram-client/tests/transfers/extended_profile/business_address.rs) · [UI](crates/crangram-ui/tests/profile_media.rs) · [Location](crates/crangram-ui/tests/cranpose_services.rs) |
-| Show business hours and address | Eligibility | Check real business profiles, published locations, daylight saving transitions and the system map app. Editing hours remains open. | — |
+| Choose a business time zone | Tested | Settings lists [Telegram time zones](https://core.telegram.org/method/help.getTimezonesList). Search filters the list by identifier. The client rejects unlisted zones. | [Picker](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile/business_hours.rs) |
+| Review and publish weekly hours | Tested | The editor accepts split shifts and overnight periods. The review shows local times for all seven days. The client merges adjacent ranges across Sunday and checks the [28-period limit](https://core.telegram.org/api/business#opening-hours). Telegram must accept the change. | [Editor](crates/crangram-ui/tests/profile_media.rs) · [Requests](crates/crangram-client/tests/transfers/extended_profile/business_hours.rs) |
+| Remove opening hours | Tested | Removal needs a separate confirmation. The client rejects a stale edit or an active away rule that uses opening hours. | [Confirmation](crates/crangram-ui/tests/profile_media.rs) · [Removal](crates/crangram-client/tests/transfers/extended_profile/business_hours.rs) |
+| Show business hours and address | Eligibility | Check publication from a second account, daylight saving transitions and the system map app. | — |
 | Create a quick reply or append text | Tested | Settings checks the [shortcut name and limits](https://core.telegram.org/method/messages.checkQuickReplyShortcut) before editing. The owner can add formatted text to a new or existing shortcut. Saving preserves the current draft. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Review and send a quick reply | Tested | The attachment menu in a private chat lists [shortcuts](https://core.telegram.org/api/business#quick-reply-shortcuts). Review shows the text and media labels. Send uses the reviewed IDs. A remote change invalidates the selection. | [Picker](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
 | Rename a quick reply | Tested | The [name editor](https://core.telegram.org/method/messages.editQuickReplyShortcut) starts with the current command. The owner cannot reuse another shortcut name. | [Settings](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/quick_replies.rs) |
