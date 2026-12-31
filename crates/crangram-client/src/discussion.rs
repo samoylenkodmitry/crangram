@@ -215,6 +215,33 @@ pub struct Discussion {
 }
 
 impl Discussion {
+    /// Finds a comment or root in the correct peer's message number space.
+    #[must_use]
+    pub fn message(&self, chat: ChatId, message_id: i64) -> Option<&ChatMessage> {
+        if self.group_chat == Some(chat)
+            && let Some(row) = self.messages.iter().find(|row| row.id == message_id)
+        {
+            return Some(row);
+        }
+        let root = self
+            .root_chat
+            .unwrap_or(ChatId::Channel(self.target.channel_id));
+        if root == chat {
+            return self.root_messages.iter().find(|row| row.id == message_id);
+        }
+        None
+    }
+
+    /// Checks whether the selected text remains available for a reply in another chat.
+    #[must_use]
+    pub fn contains_quote(&self, selection: &crate::SelectedQuote) -> bool {
+        self.message(selection.source, i64::from(selection.message_id))
+            .is_some_and(|row| {
+                row.external_quote_id(selection.source) == Some(selection.message_id)
+                    && selection.excerpt.matches(row)
+            })
+    }
+
     /// Adds the server page of `span`. The loaded messages stay without a gap: the newest page
     /// replaces them when it does not reach them.
     pub fn merge_page(

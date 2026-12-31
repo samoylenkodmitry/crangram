@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **652 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **653 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 491 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 492 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -345,7 +345,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Selection and replies
 
 <details>
-<summary>14 checks · M03 M18 M23</summary>
+<summary>15 checks · M03 M18 M23</summary>
 
 [Replies and quotes](https://telegram.org/blog/reply-revolution) · [Threads](https://core.telegram.org/api/threads) · [Content protection](https://core.telegram.org/api/content-protection)
 
@@ -354,6 +354,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Swipe a message to reply | Tested | A left swipe opens Reply and keeps the original bubble in place. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
 | Select a word inside a bubble | Tested | The selection menu offers a quote of the selected excerpt. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Move selection from post to comment | Tested | Only the newly selected comment supplies the quote. | [UI](crates/crangram-ui/tests/discussion.rs) |
+| Draft a reply to a selected comment in another chat | Tested | Open composer preserves the discussion group, comment number and excerpt after the thread closes. Deleting the comment removes the quote. | [UI](crates/crangram-ui/tests/discussion.rs) · [Client](crates/crangram-client/tests/transfers/comments.rs) |
 | Quote from an expanded block | Tested | The range keeps its offset in the original message. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Drag selection handles through a long post | Device | Check auto-scroll and one visible toolbar near the keyboard on a phone. | [UI](crates/crangram-ui/tests/composer.rs) · [UI](crates/crangram-ui/tests/discussion.rs) |
 | Dismiss a reply while writing | Tested | The draft stays in the field. | [UI](crates/crangram-ui/tests/composer.rs) |

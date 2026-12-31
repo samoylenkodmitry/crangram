@@ -314,7 +314,9 @@ impl DraftTarget {
         selection: crate::SelectedQuote,
     ) -> super::DispatchFeedback {
         use super::DispatchFeedback;
-        if c.active_chat != Some(selection.source) || !matches!(c.auth_stage, AuthStage::Authorized)
+        if !matches!(c.auth_stage, AuthStage::Authorized)
+            || (c.active_chat != Some(selection.source)
+                && !super::discussion::contains_quote(c, &selection))
         {
             return DispatchFeedback::rejected(
                 c,
@@ -338,6 +340,10 @@ impl DraftTarget {
                 "This chat already has a draft reply. Finish it or choose another chat.".into(),
             );
         }
+        if let DraftReply::External(selection) = &reply {
+            super::discussion::retain_quote(c, selection);
+        }
+        super::discussion::close(c);
         super::sync::handle_open_chat(c, Some(self.chat));
         self.set_reply(c, Some(reply));
         DispatchFeedback::Handled
