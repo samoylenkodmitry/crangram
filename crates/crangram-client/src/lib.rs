@@ -237,6 +237,8 @@ pub use emoji_suggestions::{
 };
 pub mod error;
 pub mod extended_profile;
+mod profile_gifts;
+pub use profile_gifts::{GiftCollection, ProfileGift, ProfileGiftKey, ProfileGifts};
 mod stars_history;
 pub use stars_history::{
     StarSubscription, StarTransaction, StarTransferStatus, StarsHistory, StarsList, StarsPage,

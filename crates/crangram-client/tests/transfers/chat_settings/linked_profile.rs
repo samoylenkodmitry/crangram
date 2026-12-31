@@ -329,3 +329,76 @@ fn a_missing_discussion_channel_fails_locally_without_a_raw_rpc_error() {
     );
     assert!(snapshot.status_banner.is_none());
 }
+
+#[test]
+fn a_channel_requests_public_gifts_only_with_its_own_peer() {
+    use crangram_tl::api::functions::payments::{GetSavedStarGifts, GetStarGiftCollections};
+    let mut app = SignedIn::new(|query| {
+        if GetDialogs::from_bytes(query).is_ok_and(|req| req.folder_id != Some(1)) {
+            return Reply::Result(dialogs());
+        }
+        if GetFullChannel::from_bytes(query).is_ok() {
+            let mut result = detail(NEWS, None);
+            if let enums::ChatFull::ChannelFull(full) = &mut result.full_chat {
+                full.stargifts_count = Some(1);
+            }
+            return Reply::Result(result.to_bytes());
+        }
+        if let Ok(req) = GetStarGiftCollections::from_bytes(query) {
+            assert!(
+                matches!(req.peer,enums::InputPeer::Channel(p) if p.channel_id==NEWS && p.access_hash==70200)
+            );
+            return Reply::Result(
+                types::payments::StarGiftCollections {
+                    collections: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetSavedStarGifts::from_bytes(query) {
+            assert!(
+                matches!(req.peer,enums::InputPeer::Channel(p) if p.channel_id==NEWS && p.access_hash==70200)
+            );
+            assert!(req.exclude_unsaved);
+            return Reply::Result(
+                types::payments::SavedStarGifts {
+                    count: 0,
+                    chat_notifications_enabled: None,
+                    gifts: vec![],
+                    next_offset: None,
+                    chats: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+    app.client.dispatch(ClientCommand::OpenChatInfo(NEWS_CHAT));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|i| i.extended.gifts.is_some())
+    }));
+    for chat in [GROUP_CHAT, NEWS_CHAT] {
+        app.client.dispatch(ClientCommand::LoadProfileGifts {
+            chat,
+            collection: None,
+            page: crangram_client::StarsPage::Latest,
+        });
+    }
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_info
+            .as_ref()
+            .and_then(|i| i.extended.gifts.as_ref())
+            .is_some_and(|g| {
+                g.collection_phase == crangram_client::SearchPhase::Ready
+                    && g.page.as_ref().is_some_and(|page| {
+                        page.phase == crangram_client::SearchPhase::Ready && page.entries.is_empty()
+                    })
+            })
+    }));
+}

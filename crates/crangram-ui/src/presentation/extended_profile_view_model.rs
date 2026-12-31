@@ -52,6 +52,24 @@ impl ExtendedProfileViewModel {
         });
     }
 
+    pub(crate) fn on_gifts(
+        &self,
+        chat: crangram_client::ChatId,
+        collection: Option<i32>,
+        page: crangram_client::StarsPage,
+    ) {
+        self.telegram.dispatch(ClientCommand::LoadProfileGifts {
+            chat,
+            collection,
+            page,
+        });
+    }
+
+    pub(crate) fn on_retry_collections(&self, chat: crangram_client::ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::RetryGiftCollections(chat));
+    }
+
     pub(crate) fn on_business_zone(&self, chat: crangram_client::ChatId) {
         self.telegram
             .dispatch(ClientCommand::LoadBusinessZone(chat));

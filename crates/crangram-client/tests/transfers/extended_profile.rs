@@ -1656,3 +1656,4 @@ fn invalid_business_coordinates_or_intervals_never_create_a_map_pin_or_opening_h
 }
 
 mod business_address;
+mod gifts;

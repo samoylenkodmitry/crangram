@@ -3659,6 +3659,17 @@ pub enum ClientCommand {
     },
     /// Closes the active deep-link preview modal (`D09`).
     CloseDeepLinkPreview,
+    /// Fetches only gifts displayed on the current user or channel profile.
+    LoadProfileGifts {
+        /// Peer whose profile is still open.
+        chat: ChatId,
+        /// A collection from this profile, or all public gifts.
+        collection: Option<i32>,
+        /// Start at the top or continue the current selection.
+        page: crate::StarsPage,
+    },
+    /// Retries a failed collection list without changing the visible gifts.
+    RetryGiftCollections(ChatId),
     /// Loads the first or next page of groups in common for the open user profile (`messages.getCommonChats`, `D07`).
     LoadCommonChats {
         /// Target user chat.

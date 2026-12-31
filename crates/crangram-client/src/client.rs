@@ -94,6 +94,7 @@ mod passport;
 mod pinned;
 mod polls;
 mod privacy;
+mod profile_gifts;
 mod profile_media;
 mod proxy_diagnostics;
 mod quick_replies;
@@ -441,6 +442,8 @@ pub(crate) enum PendingRpc {
     GetFullChannelInfo {
         chat: ChatId,
     },
+    ProfileGifts(u64),
+    GiftCollections(u64),
     GetCommonChats {
         chat: ChatId,
         seq: u64,
@@ -1726,6 +1729,8 @@ pub struct TelegramClient {
     deep_link_seq: u64,
     checked_gift: Option<crate::GiftCode>,
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
+    profile_gifts_seq: u64,
+    gift_collections_seq: u64,
     common_chats_seq: u64,
     saved_music_seq: u64,
     business_zone_seq: u64,
@@ -2196,6 +2201,8 @@ impl TelegramClient {
             deep_link_seq: 0,
             checked_gift: None,
             deep_link_preview: crate::DeepLinkPreviewState::default(),
+            profile_gifts_seq: 0,
+            gift_collections_seq: 0,
             common_chats_seq: 0,
             saved_music_seq: 0,
             business_zone_seq: 0,
@@ -3194,6 +3201,14 @@ impl TelegramClient {
             }
             ClientCommand::DecideGift { offer, decision } => gift::decide(self, offer, decision),
             ClientCommand::CloseDeepLinkPreview => deep_link_preview::handle_close(self),
+            ClientCommand::LoadProfileGifts {
+                chat,
+                collection,
+                page,
+            } => profile_gifts::load(self, chat, collection, page),
+            ClientCommand::RetryGiftCollections(chat) => {
+                profile_gifts::retry_collections(self, chat);
+            }
             ClientCommand::LoadCommonChats { chat, page } => {
                 extended_profile::handle_load_common_chats(self, chat, page);
             }
@@ -5169,6 +5184,8 @@ impl TelegramClient {
             PendingRpc::StarsSubscriptions(seq) => {
                 stars_history::receive_subscriptions(self, seq, body);
             }
+            PendingRpc::ProfileGifts(seq) => profile_gifts::receive(self, seq, body),
+            PendingRpc::GiftCollections(seq) => profile_gifts::collections(self, seq, body),
             PendingRpc::StarsHistory(seq) => stars_history::receive(self, seq, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
@@ -6579,6 +6596,14 @@ impl TelegramClient {
                 if let Some(target_dc) = error.migrate_dc() {
                     auth::handle_migration_error(self, &pending, target_dc);
                 }
+                return;
+            }
+            PendingRpc::ProfileGifts(seq) => {
+                profile_gifts::failed(self, seq);
+                return;
+            }
+            PendingRpc::GiftCollections(seq) => {
+                profile_gifts::collections_failed(self, seq);
                 return;
             }
             PendingRpc::GetCommonChats { chat, seq, .. } => {
