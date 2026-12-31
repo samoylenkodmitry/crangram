@@ -39,6 +39,7 @@ pub(crate) struct DialogsSlice {
     pub(crate) folder_editor: FolderEditorState,
     pub(crate) shared_folders: Arc<crangram_client::SharedFoldersState>,
     pub(crate) active_folder_id: i32,
+    pub(crate) default_folder_id: Option<i32>,
     pub(crate) dialogs: Arc<[DialogSummary]>,
     pub(crate) folder_pages: Arc<[FolderPage]>,
     pub(crate) dialog_batch: Option<crangram_client::DialogBatchSummary>,
@@ -92,6 +93,9 @@ pub(crate) struct MessagesSlice {
     pub(crate) forum_paging: crangram_client::ForumPaging,
     pub(crate) forum_manage: crangram_client::ForumManageState,
     pub(crate) active_forum_topic_id: Option<i32>,
+    pub(crate) forum_topic_layout: crangram_client::ForumTopicLayout,
+    pub(crate) active_private_no_forwards: Option<crangram_client::PrivateNoForwardsState>,
+    pub(crate) interactive_emoji: Option<crangram_client::InteractiveEmojiPlayback>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -143,6 +147,7 @@ fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
         folder_editor: snap.folder_editor.clone(),
         shared_folders: Arc::new(snap.shared_folders.clone()),
         active_folder_id: snap.active_folder_id,
+        default_folder_id: snap.default_folder_id,
         dialogs: Arc::from(snap.dialogs.as_slice()),
         folder_pages: Arc::from(snap.folder_pages.as_slice()),
         dialog_batch: snap.dialog_batch.clone(),
@@ -190,6 +195,9 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         forum_paging: snap.forum_paging,
         forum_manage: snap.forum_manage.clone(),
         active_forum_topic_id: snap.active_forum_topic_id,
+        forum_topic_layout: snap.forum_topic_layout,
+        active_private_no_forwards: snap.active_private_no_forwards,
+        interactive_emoji: snap.interactive_emoji.clone(),
     }
 }
 
@@ -234,6 +242,9 @@ struct TelegramRepositoryInner {
     admin_log: MutableStateFlow<crangram_client::AdminLogState>,
     chat_stats: MutableStateFlow<Arc<crangram_client::ChatStatsState>>,
     community_discovery: MutableStateFlow<Arc<crangram_client::CommunityDiscoveryState>>,
+    channel_feed: MutableStateFlow<Arc<crangram_client::ChannelFeedState>>,
+    bot_management: MutableStateFlow<Arc<crangram_client::BotManagementState>>,
+    ai_assist: MutableStateFlow<Arc<crangram_client::AiAssistState>>,
     stories: MutableStateFlow<Arc<crangram_client::StoriesState>>,
     group_moderation: MutableStateFlow<crangram_client::GroupModerationState>,
     member_actions: MutableStateFlow<crangram_client::MemberActionsState>,
@@ -318,6 +329,9 @@ impl TelegramRepository {
         let admin_log = client.snapshot_ref().admin_log.clone();
         let chat_stats = Arc::new(client.snapshot_ref().chat_stats.clone());
         let community_discovery = Arc::new(client.snapshot_ref().community_discovery.clone());
+        let channel_feed = Arc::new(client.snapshot_ref().channel_feed.clone());
+        let bot_management = Arc::new(client.snapshot_ref().bot_management.clone());
+        let ai_assist = Arc::new(client.snapshot_ref().ai_assist.clone());
         let stories = Arc::new(client.snapshot_ref().stories.clone());
         let group_moderation = client.snapshot_ref().group_moderation.clone();
         let member_actions = client.snapshot_ref().member_actions.clone();
@@ -387,6 +401,9 @@ impl TelegramRepository {
                 admin_log: MutableStateFlow::new(admin_log),
                 chat_stats: MutableStateFlow::new(chat_stats),
                 community_discovery: MutableStateFlow::new(community_discovery),
+                channel_feed: MutableStateFlow::new(channel_feed),
+                bot_management: MutableStateFlow::new(bot_management),
+                ai_assist: MutableStateFlow::new(ai_assist),
                 stories: MutableStateFlow::new(stories),
                 group_moderation: MutableStateFlow::new(group_moderation),
                 member_actions: MutableStateFlow::new(member_actions),
@@ -475,6 +492,9 @@ impl TelegramRepository {
                 community_discovery: MutableStateFlow::new(Arc::new(
                     initial.community_discovery.clone(),
                 )),
+                channel_feed: MutableStateFlow::new(Arc::new(initial.channel_feed.clone())),
+                bot_management: MutableStateFlow::new(Arc::new(initial.bot_management.clone())),
+                ai_assist: MutableStateFlow::new(Arc::new(initial.ai_assist.clone())),
                 stories: MutableStateFlow::new(Arc::new(initial.stories.clone())),
                 group_moderation: MutableStateFlow::new(initial.group_moderation.clone()),
                 member_actions: MutableStateFlow::new(initial.member_actions.clone()),
@@ -742,6 +762,9 @@ impl TelegramRepository {
                 .set(snap.appearance_prefs.clone());
             self.inner.localization.set(snap.localization.clone());
             self.inner.mini_apps.set(snap.mini_apps.clone());
+            self.inner
+                .bot_management
+                .set(Arc::new(snap.bot_management.clone()));
             self.inner.passkeys.set(snap.passkeys.clone());
             self.inner.passport.set(snap.passport.clone());
         }
@@ -782,6 +805,7 @@ impl TelegramRepository {
             self.inner
                 .transcribe_translate
                 .set(snap.transcribe_translate.clone());
+            self.inner.ai_assist.set(Arc::new(snap.ai_assist.clone()));
         }
         if dirty.intersects(DirtySlices::EPHEMERAL_MEDIA) {
             self.inner
@@ -800,6 +824,9 @@ impl TelegramRepository {
             self.inner
                 .community_discovery
                 .set(Arc::new(snap.community_discovery.clone()));
+            self.inner
+                .channel_feed
+                .set(Arc::new(snap.channel_feed.clone()));
         }
         if dirty.intersects(DirtySlices::ACCOUNT_LIFECYCLE) {
             self.inner
@@ -948,6 +975,18 @@ impl TelegramRepository {
         &self,
     ) -> StateFlow<Arc<crangram_client::CommunityDiscoveryState>> {
         self.inner.community_discovery.as_state_flow()
+    }
+
+    pub(crate) fn channel_feed(&self) -> StateFlow<Arc<crangram_client::ChannelFeedState>> {
+        self.inner.channel_feed.as_state_flow()
+    }
+
+    pub(crate) fn bot_management(&self) -> StateFlow<Arc<crangram_client::BotManagementState>> {
+        self.inner.bot_management.as_state_flow()
+    }
+
+    pub(crate) fn ai_assist(&self) -> StateFlow<Arc<crangram_client::AiAssistState>> {
+        self.inner.ai_assist.as_state_flow()
     }
 
     pub(crate) fn stories(&self) -> StateFlow<Arc<crangram_client::StoriesState>> {

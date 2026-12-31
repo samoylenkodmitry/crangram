@@ -271,6 +271,11 @@ impl SettingsViewModel {
         self.showing_folders.set(false);
     }
 
+    pub(crate) fn on_set_default_launch_folder(&self, folder_id: Option<i32>) {
+        self.telegram
+            .dispatch(ClientCommand::SetDefaultLaunchFolder(folder_id));
+    }
+
     pub(crate) fn on_save_folder(&self, rule: crangram_client::FolderRule) {
         self.telegram.dispatch(ClientCommand::SaveFolder(rule));
     }

@@ -430,6 +430,7 @@ fn ContactPhotoCard(
         status,
     } = props;
     let confirm_reset = rememberMutableStateOf(|| false);
+    let confirm_suggest = rememberMutableStateOf(|| false);
     Column(
         glass_modal_modifier(Modifier::empty().fill_max_width(), 20.0, palette)
             .padding_symmetric(14.0, 10.0)
@@ -487,14 +488,26 @@ fn ContactPhotoCard(
                         !busy,
                         Modifier::empty().test_tag("info-contact-photo-suggest"),
                         move || {
-                            messages.get().send(AppEvent::PickContactPhoto {
-                                user_id,
-                                action: ContactPhotoAction::Suggest,
-                            });
+                            confirm_suggest.set(true);
                         },
                     );
                 },
             );
+            if confirm_suggest.get() {
+                ConfirmActionRow(
+                    "Suggest a profile photo to this contact? They can preview and choose whether to apply it.",
+                    "Confirm Suggest",
+                    palette,
+                    move || {
+                        confirm_suggest.set(false);
+                        messages.get().send(AppEvent::PickContactPhoto {
+                            user_id,
+                            action: ContactPhotoAction::Suggest,
+                        });
+                    },
+                    move || confirm_suggest.set(false),
+                );
+            }
             if has_personal_photo {
                 if confirm_reset.get() {
                     ConfirmActionRow(

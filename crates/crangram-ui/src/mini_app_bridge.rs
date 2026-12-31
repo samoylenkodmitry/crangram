@@ -68,6 +68,13 @@ pub(crate) enum MiniAppBridgeEvent {
     OpenTgLink { path_full: String },
     RequestTheme,
     RequestViewport,
+    AddToHomeScreen,
+    CheckHomeScreenStatus,
+    CheckLocation,
+    RequestLocation,
+    StartDeviceMotion,
+    StopDeviceMotion,
+    OpenFilePicker,
     Unknown,
 }
 
@@ -126,6 +133,17 @@ pub(crate) fn parse_bridge_message(payload: &str) -> Option<MiniAppBridgeEvent> 
         }
         "web_app_request_theme" => MiniAppBridgeEvent::RequestTheme,
         "web_app_request_viewport" => MiniAppBridgeEvent::RequestViewport,
+        "web_app_add_to_home_screen" => MiniAppBridgeEvent::AddToHomeScreen,
+        "web_app_check_home_screen" => MiniAppBridgeEvent::CheckHomeScreenStatus,
+        "web_app_check_location" => MiniAppBridgeEvent::CheckLocation,
+        "web_app_request_location" => MiniAppBridgeEvent::RequestLocation,
+        "web_app_start_accelerometer"
+        | "web_app_start_gyroscope"
+        | "web_app_start_device_orientation" => MiniAppBridgeEvent::StartDeviceMotion,
+        "web_app_stop_accelerometer"
+        | "web_app_stop_gyroscope"
+        | "web_app_stop_device_orientation" => MiniAppBridgeEvent::StopDeviceMotion,
+        "web_app_open_file_picker" => MiniAppBridgeEvent::OpenFilePicker,
         _ => MiniAppBridgeEvent::Unknown,
     })
 }
@@ -160,6 +178,71 @@ pub(crate) fn viewport_changed_js(viewport: MiniAppViewport) -> String {
 
 pub(crate) fn simple_event_js(event_type: &str) -> String {
     receive_event_js(event_type, &json!({}))
+}
+
+pub(crate) fn home_screen_checked_js(status: &str) -> String {
+    receive_event_js("home_screen_checked", &json!({ "status": status }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BridgeAvailability {
+    Available,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BridgeAccess {
+    Granted,
+    Denied,
+}
+
+pub(crate) fn location_data_js(
+    availability: BridgeAvailability,
+    access: BridgeAccess,
+    coords: Option<(f64, f64)>,
+) -> String {
+    let available = matches!(availability, BridgeAvailability::Available);
+    let access_granted = matches!(access, BridgeAccess::Granted);
+    let payload = match coords {
+        Some((lat, lon)) if access_granted => json!({
+            "available": available,
+            "access_requested": true,
+            "access_granted": true,
+            "latitude": lat,
+            "longitude": lon,
+        }),
+        _ => json!({
+            "available": available,
+            "access_requested": true,
+            "access_granted": access_granted,
+        }),
+    };
+    receive_event_js("location_requested", &payload)
+}
+
+pub(crate) fn device_motion_status_js(
+    availability: BridgeAvailability,
+    access: BridgeAccess,
+) -> String {
+    let available = matches!(availability, BridgeAvailability::Available);
+    let started = matches!(access, BridgeAccess::Granted);
+    if started && available {
+        receive_event_js("device_orientation_started", &json!({}))
+    } else if !started {
+        receive_event_js("device_orientation_stopped", &json!({}))
+    } else {
+        receive_event_js(
+            "device_orientation_failed",
+            &json!({ "error": "UNSUPPORTED" }),
+        )
+    }
+}
+
+pub(crate) fn file_picker_result_js(file_name: Option<&str>) -> String {
+    match file_name {
+        Some(name) => receive_event_js("file_picked", &json!({ "ok": true, "file_name": name })),
+        None => receive_event_js("file_picked", &json!({ "ok": false })),
+    }
 }
 
 fn receive_event_js(event_type: &str, data: &Value) -> String {

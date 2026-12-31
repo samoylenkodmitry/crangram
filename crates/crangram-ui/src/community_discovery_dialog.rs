@@ -266,6 +266,47 @@ fn SimilarChannelsBody(
     vm: Handle<CommunityDiscoveryViewModel>,
     palette: CrangramPalette,
 ) {
+    let source = state.source_channel;
+    let source_label = if state.source_title.is_empty() {
+        "Channel Suggestions".to_owned()
+    } else {
+        format!("Related to {}", state.source_title)
+    };
+    let is_global = source.is_none();
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("discovery-scope-switcher"),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            PillButton(
+                "Global Recommendations".to_owned(),
+                if is_global {
+                    palette.accent
+                } else {
+                    palette.surface
+                },
+                if is_global {
+                    palette.text_on_accent
+                } else {
+                    palette.text_primary
+                },
+                Modifier::empty().test_tag("discovery-scope-global"),
+                move || vm.get().on_open_similar(None),
+            );
+            if let Some(ch) = source {
+                PillButton(
+                    source_label.clone(),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty().test_tag("discovery-scope-channel"),
+                    move || vm.get().on_open_similar(Some(ch)),
+                );
+            }
+        },
+    );
     if let Some(err) = state.recommendations_error.clone() {
         Text(
             err,

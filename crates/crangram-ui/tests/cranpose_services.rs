@@ -159,6 +159,7 @@ fn live_location_msg(id: i64, now_secs: i32) -> ChatMessage {
             lat: 45.2671,
             lon: 19.8335,
             period_secs: 3_600,
+            proximity_radius: None,
         }),
         ttl_seconds: 0,
         ttl_remaining_secs: None,

@@ -38,6 +38,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
     let rules = dialogs_slice.folder_rules;
     let editor = dialogs_slice.folder_editor;
     let all_dialogs = dialogs_slice.dialogs;
+    let default_folder_id = dialogs_slice.default_folder_id;
     let editing = rememberMutableStateOf(|| None::<FolderRule>);
     let confirm_delete_id = rememberMutableStateOf(|| None::<i32>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
@@ -155,6 +156,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                 FolderListSection(
                                     Arc::clone(&rules_col),
                                     editor_col.busy,
+                                    default_folder_id,
                                     confirm_delete_id,
                                     palette,
                                     vm,
@@ -181,6 +183,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
 fn FolderListSection(
     rules: Arc<[FolderRule]>,
     busy: bool,
+    default_folder_id: Option<i32>,
     confirm_delete_id: cranpose::prelude::MutableState<Option<i32>>,
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
@@ -201,6 +204,58 @@ fn FolderListSection(
                 contacts: true,
                 ..FolderRule::default()
             });
+        },
+    );
+
+    let default_choices: Vec<(Option<i32>, String)> =
+        std::iter::once((None, "All Chats".to_owned()))
+            .chain(rules.iter().map(|r| (Some(r.id), r.tab_title())))
+            .collect();
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.surface)
+            .rounded_corners(14.0)
+            .padding(10.0)
+            .test_tag("default-launch-folder-section"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                "Default folder at launch",
+                Modifier::empty(),
+                text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+            Text(
+                "Restores automatically on restart when the folder is available.",
+                Modifier::empty(),
+                text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
+            );
+            for (choice_id, choice_label) in default_choices.iter().cloned() {
+                let selected = default_folder_id == choice_id;
+                let tag = match choice_id {
+                    None => "default-folder-none".to_owned(),
+                    Some(id) => format!("default-folder-{id}"),
+                };
+                PillButton(
+                    if selected {
+                        format!("{choice_label} ✓")
+                    } else {
+                        choice_label
+                    },
+                    if selected {
+                        palette.accent
+                    } else {
+                        palette.surface_elevated
+                    },
+                    if selected {
+                        palette.text_on_accent
+                    } else {
+                        palette.text_primary
+                    },
+                    Modifier::empty().fill_max_width().test_tag(tag),
+                    move || vm.get().on_set_default_launch_folder(choice_id),
+                );
+            }
         },
     );
 

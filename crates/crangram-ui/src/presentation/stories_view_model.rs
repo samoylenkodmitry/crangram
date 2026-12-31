@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
-    ChatId, ClientCommand, StoriesState, StoryCollectionKind, StoryDraft, StoryEditDraft,
-    StoryMuteAction, StoryPinAction, StoryStepDirection, StoryViewersPage,
+    ChannelFeedTab, ChatId, ClientCommand, LiveStoryEndAction, StartLiveStoryRequest, StoriesState,
+    StoryCollectionKind, StoryDraft, StoryEditDraft, StoryMuteAction, StoryPinAction,
+    StoryStepDirection, StoryViewersPage,
 };
 
 use crate::data::TelegramRepository;
@@ -76,16 +77,20 @@ impl StoriesViewModel {
     }
 
     pub(crate) fn on_publish(&self, draft: StoryDraft) {
-        self.telegram.dispatch(ClientCommand::PublishStory(draft));
+        self.telegram
+            .dispatch(ClientCommand::PublishStory(Box::new(draft)));
     }
 
     pub(crate) fn on_publish_channel(&self, channel: ChatId, draft: StoryDraft) {
-        self.telegram
-            .dispatch(ClientCommand::PublishChannelStory { channel, draft });
+        self.telegram.dispatch(ClientCommand::PublishChannelStory {
+            channel,
+            draft: Box::new(draft),
+        });
     }
 
     pub(crate) fn on_edit(&self, draft: StoryEditDraft) {
-        self.telegram.dispatch(ClientCommand::EditStory(draft));
+        self.telegram
+            .dispatch(ClientCommand::EditStory(Box::new(draft)));
     }
 
     pub(crate) fn on_delete(&self, peer: ChatId, story_id: i32) {
@@ -116,5 +121,37 @@ impl StoriesViewModel {
             story_id,
             page,
         });
+    }
+
+    pub(crate) fn on_open_repost_story(&self, peer: ChatId, story_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::OpenRepostStory { peer, story_id });
+    }
+
+    pub(crate) fn on_open_live_story(&self) {
+        self.telegram.dispatch(ClientCommand::OpenLiveStory);
+    }
+
+    pub(crate) fn on_close_live_story(&self) {
+        self.telegram.dispatch(ClientCommand::CloseLiveStory);
+    }
+
+    pub(crate) fn on_start_live_story(&self, request: StartLiveStoryRequest) {
+        self.telegram
+            .dispatch(ClientCommand::StartLiveStory(request));
+    }
+
+    pub(crate) fn on_send_live_story_comment(&self, text: String) {
+        self.telegram
+            .dispatch(ClientCommand::SendLiveStoryComment { text });
+    }
+
+    pub(crate) fn on_end_live_story(&self, action: LiveStoryEndAction) {
+        self.telegram.dispatch(ClientCommand::EndLiveStory(action));
+    }
+
+    pub(crate) fn on_open_channel_feed(&self) {
+        self.telegram
+            .dispatch(ClientCommand::OpenChannelFeed(ChannelFeedTab::Subscribed));
     }
 }

@@ -708,6 +708,32 @@ fn GifSearchTile(
                     },
                 );
             }
+            let edit_thumb = thumb.as_ref().map(|b| b.as_slice().to_vec());
+            let edit_tag = tag_id.clone();
+            Box(
+                Modifier::empty()
+                    .align(Alignment::BOTTOM_END)
+                    .padding(3.0)
+                    .background(palette.scrim)
+                    .rounded_corners(5.0)
+                    .padding_symmetric(5.0, 2.0)
+                    .clickable(move |_: Point| {
+                        vm.get().on_edit_gif(
+                            chat_id,
+                            format!("gif_{edit_tag}.png"),
+                            edit_thumb.clone(),
+                        );
+                    })
+                    .test_tag(format!("gif-search-edit-{tag_id}")),
+                BoxSpec::new(),
+                move || {
+                    Text(
+                        "Edit",
+                        Modifier::empty(),
+                        text_style(9.5, FontWeight::BOLD, palette.text_on_accent),
+                    );
+                },
+            );
         },
     );
 }
@@ -762,6 +788,31 @@ fn GifTile(
                         Modifier::empty(),
                         text_style(10.0, FontWeight::BOLD, palette.text_on_accent),
                         single_line_options(),
+                    );
+                },
+            );
+            let edit_thumb = thumb.as_ref().map(|b| b.as_slice().to_vec());
+            Box(
+                Modifier::empty()
+                    .align(Alignment::BOTTOM_END)
+                    .padding(4.0)
+                    .background(palette.scrim)
+                    .rounded_corners(5.0)
+                    .padding_symmetric(5.0, 2.0)
+                    .clickable(move |_: Point| {
+                        vm.get().on_edit_gif(
+                            chat_id,
+                            format!("gif_{doc_id}.png"),
+                            edit_thumb.clone(),
+                        );
+                    })
+                    .test_tag(format!("gif-edit-{doc_id}")),
+                BoxSpec::new(),
+                move || {
+                    Text(
+                        "Edit",
+                        Modifier::empty(),
+                        text_style(9.5, FontWeight::BOLD, palette.text_on_accent),
                     );
                 },
             );

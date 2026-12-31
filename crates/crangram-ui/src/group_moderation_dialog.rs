@@ -48,6 +48,7 @@ pub(crate) fn GroupModerationDialog(
     let active_tab = rememberMutableStateOf(|| ModerationTab::Permissions);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let confirm_demote = rememberMutableStateOf(|| Option::<i64>::None);
+    let confirm_transfer = rememberMutableStateOf(|| Option::<i64>::None);
     let confirm_ban = rememberMutableStateOf(|| Option::<i64>::None);
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
@@ -216,7 +217,14 @@ pub(crate) fn GroupModerationDialog(
                                     PermissionsAndSlowModeSection(chat, &s, vm, palette);
                                 }
                                 ModerationTab::Admins => {
-                                    AdminsSection(chat, &s, confirm_demote, vm, palette);
+                                    AdminsSection(
+                                        chat,
+                                        &s,
+                                        confirm_demote,
+                                        confirm_transfer,
+                                        vm,
+                                        palette,
+                                    );
                                 }
                                 ModerationTab::Restricted => {
                                     RestrictedSection(chat, &s, confirm_ban, vm, palette);
@@ -251,6 +259,7 @@ fn PermissionsAndSlowModeSection(
             text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
         );
     }
+    crate::group_moderation_extras::SelfCustomTagCard(chat, state, vm, palette);
 
     Text(
         "Default Member Permissions",
@@ -391,6 +400,7 @@ fn PermissionsAndSlowModeSection(
             },
         );
     }
+    crate::group_moderation_extras::AutomatedModeratorCard(chat, state, vm, palette);
 }
 
 #[composable]
@@ -398,6 +408,7 @@ fn AdminsSection(
     chat: ChatId,
     state: &GroupModerationState,
     confirm_demote: cranpose::prelude::MutableState<Option<i64>>,
+    confirm_transfer: cranpose::prelude::MutableState<Option<i64>>,
     vm: Handle<GroupModerationViewModel>,
     palette: CrangramPalette,
 ) {
@@ -410,13 +421,18 @@ fn AdminsSection(
         return;
     }
     let can_edit_admins = state.can_add_admins && !state.busy;
+    let can_transfer = state.is_creator && !state.busy;
     for entry in state.admins.iter().cloned() {
         key(entry.user_id, move || {
             AdminRow(
                 chat,
                 entry.clone(),
-                can_edit_admins,
+                AdminRowCaps {
+                    can_edit_admins,
+                    can_transfer,
+                },
                 confirm_demote,
+                confirm_transfer,
                 vm,
                 palette,
             );
@@ -445,15 +461,24 @@ fn AdminsSection(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AdminRowCaps {
+    can_edit_admins: bool,
+    can_transfer: bool,
+}
+
 #[composable]
 fn AdminRow(
     chat: ChatId,
     entry: AdminMemberEntry,
-    can_edit_admins: bool,
+    caps: AdminRowCaps,
     confirm_demote: cranpose::prelude::MutableState<Option<i64>>,
+    confirm_transfer: cranpose::prelude::MutableState<Option<i64>>,
     vm: Handle<GroupModerationViewModel>,
     palette: CrangramPalette,
 ) {
+    let can_edit_admins = caps.can_edit_admins;
+    let can_transfer = caps.can_transfer;
     let uid = entry.user_id;
     let initial_rank = entry.rank.clone();
     let rank_field = remember(|| TextFieldState::new(initial_rank)).with(|s| *s);
@@ -554,6 +579,18 @@ fn AdminRow(
                     },
                 );
             }
+            crate::group_moderation_extras::OwnershipTransferControl(
+                chat,
+                &entry,
+                if can_transfer {
+                    crate::group_moderation_extras::OwnershipTransferPermission::Allowed
+                } else {
+                    crate::group_moderation_extras::OwnershipTransferPermission::Forbidden
+                },
+                confirm_transfer,
+                vm,
+                palette,
+            );
         },
     );
 }

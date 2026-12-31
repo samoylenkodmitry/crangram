@@ -244,7 +244,7 @@ fn channel_story_checks_permissions_loads_quota_and_boosts_and_publishes_to_chan
 
     app.client.dispatch(ClientCommand::PublishChannelStory {
         channel: allowed,
-        draft: StoryDraft {
+        draft: Box::new(StoryDraft {
             media_bytes: vec![1, 2, 3, 4],
             file_name: "update.png".to_owned(),
             mime_type: "image/png".to_owned(),
@@ -253,7 +253,9 @@ fn channel_story_checks_permissions_loads_quota_and_boosts_and_publishes_to_chan
             period_secs: DEFAULT_STORY_PERIOD_SECS,
             pinned: true,
             noforwards: false,
-        },
+            overlays: Default::default(),
+            repost_source: None,
+        }),
     });
     assert!(app.tick_until(|_| *lock(&sent_story_peer) == Some(ALLOWED_CH_ID)));
 }

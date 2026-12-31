@@ -104,6 +104,7 @@ pub(crate) fn AppearancePrefsDialog(
                             AccessibilitySection(vm, &state, palette);
                             super::power_night_prefs::AutoNightModeSection(services, palette);
                             super::power_night_prefs::PowerSavingSection(services, palette);
+                            super::app_icon_prefs::AppIconSection(palette);
                             crate::chat_swipe_prefs::ChatSwipeSettingsSection(services, palette);
                             PerChatWallpapersSummarySection(vm, &state, &dialogs.dialogs, palette);
                         },

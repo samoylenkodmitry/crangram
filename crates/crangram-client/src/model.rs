@@ -763,6 +763,29 @@ pub enum MessageAttachment {
         /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
         spoiler: bool,
     },
+    /// Live or Motion Photo carrying a still image and companion video clip (`L565`).
+    LivePhoto {
+        /// Optional downloaded still image bytes.
+        bytes: Option<SharedBytes>,
+        /// Image width in pixels if known.
+        width: i32,
+        /// Image height in pixels if known.
+        height: i32,
+        /// Optional companion motion video bytes (`video/mp4`).
+        video_bytes: Option<SharedBytes>,
+        /// Companion motion clip MIME type (for example `video/mp4`).
+        video_mime_type: String,
+        /// Motion clip duration in seconds.
+        duration_secs: i32,
+        /// Playback presentation mode (`Still`, `Motion`, or `Loop`).
+        mode: crate::LivePhotoMode,
+        /// Optional caption.
+        caption: String,
+        /// Whether the still image or companion clip is currently downloading.
+        downloading: bool,
+        /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
+        spoiler: bool,
+    },
     /// Video clip, round video note, or looping GIF animation preview.
     Video {
         /// Original filename or synthesized label.
@@ -944,6 +967,30 @@ pub enum MessageAttachment {
         lon: f64,
         /// Live sharing period in seconds.
         period_secs: i32,
+        /// Active arrival / proximity alert radius in meters, if set.
+        proximity_radius: Option<i32>,
+    },
+    /// Message media from a newer Telegram schema requiring a client update (`L323`).
+    Unsupported,
+    /// Suggested profile photo sent by a contact (`messageActionSuggestProfilePhoto`, `L703`).
+    SuggestedProfilePhoto {
+        /// Telegram photo ID passed to `photos.updateProfilePhoto`.
+        photo_id: i64,
+        /// Telegram photo access hash.
+        access_hash: i64,
+        /// Telegram file reference bytes.
+        file_reference: Vec<u8>,
+        /// Whether the signed-in user already accepted this suggested photo.
+        accepted: bool,
+    },
+    /// Private chat sharing-restriction request (`messageActionNoForwardsRequest`, `L166`).
+    NoForwardsRequest {
+        /// Previous sharing restriction state.
+        prev_enabled: bool,
+        /// Requested new sharing restriction state (`true` = disable sharing/forwarding).
+        new_enabled: bool,
+        /// Whether the request expired before acceptance.
+        expired: bool,
     },
     /// Structured summary card for specialized Telegram media (ToDo, Story, Giveaway, Game, Invoice, PaidMedia).
     InfoCard {
@@ -975,6 +1022,7 @@ impl MessageAttachment {
         matches!(
             self,
             Self::Photo { .. }
+                | Self::LivePhoto { .. }
                 | Self::Video {
                     is_round: false,
                     ..
@@ -1668,6 +1716,124 @@ impl SendDeliveryMode {
     }
 }
 
+/// Alternate forum topic navigation layouts (`L775`).
+///
+/// The classic vertical list remains always selectable alongside compact tab strips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ForumTopicLayout {
+    /// Classic full vertical list of forum topics.
+    #[default]
+    VerticalList,
+    /// Compact horizontal topic tab bar anchored at the top of the forum pane.
+    TopTabs,
+    /// Compact horizontal topic strip anchored at the bottom for one-handed switching.
+    BottomStrip,
+}
+
+impl ForumTopicLayout {
+    /// Stable storage key used in local preferences.
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::VerticalList => "vertical_list",
+            Self::TopTabs => "top_tabs",
+            Self::BottomStrip => "bottom_strip",
+        }
+    }
+
+    /// Parses a storage key back into a [`ForumTopicLayout`].
+    #[must_use]
+    pub fn from_key(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "vertical_list" => Some(Self::VerticalList),
+            "top_tabs" => Some(Self::TopTabs),
+            "bottom_strip" => Some(Self::BottomStrip),
+            _ => None,
+        }
+    }
+
+    /// Human-readable label shown in the forum layout switcher.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::VerticalList => "Vertical List",
+            Self::TopTabs => "Top Tabs",
+            Self::BottomStrip => "Bottom Strip",
+        }
+    }
+}
+
+/// Private 1:1 chat sharing / forwarding restriction state (`UserFull.noforwards_*`, `L166`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrivateNoForwardsState {
+    /// Whether the signed-in user restricted forwarding in this private chat.
+    pub my_enabled: bool,
+    /// Whether the peer restricted forwarding in this private chat.
+    pub peer_enabled: bool,
+    /// Server message ID of an active pending sharing-restriction consent request, if any.
+    pub pending_request_msg_id: Option<i32>,
+}
+
+impl PrivateNoForwardsState {
+    /// Returns `true` when forwarding and saving are currently restricted by either side.
+    #[must_use]
+    pub const fn is_protected(self) -> bool {
+        self.my_enabled || self.peer_enabled
+    }
+}
+
+/// Active synchronized interactive emoji playback triggered by either participant (`L506`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InteractiveEmojiPlayback {
+    /// Chat containing the interactive emoji message.
+    pub chat: ChatId,
+    /// Message ID of the standalone emoji message.
+    pub message_id: i64,
+    /// Emoji glyph playing its synchronized effect.
+    pub emoticon: String,
+    /// Monotonic tap counter incremented on each tap so repeated taps re-trigger playback.
+    pub tap_count: u32,
+    /// Whether the peer acknowledged watching the animation (`sendMessageEmojiInteractionSeen`).
+    pub seen_by_peer: bool,
+    /// Whether the latest trigger arrived remotely from the peer.
+    pub from_peer: bool,
+    /// Local monotonic timestamp in milliseconds when the effect last triggered.
+    pub updated_at_ms: u64,
+}
+
+/// Returns `true` when `text` is a single standalone interactive Telegram emoji (`L506`).
+#[must_use]
+pub fn is_interactive_emoji(text: &str) -> bool {
+    matches!(
+        text.trim(),
+        "🎉" | "❤️"
+            | "❤"
+            | "🔥"
+            | "👍"
+            | "👎"
+            | "💩"
+            | "🎆"
+            | "🎈"
+            | "❄️"
+            | "❄"
+            | "⚡"
+            | "🏆"
+            | "🍾"
+            | "🎃"
+            | "👻"
+            | "🎅"
+            | "🎄"
+            | "💘"
+            | "😍"
+            | "😭"
+            | "🤣"
+            | "😱"
+            | "🤯"
+            | "🤩"
+            | "🤬"
+    )
+}
+
 /// Kind of group or channel to create from the New Chat dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateChatKind {
@@ -2026,6 +2192,14 @@ pub struct AppSnapshot {
     pub shared_folders: crate::SharedFoldersState,
     /// Active folder ID.
     pub active_folder_id: i32,
+    /// Persisted default folder selected automatically at launch (`None` = All Chats, `L232`).
+    pub default_folder_id: Option<i32>,
+    /// Selected forum topic navigation layout (`L775`).
+    pub forum_topic_layout: ForumTopicLayout,
+    /// Private 1:1 chat sharing restriction state for the currently open chat, if applicable (`L166`).
+    pub active_private_no_forwards: Option<PrivateNoForwardsState>,
+    /// Latest synchronized interactive emoji playback in the active chat (`L506`).
+    pub interactive_emoji: Option<InteractiveEmojiPlayback>,
     /// The chats of the active folder, sorted.
     pub dialogs: Vec<DialogSummary>,
     /// The chats of the other folders. A swipe shows them before their folder is active.
@@ -2122,6 +2296,12 @@ pub struct AppSnapshot {
     pub chat_stats: crate::ChatStatsState,
     /// Similar channel recommendations, joined communities, and linked community modal state (`G11`).
     pub community_discovery: crate::CommunityDiscoveryState,
+    /// Personalized Telegram channel feed (`feed.*`, `L836`).
+    pub channel_feed: crate::ChannelFeedState,
+    /// Delegated bot management, guest bot replies, and bot-to-bot settings (`L1128`-`L1131`).
+    pub bot_management: crate::BotManagementState,
+    /// AI text editing and post/article summarization state (`L1132`-`L1133`).
+    pub ai_assist: crate::AiAssistState,
     /// Telegram Stories tray, viewer, composer, archive, highlights, and viewers list (`B04`/`B05`).
     pub stories: crate::StoriesState,
     /// Open group/channel moderation & permissions dialog state.
@@ -2531,6 +2711,13 @@ pub enum ClientCommand {
         /// Normalized playback position (`0.0..=1.0`).
         fraction: f32,
     },
+    /// Sets normalized start/end trim handles on the staged voice note (`L616`).
+    SetVoiceRecordingTrim {
+        /// Normalized start offset (`0.0..=1.0`, `< end`).
+        start: f32,
+        /// Normalized end offset (`0.0..=1.0`, `> start`).
+        end: f32,
+    },
     /// Uploads and sends a circular Telegram round video note (`M14`).
     SendRoundVideo {
         /// Destination captured when the user chose the video note.
@@ -2698,6 +2885,22 @@ pub enum ClientCommand {
     LoadGroupCallStreamChannels,
     /// Seeks broadcast replay timestamp in milliseconds (`None` returns to live edge, `C02`).
     SeekGroupCallReplay(Option<i64>),
+    /// Sends a free comment to the active live stream (`phone.sendGroupCallMessage`, `L884`).
+    SendGroupCallComment {
+        /// Plain text comment body.
+        text: String,
+    },
+    /// Deletes live stream comments as a room administrator (`phone.deleteGroupCallMessages`, `L884`).
+    DeleteGroupCallComments {
+        /// Comment IDs to delete.
+        message_ids: Vec<i32>,
+        /// Optional spam reporting flag.
+        moderation: crate::GroupCallCommentModeration,
+    },
+    /// Fetches or rotates external RTMP stream credentials (`phone.getGroupCallStreamRtmpUrl`, `L885`).
+    LoadGroupCallRtmpUrl(crate::RtmpUrlAction),
+    /// Toggles local masked vs revealed visibility of the RTMP stream key (`L885`).
+    SetGroupCallRtmpKeyVisibility(crate::RtmpKeyVisibility),
     /// Clears only completed cloud media unique to the selected chat.
     ClearChatCache(ChatId),
     /// Clears cached downloaded media blobs.
@@ -3311,6 +3514,19 @@ pub enum ClientCommand {
         /// Optional image bytes when uploading.
         bytes: Option<Vec<u8>>,
     },
+    /// Accepts a contact's suggested profile photo via `photos.updateProfilePhoto` (`L703`).
+    AcceptSuggestedProfilePhoto {
+        /// Chat containing the suggestion service message.
+        chat: ChatId,
+        /// Message ID of the suggestion bubble.
+        message_id: i64,
+        /// Telegram photo ID.
+        photo_id: i64,
+        /// Telegram photo access hash.
+        access_hash: i64,
+        /// Telegram file reference bytes.
+        file_reference: Vec<u8>,
+    },
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
@@ -3711,6 +3927,10 @@ pub enum ClientCommand {
     ResetPeerNotifyException(ChatId),
     /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
     ResetAllNotifySettings,
+    /// Loads reaction and visible poll-vote notification settings (`account.getReactionsNotifySettings`).
+    LoadReactionsNotifySettings,
+    /// Updates reaction and visible poll-vote notification settings (`account.setReactionsNotifySettings`).
+    UpdateReactionsNotifySettings(crate::ReactionsNotifyConfig),
     /// Loads saved custom notification sounds (`account.getSavedRingtones`, `C10`).
     LoadSavedRingtones,
     /// Uploads an audio clip as a custom Telegram notification sound (`account.uploadRingtone`, `C10`).
@@ -3898,6 +4118,32 @@ pub enum ClientCommand {
     CloseCommunityDetail,
     /// Closes the similar channels & communities discovery modal (`G11`).
     CloseCommunityDiscovery,
+    /// Opens the personalized channel feed on the requested tab (`feed.*`, `L836`).
+    OpenChannelFeed(crate::ChannelFeedTab),
+    /// Closes the personalized channel feed dialog (`L836`).
+    CloseChannelFeed,
+    /// Switches between My Channels and For You tabs (`feed.setSelectedTab`, `L836`).
+    SelectChannelFeedTab(crate::ChannelFeedTab),
+    /// Switches between Compact and Expanded post cards (`feed.setExpandedView`, `L836`).
+    SetChannelFeedDensity(crate::ChannelFeedDensity),
+    /// Records positive or negative feed post feedback (`feed.likePost` / `feed.dislikePost`, `L836`).
+    SetFeedPostFeedback {
+        /// Channel containing the post.
+        chat: ChatId,
+        /// Post message ID.
+        msg_id: i32,
+        /// Like or dislike preference.
+        feedback: crate::FeedPostFeedback,
+    },
+    /// Toggles one personalized interest category (`feed.setInterestCategories`, `L836`).
+    ToggleFeedInterestCategory(i32),
+    /// Hides or restores a channel in the personalized feed (`feed.setChannelHidden`, `L836`).
+    SetFeedChannelVisibility {
+        /// Target broadcast channel.
+        chat: ChatId,
+        /// Desired visibility.
+        visibility: crate::FeedChannelVisibility,
+    },
     /// Loads or refreshes the active Telegram Stories tray (`stories.getAllStories`, `B04`).
     LoadStoriesTray {
         /// Whether to fetch hidden/muted stories instead of active tray stories.
@@ -3962,17 +4208,44 @@ pub enum ClientCommand {
     },
     /// Closes the Publish Story composer modal (`B05`).
     CloseStoryComposer,
+    /// Opens the Story Composer pre-populated to repost an eligible story (`L938`).
+    OpenRepostStory {
+        /// Original story peer.
+        peer: ChatId,
+        /// Original story ID.
+        story_id: i32,
+    },
+    /// Opens the Story Composer pre-populated to repost an eligible channel post (`L938`).
+    OpenRepostChannelPost {
+        /// Source broadcast channel.
+        chat: ChatId,
+        /// Source channel post ID.
+        msg_id: i32,
+    },
+    /// Opens the Live Story broadcast setup/active modal (`L939`).
+    OpenLiveStory,
+    /// Closes the Live Story broadcast modal (`L939`).
+    CloseLiveStory,
+    /// Starts broadcasting a live story (`stories.startLive`, `L939`).
+    StartLiveStory(crate::StartLiveStoryRequest),
+    /// Posts a chat overlay comment during an active live story (`L939`).
+    SendLiveStoryComment {
+        /// Plain text chat overlay message.
+        text: String,
+    },
+    /// Ends an active live story broadcast with replay preservation or discard (`L939`).
+    EndLiveStory(crate::LiveStoryEndAction),
     /// Uploads story media and publishes a new story (`stories.sendStory`, `B05`).
-    PublishStory(crate::StoryDraft),
+    PublishStory(Box<crate::StoryDraft>),
     /// Uploads story media and publishes a story on behalf of a broadcast channel (`G13`).
     PublishChannelStory {
         /// Target broadcast channel.
         channel: ChatId,
         /// Story media and options.
-        draft: crate::StoryDraft,
+        draft: Box<crate::StoryDraft>,
     },
     /// Edits an existing story's caption and audience privacy rules (`stories.editStory`, `B05`).
-    EditStory(crate::StoryEditDraft),
+    EditStory(Box<crate::StoryEditDraft>),
     /// Deletes an outgoing story (`stories.deleteStories`, `B05`).
     DeleteStory {
         /// Story owner peer.
@@ -4072,6 +4345,17 @@ pub enum ClientCommand {
         user_id: i64,
         /// Custom member tag (`0..=16` chars).
         rank: String,
+    },
+    /// Transfers group or channel ownership to an eligible administrator (`messages.editChatCreator`, `L798`).
+    TransferGroupOwnership {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Destination administrator user ID.
+        user_id: i64,
+        /// Optional two-step verification password (required when account 2FA is enabled).
+        password: Option<String>,
+        /// Whether to remain in or leave the group after ownership transfer confirms.
+        departure: crate::OwnershipTransferDeparture,
     },
     /// Checks whether a candidate account username is available (`account.checkUsername`, `D06`).
     CheckAccountUsername(String),
@@ -4532,6 +4816,18 @@ pub enum ClientCommand {
     SetMiniAppCloseGuard(crate::MiniAppCloseGuard),
     /// Extends the active Mini App session (`messages.prolongWebView`).
     ProlongMiniAppSession,
+    /// Minimizes the active Mini App into the docked switcher without discarding its state.
+    MinimizeMiniApp,
+    /// Restores a minimized Mini App by index, minimizing any currently active Mini App first.
+    RestoreMiniApp {
+        /// Zero-based index inside [`crate::MiniAppsState::minimized_sessions`].
+        index: usize,
+    },
+    /// Dismisses one minimized Mini App by index without affecting other open sessions.
+    DismissMinimizedMiniApp {
+        /// Zero-based index inside [`crate::MiniAppsState::minimized_sessions`].
+        index: usize,
+    },
     /// Loads the account's registered passkeys (`account.getPasskeys`).
     LoadPasskeys,
     /// Requests passkey registration options from Telegram (`account.initPasskeyRegistration`).
@@ -4816,4 +5112,114 @@ pub enum ClientCommand {
         /// Raw wire payload bytes.
         data: Vec<u8>,
     },
+    /// Sets or clears the persisted default chat folder restored on app launch (`L232`).
+    SetDefaultLaunchFolder(Option<i32>),
+    /// Switches the forum topic navigation layout (`L775`).
+    SetForumTopicLayout(ForumTopicLayout),
+    /// Requests, consents to, or reverses sharing restrictions in a 1:1 private chat (`messages.toggleNoForwards`, `L166`).
+    TogglePrivateNoForwards {
+        /// Private 1:1 user chat.
+        chat: ChatId,
+        /// Desired restriction state (`true` = disable sharing/forwarding, `false` = allow).
+        enabled: bool,
+        /// Optional pending consent request message ID being accepted or declined.
+        request_msg_id: Option<i32>,
+    },
+    /// Assigns, reassigns, or unassigns a checklist task to a chat member (`L480`).
+    AssignChecklistItem {
+        /// Target cloud chat containing the checklist message.
+        chat: ChatId,
+        /// Server message ID of the checklist message.
+        message_id: i64,
+        /// Stable task item ID within the checklist.
+        item_id: i32,
+        /// Display name or `@username` of the assigned member (`None` to unassign).
+        assignee_name: Option<String>,
+    },
+    /// Sends a reply anchored to a specific checklist task ID (`inputReplyToMessage.todo_item_id`, `L481`).
+    SendChecklistItemReply {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Server message ID of the parent checklist message.
+        reply_to_msg_id: i64,
+        /// Stable task item ID within the checklist.
+        todo_item_id: i32,
+        /// Reply message text.
+        text: String,
+        /// Delivery mode (Normal / Silent / Scheduled).
+        delivery: SendDeliveryMode,
+    },
+    /// Triggers synchronized interactive emoji playback for both participants (`sendMessageEmojiInteraction`, `L506`).
+    TriggerInteractiveEmoji {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Standalone interactive emoji message ID.
+        message_id: i64,
+        /// Emoji string being tapped.
+        emoticon: String,
+    },
+    /// Grants or revokes an independent Mini App file, location, or motion permission (`L912`).
+    SetMiniAppDevicePermission {
+        /// Target Mini App bot user ID.
+        bot_id: i64,
+        /// Device or attachment capability being updated.
+        feature: crate::MiniAppDeviceFeature,
+        /// Independent grant/revoke decision.
+        decision: crate::MiniAppPermissionDecision,
+    },
+    /// Opens the delegated bot management dialog and loads `bots.getAdminedBots` (`L1130`).
+    OpenBotManagement,
+    /// Closes the delegated bot management dialog and re-masks revealed tokens (`L1130`).
+    CloseBotManagement,
+    /// Refreshes the list of owned and delegated bots (`bots.getAdminedBots`, `L1130`).
+    LoadManagedBots,
+    /// Creates a new delegated bot (`bots.createBot`, `L1130`).
+    CreateDelegatedBot(crate::CreateDelegatedBotRequest),
+    /// Edits a managed bot's display name, about bio, and description (`bots.setBotInfo`, `L1130`).
+    UpdateBotProfile(crate::UpdateBotProfileRequest),
+    /// Updates granular bot permissions including guest chat and bot-to-bot mode (`bots.setBotSettings`, `L1128`-`L1131`).
+    UpdateBotPermissions(crate::UpdateBotPermissionsRequest),
+    /// Reveals or revokes/rotates a managed bot API token (`bots.exportBotToken`, `L1130`).
+    ManageBotToken {
+        /// Target managed bot user ID.
+        bot_id: i64,
+        /// Whether to reveal or revoke and rotate the token.
+        action: crate::BotTokenAction,
+    },
+    /// Re-masks a revealed bot token in memory (`L1130`).
+    HideBotToken {
+        /// Target managed bot user ID.
+        bot_id: i64,
+    },
+    /// Assigns or clears an automated group moderator guard bot (`channels.toggleJoinRequest`, `L1131`).
+    AssignGuardBot(crate::AssignGuardBotRequest),
+    /// Opens the AI text editing dialog preloaded with selected/draft text (`L1132`).
+    OpenAiTextEditor {
+        /// Selected or full composer text to edit.
+        text: String,
+    },
+    /// Closes the AI text editing dialog without modifying the composer draft (`L1132`).
+    CloseAiTextEditor,
+    /// Runs `messages.composeMessageWithAI` on the selected text (`L1132`).
+    RunAiTextEdit(crate::AiEditRequest),
+    /// Cancels an in-flight AI text edit request and preserves original text (`L1132`).
+    CancelAiTextEdit,
+    /// Opens the post or article summarization sheet with full original text retained (`L1133`).
+    OpenTextSummary {
+        /// Target channel post or article.
+        target: crate::SummaryTarget,
+        /// Original text retained locally for immediate fallback/toggle access.
+        original_text: String,
+    },
+    /// Closes the post or article summarization sheet (`L1133`).
+    CloseTextSummary,
+    /// Dispatches `messages.summarizeText` after explicit user confirmation (`L1133`).
+    RunTextSummary {
+        /// Optional target ISO language code.
+        to_lang: Option<String>,
+        /// Optional tone hint.
+        tone: Option<String>,
+    },
+    /// Switches the summary sheet between Summary and Original view (`L1133`).
+    SetSummaryViewMode(crate::SummaryViewMode),
 }

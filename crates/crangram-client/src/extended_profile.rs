@@ -233,6 +233,8 @@ pub struct ExtendedProfileView {
     pub common_chats_loaded: bool,
     /// Whether a `messages.getCommonChats` request is in flight.
     pub common_chats_loading: bool,
+    /// Private 1:1 chat sharing / forwarding restriction state (`UserFull.noforwards_*`, `L166`).
+    pub private_no_forwards: Option<crate::PrivateNoForwardsState>,
     /// Whether additional pages of common groups may exist on Telegram.
     pub common_chats_has_more: bool,
 }

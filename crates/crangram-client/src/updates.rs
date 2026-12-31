@@ -94,6 +94,12 @@ pub struct UserRecord {
     pub premium: bool,
     /// Whether the user is a bot.
     pub is_bot: bool,
+    /// Whether this bot supports guest-chat mentions (`user.bot_guestchat`, `L1128`).
+    pub bot_guestchat: bool,
+    /// Whether this bot supports automated group moderation (`user.bot_guard`, `L1131`).
+    pub bot_guard: bool,
+    /// Whether this bot can create/manage delegated bots (`user.bot_can_manage_bots`, `L1130`).
+    pub bot_can_manage_bots: bool,
     /// Whether the user is in the logged-in user's contacts list.
     pub is_contact: bool,
     /// Whether messages can be pinned in a direct chat with this user.
@@ -645,6 +651,9 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         is_self: u.self_,
         premium: u.premium,
         is_bot: u.bot,
+        bot_guestchat: u.bot_guestchat,
+        bot_guard: u.bot_guard,
+        bot_can_manage_bots: u.bot_can_manage_bots,
         is_contact: u.contact || u.mutual_contact,
         can_pin: true,
         photo_id,
@@ -1644,12 +1653,19 @@ pub(crate) fn reply_fields(
         return (None, None);
     };
     let text = header.quote_text.as_deref().filter(|s| !s.is_empty());
+    let todo_item_id = header.todo_item_id.filter(|id| *id > 0);
     let Some(peer) = header
         .reply_to_peer_id
         .as_ref()
         .filter(|peer| peer_to_chat_id(peer) != chat)
     else {
-        return (extract_reply_to_id(reply), text.map(Into::into));
+        let excerpt = match (todo_item_id, text) {
+            (Some(tid), Some(t)) => Some(crate::ReplyExcerpt::for_todo_item(tid, t)),
+            (Some(tid), None) => Some(crate::ReplyExcerpt::for_todo_item(tid, "Checklist task")),
+            (None, Some(t)) => Some(t.into()),
+            (None, None) => None,
+        };
+        return (extract_reply_to_id(reply), excerpt);
     };
     // Local history, comment threading and timestamp playback all use chat-local IDs.
     let author = extract_forwarded_from(header.reply_from.as_ref(), users, chats)
@@ -1665,6 +1681,7 @@ pub(crate) fn reply_fields(
         Some(crate::ReplyExcerpt {
             text: text.unwrap_or("Quoted message").into(),
             source: Some(source.into()),
+            todo_item_id,
         }),
     )
 }
@@ -1882,6 +1899,26 @@ pub fn extract_chat_message(
                 .as_ref()
                 .map_or_else(String::new, |peer| peer_display_name(users, chats, peer));
             let text = format_message_action(&s.action, users, chats);
+            let suggested_attachment = match &s.action {
+                enums::MessageAction::SuggestProfilePhoto(action) => match &action.photo {
+                    enums::Photo::Photo(photo) => Some(MessageAttachment::SuggestedProfilePhoto {
+                        photo_id: photo.id,
+                        access_hash: photo.access_hash,
+                        file_reference: photo.file_reference.clone(),
+                        accepted: false,
+                    }),
+                    enums::Photo::Empty(_) => None,
+                },
+                enums::MessageAction::NoForwardsRequest(req) => {
+                    Some(MessageAttachment::NoForwardsRequest {
+                        prev_enabled: req.prev_value,
+                        new_enabled: req.new_value,
+                        expired: req.expired,
+                    })
+                }
+                _ => None,
+            };
+            let is_service = suggested_attachment.is_none();
             let chat_msg = ChatMessage {
                 protected: true,
                 comments: None,
@@ -1901,10 +1938,10 @@ pub fn extract_chat_message(
                 reply_preview: None,
                 delivery: DeliveryState::Read,
                 reactions: Vec::new(),
-                attachment: None,
+                attachment: suggested_attachment,
                 ttl_seconds: 0,
                 ttl_remaining_secs: None,
-                is_service: true,
+                is_service,
                 views: None,
                 post_author: None,
                 grouped_id: None,
@@ -2062,7 +2099,8 @@ pub fn message_preview_thumb(msg: &ChatMessage) -> Option<SharedBytes> {
         return None;
     }
     match msg.attachment.as_ref()? {
-        MessageAttachment::Photo { bytes, spoiler, .. } => {
+        MessageAttachment::Photo { bytes, spoiler, .. }
+        | MessageAttachment::LivePhoto { bytes, spoiler, .. } => {
             (!*spoiler).then(|| bytes.clone()).flatten()
         }
         MessageAttachment::Sticker { bytes, .. } => bytes.clone(),
@@ -2106,6 +2144,13 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
                 caption.clone()
             }
         }
+        Some(MessageAttachment::LivePhoto { caption, mode, .. }) => {
+            if caption.is_empty() {
+                format!("Live Photo ({})", mode.label())
+            } else {
+                caption.clone()
+            }
+        }
         Some(MessageAttachment::Video {
             is_gif, is_round, ..
         }) => {
@@ -2142,6 +2187,23 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
             }
         }
         Some(MessageAttachment::GeoLive { .. }) => "Live location".to_owned(),
+        Some(MessageAttachment::Unsupported) => "Unsupported message — update CranGram".to_owned(),
+        Some(MessageAttachment::SuggestedProfilePhoto { .. }) => {
+            "Suggested a profile photo".to_owned()
+        }
+        Some(MessageAttachment::NoForwardsRequest {
+            new_enabled,
+            expired,
+            ..
+        }) => {
+            if *expired {
+                "Sharing restriction request expired".to_owned()
+            } else if *new_enabled {
+                "Requested to restrict sharing".to_owned()
+            } else {
+                "Requested to allow sharing".to_owned()
+            }
+        }
         Some(MessageAttachment::InfoCard { badge, title, .. }) => {
             if title.is_empty() {
                 badge.clone()
@@ -2369,6 +2431,23 @@ fn format_message_action(
                 if added == 1 { "task" } else { "tasks" }
             )
         }
+        enums::MessageAction::SuggestProfilePhoto(_) => "Suggested a profile photo".to_owned(),
+        enums::MessageAction::NoForwardsToggle(t) => {
+            if t.new_value {
+                "Restricted sharing and forwarding in this chat".to_owned()
+            } else {
+                "Re-enabled sharing and forwarding in this chat".to_owned()
+            }
+        }
+        enums::MessageAction::NoForwardsRequest(req) => {
+            if req.expired {
+                "Sharing restriction request expired".to_owned()
+            } else if req.new_value {
+                "Requested to restrict sharing and forwarding in this chat".to_owned()
+            } else {
+                "Requested to allow sharing and forwarding in this chat".to_owned()
+            }
+        }
         _ => "Service message".to_owned(),
     }
 }
@@ -2580,6 +2659,37 @@ pub(crate) fn extract_media(
                 return (Some(card), None, None);
             };
             let (bytes, download, width, height) = photo_source(chat, message_id, photo);
+            if p.live_photo || p.video.is_some() {
+                let (video_mime_type, duration_secs) = match p.video.as_ref() {
+                    Some(enums::Document::Document(doc)) => {
+                        let dur = doc
+                            .attributes
+                            .iter()
+                            .find_map(|attr| match attr {
+                                enums::DocumentAttribute::Video(v) => {
+                                    Some(v.duration.ceil() as i32)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(2);
+                        (doc.mime_type.clone(), dur.max(1))
+                    }
+                    _ => ("video/mp4".to_owned(), 2),
+                };
+                let attachment = MessageAttachment::LivePhoto {
+                    bytes,
+                    width,
+                    height,
+                    video_bytes: None,
+                    video_mime_type,
+                    duration_secs,
+                    mode: crate::LivePhotoMode::Motion,
+                    caption: String::new(),
+                    downloading: download.is_some(),
+                    spoiler: p.spoiler,
+                };
+                return (Some(attachment), download, None);
+            }
             let attachment = MessageAttachment::Photo {
                 bytes,
                 width,
@@ -2661,6 +2771,7 @@ pub(crate) fn extract_media(
                     lat: pt.lat,
                     lon: pt.long,
                     period_secs: g.period,
+                    proximity_radius: g.proximity_notification_radius.filter(|&r| r > 0),
                 }),
                 None,
                 None,
@@ -2749,15 +2860,7 @@ pub(crate) fn extract_media(
             None,
             None,
         ),
-        enums::MessageMedia::Unsupported(_) => (
-            Some(MessageAttachment::InfoCard {
-                badge: "MEDIA".to_owned(),
-                title: "Unsupported attachment".to_owned(),
-                subtitle: String::new(),
-            }),
-            None,
-            None,
-        ),
+        enums::MessageMedia::Unsupported(_) => (Some(MessageAttachment::Unsupported), None, None),
         enums::MessageMedia::Widget(w) => (
             Some(MessageAttachment::InfoCard {
                 badge: "WIDGET".to_owned(),

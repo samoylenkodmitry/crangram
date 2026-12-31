@@ -33,6 +33,8 @@ fn sample_story(peer: ChatId, id: i32, caption: &str, outgoing: bool, pinned: bo
         forwards_count: 2,
         reactions_count: 3,
         sent_reaction: None,
+        overlays: Default::default(),
+        repost_source: None,
     }
 }
 

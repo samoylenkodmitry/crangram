@@ -205,6 +205,7 @@ pub(super) fn NotificationDefaultsSection(
                 );
             }
 
+            super::reaction_alerts::ReactionsNotifySubsection(&state, vm, palette);
             RingtonesSubsection(&state, vm, messages, palette);
 
             ExceptionsSubsection(

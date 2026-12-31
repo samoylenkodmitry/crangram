@@ -6,6 +6,9 @@ use crate::model::AttachmentReply;
 /// Number of waveform bars computed for a recorded voice preview.
 pub const RECORDING_WAVEFORM_BARS: usize = 32;
 
+/// Minimum allowed trimmed span as a fraction of total recorded audio (`5%`).
+pub const MIN_VOICE_TRIM_SPAN: f32 = 0.05;
+
 /// Maximum circular video note duration advertised by Telegram (`60` seconds).
 pub const MAX_ROUND_VIDEO_SECS: i32 = 60;
 
@@ -32,7 +35,7 @@ impl VoiceRecordingPhase {
 }
 
 /// UI-facing snapshot of the composer voice recorder (`DirtySlices::RECORDING`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VoiceRecorderSnapshot {
     /// Current recording/preview phase.
     pub phase: VoiceRecordingPhase,
@@ -40,6 +43,12 @@ pub struct VoiceRecorderSnapshot {
     pub locked: bool,
     /// Total recorded audio duration in whole seconds.
     pub duration_secs: u32,
+    /// Final trimmed duration in whole seconds (equals `duration_secs` when untrimmed).
+    pub trimmed_duration_secs: u32,
+    /// Normalized start trim handle (`0.0..=1.0`, always `< trim_end`).
+    pub trim_start: f32,
+    /// Normalized end trim handle (`0.0..=1.0`, always `> trim_start`).
+    pub trim_end: f32,
     /// Live microphone RMS level (`0.0..=1.0`) while actively capturing.
     pub level: f32,
     /// Preview playback cursor (`0.0..=1.0`).
@@ -48,6 +57,61 @@ pub struct VoiceRecorderSnapshot {
     pub waveform: Vec<f32>,
     /// Whether enough PCM audio has been captured to preview or send.
     pub has_audio: bool,
+}
+
+impl Default for VoiceRecorderSnapshot {
+    fn default() -> Self {
+        Self {
+            phase: VoiceRecordingPhase::Idle,
+            locked: false,
+            duration_secs: 0,
+            trimmed_duration_secs: 0,
+            trim_start: 0.0,
+            trim_end: 1.0,
+            level: 0.0,
+            preview_progress: 0.0,
+            waveform: Vec::new(),
+            has_audio: false,
+        }
+    }
+}
+
+/// Clamps normalized `(start, end)` voice trim handles so `0.0 <= start < end <= 1.0`
+/// with at least [`MIN_VOICE_TRIM_SPAN`] separating them.
+#[must_use]
+pub fn clamp_voice_trim_range(start: f32, end: f32) -> (f32, f32) {
+    let mut s = if start.is_finite() {
+        start.clamp(0.0, 1.0 - MIN_VOICE_TRIM_SPAN)
+    } else {
+        0.0
+    };
+    let mut e = if end.is_finite() {
+        end.clamp(MIN_VOICE_TRIM_SPAN, 1.0)
+    } else {
+        1.0
+    };
+    if e - s < MIN_VOICE_TRIM_SPAN {
+        if s + MIN_VOICE_TRIM_SPAN <= 1.0 {
+            e = s + MIN_VOICE_TRIM_SPAN;
+        } else {
+            s = (e - MIN_VOICE_TRIM_SPAN).max(0.0);
+        }
+    }
+    (s, e)
+}
+
+/// Maps normalized `(start, end)` trim handles into a non-empty sample index range on `pcm_len`.
+#[must_use]
+pub fn trimmed_pcm_bounds(pcm_len: usize, start: f32, end: f32) -> std::ops::Range<usize> {
+    if pcm_len == 0 {
+        return 0..0;
+    }
+    let (s, e) = clamp_voice_trim_range(start, end);
+    let start_idx = ((s * pcm_len as f32).floor() as usize).min(pcm_len.saturating_sub(1));
+    let end_idx = ((e * pcm_len as f32).ceil() as usize)
+        .max(start_idx + 1)
+        .min(pcm_len);
+    start_idx..end_idx
 }
 
 impl VoiceRecorderSnapshot {

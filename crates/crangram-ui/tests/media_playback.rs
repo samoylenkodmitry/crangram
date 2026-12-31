@@ -1245,6 +1245,7 @@ fn a_cross_chat_quote_opens_the_original_instead_of_seeking_a_local_note() {
             }
             .into(),
         ),
+        todo_item_id: None,
     });
     let log = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&log);

@@ -56,9 +56,9 @@ pub struct ForwardBatch {
 #[must_use]
 pub fn message_has_media_caption(msg: &ChatMessage) -> bool {
     match &msg.attachment {
-        Some(MessageAttachment::Photo { caption, .. }) => {
-            !caption.trim().is_empty() || !msg.text.trim().is_empty()
-        }
+        Some(
+            MessageAttachment::Photo { caption, .. } | MessageAttachment::LivePhoto { caption, .. },
+        ) => !caption.trim().is_empty() || !msg.text.trim().is_empty(),
         Some(
             MessageAttachment::Video { .. }
             | MessageAttachment::Audio { .. }

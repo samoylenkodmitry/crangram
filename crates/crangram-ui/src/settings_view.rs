@@ -2,6 +2,7 @@
 
 mod account_lifecycle;
 mod accounts;
+mod app_icon_prefs;
 pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
@@ -17,6 +18,7 @@ mod passkeys;
 mod power_night_prefs;
 mod profile_media;
 mod proxy_diagnostics;
+mod reaction_alerts;
 mod storage_usage;
 mod translation;
 mod two_step;
@@ -628,6 +630,36 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-watch-companion"),
                                 move || show_watch_companion.set(true),
+                            );
+                            let dismiss_bots = close.clone();
+                            PillButton(
+                                "Delegated Bots & Permissions".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-bot-management"),
+                                move || {
+                                    dismiss_bots.call();
+                                    services.get().telegram.dispatch(
+                                        crangram_client::ClientCommand::OpenBotManagement,
+                                    );
+                                },
+                            );
+                            let dismiss_keys = close.clone();
+                            PillButton(
+                                "Keyboard Shortcuts".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-keyboard-shortcuts"),
+                                move || {
+                                    dismiss_keys.call();
+                                    messages
+                                        .get()
+                                        .send(crate::presentation::AppEvent::ToggleShortcutHints);
+                                },
                             );
                             notifications::NotificationDefaultsSection(services, messages, palette);
                             archive::ArchiveBehaviorSection(services, palette);

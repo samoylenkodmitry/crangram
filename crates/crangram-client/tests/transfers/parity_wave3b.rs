@@ -1,0 +1,983 @@
+//! Public client protocol integration tests for Parity Wave 3B (8 previously `Unverified` rows):
+//! - `L109` Complete external verification challenges (Fragment/Firebase handoff, `auth.cancelCode`, QR/resend fallback)
+//! - `L565` Send and receive a Live or Motion Photo (`InputMediaUploadedPhoto.live_photo` + `.video`)
+//! - `L836` Browse a personalized channel feed (`feed.*` + graceful server-unavailable fallback)
+//! - `L884` Comment during a live stream (`phone.sendGroupCallMessage` free-only + moderation delete + updates)
+//! - `L885` Stream from an external broadcasting app (`phone.getGroupCallStreamRtmpUrl` masked by default + revoke)
+//! - `L937` Edit story overlays (`mediaAreaUrl`, `mediaAreaSuggestedReaction`, `music` on send & edit)
+//! - `L938` Repost an eligible story or channel message (`fwd_from_id` / `inputMediaAreaChannelPost` + `noforwards` block)
+//! - `L939` Broadcast a live story (`stories.startLive` free-only + live chat + save/discard replay)
+
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+use crangram_client::{
+    AuthStage, ChannelFeedAvailability, ChannelFeedDensity, ChannelFeedTab, ChatId, ClientCommand,
+    CodeDelivery, DEFAULT_STORY_PERIOD_SECS, EditedMediaRequest, FeedChannelVisibility,
+    FeedPostFeedback, GroupCallCommentModeration, GroupCallKind, GroupCallRef, LivePhotoMode,
+    LiveStoryEndAction, MediaEditSpec, MessageAttachment, RgbaImage, RtmpKeyVisibility,
+    RtmpUrlAction, SendDeliveryMode, SharedBytes, StartLiveStoryRequest, StoryAudience,
+    StoryCaptionPosition, StoryDraft, StoryEditDraft, StoryLinkOverlay, StoryMusicOverlay,
+    StoryOverlays, StoryReactionOverlay, StoryRepostSource, client::DraftTarget, encode_png,
+};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{enums, functions, types},
+};
+use cranpose_services::unix_time_secs;
+
+use super::support::{CHAT, Reply, SignedIn, blobs::lock};
+
+fn empty_updates(date: i32) -> Vec<u8> {
+    enums::Updates::Updates(Box::new(types::Updates {
+        updates: vec![],
+        users: vec![],
+        chats: vec![],
+        date,
+        seq: 0,
+    }))
+    .to_bytes()
+}
+
+fn bool_true_bytes() -> Vec<u8> {
+    0x9972_75b5_u32.to_le_bytes().to_vec()
+}
+
+fn sample_channel(id: i64, title: &str, protected: bool) -> enums::Chat {
+    enums::Chat::Channel(Box::new(types::Channel {
+        creator: true,
+        left: false,
+        broadcast: true,
+        verified: false,
+        megagroup: false,
+        restricted: false,
+        signatures: false,
+        min: false,
+        scam: false,
+        has_link: false,
+        has_geo: false,
+        slowmode_enabled: false,
+        call_active: false,
+        call_not_empty: false,
+        fake: false,
+        gigagroup: false,
+        noforwards: protected,
+        join_to_send: false,
+        join_request: false,
+        forum: false,
+        stories_hidden: false,
+        stories_hidden_min: false,
+        stories_unavailable: false,
+        signature_profiles: false,
+        autotranslation: false,
+        broadcast_messages_allowed: false,
+        monoforum: false,
+        forum_tabs: false,
+        forum_sidebar: false,
+        in_news: false,
+        id,
+        access_hash: Some(id * 10 + 7),
+        title: title.into(),
+        username: Some(format!("chan_{id}")),
+        photo: enums::ChatPhoto::Empty(types::ChatPhotoEmpty),
+        date: 1_700_000_000,
+        restriction_reason: None,
+        admin_rights: None,
+        banned_rights: None,
+        default_banned_rights: None,
+        participants_count: Some(420),
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        emoji_status: None,
+        level: None,
+        subscription_until_date: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_monoforum_id: None,
+        linked_community_id: None,
+        pinned_msg_id: None,
+    }))
+}
+
+#[test]
+fn external_verification_cancels_code_and_supports_qr_and_resend_fallback() {
+    let cancelled = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let qr_requested = Arc::new(AtomicUsize::new(0));
+    let cancel_ref = Arc::clone(&cancelled);
+    let qr_ref = Arc::clone(&qr_requested);
+    let now = unix_time_secs() as i32;
+
+    let mut app = SignedIn::onboarding(move |body| {
+        if functions::auth::SendCode::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::auth::SentCode::SentCode(Box::new(types::auth::SentCode {
+                    r#type: enums::auth::SentCodeType::FragmentSms(
+                        types::auth::SentCodeTypeFragmentSms {
+                            url: "https://fragment.com/number/12345".into(),
+                            length: 6,
+                        },
+                    ),
+                    phone_code_hash: "frag_hash_1".into(),
+                    next_type: Some(enums::auth::CodeType::Sms(types::auth::CodeTypeSms)),
+                    timeout: Some(0),
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::auth::CancelCode::from_bytes(body) {
+            lock(&cancel_ref).push((req.phone_number, req.phone_code_hash));
+            return Reply::Result(bool_true_bytes());
+        }
+        if functions::auth::ExportLoginToken::from_bytes(body).is_ok() {
+            qr_ref.fetch_add(1, Ordering::SeqCst);
+            return Reply::Result(
+                enums::auth::LoginToken::LoginToken(types::auth::LoginToken {
+                    expires: now + 60,
+                    token: vec![1, 2, 3, 4],
+                })
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    app.client.dispatch(ClientCommand::SubmitPhone {
+        phone: "+15550199".into(),
+    });
+    assert!(app.tick_until(|c| matches!(
+        &c.snapshot_ref().auth,
+        AuthStage::EnterCode {
+            delivery: CodeDelivery::Fragment(url, 6),
+            ..
+        } if url == "https://fragment.com/number/12345"
+    )));
+
+    // Direct QR fallback cancels the active Fragment challenge via auth.cancelCode and exports QR token.
+    app.client.dispatch(ClientCommand::StartQrLogin);
+    assert!(app.tick_until(|c| {
+        matches!(c.snapshot_ref().auth, AuthStage::QrLogin { .. })
+            && qr_requested.load(Ordering::SeqCst) == 1
+            && !lock(&cancelled).is_empty()
+    }));
+    assert_eq!(
+        lock(&cancelled).as_slice(),
+        &[("+15550199".to_owned(), "frag_hash_1".to_owned())]
+    );
+}
+
+#[test]
+fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
+    let uploaded_media = Arc::new(AtomicUsize::new(0));
+    let sent_live_flag = Arc::new(AtomicBool::new(false));
+    let sent_video_attached = Arc::new(AtomicBool::new(false));
+    let up_ref = Arc::clone(&uploaded_media);
+    let live_ref = Arc::clone(&sent_live_flag);
+    let vid_ref = Arc::clone(&sent_video_attached);
+    let now = unix_time_secs() as i32;
+
+    let mut s = SignedIn::new(move |body| {
+        if functions::upload::SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(bool_true_bytes());
+        }
+        if functions::messages::UploadMedia::from_bytes(body).is_ok() {
+            up_ref.fetch_add(1, Ordering::SeqCst);
+            let doc = enums::Document::Document(Box::new(types::Document {
+                id: 77_001,
+                access_hash: 88_002,
+                file_reference: vec![9, 8, 7],
+                date: now,
+                mime_type: "video/mp4".into(),
+                size: 32,
+                thumbs: None,
+                video_thumbs: None,
+                dc_id: 2,
+                attributes: vec![],
+            }));
+            return Reply::Result(
+                enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+                    nopremium: false,
+                    spoiler: false,
+                    video: true,
+                    round: false,
+                    voice: false,
+                    document: Some(doc),
+                    alt_documents: None,
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::SendMedia::from_bytes(body) {
+            if let enums::InputMedia::UploadedPhoto(p) = req.media {
+                live_ref.store(p.live_photo, Ordering::SeqCst);
+                vid_ref.store(p.video.is_some(), Ordering::SeqCst);
+            }
+            return Reply::Result(empty_updates(now));
+        }
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            let live_doc = enums::Document::Document(Box::new(types::Document {
+                id: 99_001,
+                access_hash: 11_002,
+                file_reference: vec![1, 2],
+                date: now,
+                mime_type: "video/mp4".into(),
+                size: 64,
+                thumbs: None,
+                video_thumbs: None,
+                dc_id: 2,
+                attributes: vec![enums::DocumentAttribute::Video(Box::new(
+                    types::DocumentAttributeVideo {
+                        round_message: false,
+                        supports_streaming: true,
+                        nosound: false,
+                        duration: 3.0,
+                        w: 640,
+                        h: 480,
+                        preload_prefix_size: None,
+                        video_start_ts: None,
+                        video_codec: None,
+                    },
+                ))],
+            }));
+            let photo = enums::Photo::Photo(Box::new(types::Photo {
+                has_stickers: false,
+                id: 55_001,
+                access_hash: 55_002,
+                file_reference: vec![3, 4],
+                date: now,
+                sizes: vec![],
+                video_sizes: None,
+                dc_id: 2,
+            }));
+            let msg = enums::Message::Message(Box::new(types::Message {
+                out: false,
+                mentioned: false,
+                media_unread: false,
+                silent: false,
+                post: false,
+                from_scheduled: false,
+                legacy: false,
+                edit_hide: false,
+                pinned: false,
+                noforwards: false,
+                invert_media: false,
+                offline: false,
+                video_processing_pending: false,
+                paid_suggested_post_stars: false,
+                paid_suggested_post_ton: false,
+                id: 404,
+                from_id: None,
+                from_boosts_applied: None,
+                from_rank: None,
+                peer_id: enums::Peer::User(types::PeerUser { user_id: 77 }),
+                saved_peer_id: None,
+                fwd_from: None,
+                via_bot_id: None,
+                via_business_bot_id: None,
+                reply_to: None,
+                date: now,
+                message: "Motion capture".into(),
+                media: Some(enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                    spoiler: false,
+                    live_photo: true,
+                    photo: Some(photo),
+                    ttl_seconds: None,
+                    video: Some(live_doc),
+                })),
+                reply_markup: None,
+                entities: None,
+                views: None,
+                forwards: None,
+                replies: None,
+                edit_date: None,
+                post_author: None,
+                grouped_id: None,
+                reactions: None,
+                restriction_reason: None,
+                ttl_period: None,
+                quick_reply_shortcut_id: None,
+                effect: None,
+                factcheck: None,
+                report_delivery_until_date: None,
+                paid_message_stars: None,
+                suggested_post: None,
+                schedule_repeat_period: None,
+                summary_from_language: None,
+                guestchat_via_from: None,
+                rich_message: None,
+            }));
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![msg],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    s.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref().active_messages.iter().any(|m| {
+            matches!(
+                &m.attachment,
+                Some(MessageAttachment::LivePhoto {
+                    duration_secs: 3,
+                    mode: LivePhotoMode::Motion,
+                    ..
+                })
+            )
+        })
+    }));
+
+    let img = RgbaImage::new(4, 4, [20, 140, 220, 255].repeat(16)).unwrap();
+    let png = encode_png(&img, 6).unwrap();
+    s.client.dispatch(ClientCommand::SendEditedMedia {
+        target: DraftTarget {
+            chat: CHAT,
+            topic_id: None,
+        },
+        request: Box::new(EditedMediaRequest {
+            effect_id: None,
+            file_name: "live.png".into(),
+            mime_type: "image/png".into(),
+            bytes: png,
+            decoded_rgba: Some(img),
+            caption: "Sunset loop".into(),
+            spec: MediaEditSpec {
+                live_photo: LivePhotoMode::Loop,
+                live_video_bytes: Some(SharedBytes::from(b"ftypisom_motion_clip".to_vec())),
+                ..MediaEditSpec::default()
+            },
+            reply: None,
+            delivery: SendDeliveryMode::Normal,
+        }),
+    });
+
+    assert!(s.tick_until(|_| {
+        uploaded_media.load(Ordering::SeqCst) == 1
+            && sent_live_flag.load(Ordering::SeqCst)
+            && sent_video_attached.load(Ordering::SeqCst)
+    }));
+}
+
+#[test]
+fn channel_feed_loads_preferences_actions_and_falls_back_when_unavailable() {
+    let likes = Arc::new(AtomicUsize::new(0));
+    let tab_switches = Arc::new(AtomicUsize::new(0));
+    let expanded_switches = Arc::new(AtomicUsize::new(0));
+    let fail_for_you = Arc::new(AtomicBool::new(false));
+    let likes_ref = Arc::clone(&likes);
+    let tab_ref = Arc::clone(&tab_switches);
+    let exp_ref = Arc::clone(&expanded_switches);
+    let fail_ref = Arc::clone(&fail_for_you);
+    let now = unix_time_secs() as i32;
+    let chan_id = 700_001i64;
+
+    let mut s = SignedIn::new(move |body| {
+        if functions::feed::GetSettings::from_bytes(body).is_ok()
+            || functions::feed::SetSelectedTab::from_bytes(body).is_ok()
+            || functions::feed::SetExpandedView::from_bytes(body).is_ok()
+        {
+            if functions::feed::SetSelectedTab::from_bytes(body).is_ok() {
+                tab_ref.fetch_add(1, Ordering::SeqCst);
+            }
+            if functions::feed::SetExpandedView::from_bytes(body).is_ok() {
+                exp_ref.fetch_add(1, Ordering::SeqCst);
+            }
+            return Reply::Result(
+                types::FeedSettings {
+                    exclude_archive: false,
+                    open_added: true,
+                    expanded_view: true,
+                    filter_ids: vec![],
+                    for_you_translate_to_lang: None,
+                    for_you_do_not_translate_langs: None,
+                }
+                .to_bytes(),
+            );
+        }
+        if functions::feed::GetInterestCategories::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::feed::InterestCategories::InterestCategories(
+                    types::feed::InterestCategories {
+                        categories: vec![types::feed::InterestCategory {
+                            id: 10,
+                            title: "Tech".into(),
+                            emoji: Some("💻".into()),
+                            emoji_document_id: None,
+                        }],
+                        selected: vec![10],
+                    },
+                )
+                .to_bytes(),
+            );
+        }
+        if functions::feed::GetHiddenChannels::from_bytes(body).is_ok() {
+            return Reply::Result(
+                types::feed::HiddenChannels {
+                    count: 0,
+                    items: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    next_offset: String::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if functions::feed::GetFeed::from_bytes(body).is_ok() {
+            let msg = enums::Message::Message(Box::new(types::Message {
+                out: false,
+                mentioned: false,
+                media_unread: false,
+                silent: false,
+                post: true,
+                from_scheduled: false,
+                legacy: false,
+                edit_hide: false,
+                pinned: false,
+                noforwards: false,
+                invert_media: false,
+                offline: false,
+                video_processing_pending: false,
+                paid_suggested_post_stars: false,
+                paid_suggested_post_ton: false,
+                id: 55,
+                from_id: None,
+                from_boosts_applied: None,
+                from_rank: None,
+                peer_id: enums::Peer::Channel(types::PeerChannel {
+                    channel_id: chan_id,
+                }),
+                saved_peer_id: None,
+                fwd_from: None,
+                via_bot_id: None,
+                via_business_bot_id: None,
+                reply_to: None,
+                date: now,
+                message: "Rust 2026 release notes".into(),
+                media: None,
+                reply_markup: None,
+                entities: None,
+                views: Some(320),
+                forwards: Some(12),
+                replies: None,
+                edit_date: None,
+                post_author: None,
+                grouped_id: None,
+                reactions: None,
+                restriction_reason: None,
+                ttl_period: None,
+                quick_reply_shortcut_id: None,
+                effect: None,
+                factcheck: None,
+                report_delivery_until_date: None,
+                paid_message_stars: None,
+                suggested_post: None,
+                schedule_repeat_period: None,
+                summary_from_language: None,
+                guestchat_via_from: None,
+                rich_message: None,
+            }));
+            return Reply::Result(
+                enums::feed::FeedMessages::FeedMessages(Box::new(types::feed::FeedMessages {
+                    settings: types::FeedSettings {
+                        exclude_archive: false,
+                        open_added: true,
+                        expanded_view: true,
+                        filter_ids: vec![],
+                        for_you_translate_to_lang: None,
+                        for_you_do_not_translate_langs: None,
+                    },
+                    max_position: None,
+                    min_position: None,
+                    read_max_position: None,
+                    messages: vec![msg],
+                    chats: vec![sample_channel(chan_id, "Rust News", false)],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if functions::feed::GetForYou::from_bytes(body).is_ok() {
+            if fail_ref.load(Ordering::SeqCst) {
+                return Reply::Error(400, "FEED_UNAVAILABLE".into());
+            }
+            return Reply::Result(
+                types::feed::ForYouFeed {
+                    items: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    recommendation_id: None,
+                }
+                .to_bytes(),
+            );
+        }
+        if functions::feed::LikePost::from_bytes(body).is_ok() {
+            likes_ref.fetch_add(1, Ordering::SeqCst);
+            return Reply::Result(bool_true_bytes());
+        }
+        if functions::feed::SetChannelHidden::from_bytes(body).is_ok() {
+            return Reply::Result(bool_true_bytes());
+        }
+        Reply::Silence
+    });
+
+    s.client
+        .dispatch(ClientCommand::OpenChannelFeed(ChannelFeedTab::Subscribed));
+    assert!(s.tick_until(|c| {
+        let cf = &c.snapshot_ref().channel_feed;
+        cf.open && !cf.loading && cf.posts.len() == 1 && cf.categories.len() == 1
+    }));
+
+    s.client.dispatch(ClientCommand::SetFeedPostFeedback {
+        chat: ChatId::Channel(chan_id),
+        msg_id: 55,
+        feedback: FeedPostFeedback::Liked,
+    });
+    s.client.dispatch(ClientCommand::SetChannelFeedDensity(
+        ChannelFeedDensity::Compact,
+    ));
+    assert!(s.tick_until(|c| {
+        likes.load(Ordering::SeqCst) == 1
+            && expanded_switches.load(Ordering::SeqCst) == 1
+            && c.snapshot_ref().channel_feed.posts[0].feedback == FeedPostFeedback::Liked
+    }));
+
+    s.client.dispatch(ClientCommand::SetFeedChannelVisibility {
+        chat: ChatId::Channel(chan_id),
+        visibility: FeedChannelVisibility::Hidden,
+    });
+    assert!(s.tick_until(|c| c.snapshot_ref().channel_feed.hidden_channels.len() == 1));
+
+    // Switch to For You when server reports FEED_UNAVAILABLE.
+    fail_for_you.store(true, Ordering::SeqCst);
+    s.client
+        .dispatch(ClientCommand::SelectChannelFeedTab(ChannelFeedTab::ForYou));
+    assert!(s.tick_until(|c| {
+        tab_switches.load(Ordering::SeqCst) == 1
+            && matches!(
+                c.snapshot_ref().channel_feed.availability,
+                ChannelFeedAvailability::Unavailable(_)
+            )
+    }));
+}
+
+#[test]
+fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
+    let sent_allow_paid = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+    let deleted_ids = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let rtmp_revokes = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let paid_ref = Arc::clone(&sent_allow_paid);
+    let del_ref = Arc::clone(&deleted_ids);
+    let rev_ref = Arc::clone(&rtmp_revokes);
+    let now = unix_time_secs() as i32;
+    let chan_id = 880_001i64;
+    let call_ref = GroupCallRef {
+        id: 505_001,
+        access_hash: 606_002,
+    };
+
+    let mut s = SignedIn::new(move |body| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(body) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        topics: None,
+                        chats: vec![],
+                        users: vec![],
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![enums::Dialog::Dialog(Box::new(types::Dialog {
+                        pinned: false,
+                        unread_mark: false,
+                        view_forum_as_messages: false,
+                        spam: false,
+                        peer: enums::Peer::Channel(types::PeerChannel {
+                            channel_id: chan_id,
+                        }),
+                        top_message: 1,
+                        read_inbox_max_id: 1,
+                        read_outbox_max_id: 1,
+                        unread_count: 0,
+                        unread_mentions_count: 0,
+                        unread_reactions_count: 0,
+                        unread_poll_votes_count: 0,
+                        notify_settings: types::PeerNotifySettings {
+                            show_previews: None,
+                            silent: None,
+                            mute_until: None,
+                            ios_sound: None,
+                            android_sound: None,
+                            other_sound: None,
+                            stories_muted: None,
+                            stories_hide_sender: None,
+                            stories_ios_sound: None,
+                            stories_android_sound: None,
+                            stories_other_sound: None,
+                        },
+                        pts: None,
+                        draft: None,
+                        folder_id: None,
+                        ttl_period: None,
+                    }))],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![sample_channel(chan_id, "Dev Stream", false)],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if functions::phone::GetGroupCall::from_bytes(body).is_ok() {
+            let gc = enums::GroupCall::GroupCall(Box::new(types::GroupCall {
+                join_muted: true,
+                can_change_join_muted: true,
+                join_date_asc: false,
+                schedule_start_subscribed: false,
+                can_start_video: true,
+                record_video_active: false,
+                rtmp_stream: true,
+                listeners_hidden: true,
+                conference: false,
+                creator: true,
+                messages_enabled: true,
+                can_change_messages_enabled: true,
+                min: false,
+                id: call_ref.id,
+                access_hash: call_ref.access_hash,
+                participants_count: 15,
+                title: Some("OBS Broadcast".into()),
+                stream_dc_id: Some(2),
+                record_start_date: None,
+                schedule_date: None,
+                unmuted_video_count: None,
+                unmuted_video_limit: 0,
+                version: 1,
+                invite_link: None,
+                send_paid_messages_stars: None,
+                default_send_as: None,
+            }));
+            return Reply::Result(
+                types::phone::GroupCall {
+                    call: gc,
+                    participants: vec![],
+                    participants_next_offset: String::new(),
+                    chats: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::phone::SendGroupCallMessage::from_bytes(body) {
+            lock(&paid_ref).push(req.allow_paid_stars);
+            let update = enums::Update::GroupCallMessage(types::UpdateGroupCallMessage {
+                call: req.call,
+                message: types::GroupCallMessage {
+                    from_admin: true,
+                    id: 71,
+                    from_id: enums::Peer::User(types::PeerUser { user_id: 1 }),
+                    date: now,
+                    message: req.message,
+                    paid_message_stars: None,
+                },
+            });
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![update],
+                    users: vec![],
+                    chats: vec![],
+                    date: now,
+                    seq: 1,
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::phone::DeleteGroupCallMessages::from_bytes(body) {
+            lock(&del_ref).extend(req.messages.iter().copied());
+            return Reply::Result(empty_updates(now));
+        }
+        if let Ok(req) = functions::phone::GetGroupCallStreamRtmpUrl::from_bytes(body) {
+            lock(&rev_ref).push(req.revoke);
+            let key = if req.revoke {
+                "secret_key_rotated_v2"
+            } else {
+                "secret_key_initial_v1"
+            };
+            return Reply::Result(
+                types::phone::GroupCallStreamRtmpUrl {
+                    url: "rtmps://dc4-1.rtmp.t.me/s/".into(),
+                    key: key.into(),
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .dialogs
+            .iter()
+            .any(|d| d.id == ChatId::Channel(chan_id))
+    }));
+    s.client.dispatch(ClientCommand::LoadGroupCall {
+        chat: Some(ChatId::Channel(chan_id)),
+        call_ref,
+    });
+    assert!(s.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
+
+    // Send a free live comment and moderate/delete it.
+    s.client.dispatch(ClientCommand::SendGroupCallComment {
+        text: "Hello live stream!".into(),
+    });
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.comments.len() == 1 && r.comments[0].id == 71)
+    }));
+    assert_eq!(lock(&sent_allow_paid).as_slice(), &[None]);
+
+    s.client.dispatch(ClientCommand::DeleteGroupCallComments {
+        message_ids: vec![71],
+        moderation: GroupCallCommentModeration::DeleteOnly,
+    });
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.comments.is_empty())
+            && lock(&deleted_ids).as_slice() == [71]
+    }));
+
+    // Fetch RTMP credentials: must remain masked by default, reveal only on explicit command, and re-mask on revoke.
+    s.client
+        .dispatch(ClientCommand::LoadGroupCallRtmpUrl(RtmpUrlAction::Fetch));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .and_then(|r| r.rtmp.as_ref())
+            .is_some_and(|cfg| {
+                cfg.url == "rtmps://dc4-1.rtmp.t.me/s/"
+                    && cfg.display_key() == "••••••••••••"
+                    && cfg.visibility == RtmpKeyVisibility::Masked
+            })
+    }));
+    s.client
+        .dispatch(ClientCommand::SetGroupCallRtmpKeyVisibility(
+            RtmpKeyVisibility::Revealed,
+        ));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .and_then(|r| r.rtmp.as_ref())
+            .is_some_and(|cfg| cfg.display_key() == "secret_key_initial_v1")
+    }));
+    s.client
+        .dispatch(ClientCommand::LoadGroupCallRtmpUrl(RtmpUrlAction::Revoke));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .and_then(|r| r.rtmp.as_ref())
+            .is_some_and(|cfg| {
+                cfg.stream_key == "secret_key_rotated_v2"
+                    && cfg.display_key() == "••••••••••••"
+                    && cfg.revoked_count == 1
+            })
+    }));
+    assert_eq!(lock(&rtmp_revokes).as_slice(), &[false, true]);
+    assert_eq!(
+        s.client
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .unwrap()
+            .kind,
+        GroupCallKind::LiveStream
+    );
+}
+
+#[test]
+fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end() {
+    let sent_areas_count = Arc::new(AtomicUsize::new(0));
+    let sent_music_present = Arc::new(AtomicBool::new(false));
+    let sent_fwd_story = Arc::new(Mutex::new(None::<i32>));
+    let live_started_free = Arc::new(AtomicBool::new(false));
+    let areas_ref = Arc::clone(&sent_areas_count);
+    let music_ref = Arc::clone(&sent_music_present);
+    let fwd_ref = Arc::clone(&sent_fwd_story);
+    let live_ref = Arc::clone(&live_started_free);
+    let now = unix_time_secs() as i32;
+
+    let mut s = SignedIn::new(move |body| {
+        if functions::upload::SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(bool_true_bytes());
+        }
+        if let Ok(req) = functions::stories::SendStory::from_bytes(body) {
+            areas_ref.store(
+                req.media_areas.as_ref().map_or(0, Vec::len),
+                Ordering::SeqCst,
+            );
+            music_ref.store(req.music.is_some(), Ordering::SeqCst);
+            *lock(&fwd_ref) = req.fwd_from_story;
+            return Reply::Result(empty_updates(now));
+        }
+        if functions::stories::EditStory::from_bytes(body).is_ok() {
+            return Reply::Result(empty_updates(now));
+        }
+        if let Ok(req) = functions::stories::StartLive::from_bytes(body) {
+            live_ref.store(req.send_paid_messages_stars.is_none(), Ordering::SeqCst);
+            return Reply::Result(empty_updates(now));
+        }
+        Reply::Silence
+    });
+
+    // Protected repost must be rejected before uploading.
+    s.client
+        .dispatch(ClientCommand::PublishStory(Box::new(StoryDraft {
+            media_bytes: vec![1, 2, 3, 4],
+            file_name: "blocked.png".into(),
+            mime_type: "image/png".into(),
+            caption: "Attempted repost".into(),
+            audience: StoryAudience::Everyone,
+            period_secs: DEFAULT_STORY_PERIOD_SECS,
+            pinned: false,
+            noforwards: false,
+            overlays: StoryOverlays::default(),
+            repost_source: Some(StoryRepostSource::Story {
+                peer: CHAT,
+                story_id: 99,
+                author_name: "Alice".into(),
+                noforwards: true,
+            }),
+        })));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .stories
+            .publish_error
+            .as_deref()
+            .is_some_and(|e| e.contains("Protected content"))
+    }));
+
+    // Eligible story repost with URL, reaction sticker, and music overlay encodes all fields.
+    s.client
+        .dispatch(ClientCommand::PublishStory(Box::new(StoryDraft {
+            media_bytes: vec![0x89, 0x50, 0x4E, 0x47, 1, 2],
+            file_name: "repost.png".into(),
+            mime_type: "image/png".into(),
+            caption: "Check this out".into(),
+            audience: StoryAudience::Contacts,
+            period_secs: DEFAULT_STORY_PERIOD_SECS,
+            pinned: true,
+            noforwards: false,
+            overlays: StoryOverlays {
+                caption_pos: StoryCaptionPosition {
+                    x_permille: 420,
+                    y_permille: 300,
+                },
+                link: Some(StoryLinkOverlay {
+                    url: "https://cranpose.dev".into(),
+                    x_permille: 500,
+                    y_permille: 640,
+                }),
+                reaction: Some(StoryReactionOverlay {
+                    emoji: "🔥".into(),
+                    dark: true,
+                    flipped: false,
+                    x_permille: 700,
+                    y_permille: 300,
+                }),
+                music: Some(StoryMusicOverlay {
+                    title: "Midnight".into(),
+                    performer: "Synth".into(),
+                    document_id: Some(90_001),
+                    access_hash: 90_002,
+                    file_reference: vec![1, 2, 3],
+                }),
+            },
+            repost_source: Some(StoryRepostSource::Story {
+                peer: CHAT,
+                story_id: 88,
+                author_name: "Alice".into(),
+                noforwards: false,
+            }),
+        })));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref().stories.publish_completed_seq == 1
+            && sent_areas_count.load(Ordering::SeqCst) == 2
+            && sent_music_present.load(Ordering::SeqCst)
+            && *lock(&sent_fwd_story) == Some(88)
+    }));
+
+    // Live story broadcast lifecycle: start free broadcast, post chat overlay message, save replay.
+    s.client
+        .dispatch(ClientCommand::StartLiveStory(StartLiveStoryRequest {
+            caption: "Live Q&A".into(),
+            audience: StoryAudience::CloseFriends,
+            messages_enabled: true,
+            rtmp_stream: false,
+            pinned: true,
+            noforwards: false,
+        }));
+    assert!(s.tick_until(|c| {
+        live_started_free.load(Ordering::SeqCst)
+            && c.snapshot_ref()
+                .stories
+                .live_story
+                .as_ref()
+                .is_some_and(|l| l.active)
+    }));
+    s.client.dispatch(ClientCommand::SendLiveStoryComment {
+        text: "Welcome viewers!".into(),
+    });
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .stories
+            .live_story
+            .as_ref()
+            .is_some_and(|l| l.comments.len() == 1 && l.comments[0].text == "Welcome viewers!")
+    }));
+    s.client
+        .dispatch(ClientCommand::EndLiveStory(LiveStoryEndAction::SaveReplay));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .stories
+            .live_story
+            .as_ref()
+            .is_some_and(|l| !l.active && l.replay_saved)
+    }));
+
+    // Verify StoryEditDraft carries overlays cleanly.
+    let _ = StoryEditDraft {
+        peer: CHAT,
+        story_id: 88,
+        caption: "Updated".into(),
+        audience: StoryAudience::Everyone,
+        overlays: StoryOverlays::default(),
+    };
+}

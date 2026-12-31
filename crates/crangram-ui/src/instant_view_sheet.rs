@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use crangram_client::{
-    InstantViewBlock, InstantViewCaption, InstantViewLink, InstantViewLinkTarget,
+    BrowserTabSource, InstantViewBlock, InstantViewCaption, InstantViewLink, InstantViewLinkTarget,
     InstantViewListItem, InstantViewPage, InstantViewRelatedArticle, InstantViewState,
-    InstantViewTableCell, InstantViewText,
+    InstantViewTableCell, InstantViewText, SummaryTarget,
 };
 use cranpose::{
     AsyncImage,
@@ -23,13 +23,17 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
-    presentation::InstantViewViewModel,
+    presentation::{AppEvent, AppMessages, InstantViewViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{CrangramVerticalScrollbar, PillButton, content_image_key, glass_modal_modifier},
 };
 
 #[composable]
-pub(crate) fn InstantViewSlot(services: Handle<AppServices>, palette: CrangramPalette) {
+pub(crate) fn InstantViewSlot(
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    palette: CrangramPalette,
+) {
     let state = services
         .get()
         .telegram
@@ -40,12 +44,16 @@ pub(crate) fn InstantViewSlot(services: Handle<AppServices>, palette: CrangramPa
         return;
     }
     ViewModelStoreOwner(move || {
-        InstantViewDialog(services, palette);
+        InstantViewDialog(services, messages, palette);
     });
 }
 
 #[composable]
-fn InstantViewDialog(services: Handle<AppServices>, palette: CrangramPalette) {
+fn InstantViewDialog(
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    palette: CrangramPalette,
+) {
     let vm = viewModel((), move |scope| {
         InstantViewViewModel::new(scope, services.get().as_ref())
     });
@@ -77,7 +85,7 @@ fn InstantViewDialog(services: Handle<AppServices>, palette: CrangramPalette) {
                             .padding(18.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                         move || {
-                            InstantViewHeader(st_col.clone(), palette, vm);
+                            InstantViewHeader(st_col.clone(), palette, vm, services, messages);
 
                             if let Some(loading_url) = st_col.loading_url.clone() {
                                 LoadingCard(loading_url, palette);
@@ -118,6 +126,8 @@ fn InstantViewHeader(
     state: InstantViewState,
     palette: CrangramPalette,
     vm: Handle<InstantViewViewModel>,
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
 ) {
     let uri = local_uri_handler().current();
     // The error card already exposes both navigation actions in larger controls.
@@ -150,6 +160,7 @@ fn InstantViewHeader(
             let title_text = header_title.clone();
             let sub_text = subtitle.clone();
             let open_url = browser_url.clone();
+            let page_for_summary = state.page.clone();
             let uri_row = Rc::clone(&uri);
             Row(
                 Modifier::empty().fill_max_width(),
@@ -203,6 +214,8 @@ fn InstantViewHeader(
                     );
                     if let Some(url) = open_url.clone() {
                         let uri_btn = Rc::clone(&uri_row);
+                        let choose_url = url.clone();
+                        let choose_title = title_text.clone();
                         PillButton(
                             "Browser".to_owned(),
                             palette.surface_elevated,
@@ -212,6 +225,49 @@ fn InstantViewHeader(
                                 if let Err(err) = uri_btn.open_uri(&url) {
                                     log::warn!("Could not open the article in the browser: {err}");
                                 }
+                            },
+                        );
+                        PillButton(
+                            "Choose".to_owned(),
+                            palette.surface,
+                            palette.text_primary,
+                            Modifier::empty().test_tag("instant-view-choose-browser"),
+                            move || {
+                                messages.get().send(AppEvent::OpenExternalLink {
+                                    url: choose_url.clone(),
+                                    title: Some(choose_title.clone()),
+                                    source: BrowserTabSource::InstantView,
+                                });
+                            },
+                        );
+                    }
+                    if let Some(page) = page_for_summary.clone() {
+                        let sum_title = page
+                            .title
+                            .clone()
+                            .or_else(|| page.site_name.clone())
+                            .unwrap_or_else(|| "Instant View Article".to_owned());
+                        let sum_url = page.url.clone();
+                        let sum_body = page.author.as_deref().map_or_else(
+                            || format!("{sum_title}\n{sum_url}"),
+                            |author| format!("{sum_title} — {author}\n{sum_url}"),
+                        );
+                        PillButton(
+                            "Summarize".to_owned(),
+                            palette.surface,
+                            palette.accent_text,
+                            Modifier::empty().test_tag("instant-view-summarize"),
+                            move || {
+                                services.get().telegram.dispatch(
+                                    crangram_client::ClientCommand::OpenTextSummary {
+                                        target: SummaryTarget::Article {
+                                            url: sum_url.clone(),
+                                            title: sum_title.clone(),
+                                            backing_message: None,
+                                        },
+                                        original_text: sum_body.clone(),
+                                    },
+                                );
                             },
                         );
                     }

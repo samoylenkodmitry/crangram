@@ -159,6 +159,11 @@ impl AttachmentTarget {
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
     PickEditedMedia(DraftTarget, AttachmentOptions),
+    EditGif {
+        target: DraftTarget,
+        file_name: String,
+        preview_bytes: Option<Vec<u8>>,
+    },
     PickRoundVideo(DraftTarget, AttachmentOptions),
     PickContactPhoto {
         user_id: i64,
@@ -184,6 +189,19 @@ pub(crate) enum AppEvent {
         topic_id: Option<i32>,
         title: String,
     },
+    OpenExternalLink {
+        url: String,
+        title: Option<String>,
+        source: crangram_client::BrowserTabSource,
+    },
+    OpenInAppBrowserTab {
+        url: String,
+        title: Option<String>,
+        source: crangram_client::BrowserTabSource,
+    },
+    DismissBrowserOverlay,
+    ApplyAiComposedText(String),
+    ToggleShortcutHints,
 }
 
 pub(crate) struct AppMessages {

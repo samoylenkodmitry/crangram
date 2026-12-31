@@ -674,6 +674,7 @@ fn render_chat_messages(
 fn attachment_export_label(att: &MessageAttachment) -> String {
     match att {
         MessageAttachment::Photo { .. } => "Photo".into(),
+        MessageAttachment::LivePhoto { mode, .. } => format!("Live Photo ({})", mode.label()),
         MessageAttachment::Video {
             is_gif: true,
             file_name,
@@ -694,6 +695,9 @@ fn attachment_export_label(att: &MessageAttachment) -> String {
         MessageAttachment::GeoPoint { lat, lon } => format!("Location ({lat:.4}, {lon:.4})"),
         MessageAttachment::Venue { title, .. } => format!("Venue: {title}"),
         MessageAttachment::GeoLive { .. } => "Live Location".into(),
+        MessageAttachment::Unsupported => "Unsupported message (update required)".into(),
+        MessageAttachment::SuggestedProfilePhoto { .. } => "Suggested profile photo".into(),
+        MessageAttachment::NoForwardsRequest { .. } => "Sharing restriction request".into(),
         MessageAttachment::InfoCard { badge, title, .. } => format!("{badge}: {title}"),
         MessageAttachment::EphemeralMedia(_) => "Disappearing Media".into(),
         MessageAttachment::Dice { emoticon, value } => format!("Dice {emoticon} ({value})"),

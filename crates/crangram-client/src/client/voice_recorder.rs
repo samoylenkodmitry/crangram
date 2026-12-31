@@ -16,28 +16,62 @@ use crate::{
     model::{ChatId, DirtySlices, MessageAttachment},
     voice_recorder::{
         MAX_ROUND_VIDEO_SECS, RECORDING_WAVEFORM_BARS, RoundVideoUpload, VoiceRecorderSnapshot,
-        VoiceRecordingPhase, compute_pcm_waveform,
+        VoiceRecordingPhase, clamp_voice_trim_range, compute_pcm_waveform, trimmed_pcm_bounds,
     },
 };
 
-#[derive(Default)]
 pub(crate) struct VoiceRecorderStore {
     pub(crate) phase: VoiceRecordingPhase,
     pub(crate) locked: bool,
+    pub(crate) trim_start: f32,
+    pub(crate) trim_end: f32,
     pub(crate) preview_progress: f32,
     pub(crate) waveform: Vec<f32>,
     pub(crate) accumulated_ms: u64,
     pub(crate) segment_started_ms: Option<u64>,
 }
 
+impl Default for VoiceRecorderStore {
+    fn default() -> Self {
+        Self {
+            phase: VoiceRecordingPhase::Idle,
+            locked: false,
+            trim_start: 0.0,
+            trim_end: 1.0,
+            preview_progress: 0.0,
+            waveform: Vec::new(),
+            accumulated_ms: 0,
+            segment_started_ms: None,
+        }
+    }
+}
+
 impl VoiceRecorderStore {
     pub(crate) fn reset(&mut self) {
         self.phase = VoiceRecordingPhase::Idle;
         self.locked = false;
+        self.trim_start = 0.0;
+        self.trim_end = 1.0;
         self.preview_progress = 0.0;
         self.waveform.clear();
         self.accumulated_ms = 0;
         self.segment_started_ms = None;
+    }
+
+    pub(crate) fn trimmed_secs(&self, pcm_len: usize, total_secs: u32) -> u32 {
+        let (s, e) = clamp_voice_trim_range(self.trim_start, self.trim_end);
+        let span = (e - s).clamp(0.0, 1.0);
+        if (span - 1.0).abs() < 0.001 {
+            return total_secs;
+        }
+        if pcm_len > 0 {
+            let bounds = trimmed_pcm_bounds(pcm_len, s, e);
+            let sample_secs = ((bounds.len() as f32) / (OPUS_SAMPLE_RATE as f32)).round() as u32;
+            let scaled = (total_secs as f32 * span).round() as u32;
+            sample_secs.max(scaled).max(1)
+        } else {
+            ((total_secs as f32 * span).round() as u32).max(u32::from(total_secs > 0))
+        }
     }
 
     pub(crate) fn elapsed_secs(&self, pcm_len: usize, now_ms: u64) -> u32 {
@@ -61,14 +95,29 @@ impl VoiceRecorderStore {
 pub(crate) fn snapshot(c: &TelegramClient, now_ms: u64) -> VoiceRecorderSnapshot {
     let phase = c.voice_recorder.phase;
     let active = phase.is_active();
+    let duration_secs = if active {
+        c.voice_recorder.elapsed_secs(c.recording_pcm.len(), now_ms)
+    } else {
+        0
+    };
+    let (trim_start, trim_end) = if active {
+        clamp_voice_trim_range(c.voice_recorder.trim_start, c.voice_recorder.trim_end)
+    } else {
+        (0.0, 1.0)
+    };
+    let trimmed_duration_secs = if active {
+        c.voice_recorder
+            .trimmed_secs(c.recording_pcm.len(), duration_secs)
+    } else {
+        0
+    };
     VoiceRecorderSnapshot {
         phase,
         locked: c.voice_recorder.locked,
-        duration_secs: if active {
-            c.voice_recorder.elapsed_secs(c.recording_pcm.len(), now_ms)
-        } else {
-            0
-        },
+        duration_secs,
+        trimmed_duration_secs,
+        trim_start,
+        trim_end,
         level: if phase == VoiceRecordingPhase::Recording {
             c.audio.mic_level()
         } else {
@@ -211,9 +260,14 @@ pub(crate) fn handle_toggle_preview(c: &mut TelegramClient) {
         c.voice_recorder.preview_progress
     };
     c.voice_recorder.preview_progress = start_frac;
+    let bounds = trimmed_pcm_bounds(
+        c.recording_pcm.len(),
+        c.voice_recorder.trim_start,
+        c.voice_recorder.trim_end,
+    );
     match c
         .voice_player
-        .play_pcm_preview(&c.recording_pcm, start_frac, &mut c.audio)
+        .play_pcm_preview(&c.recording_pcm[bounds], start_frac, &mut c.audio)
     {
         Ok(()) => {
             c.voice_recorder.phase = VoiceRecordingPhase::PreviewPlaying;
@@ -245,6 +299,30 @@ pub(crate) fn handle_seek_preview(c: &mut TelegramClient, fraction: f32) {
     c.mark_dirty_slices(DirtySlices::RECORDING);
 }
 
+pub(crate) fn handle_set_trim(c: &mut TelegramClient, start: f32, end: f32) {
+    if !c.voice_recorder.phase.is_active() {
+        return;
+    }
+    if c.voice_recorder.phase == VoiceRecordingPhase::Recording {
+        handle_pause(c);
+    } else if c.voice_recorder.phase == VoiceRecordingPhase::PreviewPlaying {
+        if c.voice_player.is_preview() {
+            c.voice_player.stop(&mut c.audio);
+        }
+        c.voice_recorder.phase = VoiceRecordingPhase::Paused;
+    }
+    let (s, e) = clamp_voice_trim_range(start, end);
+    c.voice_recorder.trim_start = s;
+    c.voice_recorder.trim_end = e;
+    c.voice_recorder.preview_progress = 0.0;
+    if !c.recording_pcm.is_empty() {
+        let bounds = trimmed_pcm_bounds(c.recording_pcm.len(), s, e);
+        c.voice_recorder.waveform =
+            compute_pcm_waveform(&c.recording_pcm[bounds], RECORDING_WAVEFORM_BARS);
+    }
+    c.mark_dirty_slices(DirtySlices::RECORDING);
+}
+
 pub(crate) fn handle_cancel(c: &mut TelegramClient) {
     clear_state(c);
     c.mark_dirty();
@@ -260,11 +338,16 @@ pub(crate) fn take_recorded_pcm(c: &mut TelegramClient) -> Option<Vec<f32>> {
     if c.voice_player.is_preview() {
         c.voice_player.stop(&mut c.audio);
     }
+    let (trim_start, trim_end) = (c.voice_recorder.trim_start, c.voice_recorder.trim_end);
     c.audio.stop_capture();
     c.recording_voice = false;
     c.voice_recorder.reset();
     let pcm = core::mem::take(&mut c.recording_pcm);
-    Some(pcm)
+    if pcm.is_empty() {
+        return Some(pcm);
+    }
+    let bounds = trimmed_pcm_bounds(pcm.len(), trim_start, trim_end);
+    Some(pcm[bounds].to_vec())
 }
 
 pub(crate) fn handle_stop_and_send(c: &mut TelegramClient, chat: ChatId) {

@@ -560,9 +560,22 @@ pub enum UploadPayload {
         spoiler: crate::MediaSpoilerMode,
         /// Caption below vs above media (`invert_media`).
         caption_placement: crate::CaptionPlacement,
+        /// Still vs Motion vs Loop flag for outgoing Live / Motion Photos (`L565`).
+        live_photo: crate::LivePhotoMode,
+        /// Uploaded companion motion clip (`InputDocument`) for `InputMediaUploadedPhoto.video`.
+        live_video_doc: Option<enums::InputDocument>,
     },
     /// First-stage custom cover image upload for an edited video (`README.md:562`).
     EditedVideoCover {
+        /// Correlation ID into `TelegramClient::edited_video_covers`.
+        upload_id: u64,
+        /// Target chat (for failure attribution).
+        chat: ChatId,
+        /// Client random correlation ID (for optimistic message failure attribution).
+        random_id: i64,
+    },
+    /// First-stage companion motion clip upload for a Live / Motion Photo (`L565`).
+    EditedLivePhotoVideo {
         /// Correlation ID into `TelegramClient::edited_video_covers`.
         upload_id: u64,
         /// Target chat (for failure attribution).
@@ -1532,6 +1545,7 @@ impl MediaQueue {
             | UploadPayload::Ringtone { .. }
             | UploadPayload::EditedMedia { .. }
             | UploadPayload::EditedVideoCover { .. }
+            | UploadPayload::EditedLivePhotoVideo { .. }
             | UploadPayload::RoundVideo { .. }
             | UploadPayload::ReplaceMessageMedia(_) => {
                 let input_file = cloud_file(finished.file_id, finished.file_name, &finished.data);
