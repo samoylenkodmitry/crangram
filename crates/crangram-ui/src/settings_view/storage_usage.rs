@@ -64,7 +64,7 @@ fn ConfirmClearChat(row: &ChatStorage, vm: Handle<SettingsViewModel>, palette: C
     let chat = row.chat;
     let title = row.title.clone();
     Column(
-        glass_modal_modifier(Modifier::empty().fill_max_width(), 22.0, palette)
+        crate::glass::card(Modifier::empty().fill_max_width(), 22.0, palette)
             .padding(16.0)
             .test_tag("chat-cache-confirmation"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
@@ -112,7 +112,7 @@ fn StorageReport(
     let total = report.total_bytes();
     let incomplete = report.incomplete;
     Column(
-        glass_modal_modifier(Modifier::empty().fill_max_width(), 24.0, palette).padding(16.0),
+        crate::glass::card(Modifier::empty().fill_max_width(), 24.0, palette).padding(16.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
             Text(

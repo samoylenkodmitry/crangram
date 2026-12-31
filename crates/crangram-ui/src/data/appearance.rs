@@ -30,10 +30,13 @@ pub(crate) enum Backdrop {
     Snow,
     /// Fir branches with lights. A tap on a light changes its colour.
     Christmas,
+    /// A mountain lake at dusk or on a misty morning.
+    Lake,
 }
 
 impl Backdrop {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
+        Self::Lake,
         Self::Water,
         Self::Silk,
         Self::Marble,
@@ -70,6 +73,7 @@ impl Backdrop {
             Self::Mosaic => "Mosaic",
             Self::Snow => "Snow",
             Self::Christmas => "Christmas",
+            Self::Lake => "Lake",
         }
     }
 
@@ -92,6 +96,7 @@ impl Backdrop {
             Self::Mosaic => "mosaic",
             Self::Snow => "snow",
             Self::Christmas => "christmas",
+            Self::Lake => "lake",
         }
     }
 }

@@ -8,7 +8,7 @@ mod header_blur;
 mod search;
 mod support;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use coroflow::MutableStateFlow;
 use crangram_client::{
@@ -119,27 +119,30 @@ fn the_rows_run_under_the_header_and_to_the_bottom_of_the_screen() {
 }
 
 #[test]
-fn large_text_keeps_the_centered_name_clear_of_the_search_button() {
+fn the_folders_stand_between_the_menu_and_the_search() {
     for connection in [ConnectionStatus::Connected, ConnectionStatus::Connecting] {
+        let is_connected = connection == ConnectionStatus::Connected;
         let mut snapshot = many_chats();
         snapshot.connection = connection;
         snapshot.appearance_prefs.text_scale_percent = 130;
         let mut robot = render(snapshot, |_| {});
         robot.set_viewport(320, 568);
         robot.wait_for_motion();
-        let name = robot
-            .find_by_tag("dialog-list-title")
-            .bounds()
-            .expect("name");
-        let search = robot
-            .find_by_tag("open-search-btn")
-            .bounds()
-            .expect("search");
+        let mut at = |tag: &str| robot.find_by_tag(tag).bounds().expect("a place");
+        let (menu, search) = (at("open-settings-btn"), at("open-search-btn"));
+        let row = format!("dialog-swipe-{}", ChatId::User(1).stable_key());
+        let (tab, first) = (at("tab-lens"), at(&row));
+        assert!(tab.x >= menu.x + menu.width, "{tab:?} covers {menu:?}");
+        assert!(tab.x + tab.width <= search.x, "{tab:?} covers {search:?}");
+        assert!((tab.y + tab.height * 0.5 - menu.y - menu.height * 0.5).abs() < 1.0);
+        assert!(search.x + search.width > 320.0 - 16.0, "{search:?}");
         assert!(
-            name.x >= search.x + search.width,
-            "title {name:?} overlaps search {search:?}"
+            first.y < menu.y + menu.height + 16.0,
+            "no second row of tabs"
         );
-        assert!((name.x + name.width * 0.5 - 160.0).abs() < 1.0);
+        assert_eq!(first.x, 0.0, "a row goes from edge to edge");
+        assert_eq!(first.width, 320.0, "a row goes from edge to edge");
+        assert_eq!(robot.find_by_tag("connection-dot").exists(), !is_connected);
         assert!(robot.find_by_tag("open-search-btn").click());
         robot.wait_for_motion();
         robot.find_by_tag("close-search-btn").assert_exists();
@@ -147,60 +150,120 @@ fn large_text_keeps_the_centered_name_clear_of_the_search_button() {
 }
 
 #[test]
-fn the_name_lies_in_the_middle_of_the_header() {
-    for connection in [ConnectionStatus::Connected, ConnectionStatus::Connecting] {
-        let mut snapshot = many_chats();
-        snapshot.connection = connection;
-        let mut robot = render(snapshot, |_| {});
-        let name = robot.find_by_tag("dialog-list-title").center();
-        let off = name.expect("a name").x - 240.0;
-        assert!(off.abs() < 1.0, "the name lies {off} dp beside the middle");
-    }
-}
-
-// The colours of the strips over the page, from the edge of the screen to where each strip ends.
-fn fades(node: &LayoutBox, found: &mut Vec<(f32, Vec<Color>)>) {
-    let size = Size::new(node.rect.width, node.rect.height);
-    let slices = node.node_data.modifier_slices();
-    for primitive in execute_draw_commands(slices.draw_commands(), size) {
-        if let DrawPrimitive::Rect {
-            brush: Brush::LinearGradient { colors, .. },
-            ..
-        } = primitive
-            && size.width >= 480.0
-        {
-            found.push((node.rect.y, colors.to_vec()));
-        }
-    }
-    for child in &node.children {
-        fades(child, found);
-    }
+fn the_pencil_floats_over_the_end_of_the_list_until_the_search_opens() {
+    let mut robot = render(many_chats(), |_| {});
+    robot.set_viewport(440, 900);
+    robot.wait_for_motion();
+    let pencil = robot.find_by_tag("open-new-chat-btn").bounds();
+    let pencil = pencil.expect("the pencil");
+    assert_eq!(pencil.width, pencil.height, "the button is round");
+    assert!(pencil.x + pencil.width > 440.0 - 24.0, "{pencil:?}");
+    assert!(pencil.y + pencil.height > 900.0 - 24.0, "{pencil:?}");
+    open_search(&mut robot);
+    assert!(!robot.find_by_tag("open-new-chat-btn").exists());
 }
 
 #[test]
-fn the_rows_fade_into_the_page_under_the_title_and_the_composer() {
+fn the_scrollbar_shows_only_while_the_list_moves() {
+    let mut robot = render(many_chats(), |_| {});
+    robot.set_viewport(440, 900);
+    robot.wait_for_motion();
+    settle(&mut robot);
+    assert!(
+        !robot.find_by_tag("list-scrollbar").exists(),
+        "a list at rest"
+    );
+    robot.drag(200.0, 600.0, 200.0, 300.0);
+    robot.find_by_tag("list-scrollbar").assert_exists();
+    let bar = robot.find_by_tag("list-scrollbar").bounds();
+    let bar = bar.expect("the bar");
+    assert!(
+        bar.x + bar.width >= 436.0,
+        "the bar lies at the right: {bar:?}"
+    );
+    robot.wait_until(Duration::from_secs(5), |robot| {
+        settle(robot);
+        !robot.find_by_tag("list-scrollbar").exists()
+    });
+}
+
+// The colours of the strips over the page, from the edge of the screen to where each strip ends.
+fn fades(robot: &mut Robot) -> Vec<(f32, Vec<Color>)> {
+    fn collect(node: &LayoutBox, found: &mut Vec<(f32, Vec<Color>)>) {
+        let size = Size::new(node.rect.width, node.rect.height);
+        let slices = node.node_data.modifier_slices();
+        for primitive in execute_draw_commands(slices.draw_commands(), size) {
+            if let DrawPrimitive::Rect {
+                brush: Brush::LinearGradient { colors, .. },
+                ..
+            } = primitive
+                && size.width >= 480.0
+            {
+                found.push((node.rect.y, colors.to_vec()));
+            }
+        }
+        for child in &node.children {
+            collect(child, found);
+        }
+    }
+    let mut strips = Vec::new();
+    robot.shell_mut().with_layout_tree(|tree| {
+        collect(tree.expect("a laid out screen").root(), &mut strips);
+    });
+    strips
+}
+
+#[test]
+fn the_rows_fade_into_the_page_under_the_header_alone() {
     let pages = [
         (true, Color::from_rgb_u8(0x02, 0x0E, 0x22)),
         (false, Color::from_rgb_u8(0xD2, 0xE7, 0xF7)),
     ];
     for (dark, page) in pages {
-        for (mut snapshot, strips_expected) in [(many_chats(), 1), (conversation(), 2)] {
-            snapshot.dark_theme_override = Some(dark);
-            let mut robot = render(snapshot, |_| {});
-            let mut strips = Vec::new();
-            robot.shell_mut().with_layout_tree(|tree| {
-                fades(tree.expect("a laid out screen").root(), &mut strips);
-            });
-            assert_eq!(strips.len(), strips_expected, "a strip per covered edge");
-            assert_eq!(strips[0].0, 0.0, "the first one starts at the top");
-            for (_, colors) in strips {
-                let (edge, end) = (colors[0], colors[colors.len() - 1]);
-                assert_eq!(edge.with_alpha(1.0), page, "the colour of the page");
-                assert!(edge.a() > 0.8, "the page hides the rows at the edge");
-                assert_eq!(end.a(), 0.0, "the strip ends without a line");
-            }
-        }
+        let mut snapshot = many_chats();
+        snapshot.dark_theme_override = Some(dark);
+        let mut robot = render(snapshot, |_| {});
+        robot.wait_for_motion();
+        assert_eq!(
+            fades(&mut robot),
+            [],
+            "a list at rest leaves the page alone"
+        );
+        robot.drag(240.0, 600.0, 240.0, 300.0);
+        robot.wait_for_motion();
+        let [(top, colors)] = &fades(&mut robot)[..] else {
+            panic!("a strip at one edge");
+        };
+        assert_eq!(*top, 0.0, "it starts at the top");
+        let (edge, end) = (colors[0], colors[colors.len() - 1]);
+        assert_eq!(edge.with_alpha(1.0), page, "the colour of the page");
+        assert!(edge.a() > 0.6, "the page hides the rows at the edge");
+        assert_eq!(end.a(), 0.0, "the strip ends without a line");
+        let step = colors.windows(2).map(|pair| pair[0].a() - pair[1].a());
+        assert!(
+            step.fold(0.0, f32::max) < 0.25,
+            "it ends softly: {colors:?}"
+        );
     }
+}
+
+#[test]
+fn a_folder_has_a_bubble_only_while_a_person_touches_it() {
+    let (mut robot, _) = live(full_folders());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("tab-bubble").exists(), "plain names");
+    let tab = robot.find_by_text("Personal").center().expect("a folder");
+    robot.mouse_move(tab.x, tab.y);
+    robot.mouse_down();
+    (0..6).for_each(|_| robot.advance_time(16_666_667));
+    robot.find_by_tag("tab-bubble").assert_exists();
+    robot.mouse_up();
+    robot.wait_for_motion();
+    settle(&mut robot);
+    assert!(
+        !robot.find_by_tag("tab-bubble").exists(),
+        "plain names again"
+    );
 }
 
 fn chat_like(chat: &DialogSummary, id: i64, title: String) -> DialogSummary {
@@ -377,7 +440,7 @@ fn the_last_selected_folder_stays_visible_after_resizing_with_large_text() {
 #[test]
 fn a_tapped_tab_brings_its_folder_near_or_far() {
     let (mut robot, _) = live(full_folders());
-    for (title, id) in [("Personal", 2), ("Vacancies", 6), ("Unread", 3)] {
+    for (title, id) in [("Personal", 2), ("Travel", 4), ("Unread", 3)] {
         assert!(robot.find_by_text(title).click(), "the tab {title}");
         robot.wait_for_motion();
         settle(&mut robot);
@@ -447,7 +510,6 @@ fn the_search_is_a_round_button_until_it_is_asked_for() {
         close.x >= field.x + field.width,
         "the close button stands after the field"
     );
-    assert!(!robot.find_by_tag("dialog-list-title").exists());
     assert!(robot.shell_mut().on_paste("Chat 7"), "the field has focus");
     robot.wait_for_motion();
     assert!(!on_screen(&mut robot, "Chat 1"));
@@ -460,7 +522,7 @@ fn the_search_is_a_round_button_until_it_is_asked_for() {
 }
 
 #[test]
-fn scrolling_chats_stay_blurred_behind_the_folder_tabs() {
+fn scrolling_chats_blur_away_over_the_folder_tabs() {
     for insets in header_blur::insets() {
         let mut robot =
             support::render_with_insets(many_chats(), PreviewCommands::default(), None, insets);
@@ -469,7 +531,7 @@ fn scrolling_chats_stay_blurred_behind_the_folder_tabs() {
         let from = robot.find_by_text("Chat 6").center().expect("sixth row");
         let to = robot.find_by_text("Chat 1").center().expect("first row");
         robot.drag(from.x, from.y, to.x, to.y);
-        header_blur::check_header(&mut robot, "tab-lens", insets.top);
+        header_blur::check_header(&mut robot, Some("open-search-btn"), insets.top);
     }
 }
 

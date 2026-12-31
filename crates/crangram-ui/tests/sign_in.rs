@@ -30,7 +30,7 @@ fn editing_api_settings_never_logs_out_and_back_restores_the_phone_form() {
             ClientCommand::LogOut | ClientCommand::SetApiCredentials { .. }
         ));
     });
-    assert!(robot.find_by_text("Change API Credentials").click());
+    assert!(robot.find_by_text("Advanced settings").click());
     robot.wait_for_motion();
     robot.find_by_text("Save & Connect").assert_exists();
     assert!(
@@ -39,7 +39,7 @@ fn editing_api_settings_never_logs_out_and_back_restores_the_phone_form() {
             .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
     );
     robot.wait_for_motion();
-    robot.find_by_text("Send Code").assert_exists();
+    robot.find_by_text("Send code").assert_exists();
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn first_time_setup_has_no_back_route_to_an_unconfigured_phone_form() {
         .shell_mut()
         .on_key_event(&KeyEvent::key_down(Key::Escape, ""));
     robot.wait_for_motion();
-    assert!(!robot.find_by_text("Send Code").exists());
+    assert!(!robot.find_by_text("Send code").exists());
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn pending_sign_in_locks_configuration_and_does_not_claim_two_requests() {
     let mut snapshot = phone_screen();
     snapshot.auth_busy = true;
     let mut robot = render(snapshot, |_| panic!("an active request must not log out"));
-    let _ = robot.find_by_text("Change API Credentials").click();
+    let _ = robot.find_by_text("Advanced settings").click();
     robot.wait_for_motion();
     assert!(!robot.find_by_text("Save & Connect").exists());
     assert!(
@@ -96,7 +96,7 @@ fn cancelling_settings_preserves_unsubmitted_phone_text() {
     assert!(robot.find_by_tag("sign-in-phone").click());
     assert!(robot.shell_mut().on_paste("+"));
     robot.wait_for_motion();
-    assert!(robot.find_by_text("Change API Credentials").click());
+    assert!(robot.find_by_text("Advanced settings").click());
     robot.wait_for_motion();
     assert!(robot.find_by_text("Cancel").click());
     robot.wait_for_motion();

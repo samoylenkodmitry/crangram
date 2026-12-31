@@ -405,7 +405,7 @@ fn the_profile_blurs_tracks_under_its_controls_after_scrolling() {
         let bottom = robot.viewport_size().1 as f32 - insets.bottom;
         let start = from.y.min(bottom - (bottom - to.y) / 4.0);
         robot.drag(from.x, start, to.x, to.y);
-        header_blur::check_header(&mut robot, "info-more", insets.top);
+        header_blur::check_header(&mut robot, Some("info-more"), insets.top);
         let track = robot.find_by_text("Track 6").bounds().expect("sixth track");
         assert!(
             track.y >= insets.top && track.y + track.height <= bottom,

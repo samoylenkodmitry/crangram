@@ -24,6 +24,7 @@ use crangram_voip::protocol::CallMedia;
 use super::{
     app_messages::{AppEvent, AppMessages, AttachmentKind, AttachmentTarget},
     link_editor::{ComposerTarget, LinkEditor},
+    topic_view::TopicView,
 };
 use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
 
@@ -166,6 +167,8 @@ pub(crate) struct ChatViewModel {
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
     forum_page: MutableStateFlow<ForumPage>,
+    topic_view: MutableStateFlow<TopicView>,
+    topic_layouts_open: MutableStateFlow<bool>,
     history_calendar: MutableStateFlow<Option<crangram_client::HistoryDay>>,
     pinned_list_open: MutableStateFlow<bool>,
     search_open: MutableStateFlow<bool>,
@@ -294,6 +297,8 @@ impl ChatViewModel {
             composer_mode,
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
+            topic_view: MutableStateFlow::new(TopicView::default()),
+            topic_layouts_open: MutableStateFlow::new(false),
             history_calendar: MutableStateFlow::new(None),
             pinned_list_open: MutableStateFlow::new(false),
             search_open: MutableStateFlow::new(false),
@@ -2240,6 +2245,26 @@ impl ChatViewModel {
     pub(crate) fn on_set_voice_recording_trim(&self, start: f32, end: f32) {
         self.telegram
             .dispatch(ClientCommand::SetVoiceRecordingTrim { start, end });
+    }
+
+    pub(crate) fn topic_view(&self) -> StateFlow<TopicView> {
+        self.topic_view.as_state_flow()
+    }
+
+    pub(crate) fn on_view_topics(&self, view: TopicView) {
+        self.topic_view.set(view);
+    }
+
+    pub(crate) fn topic_layouts_open(&self) -> StateFlow<bool> {
+        self.topic_layouts_open.as_state_flow()
+    }
+
+    pub(crate) fn on_open_topic_layouts(&self) {
+        self.topic_layouts_open.set(true);
+    }
+
+    pub(crate) fn on_close_topic_layouts(&self) {
+        self.topic_layouts_open.set(false);
     }
 
     pub(crate) fn on_set_forum_topic_layout(&self, layout: crangram_client::ForumTopicLayout) {

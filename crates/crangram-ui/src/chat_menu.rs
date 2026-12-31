@@ -14,6 +14,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    chat_translation::ChatTranslation,
     glass::soft_indication,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     motion::{Entrance, entering},
@@ -39,7 +40,9 @@ pub(crate) struct ChatMenu {
     pub(crate) chat: ChatId,
     pub(crate) is_muted: bool,
     pub(crate) translations_disabled: bool,
+    pub(crate) translation: Option<ChatTranslation>,
     pub(crate) history: bool,
+    pub(crate) topics: bool,
     pub(crate) pinned: bool,
     pub(crate) discussion: Option<i64>,
     pub(crate) security: bool,
@@ -49,12 +52,17 @@ pub(crate) struct ChatMenu {
 
 /// The button of the menu. The menu opens under it.
 #[composable]
-pub(crate) fn ChatMenuButton(menu: ChatMenu, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
+pub(crate) fn ChatMenuButton(
+    menu: ChatMenu,
+    size: f32,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
     let is_open = rememberMutableStateOf(|| false);
     let button = rememberMutableStateOf(|| Rect::from_size(cranpose::prelude::Size::ZERO));
     VectorIconButtonWithModifier(
         IconKind::More,
-        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+        IconButtonSpec::round(palette.surface, palette.text_primary, size),
         Modifier::empty()
             .test_tag("chat-menu-btn")
             .report_window_rect_state(button),
@@ -82,7 +90,7 @@ fn ChatMenuCard(
     let chat = menu.chat;
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     Column(
-        crate::glass::card(
+        crate::glass::raised(
             entering(Modifier::empty().width(WIDTH), Entrance::Piece(0)),
             RADIUS,
             palette,
@@ -126,6 +134,12 @@ fn ChatMenuCard(
                     },
                 );
             }
+            if menu.topics {
+                ChatMenuRow(IconKind::Menu, "Topic layout", palette, move || {
+                    close();
+                    vm.get().on_open_topic_layouts();
+                });
+            }
             if menu.pinned {
                 ChatMenuRow(IconKind::Pin, "Pinned messages", palette, move || {
                     close();
@@ -146,6 +160,13 @@ fn ChatMenuCard(
                 close();
                 vm.get().on_popout_chat(chat);
             });
+            if let Some(translation) = menu.translation.clone() {
+                let turned = translation.turned();
+                ChatMenuRow(IconKind::Edit, translation.label(), palette, move || {
+                    close();
+                    vm.get().on_set_chat_auto_translate(chat, turned);
+                });
+            }
             if !chat.is_secret() {
                 let (label, action) = if menu.translations_disabled {
                     (
@@ -179,10 +200,11 @@ fn ChatMenuCard(
 #[composable]
 fn ChatMenuRow(
     icon: IconKind,
-    label: &'static str,
+    label: impl Into<String>,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
 ) {
+    let label = label.into();
     Row(
         Modifier::empty()
             .fill_max_width()
@@ -196,7 +218,7 @@ fn ChatMenuRow(
         move || {
             VectorIcon(icon, palette.accent_text, 18.0);
             Text(
-                label,
+                label.clone(),
                 Modifier::empty(),
                 text_style(15.0, FontWeight::MEDIUM, palette.text_primary),
             );

@@ -285,7 +285,7 @@ fn InstantViewHeader(
 #[composable]
 fn LoadingCard(url: String, palette: CrangramPalette) {
     Row(
-        glass_modal_modifier(Modifier::empty().fill_max_width(), 12.0, palette)
+        crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
             .padding(12.0)
             .test_tag("instant-view-loading"),
         RowSpec::new()
@@ -315,7 +315,7 @@ fn LoadingCard(url: String, palette: CrangramPalette) {
 #[composable]
 fn ActiveAnchorBanner(anchor: String, palette: CrangramPalette, vm: Handle<InstantViewViewModel>) {
     Row(
-        glass_modal_modifier(Modifier::empty().fill_max_width(), 10.0, palette)
+        crate::glass::card(Modifier::empty().fill_max_width(), 10.0, palette)
             .padding_symmetric(10.0, 6.0)
             .test_tag("instant-view-active-anchor"),
         RowSpec::new()
@@ -354,7 +354,7 @@ fn ErrorCard(
 ) {
     let uri = local_uri_handler().current();
     Column(
-        glass_modal_modifier(Modifier::empty().fill_max_width(), 12.0, palette)
+        crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
             .padding(12.0)
             .test_tag("instant-view-error"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),

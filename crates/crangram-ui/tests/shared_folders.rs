@@ -119,9 +119,9 @@ fn joined_shared_folder_banner_handles_share_revoke_updates_and_selective_leave(
         None,
     );
 
-    // Open Shared Folders modal from the active shared folder banner.
-    robot.find_by_tag("shared-folder-banner").assert_exists();
-    assert!(robot.find_by_tag("shared-folder-banner-open").click());
+    // A tap on the tab of the open folder shows what it shares.
+    assert!(!robot.find_by_tag("shared-folders-dialog").exists());
+    assert!(robot.find_by_tag("folder-tab-3").click());
     robot.wait_for_motion();
     robot.find_by_tag("shared-folders-dialog").assert_exists();
 

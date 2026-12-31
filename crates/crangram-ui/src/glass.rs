@@ -1,45 +1,31 @@
-//! Shared Liquid Glass materials and fullscreen scroll-edge treatments.
+//! Shared Liquid Glass materials.
 
 use std::rc::Rc;
 
 use cranpose::{
-    liquid::{
-        Glass, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
-        LiquidScrollEdgeEffectStyle, LiquidShape,
-    },
+    liquid::LiquidShape,
     prelude::*,
     widgets::{DialogSpec, DialogWithFadingScrim, DismissReason},
 };
 use cranpose_animation::animate_float_as_state_with_initial;
 
 use crate::{
+    bubble_look::BubbleLook,
     data::GlassSurface,
-    live_glass::material,
+    drop_seed::DropSeed,
+    live_glass::{material, provide_glass_ground},
     motion::{Entrance, colour_shift, entering},
     theme::CrangramPalette,
 };
 
-#[composable]
-pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
-    let alignment = match edge {
-        LiquidScrollEdge::Top => Alignment::TOP_CENTER,
-        LiquidScrollEdge::Bottom => Alignment::BOTTOM_CENTER,
-    };
-    LiquidScrollEdgeEffect(
-        Modifier::empty()
-            .fill_max_width()
-            .height(height)
-            .align(alignment),
-        edge,
-        LiquidScrollEdgeEffectStyle::Fade,
-    );
-}
+const SHEET_BLUR: f32 = 22.0;
 
 /// Layout and outline shared by individual messages and albums.
 #[derive(Clone, Copy)]
 pub(crate) struct BubbleLayout {
     pub(crate) outgoing: bool,
     pub(crate) grouped_with_prev: bool,
+    pub(crate) seed: DropSeed,
 }
 
 impl BubbleLayout {
@@ -60,17 +46,16 @@ impl BubbleLayout {
     }
 
     pub(crate) fn surface(self, tint: Color, ring: Color) -> Modifier {
-        const OUTER: f32 = 16.0;
-        const JOIN: f32 = 4.0;
-        let top = if self.grouped_with_prev { JOIN } else { OUTER };
+        let BubbleLook { corner, join, .. } = BubbleLook::current();
+        let top = if self.grouped_with_prev { join } else { corner };
         let shape = if self.outgoing {
-            RoundedCornerShape::new(OUTER, top, JOIN, OUTER)
+            RoundedCornerShape::new(corner, top, join, corner)
         } else {
-            RoundedCornerShape::new(top, OUTER, OUTER, JOIN)
+            RoundedCornerShape::new(top, corner, corner, join)
         };
-        let glass = material(GlassSurface::Bubbles).glass(LiquidShape::Corners(shape), tint);
-        let surface = Modifier::empty()
-            .glass_effect(glass)
+        let surface = material(GlassSurface::Bubbles)
+            .seeded(self.seed)
+            .lay(Modifier::empty(), LiquidShape::Corners(shape), tint)
             .rounded_corner_shape(shape);
         if ring.3 > 0.01 {
             surface.border(2.0, Brush::solid(ring), shape)
@@ -89,12 +74,10 @@ struct Pane {
 }
 
 impl Pane {
-    fn glass(self) -> Glass {
-        material(self.surface).glass(self.shape, self.tint)
-    }
-
     fn lay(self, modifier: Modifier) -> Modifier {
-        modifier.glass_effect(self.glass())
+        material(self.surface)
+            .grounded()
+            .lay(modifier, self.shape, self.tint)
     }
 
     fn panel(radius: f32, tint: Color) -> Self {
@@ -121,17 +104,57 @@ pub(crate) fn field(modifier: Modifier, tint: Color) -> Modifier {
 
 /// The glass of the chat list and of dialogs.
 pub(crate) fn card(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
-    let tint = if palette.is_dark {
-        palette.sidebar_bg
-    } else {
-        Color::WHITE
-    };
     Pane {
         surface: GlassSurface::Cards,
         shape: LiquidShape::RoundedRect(radius),
-        tint,
+        tint: card_tint(palette),
     }
     .lay(modifier)
+}
+
+/// The glass of a sheet over a page. It blurs the words behind it, so they stay out of its own.
+pub(crate) fn sheet(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
+    let shape = LiquidShape::RoundedRect(radius);
+    material(GlassSurface::Cards)
+        .blurred(SHEET_BLUR)
+        .lay(modifier, shape, card_tint(palette))
+}
+
+/// The glass of a dialog or a menu over a page. Clear glass has no colour that hides the words
+/// behind it, so it blurs them.
+pub(crate) fn raised(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
+    if crate::live_glass::is_clear() {
+        // The edge of the water lies this far inside, so nothing that scrolls shows past it.
+        const EDGE_ROOM: f32 = 7.0;
+        sheet(modifier, radius, palette).padding_symmetric(0.0, EDGE_ROOM)
+    } else {
+        card(modifier, radius, palette)
+    }
+}
+
+fn card_tint(palette: CrangramPalette) -> Color {
+    if palette.is_dark {
+        palette.sidebar_bg
+    } else {
+        Color::WHITE
+    }
+}
+
+/// A drop of clear glass over a round picture of `size`. It bends the edge of the picture and wears
+/// a bright rim. The other glass leaves the picture alone.
+#[composable]
+pub(crate) fn Bubble(size: f32, palette: CrangramPalette) {
+    if !crate::live_glass::is_clear() {
+        return;
+    }
+    // A picture is much brighter than the water, so the rim over it needs less light.
+    const SHINE: f32 = 0.4;
+    let drop = material(GlassSurface::Bubbles).over_picture(SHINE).lay(
+        Modifier::empty().size_points(size, size),
+        LiquidShape::Circle,
+        palette.surface.with_alpha(0.0),
+    );
+    Box(drop.hide_from_accessibility(), BoxSpec::new(), || {});
 }
 
 /// The glass of a button with a label.
@@ -162,9 +185,12 @@ fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
     )
 }
 
-/// A veil over the wallpaper, from edge to edge, that keeps the rows of a list readable.
+/// A veil over the wallpaper, from edge to edge, that keeps the rows of a list readable. Clear
+/// glass only takes the glare off it.
 pub(crate) fn list_veil(modifier: Modifier, palette: CrangramPalette) -> Modifier {
-    let strength = if crate::live_glass::is_transparency_reduced() {
+    let strength = if crate::live_glass::is_clear() {
+        if palette.is_dark { 0.30 } else { 0.22 }
+    } else if crate::live_glass::is_transparency_reduced() {
         if palette.is_dark { 0.92 } else { 0.90 }
     } else if palette.is_dark {
         0.42
@@ -232,10 +258,11 @@ pub(crate) fn GlassDialog<C>(
 ) where
     C: Fn() + 'static,
 {
-    let entrance = if spec.apply_window_insets {
-        Entrance::Panel
-    } else {
+    let is_page = !spec.apply_window_insets;
+    let entrance = if is_page {
         Entrance::Page
+    } else {
+        Entrance::Panel
     };
     let scrim = animate_float_as_state_with_initial(0.0, 1.0, colour_shift(), "scrim");
     let content = Rc::new(content);
@@ -249,10 +276,26 @@ pub(crate) fn GlassDialog<C>(
             Box(
                 entering(Modifier::empty(), entrance),
                 BoxSpec::new(),
-                move || content(),
+                move || {
+                    if is_page {
+                        content();
+                    } else {
+                        provide_glass_ground(|| content());
+                    }
+                },
             );
         },
     );
+}
+
+/// The ground under the choices of a segmented control. Clear glass has a soft one without an edge.
+pub(crate) fn track(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
+    if crate::live_glass::is_clear() {
+        let fill = palette.text_primary.with_alpha(0.08);
+        modifier.background(fill).rounded_corners(radius)
+    } else {
+        pebble(modifier, radius, palette.surface, palette.divider)
+    }
 }
 
 /// A small raised pill on top of a glass panel. It draws its own gloss and needs no lens.

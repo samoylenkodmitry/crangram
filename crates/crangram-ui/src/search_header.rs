@@ -5,23 +5,20 @@ use cranpose::{
     MutableState, State,
     liquid::LiquidMotion,
     prelude::{
-        Alignment, BackHandler, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Color,
-        Constraints, GraphicsLayer, Key, KeyEventType, LaunchedEffect, LayoutModifierMeasureResult,
-        Modifier, Row, RowSpec, Size, Spacer, TextFieldBuffer, TextWithOptions, VerticalAlignment,
-        composable, derivedStateOf, local_focus_manager, mutableStateOf,
+        Alignment, BackHandler, Box, BoxSpec, Constraints, GraphicsLayer, Key, KeyEventType,
+        LaunchedEffect, LayoutModifierMeasureResult, Modifier, Row, RowSpec, Size, Spacer,
+        TextFieldBuffer, VerticalAlignment, composable, derivedStateOf, local_focus_manager,
+        mutableStateOf,
     },
-    text::FontWeight,
 };
 use cranpose_animation::animateFloatAsState;
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::Handle;
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
+    icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::{DialogListViewModel, SearchStep},
-    theme::{CrangramPalette, text_style},
-    widgets::{
-        Callback, ConnectionDot, FocusRef, SearchInput, StyledSearchField, single_line_options,
-    },
+    theme::CrangramPalette,
+    widgets::{Callback, ConnectionDot, FocusRef, SearchInput, StyledSearchField},
 };
 
 /// The height of the header without the inset of the screen.
@@ -31,11 +28,9 @@ const HEIGHT: f32 = 44.0;
 const AROUND: f32 = 5.0;
 const BUTTON: f32 = 42.0;
 const EDGE: f32 = 8.0;
-// The search button stands after the menu button.
-const SEARCH_AT: f32 = EDGE + HEIGHT;
+/// The room of one button at either end of the header.
+pub(crate) const BESIDE_BUTTON: f32 = EDGE + HEIGHT + 2.0;
 const GAP: f32 = 4.0;
-// The narrow header gives up the lock first.
-const ROOM_FOR_LOCK: f32 = 330.0;
 
 /// The search of the chat list: its text, its focus and whether its field is open.
 #[derive(Clone)]
@@ -86,6 +81,7 @@ impl SearchField {
     }
 }
 
+/// The header holds the menu, `tabs` and the search.
 #[composable]
 pub(crate) fn DialogListHeader(
     connection: ConnectionStatus,
@@ -93,7 +89,9 @@ pub(crate) fn DialogListHeader(
     can_submit: bool,
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
+    tabs: impl Fn() + 'static,
 ) {
+    let tabs = Callback::new(tabs);
     let open = search.open.get();
     let shown = animateFloatAsState(
         if open { 1.0 } else { 0.0 },
@@ -104,16 +102,17 @@ pub(crate) fn DialogListHeader(
     let has_header = derivedStateOf(move || shown.get() < 0.99).get();
     let on_back = search.clone();
     BackHandler(open, move || on_back.close(vm));
-    BoxWithConstraints(
+    Box(
         Modifier::empty()
             .fill_max_width()
             .height(HEADER_HEIGHT)
             .padding_symmetric(0.0, AROUND),
-        move |scope| {
-            let width = scope.max_width().0;
+        BoxSpec::new(),
+        move || {
             if has_header {
                 let connection = connection.clone();
                 let search = search.clone();
+                let tabs = tabs.clone();
                 Box(
                     Modifier::empty()
                         .fill_max_size()
@@ -123,13 +122,13 @@ pub(crate) fn DialogListHeader(
                         }),
                     BoxSpec::new().content_alignment(Alignment::CENTER),
                     move || {
-                        DialogListTitle(width, connection.clone(), palette);
                         HeaderButtons(
+                            connection.clone(),
                             search.clone(),
-                            width >= ROOM_FOR_LOCK,
                             has_field,
                             palette,
                             vm,
+                            tabs.clone(),
                         );
                     },
                 );
@@ -150,25 +149,43 @@ pub(crate) fn DialogListHeader(
 
 #[composable]
 fn HeaderButtons(
+    connection: ConnectionStatus,
     search: SearchField,
-    has_lock: bool,
     has_field: bool,
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
+    tabs: Callback,
 ) {
+    // The names pass under the two buttons, whose glass bends them.
+    tabs.call();
     Row(
         Modifier::empty()
             .fill_max_width()
             .padding_symmetric(EDGE, 0.0),
         RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            let round = |fill: Color| IconButtonSpec::round(fill, palette.text_primary, BUTTON);
-            VectorIconButtonWithModifier(
-                IconKind::Menu,
-                round(palette.surface),
-                Modifier::empty().test_tag("open-settings-btn"),
-                move || vm.get().on_open_settings(),
-            );
+            let round = IconButtonSpec::round(palette.surface, palette.text_primary, BUTTON);
+            let connection = connection.clone();
+            Box(Modifier::empty(), BoxSpec::new(), move || {
+                VectorIconButtonWithModifier(
+                    IconKind::Menu,
+                    round,
+                    Modifier::empty().test_tag("open-settings-btn"),
+                    move || vm.get().on_open_settings(),
+                );
+                if connection != ConnectionStatus::Connected {
+                    let connection = connection.clone();
+                    Box(
+                        Modifier::empty()
+                            .align(Alignment::TOP_END)
+                            .padding_each(0.0, 4.0, 4.0, 0.0)
+                            .test_tag("connection-dot"),
+                        BoxSpec::new(),
+                        move || ConnectionDot(connection.clone(), palette),
+                    );
+                }
+            });
+            Spacer(Modifier::empty().weight(1.0));
             if has_field {
                 // The field that opens or closes stands for the button.
                 Spacer(Modifier::empty().size_points(HEIGHT, HEIGHT));
@@ -176,36 +193,11 @@ fn HeaderButtons(
                 let search = search.clone();
                 VectorIconButtonWithModifier(
                     IconKind::Search,
-                    round(palette.surface),
+                    round,
                     Modifier::empty().test_tag("open-search-btn"),
                     move || search.start(),
                 );
             }
-            Spacer(Modifier::empty().weight(1.0));
-            if has_lock {
-                if let Some(lock) = crate::device_lock::local_lock().current()
-                    && lock.get().state().collectAsState().get() == crangram_client::LockState::Open
-                {
-                    VectorIconButtonWithModifier(
-                        IconKind::LockApp,
-                        round(palette.surface),
-                        Modifier::empty().test_tag("lock-app-btn"),
-                        move || lock.get().on_lock_now(),
-                    );
-                } else {
-                    VectorIconButton(
-                        IconKind::Lock,
-                        IconButtonSpec::round(Color::TRANSPARENT, palette.text_primary, 30.0),
-                        move || vm.get().on_open_new_chat(true),
-                    );
-                }
-            }
-            VectorIconButtonWithModifier(
-                IconKind::Compose,
-                round(palette.accent_soft),
-                Modifier::empty().test_tag("open-new-chat-btn"),
-                move || vm.get().on_open_new_chat(false),
-            );
         },
     );
 }
@@ -234,7 +226,8 @@ fn OpenSearch(
     Box(
         Modifier::empty().layout(move |_, field, constraints| {
             let shown = shown.get().clamp(0.0, 1.0);
-            let left = SEARCH_AT + (EDGE - SEARCH_AT) * shown;
+            let button_at = constraints.max_width - EDGE - HEIGHT;
+            let left = button_at + (EDGE - button_at) * shown;
             let whole = constraints.max_width - 2.0 * EDGE - HEIGHT - GAP;
             let width = HEIGHT + (whole - HEIGHT) * shown;
             field.measure(Constraints::tight(width.max(HEIGHT), HEIGHT));
@@ -306,56 +299,6 @@ fn OpenSearch(
                 move || {
                     let _ = focus_manager.clear_focus();
                     search.close(vm);
-                },
-            );
-        },
-    );
-}
-
-// The title stays centered between the widest pair of touch targets.
-#[composable]
-fn DialogListTitle(width: f32, connection: ConnectionStatus, palette: CrangramPalette) {
-    const TITLE: &str = "CranGram";
-    const TITLE_SIZE: f32 = 21.0;
-    const DOT_ROOM: f32 = 14.0;
-    let hit = IconButtonSpec::round(palette.surface, palette.text_primary, BUTTON).hit_size;
-    let dot = if connection == ConnectionStatus::Connected {
-        0.0
-    } else {
-        DOT_ROOM
-    };
-    let room = width - 2.0 * (EDGE + 2.0 * hit + GAP + dot);
-    if room < hit {
-        return;
-    }
-    let natural = cranpose::text::measure_text(
-        &cranpose::text::AnnotatedString::from(TITLE),
-        &text_style(TITLE_SIZE, FontWeight::BOLD, palette.text_primary),
-    )
-    .width
-    .ceil();
-    let size = TITLE_SIZE * (room / natural.max(room));
-    Row(
-        Modifier::empty(),
-        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Spacer(Modifier::empty().width(dot));
-            TextWithOptions(
-                TITLE,
-                Modifier::empty()
-                    .width_in(0.0, room)
-                    .test_tag("dialog-list-title"),
-                text_style(size, FontWeight::BOLD, palette.text_primary),
-                single_line_options(),
-            );
-            let connection = connection.clone();
-            Box(
-                Modifier::empty().width(dot),
-                BoxSpec::new().content_alignment(Alignment::CENTER_END),
-                move || {
-                    if connection != ConnectionStatus::Connected {
-                        ConnectionDot(connection.clone(), palette);
-                    }
                 },
             );
         },

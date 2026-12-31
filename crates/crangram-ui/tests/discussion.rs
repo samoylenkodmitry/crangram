@@ -594,7 +594,7 @@ fn moving_selection_from_the_post_to_a_comment_quotes_only_that_comment() {
 }
 
 #[test]
-fn the_comment_header_keeps_the_frost_under_the_refresh_control() {
+fn the_comment_header_leaves_a_short_thread_sharp() {
     for insets in header_blur::insets() {
         let mut robot = support::render_with_insets(
             with_comments(DiscussionStatus::Ready),
@@ -602,7 +602,7 @@ fn the_comment_header_keeps_the_frost_under_the_refresh_control() {
             None,
             insets,
         );
-        header_blur::check_header(&mut robot, "discussion-refresh", insets.top);
+        header_blur::check_header(&mut robot, None, insets.top);
     }
 }
 

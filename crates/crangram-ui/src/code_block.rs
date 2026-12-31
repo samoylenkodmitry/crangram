@@ -16,8 +16,8 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconKind, VectorIcon},
-    message_content::SelectableMessageText,
     presentation::ChatViewModel,
+    selectable_text::{SelectableMessageText, TextSource},
     theme::{CrangramPalette, text_style},
     widgets::single_line_options,
 };
@@ -869,10 +869,7 @@ pub(crate) fn CodeBlockCard(spec: CodeBlockSpec<'_>) {
                     let hl = hl.clone();
                     let style = style.clone();
                     SelectableMessageText(
-                        chat,
-                        &msg_body,
-                        range_body.clone(),
-                        entities_body.clone(),
+                        TextSource::new(chat, &msg_body, range_body.clone(), entities_body.clone()),
                         vm,
                         move || {
                             Text(hl.clone(), Modifier::empty(), style.clone());

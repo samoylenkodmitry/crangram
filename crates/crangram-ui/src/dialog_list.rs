@@ -5,13 +5,13 @@ use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 use crangram_client::model::{ChatId, ContactSummary, CreateChatKind, DialogSummary, SearchPhase};
 use cranpose::{
     LaunchedEffect, MutableState, SaveableStorage, Saver, delay,
-    liquid::LiquidScrollEdge,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, HorizontalPager, Key, KeyEventType,
-        LazyColumn, LazyColumnSpec, LazyListScope, LinearArrangement, Modifier, PagerSpec, Point,
-        Row, RowSpec, ScrollState, Size, SwipeDismissDirection, Text, TextFieldState,
-        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, key, remember,
-        rememberLazyListState, rememberMutableStateOf, window_insets,
+        Alignment, AnimatedVisibility, Box, BoxSpec, Column, ColumnSpec, HorizontalPager, Key,
+        KeyEventType, LazyColumn, LazyColumnSpec, LazyListScope, LinearArrangement, Modifier,
+        PagerSpec, Point, Row, RowSpec, ScrollState, Size, SwipeDismissDirection, Text,
+        TextFieldState, TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable,
+        fade_in, fade_out, key, remember, rememberLazyListState, rememberMutableStateOf,
+        window_insets,
     },
     rememberSaveable,
     text::FontWeight,
@@ -25,8 +25,8 @@ use crate::{
     data::AppServices,
     dialog_batch_bar::{DialogBatchBar, DialogBatchSummaryBanner},
     dialog_rows::{DialogRows, DialogRowsContext, DialogRowsSpec},
-    folder_tabs::{FolderTabsRow, FolderTurn, TABS_HEIGHT, rememberFolderTurn},
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    folder_tabs::{FolderTabsRow, FolderTurn, rememberFolderTurn},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
     list_actions::QuickMenuItem,
     message_view::MessagePaneDrop,
     motion::{Entrance, entering},
@@ -153,10 +153,7 @@ pub(crate) fn DialogListPane(
     // The first frame has no measured header. A list at its end would come back in a wrong place
     // when the room over it changes, so the first frame starts from the usual height.
     let has_tabs = !state.folders.is_empty() && !state.showing_search() && !suggestions;
-    let header_size = rememberMutableStateOf(|| {
-        let tabs = if has_tabs { TABS_HEIGHT } else { 0.0 };
-        Size::new(0.0, top_inset + HEADER_HEIGHT + tabs)
-    });
+    let header_size = rememberMutableStateOf(|| Size::new(0.0, top_inset + HEADER_HEIGHT));
     let look = services
         .get()
         .appearance
@@ -166,6 +163,7 @@ pub(crate) fn DialogListPane(
     let search_row = vm.get().search_row().collectAsStateWithLifecycle().get();
     let rows = DialogRowsContext {
         search_index: search_row.and_then(|row| state.result_index(row)),
+        safe_top: top_inset,
         top: header_size.get().height.max(top_inset),
         bottom,
         active_chat: state.active_chat,
@@ -234,10 +232,21 @@ pub(crate) fn DialogListPane(
             FolderPager(state.clone(), turn, rows);
         }
 
-        crate::header_blur::HeaderBlur(rows.top, palette);
-        if bottom > 0.0 {
-            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom + 20.0);
-        }
+        let can_start = !state.showing_search() && !empty_search && selected_chats.get().is_empty();
+        Box(
+            Modifier::empty().align(Alignment::BOTTOM_END).padding_each(
+                0.0,
+                0.0,
+                18.0,
+                bottom + 14.0,
+            ),
+            BoxSpec::new(),
+            move || {
+                AnimatedVisibility(can_start, fade_in(), fade_out(), move || {
+                    NewChatButton(palette, vm);
+                });
+            },
+        );
 
         let state = state.clone();
         let search = search.clone();
@@ -249,12 +258,33 @@ pub(crate) fn DialogListPane(
                 .padding_each(0.0, top_inset, 0.0, 0.0),
             ColumnSpec::new(),
             move || {
+                let folders = Arc::clone(&state.folders);
+                let shared = Arc::clone(&state.shared_folders);
                 DialogListHeader(
                     state.connection.clone(),
                     search.clone(),
                     state.can_submit_search() && selected_chats.read(BTreeSet::is_empty),
                     palette,
                     vm,
+                    move || {
+                        if has_tabs {
+                            FolderTabsRow(
+                                Arc::clone(&folders),
+                                turn,
+                                crate::search_header::BESIDE_BUTTON,
+                                palette,
+                                vm,
+                                Arc::clone(&shared),
+                                IdCallback::new(move |id| {
+                                    let filter_id = i32::try_from(id).ok().filter(|&f| f > 1);
+                                    if let Some(fid) = filter_id {
+                                        vm.get().on_load_folder_invites(fid);
+                                    }
+                                    shared_folder_modal.set(Some(filter_id));
+                                }),
+                            );
+                        }
+                    },
                 );
                 if state.showing_search() {
                     if state.link.is_none() {
@@ -271,60 +301,12 @@ pub(crate) fn DialogListPane(
                 if suggestions {
                     return;
                 }
-                if !state.folders.is_empty() {
-                    FolderTabsRow(
-                        Arc::clone(&state.folders),
-                        turn,
-                        palette,
-                        vm,
-                        IdCallback::new(move |id| {
-                            let filter_id = i32::try_from(id).ok().filter(|&f| f > 1);
-                            if let Some(fid) = filter_id {
-                                vm.get().on_load_folder_invites(fid);
-                            }
-                            shared_folder_modal.set(Some(filter_id));
-                        }),
-                    );
-                }
                 if state.active_folder_id == ARCHIVE {
                     ArchivedFolderBanner(palette, vm);
                 } else {
                     crate::stories_ui::StoryTrayBar(services, palette);
                 }
-                if state.active_folder_id > ARCHIVE
-                    && state
-                        .shared_folders
-                        .chatlist_filter_ids
-                        .contains(&state.active_folder_id)
-                {
-                    let active_fid = state.active_folder_id;
-                    Row(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .padding_symmetric(12.0, 4.0)
-                            .test_tag("shared-folder-banner"),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            Text(
-                                "Shared folder",
-                                Modifier::empty(),
-                                text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
-                            );
-                            PillButton(
-                                "Share / Updates".into(),
-                                palette.accent_soft,
-                                palette.accent_text,
-                                Modifier::empty().test_tag("shared-folder-banner-open"),
-                                move || {
-                                    vm.get().on_load_folder_invites(active_fid);
-                                    shared_folder_modal.set(Some(Some(active_fid)));
-                                },
-                            );
-                        },
-                    );
-                } else if !state.archived_mentions.is_empty() {
+                if !state.archived_mentions.is_empty() {
                     crate::dialog_snooze::ArchivedMentionsStrip(
                         Arc::clone(&state.archived_mentions),
                         palette,
@@ -390,6 +372,18 @@ pub(crate) fn DialogListPane(
             Callback::new(move || shared_folder_modal.set(None)),
         );
     }
+}
+
+// Floats over the end of the list, where a thumb reaches it.
+#[composable]
+fn NewChatButton(palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
+    const SIZE: f32 = 58.0;
+    VectorIconButtonWithModifier(
+        IconKind::Compose,
+        IconButtonSpec::round(palette.surface, palette.accent_text, SIZE),
+        Modifier::empty().test_tag("open-new-chat-btn"),
+        move || vm.get().on_open_new_chat(false),
+    );
 }
 
 fn found_chats(state: &DialogListUiState) -> DialogRowsSpec {

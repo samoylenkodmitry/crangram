@@ -257,6 +257,34 @@ impl CrangramPalette {
         self
     }
 
+    /// The colours over clear glass. The small text there comes closer to the main text, since the
+    /// background shows through.
+    pub(crate) fn on_clear_glass(mut self) -> Self {
+        let ink = self.text_primary;
+        for (text, share) in [
+            (&mut self.text_secondary, 0.35),
+            (&mut self.text_muted, 0.45),
+        ] {
+            *text = crate::glass::mix(*text, ink, share);
+        }
+        // Both sides of a chat speak through the same water. A trace of the accent marks the own
+        // side.
+        Self {
+            bubble_out: crate::glass::mix(self.bubble_in, self.accent, 0.12),
+            bubble_out_meta: self.text_secondary,
+            bubble_out_link: self.accent_text,
+            bubble_out_forwarded: self.accent_text,
+            bubble_out_code_bg: self.code_bg,
+            bubble_out_reply_bg: self.code_bg,
+            bubble_out_reply_bar: self.accent_text,
+            bubble_out_doc_bg: self.accent_soft,
+            bubble_out_doc_icon_bg: self.accent_soft,
+            bubble_out_spoiler_cover: self.spoiler_cover,
+            bubble_out_spoiler_dot: self.spoiler_dot,
+            ..self
+        }
+    }
+
     // The colour of a wallpaper by night and by day: its mean, darker by night and lighter by day,
     // so text over it stays readable.
     const fn ground(backdrop: Backdrop) -> [Color; 2] {
@@ -325,6 +353,10 @@ impl CrangramPalette {
                 Color::from_rgb_u8(0x1B, 0x15, 0x17),
                 Color::from_rgb_u8(0xE0, 0xE1, 0xE0),
             ],
+            Backdrop::Lake => [
+                Color::from_rgb_u8(0x0F, 0x18, 0x28),
+                Color::from_rgb_u8(0xD3, 0xDF, 0xE1),
+            ],
         }
     }
 
@@ -385,6 +417,8 @@ pub(crate) fn identicon_shade(level: u8) -> Color {
 
 thread_local! {
     static ACTIVE_TEXT_SCALE: Cell<f32> = const { Cell::new(1.0) };
+    // The shade behind words on clear glass.
+    static ACTIVE_SHADE: Cell<Option<Color>> = const { Cell::new(None) };
 }
 
 pub(crate) fn set_active_text_scale(scale: f32) {
@@ -396,23 +430,49 @@ pub(crate) fn active_text_scale() -> f32 {
     ACTIVE_TEXT_SCALE.with(Cell::get)
 }
 
-pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
-    TextStyle::from_span_style(SpanStyle {
+/// Sets the type for clear glass over a page of the colour `page`, or for any other glass.
+///
+/// The background shows between the letters there. Heavier strokes and a soft shade in the colour
+/// of the page keep them readable over a bright spot.
+pub(crate) fn set_type_on_clear_glass(page: Option<Color>) {
+    ACTIVE_SHADE.with(|slot| slot.set(page.map(|page| page.with_alpha(0.85))));
+}
+
+fn span_style(size: f32, weight: FontWeight, color: Color) -> SpanStyle {
+    const BLUR: f32 = 5.0;
+    const TIGHT: f32 = -0.012;
+    let plain = SpanStyle {
         color: Some(color),
         font_size: TextUnit::Sp(size * active_text_scale()),
         font_weight: Some(weight),
         ..SpanStyle::default()
-    })
+    };
+    let Some(shade) = ACTIVE_SHADE.with(Cell::get) else {
+        return plain;
+    };
+    SpanStyle {
+        font_weight: Some(if weight == FontWeight::NORMAL {
+            FontWeight::MEDIUM
+        } else {
+            weight
+        }),
+        letter_spacing: TextUnit::Em(TIGHT),
+        shadow: Some(cranpose::text::Shadow {
+            color: shade,
+            offset: cranpose::prelude::Point::new(0.0, 1.0),
+            blur_radius: BLUR,
+        }),
+        ..plain
+    }
+}
+
+pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
+    TextStyle::from_span_style(span_style(size, weight, color))
 }
 
 pub(crate) fn centered_text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
     TextStyle::new(
-        SpanStyle {
-            color: Some(color),
-            font_size: TextUnit::Sp(size * active_text_scale()),
-            font_weight: Some(weight),
-            ..SpanStyle::default()
-        },
+        span_style(size, weight, color),
         ParagraphStyle {
             text_align: TextAlign::Center,
             ..ParagraphStyle::default()

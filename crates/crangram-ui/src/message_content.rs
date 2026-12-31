@@ -7,7 +7,6 @@ use crangram_client::model::{
 };
 use cranpose::{
     AsyncImage, LottieAnimation, LottieAnimationAtProgress, LottiePlaybackConfig, MutableState,
-    clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, ImageRequest, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point,
@@ -20,8 +19,7 @@ use cranpose::{
         TextDecoration, TextLayoutOptions, TextUnit,
     },
     widgets::{
-        BasicTextWithInlineContent, CircularProgressIndicator, FlowRow, FlowSpec,
-        InlineTextContent, SelectionContainerWithActions, TextMenuItem,
+        BasicTextWithInlineContent, CircularProgressIndicator, FlowRow, FlowSpec, InlineTextContent,
     },
 };
 use cranpose_animation::{
@@ -31,6 +29,7 @@ use cranpose_animation::{
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
+    bubble_look::BubbleLook,
     file_progress::{DownloadRing, rememberDownloadPercent},
     glass::mix,
     icons::{IconKind, MorphingIcon, PlayButton, VectorIcon},
@@ -44,7 +43,9 @@ use crate::{
     },
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
+    selectable_text::{SelectableMessageText, TextSource},
     theme::{CrangramPalette, text_style},
+    time_beside::TextWithTime,
     widgets::{Callback, format_bytes, format_compact_u32, format_duration, single_line_options},
 };
 
@@ -69,6 +70,7 @@ pub(crate) struct VoiceMeta {
 
 #[composable]
 pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
+    let look = BubbleLook::current();
     Row(
         Modifier::empty(),
         RowSpec::new()
@@ -82,11 +84,11 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
                         .horizontal_arrangement(LinearArrangement::SpacedBy(2.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
-                        VectorIcon(IconKind::Flame, palette.warning_amber, 10.0);
+                        VectorIcon(IconKind::Flame, palette.warning_amber, look.time);
                         Text(
                             format!("{rem}s"),
                             Modifier::empty(),
-                            text_style(10.5, FontWeight::SEMI_BOLD, palette.warning_amber),
+                            text_style(look.time, FontWeight::SEMI_BOLD, palette.warning_amber),
                         );
                     },
                 );
@@ -98,11 +100,11 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
                         .horizontal_arrangement(LinearArrangement::SpacedBy(3.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
-                        VectorIcon(IconKind::Eye, meta.meta_color, 11.0);
+                        VectorIcon(IconKind::Eye, meta.meta_color, look.time);
                         Text(
                             format_compact_u32(views as u32),
                             Modifier::empty(),
-                            text_style(10.5, FontWeight::NORMAL, meta.meta_color),
+                            text_style(look.time, FontWeight::NORMAL, meta.meta_color),
                         );
                     },
                 );
@@ -111,7 +113,7 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
                 TextWithOptions(
                     author.to_string(),
                     Modifier::empty().weight_with_fill(1.0, false),
-                    text_style(10.5, FontWeight::MEDIUM, meta.meta_color),
+                    text_style(look.time, FontWeight::MEDIUM, meta.meta_color),
                     single_line_options(),
                 );
             }
@@ -119,18 +121,28 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
                 Text(
                     "edited ·",
                     Modifier::empty(),
-                    text_style(10.5, FontWeight::NORMAL, meta.meta_color),
+                    text_style(look.time, FontWeight::NORMAL, meta.meta_color),
                 );
             }
             Text(
                 meta.time_label.clone(),
                 Modifier::empty(),
-                text_style(10.5, FontWeight::NORMAL, meta.meta_color),
+                text_style(look.time, FontWeight::NORMAL, meta.meta_color),
             );
             if meta.outgoing {
-                MorphingIcon(meta.delivery_icon, meta.delivery_color, 12.0);
+                MorphingIcon(meta.delivery_icon, meta.delivery_color, look.ticks);
             }
         },
+    );
+}
+
+/// The time in a line of its own.
+#[composable]
+pub(crate) fn TimeAtEnd(meta: VoiceMeta, palette: CrangramPalette) {
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::End),
+        move || MessageMetaRow(meta.clone(), palette),
     );
 }
 
@@ -591,6 +603,7 @@ pub(crate) fn RichMessageBody(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
     player: Handle<MediaPlayerViewModel>,
+    time: Option<VoiceMeta>,
 ) {
     let links = MessageLinks {
         vm,
@@ -654,8 +667,10 @@ pub(crate) fn RichMessageBody(
         MessagePart(
             chat,
             message,
-            0..message.text.len(),
-            PartMode::Body,
+            Part {
+                time,
+                ..Part::body(0..message.text.len())
+            },
             revealed_spoilers,
             palette,
             links,
@@ -677,8 +692,7 @@ pub(crate) fn RichMessageBody(
             MessagePart(
                 chat,
                 message,
-                cursor..end,
-                PartMode::Body,
+                Part::body(cursor..end),
                 revealed_spoilers,
                 palette,
                 links,
@@ -697,8 +711,10 @@ pub(crate) fn RichMessageBody(
                     MessagePart(
                         chat,
                         message,
-                        start..end,
-                        mode,
+                        Part {
+                            mode,
+                            ..Part::body(start..end)
+                        },
                         revealed_spoilers,
                         palette,
                         links,
@@ -742,12 +758,16 @@ pub(crate) fn RichMessageBody(
         MessagePart(
             chat,
             message,
-            cursor..message.text.len(),
-            PartMode::Body,
+            Part {
+                time,
+                ..Part::body(cursor..message.text.len())
+            },
             revealed_spoilers,
             palette,
             links,
         );
+    } else if let Some(time) = time {
+        TimeAtEnd(time, palette);
     }
     FormattedDateBadges(message.id, &message.entities, palette);
 }
@@ -785,16 +805,34 @@ enum PartMode {
     Expanded,
 }
 
+/// A part of the text of a message, with the time of the message if the part ends it.
+#[derive(Clone, PartialEq)]
+struct Part {
+    range: std::ops::Range<usize>,
+    mode: PartMode,
+    time: Option<VoiceMeta>,
+}
+
+impl Part {
+    fn body(range: std::ops::Range<usize>) -> Self {
+        Self {
+            range,
+            mode: PartMode::Body,
+            time: None,
+        }
+    }
+}
+
 #[composable]
 fn MessagePart(
     chat: ChatId,
     message: &crangram_client::ChatMessage,
-    range: std::ops::Range<usize>,
-    mode: PartMode,
+    part: Part,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
     links: MessageLinks,
 ) {
+    let Part { range, mode, time } = part;
     let vm = links.vm;
     let message_id = message.id;
     let full = range.start == 0 && range.end == message.text.len();
@@ -821,7 +859,11 @@ fn MessagePart(
         palette,
         links,
     );
-    let style = text_style(14.0, FontWeight::NORMAL, palette.text_primary);
+    let style = text_style(
+        BubbleLook::current().text,
+        FontWeight::NORMAL,
+        palette.text_primary,
+    );
     if mode == PartMode::Preview {
         TextWithOptions(
             annotated,
@@ -877,7 +919,12 @@ fn MessagePart(
             vm.get().on_inline_emoji_visible(chat, documents);
         });
     }
-    SelectableMessageText(chat, message, range, spans.into_owned(), vm, move || {
+    let text = Rc::new(annotated);
+    // Text with pictures or covers in it breaks its lines in another way.
+    let measured = (inline_spoiler.is_none() && inline_emoji.is_none())
+        .then(|| (Rc::clone(&text), style.clone()));
+    let source = TextSource::new(chat, message, range, spans.into_owned());
+    let words = move || {
         if let Some((inline_ann, inline_items)) = inline_spoiler.clone() {
             BasicTextWithInlineContent(
                 inline_ann,
@@ -898,7 +945,7 @@ fn MessagePart(
             );
             return;
         }
-        let ann = annotated.clone();
+        let ann = (*text).clone();
         let st = style.clone();
         let uri_inner = Rc::clone(&uri);
         if has_hidden_spoiler {
@@ -929,7 +976,20 @@ fn MessagePart(
                 log::warn!("failed to open message link {url}: {err}");
             }
         });
-    });
+    };
+    let Some(time) = time else {
+        SelectableMessageText(source, vm, words);
+        return;
+    };
+    let words = Rc::new(words);
+    TextWithTime(
+        measured,
+        move || {
+            let words = Rc::clone(&words);
+            SelectableMessageText(source.clone(), vm, move || words());
+        },
+        move || MessageMetaRow(time.clone(), palette),
+    );
 }
 
 fn build_inline_text_spoiler_particles(
@@ -1109,76 +1169,6 @@ fn TextSpoilerParticlesCanvas(seed: i64, dot_color: Color) {
     Canvas(Modifier::empty().fill_max_size(), move |scope| {
         draw_spoiler_particles(scope, seed, dot_color, phase.value());
     });
-}
-
-#[composable]
-pub(crate) fn SelectableMessageText(
-    chat: ChatId,
-    message: &crangram_client::ChatMessage,
-    range: std::ops::Range<usize>,
-    entities: Vec<TextSpan>,
-    vm: Handle<ChatViewModel>,
-    body: impl Fn() + 'static,
-) {
-    if message.protected {
-        body();
-        return;
-    }
-    let message_id = message.id;
-    let full = range.start == 0 && range.end == message.text.len();
-    let external_id = message.external_quote_id(chat);
-    let prefix_units = message.text[..range.start].encode_utf16().count();
-    let text = message.text[range.clone()].to_owned();
-    SelectionContainerWithActions(
-        Modifier::empty().test_tag(if full {
-            format!("message-text-{message_id}")
-        } else {
-            format!("message-text-{message_id}-{}", range.start)
-        }),
-        move |selection| {
-            let Some(quote) = crangram_client::MessageQuote::selected_in(
-                &text,
-                &entities,
-                prefix_units,
-                selection.anchor.offset,
-                selection.focus.offset,
-            ) else {
-                return Vec::new();
-            };
-            let mut actions = Vec::new();
-            if let Some(url) = quote.link_target() {
-                let target = url.to_owned();
-                actions.push(TextMenuItem::new("Copy link", move || {
-                    clipboard_write_text(&target);
-                }));
-            } else {
-                let expanded = quote.text_with_links();
-                if expanded != quote.text() {
-                    actions.push(TextMenuItem::new("Copy with links", move || {
-                        clipboard_write_text(&expanded);
-                    }));
-                }
-            }
-            if let Some(id) = vm.get().quote_target(chat, message_id) {
-                let local = quote.clone();
-                actions.push(TextMenuItem::new("Quote", move || {
-                    vm.get().on_quote(id, local.clone());
-                }));
-            }
-            if let Some(message_id) = external_id {
-                let selection = crangram_client::SelectedQuote {
-                    source: chat,
-                    message_id,
-                    excerpt: quote,
-                };
-                actions.push(TextMenuItem::new("Reply in…", move || {
-                    vm.get().on_quote_picker(Some(selection.clone()));
-                }));
-            }
-            actions
-        },
-        body,
-    );
 }
 
 #[derive(Clone, PartialEq)]
@@ -2371,25 +2361,82 @@ fn ReactionChip(
     let tint = shift(tint, "reaction tint");
     let rim = shift(rim, "reaction rim");
     let ink = shift(ink, "reaction ink");
-    let surface = crate::glass::pebble(
-        touch
-            .lift(popping(place, count), 0.14)
-            .height_in(26.0, f32::INFINITY),
-        13.0,
-        tint,
-        rim,
-    );
+    let look = ChipLook::current();
+    let lifted = touch
+        .lift(popping(place, count), 0.14)
+        .height_in(look.height, f32::INFINITY);
+    let surface = if look.is_drop {
+        crate::glass::pill(
+            lifted,
+            if chosen {
+                palette.accent
+            } else {
+                palette.surface
+            },
+        )
+    } else {
+        crate::glass::pebble(lifted, look.height * 0.5, tint, rim)
+    };
     Row(
         touch
             .clickable(surface, move |_: Point| on_click())
-            .padding_symmetric(8.0, 2.0),
+            .padding_symmetric(look.side, 2.0),
         RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
+            let ink = if look.is_drop {
+                palette.text_primary
+            } else {
+                ink
+            };
             Text(
-                format!("{emoji} {count}"),
+                look.label(&emoji, count),
                 Modifier::empty(),
-                text_style(11.5, FontWeight::SEMI_BOLD, ink),
+                text_style(look.count, FontWeight::SEMI_BOLD, ink),
             );
         },
     );
+}
+
+/// The measures of a reaction in dp.
+#[derive(Clone, Copy, PartialEq)]
+struct ChipLook {
+    height: f32,
+    side: f32,
+    emoji: f32,
+    count: f32,
+    is_drop: bool,
+}
+
+impl ChipLook {
+    fn current() -> Self {
+        if BubbleLook::current().is_drop {
+            Self {
+                height: 41.0,
+                side: 17.0,
+                emoji: 20.0,
+                count: 15.5,
+                is_drop: true,
+            }
+        } else {
+            Self {
+                height: 26.0,
+                side: 8.0,
+                emoji: 11.5,
+                count: 11.5,
+                is_drop: false,
+            }
+        }
+    }
+
+    fn label(self, emoji: &str, count: u32) -> AnnotatedString {
+        AnnotatedString::builder()
+            .push_style(SpanStyle {
+                font_size: TextUnit::Em(self.emoji / self.count),
+                ..SpanStyle::default()
+            })
+            .append(emoji)
+            .pop()
+            .append(&format!(" {count}"))
+            .to_annotated_string()
+    }
 }

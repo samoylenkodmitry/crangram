@@ -3,8 +3,9 @@
 use cranpose::{
     liquid::LiquidMotion,
     prelude::{
-        Alignment, Box, BoxSpec, Color, Constraints, LayoutModifierMeasureResult, LazyListState,
-        Modifier, PagerState, Point, Row, RowSpec, Size, Text, composable, key,
+        Alignment, AnimatedVisibility, Box, BoxSpec, Color, Constraints,
+        LayoutModifierMeasureResult, LazyListState, Modifier, PagerState, Point, Row, RowSpec,
+        Size, Text, composable, fade_in, fade_out, key, scale_in, scale_out,
     },
     text::FontWeight,
 };
@@ -49,7 +50,7 @@ impl TabRow {
 
     // The edges of a lens that stands `at` tabs from the start of the row. Its left edge and its
     // right edge may stand in different places.
-    fn between(&self, left: f32, right: f32) -> Option<Edges> {
+    pub(crate) fn between(&self, left: f32, right: f32) -> Option<(f32, f32)> {
         let at = |at: f32, edge: fn(Edges) -> f32| {
             let at = at.max(0.0);
             let near = self.edges(at.floor() as usize).map(edge);
@@ -59,10 +60,10 @@ impl TabRow {
                 (near, far) => near.or(far),
             }
         };
-        Some(Edges {
-            left: at(left, |edges| edges.left)?,
-            right: at(right, |edges| edges.right)?,
-        })
+        Some((
+            at(left, |edges| edges.left)?,
+            at(right, |edges| edges.right)?,
+        ))
     }
 }
 
@@ -86,9 +87,16 @@ impl TabHop {
 /// The front edge of the lens runs ahead and the back edge follows it, so the lens stretches as a
 /// drop does.
 ///
-/// Call it after the row: the lens then reads where this frame placed the tabs.
+/// Call it after the row: the lens then reads where this frame placed the tabs. It rises when
+/// `is_shown` and sinks after that.
 #[composable]
-pub(crate) fn TabLens(row: TabRow, pager: PagerState, hop: TabHop, palette: CrangramPalette) {
+pub(crate) fn TabLens(
+    row: TabRow,
+    pager: PagerState,
+    hop: TabHop,
+    is_shown: bool,
+    palette: CrangramPalette,
+) {
     key(hop.turn, move || {
         let (left_spring, right_spring) = if hop.tabs > 0.0 {
             (LiquidMotion::blob_trailing(), LiquidMotion::blob_leading())
@@ -104,20 +112,33 @@ pub(crate) fn TabLens(row: TabRow, pager: PagerState, hop: TabHop, palette: Cran
                 whole + part * part - left.get(),
                 whole + part * (2.0 - part) - right.get(),
             );
-            let Some(edges) = edges else {
+            let Some((left, right)) = edges else {
                 lens.measure(Constraints::tight(0.0, 0.0));
                 return LayoutModifierMeasureResult::new(Size::ZERO, 0.0, 0.0);
             };
-            let width = (edges.right - edges.left).max(0.0);
+            let width = (right - left).max(0.0);
             lens.measure(Constraints::tight(width, row.height));
-            LayoutModifierMeasureResult::new(Size::new(width, row.height), edges.left, 0.0)
+            LayoutModifierMeasureResult::new(Size::new(width, row.height), left, 0.0)
         });
         Box(place, BoxSpec::new(), move || {
-            let lens = Modifier::empty().fill_max_size().test_tag("tab-lens");
             Box(
-                crate::glass::accent_capsule(lens, palette),
+                Modifier::empty().fill_max_size().test_tag("tab-lens"),
                 BoxSpec::new(),
-                || {},
+                move || {
+                    AnimatedVisibility(
+                        is_shown,
+                        (fade_in() + scale_in(0.6)).with_animation(LiquidMotion::snappy()),
+                        (fade_out() + scale_out(0.8)).with_animation(LiquidMotion::smooth()),
+                        move || {
+                            let lens = Modifier::empty().fill_max_size().test_tag("tab-bubble");
+                            Box(
+                                crate::glass::accent_capsule(lens, palette),
+                                BoxSpec::new(),
+                                || {},
+                            );
+                        },
+                    );
+                },
             );
         });
     });
@@ -153,11 +174,10 @@ pub(crate) fn SegmentedChoice(
     on_select: impl Fn(usize) + Copy + 'static,
 ) {
     Box(
-        crate::glass::pebble(
+        crate::glass::track(
             Modifier::empty().fill_max_width().height(SEGMENT_HEIGHT),
             SEGMENT_HEIGHT * 0.5,
-            palette.surface,
-            palette.divider,
+            palette,
         ),
         BoxSpec::new(),
         move || {

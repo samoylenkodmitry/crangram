@@ -113,7 +113,7 @@ fn PanelBody(
                             palette,
                             move |at| vm.get().on_target(GlassTarget::ALL[at]),
                         );
-                        KnobList(vm, state.tuning, state.target, room, palette);
+                        KnobList(vm, state.choice.tuning(), state.target, room, palette);
                         PanelActions(vm, state, palette);
                     },
                 );
@@ -323,12 +323,13 @@ fn KnobValue(
 #[composable]
 fn PanelActions(vm: Handle<GlassViewModel>, state: GlassPanelState, palette: CrangramPalette) {
     let copied = rememberMutableStateOf(|| None::<GlassTuning>);
-    let is_changed = state.tuning != GlassTuning::default();
+    let tuning = state.choice.tuning();
+    let is_changed = tuning.is_changed(GlassTarget::All);
     let (compare, other) = match state.shown {
         GlassShown::Tuned => ("Show original", GlassShown::Shipped),
         GlassShown::Shipped => ("Show mine", GlassShown::Tuned),
     };
-    let copy = if copied.get() == Some(state.tuning) {
+    let copy = if copied.get() == Some(tuning) {
         "Copied"
     } else {
         "Copy values"
@@ -352,15 +353,15 @@ fn PanelActions(vm: Handle<GlassViewModel>, state: GlassPanelState, palette: Cra
                 is_changed,
                 Modifier::empty().weight(1.1).test_tag("glass-copy"),
                 move || {
-                    clipboard_write_text(&state.tuning.to_text());
-                    copied.set(Some(state.tuning));
+                    clipboard_write_text(&tuning.to_text());
+                    copied.set(Some(tuning));
                 },
             );
             PillButtonEnabled(
                 "Reset".to_string(),
                 palette.surface,
                 palette.accent_text,
-                state.tuning.is_changed(state.target),
+                tuning.is_changed(state.target),
                 Modifier::empty().weight(0.8).test_tag("glass-reset"),
                 move || vm.get().on_restore_all(),
             );

@@ -1445,7 +1445,7 @@ pub(crate) fn append_message(
             dialog.unread_count = dialog.unread_count.saturating_add(1);
         }
     } else if !chat.is_secret() {
-        let title = dialog_title_for(c, chat);
+        let title = chat_title_for(c, chat);
         let avatar_bytes = c.avatar_cache.get(&key).cloned();
         let draft = c.drafts.get(&key).cloned();
         c.dialogs.insert(
@@ -1491,7 +1491,7 @@ pub(crate) fn append_message(
                     ChatId::User(uid) => c
                         .users
                         .get(&uid)
-                        .map_or_else(|| "cloud chat".to_owned(), |u| u.status_label.clone()),
+                        .map_or_else(|| "cloud chat".to_owned(), UserRecord::chat_subtitle),
                     ChatId::Channel(cid) | ChatId::Group(cid) => c.chats.get(&cid).map_or_else(
                         || "channel".to_owned(),
                         crate::updates::format_chat_subtitle,
@@ -1601,6 +1601,16 @@ pub(crate) fn prune_typing(c: &mut TelegramClient, now_ms: u64) {
         }
     }
     c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+/// The title of `chat` in a list of chats, where the account finds itself as its saved messages.
+pub(super) fn chat_title_for(c: &TelegramClient, chat: ChatId) -> String {
+    match chat {
+        ChatId::User(id) if c.users.get(&id).is_some_and(|user| user.is_self) => {
+            DialogSummary::SAVED.to_owned()
+        }
+        _ => dialog_title_for(c, chat),
+    }
 }
 
 pub(super) fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {

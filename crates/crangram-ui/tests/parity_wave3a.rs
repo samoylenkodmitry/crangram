@@ -598,12 +598,15 @@ fn forum_topic_layouts_keep_vertical_list_available_and_toggle_strips() {
     let cmds = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&cmds);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    robot.find_by_tag("forum-layout-bar").assert_exists();
     robot.find_by_tag("forum-top-tabs-strip").assert_exists();
-    assert!(robot.find_by_tag("forum-layout-bottom-strip").click());
+    assert!(robot.find_by_tag("topic-order").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("forum-layout-vertical").click());
+    assert!(robot.find_by_text("Topic layout").click());
     robot.wait_for_motion();
+    for layout in ["forum-layout-bottom-strip", "forum-layout-vertical"] {
+        assert!(robot.find_by_tag(layout).click(), "no {layout}");
+        robot.wait_for_motion();
+    }
 
     let recorded = cmds.borrow();
     assert!(recorded.iter().any(|c| matches!(

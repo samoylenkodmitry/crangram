@@ -139,6 +139,15 @@ impl UserRecord {
         self.visible_offline && !self.is_self && !self.is_bot
     }
 
+    /// The line under the title of the private chat with this user.
+    pub(crate) fn chat_subtitle(&self) -> String {
+        if self.is_self {
+            DialogSummary::SAVED.to_owned()
+        } else {
+            self.status_label.clone()
+        }
+    }
+
     /// Full display name falling back to username or `"Telegram User"`.
     #[must_use]
     pub fn display_name(&self) -> String {
@@ -1504,7 +1513,13 @@ pub fn extract_dialog_summary(
         return None;
     };
     let id = peer_to_chat_id(&d.peer);
-    let title = peer_display_name(users, chats, &d.peer);
+    let is_self =
+        matches!(&d.peer, enums::Peer::User(u) if users.get(&u.user_id).is_some_and(|r| r.is_self));
+    let title = if is_self {
+        DialogSummary::SAVED.to_owned()
+    } else {
+        peer_display_name(users, chats, &d.peer)
+    };
     let (
         username,
         online,
@@ -1532,11 +1547,7 @@ pub fn extract_dialog_summary(
             },
             |r| {
                 let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
-                let subtitle = if r.is_self {
-                    "Saved Messages".to_owned()
-                } else {
-                    r.status_label.clone()
-                };
+                let subtitle = r.chat_subtitle();
                 (
                     r.username.clone(),
                     r.online,

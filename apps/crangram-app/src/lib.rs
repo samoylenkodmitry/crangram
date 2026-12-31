@@ -22,6 +22,7 @@ static WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/crangram-icon-64.rgba
 
 static CRANGRAM_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/NotoSansMerged.ttf"),
+    include_bytes!("../assets/NotoSansMedium.ttf"),
     include_bytes!("../assets/NotoSansBold.ttf"),
     include_bytes!("../assets/TwemojiMozilla.ttf"),
 ];

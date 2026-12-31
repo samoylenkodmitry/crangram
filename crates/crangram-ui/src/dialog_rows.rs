@@ -26,9 +26,11 @@ use cranpose::{
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
+    bubble_avatar::SavedAvatar,
     chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
     data::{ChatSwipeAction, FolderLabel, FolderTags},
     drop_handler::{dropped_text_payload, send_dropped_items},
+    header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     message_view::MessagePaneDrop,
     motion::{
@@ -45,6 +47,8 @@ use crate::{
 
 const FIRST_SCREEN: usize = 14;
 const ROW_RADIUS: f32 = 18.0;
+// The last row can rise over the button that starts a chat.
+const UNDER_LAST: f32 = 84.0;
 // A list scrolled further than this holds its rows.
 const HELD_AFTER: f32 = 24.0;
 // A list that moves further than this takes the focus from the search field.
@@ -155,6 +159,8 @@ pub(crate) struct DialogRowsSpec {
 /// What the lists of the pane share.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct DialogRowsContext {
+    /// The room under the system bar.
+    pub(crate) safe_top: f32,
     /// The room under the header.
     pub(crate) top: f32,
     pub(crate) bottom: f32,
@@ -357,7 +363,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                         0.0,
                         ctx.top + 2.0,
                         0.0,
-                        ctx.bottom + 8.0,
+                        ctx.bottom + UNDER_LAST,
                     )),
                     move |scope| {
                         let archive = visible_archive.clone();
@@ -446,6 +452,12 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                     },
                 );
             });
+            ListVeil(
+                list,
+                ListGrows::Down,
+                HeaderWords::line(ctx.safe_top),
+                palette,
+            );
             if pulled > 6.0
                 && let Some(tab) = pull_archive.clone()
             {
@@ -986,6 +998,10 @@ fn DialogRowContent(
             };
             let avatar_dlg = dlg.clone();
             Box(avatar_mod, BoxSpec::new(), move || {
+                if avatar_dlg.is_saved_messages() {
+                    SavedAvatar(46.0);
+                    return;
+                }
                 Avatar(
                     avatar_dlg.title.clone(),
                     AvatarSpec {

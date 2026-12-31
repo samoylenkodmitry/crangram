@@ -110,6 +110,21 @@ fn settings_notifications_guards_unloaded_switches_categories_patches_and_confir
     assert!(robot.find_by_tag("settings-notify-tab-chats").click());
     robot.wait_for_motion();
 
+    // Toggle story mute on Groups category.
+    scroll_to(&mut robot, "notify-toggle-stories-muted", 700.0);
+    assert!(robot.find_by_tag("notify-toggle-stories-muted").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateNotifySettings {
+            target: NotifyTarget::Category(NotifyCategory::Chats),
+            patch: NotifySettingsPatch {
+                stories_muted: Some(true),
+                ..
+            }
+        }
+    )));
+
     // Exception row appears for Groups tab.
     scroll_to(
         &mut robot,
@@ -125,21 +140,6 @@ fn settings_notifications_guards_unloaded_switches_categories_patches_and_confir
             ChatId::Channel(880).stable_key()
         ))
         .assert_exists();
-
-    // Toggle story mute on Groups category.
-    scroll_to(&mut robot, "notify-toggle-stories-muted", 700.0);
-    assert!(robot.find_by_tag("notify-toggle-stories-muted").click());
-    robot.wait_for_motion();
-    assert!(commands.borrow().iter().any(|cmd| matches!(
-        cmd,
-        ClientCommand::UpdateNotifySettings {
-            target: NotifyTarget::Category(NotifyCategory::Chats),
-            patch: NotifySettingsPatch {
-                stories_muted: Some(true),
-                ..
-            }
-        }
-    )));
 
     // 2-step Reset All Notifications confirmation.
     scroll_to(&mut robot, "settings-notify-reset", 700.0);

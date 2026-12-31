@@ -4,6 +4,8 @@
 
 #[path = "support/call.rs"]
 mod call;
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use std::{
@@ -79,7 +81,7 @@ fn launch_waits_for_sign_in_and_live_taps_respect_the_account_and_call() {
     robot.set_viewport(320, 640);
     time.run_current();
     robot.wait_for_motion();
-    robot.find_by_text("Change API Credentials").assert_exists();
+    robot.find_by_text("Advanced settings").assert_exists();
     assert!(commands.borrow().is_empty());
     snap.auth = AuthStage::Authorized;
     updates.set(snap.clone());
@@ -164,6 +166,7 @@ fn settings_request_is_explicit_and_tracks_the_platform_answer() {
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
     assert!(!alerts.requested.load(Ordering::Relaxed));
+    scroll::scroll_to(&mut robot, "settings-allow-notifications", 600.0);
     assert!(robot.find_by_text("Allow notifications").click());
     robot.wait_for_motion();
     assert!(alerts.requested.load(Ordering::Relaxed));

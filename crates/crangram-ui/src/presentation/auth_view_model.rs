@@ -8,7 +8,7 @@ use crangram_client::model::{
 };
 use crangram_mtproto::Environment;
 
-use crate::data::{AuthSlice, TelegramRepository};
+use crate::data::{AuthSlice, Country, TelegramRepository};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -63,6 +63,7 @@ fn build_auth_state(
 pub(crate) struct AuthViewModel {
     telegram: TelegramRepository,
     editing_api: MutableStateFlow<bool>,
+    country: MutableStateFlow<Option<&'static Country>>,
     ui_state: StateFlow<AuthViewState>,
     _scope: MainScope,
 }
@@ -91,6 +92,7 @@ impl AuthViewModel {
         Self {
             telegram,
             editing_api,
+            country: MutableStateFlow::new(None),
             ui_state,
             _scope: scope,
         }
@@ -135,6 +137,15 @@ impl AuthViewModel {
             env,
         });
         self.editing_api.set(false);
+    }
+
+    /// The country a person chose for the phone number.
+    pub(crate) fn country(&self) -> StateFlow<Option<&'static Country>> {
+        self.country.as_state_flow()
+    }
+
+    pub(crate) fn on_choose_country(&self, country: &'static Country) {
+        self.country.set(Some(country));
     }
 
     pub(crate) fn on_submit_phone(&self, phone: String) {

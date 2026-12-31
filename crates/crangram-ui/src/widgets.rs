@@ -8,6 +8,7 @@ use std::{rc::Rc, time::Duration};
 
 pub(crate) use center_active_tab::CenterActiveTab;
 pub(crate) use check_pill::{CheckMark, CheckPill};
+use coroflow::FlowExt;
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
     AsyncImage, MutableState,
@@ -17,15 +18,16 @@ use cranpose::{
         BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key, KeyEventType,
         KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
-        RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter, ScrollbarColors,
-        ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text, TextFieldLineLimits,
-        TextFieldState, TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, fade_in, fade_out, remember, rememberMutableStateOf,
-        scale_in, scale_out,
+        PointerEventKind, RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter,
+        ScrollbarColors, ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text,
+        TextFieldLineLimits, TextFieldState, TextObfuscationMode, TextOptions, TextOverflow,
+        TextWithOptions, VerticalAlignment, composable, fade_in, fade_out, remember,
+        rememberMutableStateOf, scale_in, scale_out,
     },
     text::FontWeight,
 };
 use cranpose_animation::animateColorAsState;
+use cranpose_coroflow::{CollectFlow, snapshotFlow};
 pub(crate) use media_reply_banner::MediaReplyBanner;
 pub(crate) use search_input::SearchInput;
 
@@ -267,7 +269,7 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
     let bg = avatar_color(spec.color_index);
     let label = initials(&title);
     let font_size = (spec.size * 0.38).max(11.0);
-    let dot_size = (spec.size * 0.28).clamp(9.0, 14.0);
+    let dot_size = dot_size(spec.size);
     let ring = spec.ring_color;
     let size = spec.size;
     let is_secret = spec.is_secret;
@@ -335,8 +337,14 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
     );
 }
 
+/// The size of the dot on a picture of `size`.
+pub(crate) fn dot_size(size: f32) -> f32 {
+    (size * 0.28).clamp(9.0, 14.0)
+}
+
+/// The sign of a person who is online.
 #[composable]
-fn OnlineDot(online: bool, size: f32, ring: Color, fill: Color) {
+pub(crate) fn OnlineDot(online: bool, size: f32, ring: Color, fill: Color) {
     AnimatedVisibility(
         online,
         (fade_in() + scale_in(0.0)).with_animation(LiquidMotion::bouncy()),
@@ -406,7 +414,7 @@ pub(crate) fn glass_modal_modifier(
     radius: f32,
     palette: CrangramPalette,
 ) -> Modifier {
-    crate::glass::card(modifier, radius, palette)
+    crate::glass::raised(modifier, radius, palette)
 }
 
 #[composable]
@@ -441,6 +449,7 @@ pub(crate) fn PillButton(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
+    let fg = crate::live_glass::label_ink(fg);
     Box(
         crate::glass::pill(modifier.height_in(44.0, f32::INFINITY), bg)
             .clickable(move |_: Point| on_click())
@@ -471,6 +480,7 @@ pub(crate) fn PillButtonEnabled(
     } else {
         Color(bg.0, bg.1, bg.2, bg.3 * 0.55)
     };
+    let fg = crate::live_glass::label_ink(fg);
     let eff_fg = animateColorAsState(
         if enabled {
             fg
@@ -609,28 +619,96 @@ pub(crate) fn ConfirmActionRow(
     );
 }
 
+// A list at rest shows no scrollbar after this time.
+const SCROLLBAR_LINGERS: Duration = Duration::from_millis(900);
+
 #[composable]
 pub(crate) fn CrangramVerticalScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
     state: S,
     palette: CrangramPalette,
     modifier: Modifier,
 ) {
-    let base = palette.text_muted;
-    let colors = ScrollbarColors {
-        track: Color(base.0, base.1, base.2, 0.08),
-        thumb: Color(base.0, base.1, base.2, 0.46),
-        dragged_thumb: Color(palette.accent.0, palette.accent.1, palette.accent.2, 0.90),
+    let list = state.clone().into();
+    let shown = rememberMutableStateOf(|| false);
+    let is_held = rememberMutableStateOf(|| false);
+    let place = || {
+        let list = list.clone();
+        snapshotFlow(move || match &list {
+            ScrollbarAdapter::Scroll(scroll) => (0, scroll.value()),
+            ScrollbarAdapter::LazyList(list) => (
+                list.first_visible_item_index(),
+                list.first_visible_item_scroll_offset(),
+            ),
+        })
+        .distinct_until_changed()
     };
-    let spec = ScrollbarSpec::default()
-        .thickness(5.5)
-        .min_thumb_extent(38.0)
-        .colors(colors);
-    // 22dp pointer hit strip with a slim 5.5dp pill painted on the trailing edge.
-    Scrollbar(
+    let mut has_started = false;
+    CollectFlow((), place(), move |_| {
+        // The place where the list starts is no motion.
+        if std::mem::replace(&mut has_started, true) {
+            shown.set(true);
+        }
+    });
+    CollectFlow((), place().debounce(SCROLLBAR_LINGERS), move |_| {
+        if !is_held.get_non_reactive() {
+            shown.set(false);
+        }
+    });
+    // A strip of 22 dp takes the pointer. The pill lies on its outer edge.
+    Box(
         modifier
             .fill_max_height()
             .padding_each(0.0, 6.0, 2.0, 6.0)
             .width(22.0),
+        BoxSpec::new(),
+        move || {
+            let state = state.clone();
+            AnimatedVisibility(shown.get(), fade_in(), fade_out(), move || {
+                ShownScrollbar(state.clone(), is_held, shown, palette);
+            });
+        },
+    );
+}
+
+// A pointer on the bar keeps it on the screen.
+#[composable]
+fn ShownScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
+    state: S,
+    is_held: MutableState<bool>,
+    shown: MutableState<bool>,
+    palette: CrangramPalette,
+) {
+    let base = palette.text_muted;
+    let colors = ScrollbarColors {
+        track: Color::TRANSPARENT,
+        thumb: Color(base.0, base.1, base.2, 0.40),
+        dragged_thumb: Color(palette.accent.0, palette.accent.1, palette.accent.2, 0.90),
+    };
+    let spec = ScrollbarSpec::default()
+        .thickness(3.5)
+        .min_thumb_extent(38.0)
+        .colors(colors);
+    Scrollbar(
+        Modifier::empty()
+            .fill_max_size()
+            .test_tag("list-scrollbar")
+            .pointer_input((), move |scope| async move {
+                scope
+                    .await_pointer_event_scope(|events| async move {
+                        loop {
+                            match events.await_pointer_event().await.kind {
+                                PointerEventKind::Exit
+                                | PointerEventKind::Up
+                                | PointerEventKind::Cancel => {
+                                    is_held.set(false);
+                                    shown.set(false);
+                                }
+                                _ => is_held.set(true),
+                            }
+                        }
+                    })
+                    .await;
+            }),
         state,
         Axis::Vertical,
         spec,
@@ -700,6 +778,8 @@ pub(crate) struct InputFieldSpec {
     pub(crate) radius: f32,
     pub(crate) pad_h: f32,
     pub(crate) pad_v: f32,
+    /// The room after the text for a button inside the field.
+    pub(crate) end_room: f32,
     pub(crate) on_submit: Option<Callback>,
     pub(crate) on_up_when_empty: Option<Callback>,
     pub(crate) focus_requester: Option<FocusRef>,
@@ -715,6 +795,7 @@ impl InputFieldSpec {
             radius: 10.0,
             pad_h: 12.0,
             pad_v: 10.0,
+            end_room: 0.0,
             on_submit: None,
             on_up_when_empty: None,
             focus_requester: None,
@@ -758,6 +839,7 @@ impl InputFieldSpec {
             radius: 18.0,
             pad_h: 14.0,
             pad_v: 9.0,
+            end_room: 0.0,
             on_submit: None,
             on_up_when_empty: None,
             focus_requester: None,
@@ -868,6 +950,7 @@ pub(crate) fn StyledTextField(
     let radius = spec.radius;
     let pad_h = spec.pad_h;
     let pad_v = spec.pad_v;
+    let end_room = spec.end_room;
     let glow = rememberFieldGlow();
     let field_mod = wire_key_handlers(
         glow.lit(
@@ -875,7 +958,7 @@ pub(crate) fn StyledTextField(
             radius,
             palette,
         )
-        .padding_symmetric(pad_h, pad_v),
+        .padding_each(pad_h, pad_v, pad_h + end_room, pad_v),
         state,
         spec.on_submit,
         spec.on_up_when_empty,

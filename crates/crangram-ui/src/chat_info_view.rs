@@ -26,7 +26,9 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 use crate::{
     admin_log_dialog::AdminLogDialog,
     data::AppServices,
+    header_blur::{HeaderVeil, HeaderWords},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    live_glass::is_clear,
     media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     member_actions_dialog::MemberActionsDialog,
     presentation::{
@@ -398,6 +400,7 @@ fn ChatInfoContents(
                                                 },
                                                 palette,
                                             );
+                                            crate::glass::Bubble(avatar_size, palette);
                                         });
 
                                         let label = if verified {
@@ -1322,16 +1325,11 @@ fn ChatInfoContents(
                     }
                 },
             );
-            // The avatar occupies the space between the controls at rest.
-            let covered = derivedStateOf(move || {
-                let height = controls.get().height;
-                if list.first_visible_item_index() == 0 {
-                    height.min(insets.top + list.first_visible_item_scroll_offset())
-                } else {
-                    height
-                }
+            // The avatar stands between the controls at rest.
+            let is_covered = derivedStateOf(move || {
+                list.first_visible_item_index() > 0 || list.first_visible_item_scroll_offset() > 8.0
             });
-            crate::header_blur::HeaderBlur(covered.get(), palette);
+            HeaderVeil(is_covered.get(), HeaderWords::line(insets.top), palette);
             Box(
                 Modifier::empty()
                     .report_size_state(controls)
@@ -1818,6 +1816,9 @@ fn ProfileSegmentTab(
 }
 
 fn grouped_row_modifier(position: GroupRowPosition, palette: CrangramPalette) -> Modifier {
+    if is_clear() {
+        return Modifier::empty().fill_max_width();
+    }
     let top = position.top_radius();
     let bottom = position.bottom_radius();
     let shape = RoundedCornerShape::new(top, top, bottom, bottom);

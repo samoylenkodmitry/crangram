@@ -165,7 +165,7 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
             let chat_msg = extracted.message;
             let source = c.dialogs.get(&chat_id.stable_key());
             let title = source.map_or_else(
-                || messaging::dialog_title_for(c, chat_id),
+                || messaging::chat_title_for(c, chat_id),
                 |d| d.title.clone(),
             );
             let dialog = DialogSummary {
@@ -214,10 +214,10 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
                     ChatId::Secret(_) => false,
                 },
                 status_subtitle: match chat_id {
-                    ChatId::User(uid) => c
-                        .users
-                        .get(&uid)
-                        .map_or_else(|| "cloud chat".to_owned(), |u| u.status_label.clone()),
+                    ChatId::User(uid) => c.users.get(&uid).map_or_else(
+                        || "cloud chat".to_owned(),
+                        crate::updates::UserRecord::chat_subtitle,
+                    ),
                     ChatId::Channel(cid) | ChatId::Group(cid) => c.chats.get(&cid).map_or_else(
                         || "channel".to_owned(),
                         crate::updates::format_chat_subtitle,

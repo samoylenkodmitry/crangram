@@ -336,6 +336,10 @@ pub struct RecentPeer {
     pub avatar_color: u8,
     /// Profile photo when available.
     pub avatar_bytes: Option<SharedBytes>,
+    /// The public name of a person, else the size of the group or the channel.
+    pub detail: Option<String>,
+    /// Whether this is the chat of the user with themselves.
+    pub is_saved: bool,
 }
 
 impl From<&DialogSummary> for RecentPeer {
@@ -345,6 +349,8 @@ impl From<&DialogSummary> for RecentPeer {
             title: dialog.title.clone(),
             avatar_color: dialog.avatar_color,
             avatar_bytes: dialog.avatar_bytes.clone(),
+            detail: dialog.short_detail(),
+            is_saved: dialog.is_saved_messages(),
         }
     }
 }
@@ -532,6 +538,25 @@ pub struct DialogSummary {
 }
 
 impl DialogSummary {
+    /// The title and the subtitle of the chat of the user with themselves.
+    pub(crate) const SAVED: &str = "Saved Messages";
+
+    /// Whether this is the chat of the user with themselves.
+    #[must_use]
+    pub fn is_saved_messages(&self) -> bool {
+        matches!(self.id, ChatId::User(_)) && self.status_subtitle == Self::SAVED
+    }
+
+    fn short_detail(&self) -> Option<String> {
+        if self.is_saved_messages() {
+            return None;
+        }
+        match (&self.id, &self.username) {
+            (ChatId::User(_), Some(name)) => Some(format!("@{name}")),
+            _ => (!self.status_subtitle.is_empty()).then(|| self.status_subtitle.clone()),
+        }
+    }
+
     /// Whether this chat belongs in a folder that excludes read chats.
     pub const fn is_unread(&self) -> bool {
         self.unread_mark || self.unread_count > 0

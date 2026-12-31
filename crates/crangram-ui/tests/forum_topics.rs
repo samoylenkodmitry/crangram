@@ -13,7 +13,7 @@ use crangram_client::{
     AppSnapshot, ChatId, ClientCommand, ForumPaging, ForumTopicSummary, TopicHistory,
 };
 use crangram_ui::PreviewCommands;
-use cranpose::{liquid::LiquidScrollEdge, prelude::EdgeInsets};
+use cranpose::prelude::EdgeInsets;
 use support::{Robot, SENT, conversation, render, render_with_insets};
 
 const FORUM: ChatId = ChatId::Channel(700);
@@ -292,15 +292,17 @@ fn offscreen_pages_and_hidden_forum_lists_do_not_request_topics() {
 fn scroll_topics(forum: &mut Forum) -> (f32, f32) {
     let from = forum
         .robot
-        .find_by_tag("forum-topic-9")
+        .find_by_tag("forum-topic-6")
         .center()
         .expect("lower row");
     let to = forum
         .robot
-        .find_by_tag("forum-topic-2")
+        .find_by_tag("forum-topic-1")
         .center()
         .expect("upper row");
     forum.robot.drag(from.x, from.y, to.x, to.y);
+    // A long fling runs for more than a second. The water in the glass comes to rest after it.
+    (0..60).for_each(|_| forum.robot.advance_time(16_666_667));
     forum.robot.wait_for_motion();
     (to.y, from.y)
 }
@@ -422,16 +424,11 @@ fn a_topic_announces_unread_count_and_the_state_of_its_icons() {
 }
 
 #[test]
-fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() {
+fn the_header_blurs_a_scrolled_forum_and_leaves_its_short_thread_sharp() {
     for insets in header_blur::insets() {
         let mut view = open_with_insets(long_forum(), insets);
         scroll_topics(&mut view);
-        header_blur::check_header_through(
-            &mut view.robot,
-            "chat-header-info",
-            "forum-layout-vertical",
-            insets.top,
-        );
+        header_blur::check_header(&mut view.robot, Some("chat-header-info"), insets.top);
         let middle = view.robot.viewport_size().1 as f32 / 2.0;
         let row = (1..=40)
             .map(|id| format!("forum-topic-{id}"))
@@ -444,7 +441,7 @@ fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() 
             .expect("a topic at the middle of the list");
         view.tap(&row);
         assert!(!view.shows_topics());
-        header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+        header_blur::check_header(&mut view.robot, None, insets.top);
     }
 }
 
@@ -658,61 +655,21 @@ fn measured_forum_bars_leave_the_first_topic_visible_at_large_type() {
         view.robot.shell_mut().set_font_scale(1.3);
         view.robot.wait_for_motion();
         let mut bounds = |tag: &str| view.robot.find_by_tag(tag).bounds().expect("forum control");
-        let layout_bar = bounds("forum-layout-bar");
+        let order = bounds("topic-order");
         let first = bounds("forum-topic-all");
-        let left = bounds("forum-layout-vertical");
-        let right = bounds("forum-layout-bottom-strip");
         assert!(
-            left.height >= 44.0
-                && right.height >= 44.0
-                && (left.width - right.width).abs() <= 1.0
-                && right.x + right.width <= layout_bar.x + layout_bar.width,
-            "{right:?}"
+            order.height >= 44.0 && order.x + order.width <= 320.0,
+            "{order:?}"
         );
-        assert!(
-            first.y >= layout_bar.y + layout_bar.height,
-            "{layout_bar:?}, {first:?}"
-        );
+        assert!(first.y >= order.y + order.height, "{order:?}, {first:?}");
         if layout == ForumTopicLayout::TopTabs {
             let tab = bounds("forum-strip-all");
-            assert!(tab.y >= layout_bar.y + layout_bar.height);
             assert!(first.y >= tab.y + tab.height);
         }
         if layout == ForumTopicLayout::BottomStrip {
             let tab = bounds("forum-strip-all");
             let create = bounds("forum-new-topic-btn");
             assert!(create.y >= tab.y + tab.height);
-        }
-        let (edge, control) = if layout == ForumTopicLayout::BottomStrip {
-            (LiquidScrollEdge::Bottom, bounds("forum-strip-all"))
-        } else if layout == ForumTopicLayout::TopTabs {
-            (LiquidScrollEdge::Top, bounds("forum-strip-all"))
-        } else {
-            (LiquidScrollEdge::Top, left)
-        };
-        let (start, end) = view
-            .robot
-            .shell_mut()
-            .with_layout_tree(|tree| {
-                header_blur::edge_frost(
-                    tree.expect("a laid out forum").root(),
-                    control.x + control.width / 2.0,
-                    control.y + control.height / 2.0,
-                    edge,
-                )
-            })
-            .expect("the last floating control needs a gradient behind it");
-        match edge {
-            LiquidScrollEdge::Top => {
-                assert!(
-                    start >= control.y + control.height
-                        && end > start
-                        && end <= first.y + first.height / 2.0
-                );
-            }
-            LiquidScrollEdge::Bottom => {
-                assert!(start <= control.y && end < start && end > control.y - control.height);
-            }
         }
     }
 }

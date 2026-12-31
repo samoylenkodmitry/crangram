@@ -11,22 +11,21 @@ use cranpose::{
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         HorizontalAlignment, ImeAction, Key, KeyEventType, KeyboardOptions, KeyboardType,
-        LaunchedEffect, LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec,
-        ScrollState, Size, Text, TextFieldState, TextObfuscationMode, UnhandledKeyEvents,
+        LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec, ScrollState,
+        Size, Spacer, Text, TextFieldState, TextObfuscationMode, UnhandledKeyEvents,
         VerticalAlignment, composable, key, local_uri_handler, remember, rememberMutableStateOf,
         window_insets,
     },
     text::FontWeight,
 };
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, viewModel};
-use cranpose_services::{
-    PasskeyAvailability, PasskeyError, authenticate_passkey, base64url_encode,
-    rememberPasskeyAvailability,
-};
 
 use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    live_glass::is_clear,
+    paper_plane::PaperPlane,
+    phone_form::{PhoneForm, PhoneFormState},
     presentation::AuthViewModel,
     theme::{CrangramPalette, centered_text_style, link_style, text_style},
     widgets::{
@@ -73,13 +72,12 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
             let s = state.clone();
             let return_name = return_account_name.clone();
             Column(
-                crate::glass::panel(
+                sign_in_sheet(
                     Modifier::empty().width_in(280.0, 420.0).fill_max_width(),
-                    30.0,
-                    palette.sidebar_bg,
+                    palette,
                 )
                 .vertical_scroll(scroll, false)
-                .padding(24.0),
+                .padding(if is_clear() { 8.0 } else { 20.0 }),
                 ColumnSpec::new()
                     .vertical_arrangement(LinearArrangement::SpacedBy(14.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
@@ -128,7 +126,16 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                                     vm,
                                 );
                             } else {
-                                PhoneForm(env, phone_input, s.auth_busy, s.waiting(), palette, vm);
+                                PhoneForm(
+                                    PhoneFormState {
+                                        env,
+                                        busy: s.auth_busy,
+                                        waiting: s.waiting(),
+                                    },
+                                    phone_input,
+                                    palette,
+                                    vm,
+                                );
                             }
                         }
                         AuthStage::EnterCode { revision, .. } => {
@@ -187,6 +194,15 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
     );
 }
 
+// The ground of the form. Clear glass leaves it out, so the form stands on the wallpaper itself.
+fn sign_in_sheet(modifier: Modifier, palette: CrangramPalette) -> Modifier {
+    if is_clear() {
+        modifier
+    } else {
+        crate::glass::panel(modifier, 30.0, palette.sidebar_bg)
+    }
+}
+
 #[composable]
 fn AuthHeader(connection: ConnectionStatus, conn_label: &'static str, palette: CrangramPalette) {
     Column(
@@ -196,26 +212,36 @@ fn AuthHeader(connection: ConnectionStatus, conn_label: &'static str, palette: C
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             let conn = connection.clone();
-            BrandMark(68.0);
+            let name_size = if is_clear() {
+                PaperPlane(117.0);
+                Spacer(Modifier::empty().height(84.0));
+                47.0
+            } else {
+                BrandMark(68.0);
+                22.0
+            };
             Text(
                 "CranGram",
                 Modifier::empty(),
-                text_style(22.0, FontWeight::BOLD, palette.text_primary),
+                text_style(name_size, FontWeight::BOLD, palette.text_primary),
             );
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    ConnectionDot(conn.clone(), palette);
-                    Text(
-                        conn_label,
-                        Modifier::empty(),
-                        text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
-                    );
-                },
-            );
+            // A connection that works needs no words.
+            if connection != ConnectionStatus::Connected {
+                Row(
+                    Modifier::empty(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        ConnectionDot(conn.clone(), palette);
+                        Text(
+                            conn_label,
+                            Modifier::empty(),
+                            text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                        );
+                    },
+                );
+            }
         },
     );
 }
@@ -463,331 +489,6 @@ fn EnvToggleRow(
                 },
                 Modifier::empty().weight(1.0),
                 move || p2(Environment::Test),
-            );
-        },
-    );
-}
-
-#[composable]
-fn PhoneForm(
-    env: Environment,
-    phone_state: TextFieldState,
-    busy: bool,
-    waiting: bool,
-    palette: CrangramPalette,
-    vm: Handle<AuthViewModel>,
-) {
-    let error_msg = rememberMutableStateOf(|| None::<String>);
-    let passkeys = vm.get().passkeys().collectAsStateWithLifecycle().get();
-    let passkey_cred_id = remember(|| TextFieldState::new("")).with(|s| *s);
-    let passkey_user_handle = remember(|| TextFieldState::new("")).with(|s| *s);
-    let passkey_client_data = remember(|| TextFieldState::new("")).with(|s| *s);
-    let passkey_auth_data = remember(|| TextFieldState::new("")).with(|s| *s);
-    let passkey_signature = remember(|| TextFieldState::new("")).with(|s| *s);
-    let submit = Callback::new(move || {
-        if busy {
-            return;
-        }
-        let raw = phone_state.text();
-        let phone = raw.trim().to_string();
-        let digits = phone.chars().filter(char::is_ascii_digit).count();
-        if digits < 7 {
-            error_msg.set(Some(
-                "Enter your full phone number with the country code.".to_string(),
-            ));
-            return;
-        }
-        error_msg.set(None);
-        vm.get().on_submit_phone(phone);
-    });
-
-    Column(
-        Modifier::empty().fill_max_width(),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
-        move || {
-            Text(
-                "Sign in with your phone number",
-                Modifier::empty(),
-                text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
-            );
-            StyledTextField(
-                phone_state,
-                InputFieldSpec::single_line("Phone number")
-                    .with_keyboard(KeyboardOptions {
-                        keyboard_type: KeyboardType::Phone,
-                        ime_action: ImeAction::Send,
-                        auto_correct: false,
-                        ..KeyboardOptions::default()
-                    })
-                    .with_submit(submit.clone()),
-                Modifier::empty().fill_max_width().test_tag("sign-in-phone"),
-                palette,
-            );
-            Text(
-                if env == Environment::Test {
-                    "Telegram test servers use separate accounts. Include the country code."
-                } else {
-                    "Include the country code."
-                },
-                Modifier::empty(),
-                text_style(11.5, FontWeight::NORMAL, palette.text_muted),
-            );
-            if let Some(err) = error_msg.get() {
-                Text(
-                    err,
-                    Modifier::empty(),
-                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
-                );
-            }
-            if busy {
-                Text(
-                    if waiting {
-                        "Waiting for a connection…"
-                    } else {
-                        "Signing in…"
-                    },
-                    Modifier::empty(),
-                    text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
-                );
-            }
-            let submit_btn = submit.clone();
-            PillButtonEnabled(
-                "Send Code".to_string(),
-                palette.accent,
-                palette.text_on_accent,
-                !busy,
-                Modifier::empty().fill_max_width(),
-                move || submit_btn.call(),
-            );
-            PillButtonEnabled(
-                "Sign in with QR".to_string(),
-                palette.surface_elevated,
-                palette.accent_text,
-                !busy,
-                Modifier::empty().fill_max_width(),
-                move || vm.get().on_start_qr(),
-            );
-            if let Some(challenge) = passkeys.pending_login.clone() {
-                let passkey_avail = rememberPasskeyAvailability();
-                let platform_trigger = rememberMutableStateOf(|| 0u64);
-                let platform_running = rememberMutableStateOf(|| false);
-                let options_for_effect = challenge.options_json.clone();
-                let seq = platform_trigger.get();
-                LaunchedEffect(seq, move |_| async move {
-                    if seq == 0 {
-                        return;
-                    }
-                    platform_running.set(true);
-                    let outcome = authenticate_passkey(&options_for_effect).await;
-                    platform_running.set(false);
-                    match outcome {
-                        Ok(resp) => {
-                            let raw_id = if resp.raw_id.is_empty() {
-                                resp.id.clone()
-                            } else {
-                                base64url_encode(&resp.raw_id)
-                            };
-                            let user_handle = String::from_utf8(resp.user_handle.clone())
-                                .unwrap_or_else(|_| base64url_encode(&resp.user_handle));
-                            error_msg.set(None);
-                            vm.get().on_finish_passkey_login(
-                                crangram_client::PasskeyLoginAssertion {
-                                    id: resp.id,
-                                    raw_id,
-                                    client_data_json: resp.client_data_json,
-                                    authenticator_data: resp.authenticator_data,
-                                    signature: resp.signature,
-                                    user_handle,
-                                    migration_origin: None,
-                                },
-                            );
-                        }
-                        Err(PasskeyError::Cancelled) => {
-                            error_msg.set(Some("Platform passkey sign-in cancelled.".to_owned()));
-                        }
-                        Err(PasskeyError::Unsupported) => {
-                            error_msg.set(Some(
-                                "Platform passkeys are unavailable on this device; enter assertion fields below."
-                                    .to_owned(),
-                            ));
-                        }
-                        Err(err) => {
-                            error_msg.set(Some(err.to_string()));
-                        }
-                    }
-                });
-                let rp_label = challenge.rp_id.as_deref().map_or_else(
-                    || "Passkey sign-in · telegram.org".to_owned(),
-                    |rp| format!("Passkey sign-in · {rp}"),
-                );
-                let can_prompt_platform = passkey_avail == PasskeyAvailability::Available;
-                let prompt_busy = busy || platform_running.get();
-                Column(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .background(palette.surface)
-                        .rounded_corners(12.0)
-                        .padding(12.0)
-                        .test_tag("auth-passkey-panel"),
-                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
-                    move || {
-                        Text(
-                            rp_label.clone(),
-                            Modifier::empty(),
-                            text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
-                        );
-                        if can_prompt_platform {
-                            PillButtonEnabled(
-                                if platform_running.get() {
-                                    "Waiting for Platform Passkey…".to_string()
-                                } else {
-                                    "Use Platform Passkey".to_string()
-                                },
-                                palette.accent,
-                                palette.text_on_accent,
-                                !prompt_busy,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("auth-passkey-platform-btn"),
-                                move || {
-                                    error_msg.set(None);
-                                    platform_trigger
-                                        .set(platform_trigger.get_non_reactive().wrapping_add(1));
-                                },
-                            );
-                        }
-                        StyledTextField(
-                            passkey_cred_id,
-                            InputFieldSpec::single_line("Credential ID"),
-                            Modifier::empty()
-                                .fill_max_width()
-                                .test_tag("auth-passkey-id"),
-                            palette,
-                        );
-                        StyledTextField(
-                            passkey_user_handle,
-                            InputFieldSpec::single_line("User handle"),
-                            Modifier::empty()
-                                .fill_max_width()
-                                .test_tag("auth-passkey-user-handle"),
-                            palette,
-                        );
-                        StyledTextField(
-                            passkey_client_data,
-                            InputFieldSpec::single_line("clientDataJSON"),
-                            Modifier::empty()
-                                .fill_max_width()
-                                .test_tag("auth-passkey-client-data"),
-                            palette,
-                        );
-                        StyledTextField(
-                            passkey_auth_data,
-                            InputFieldSpec::single_line("Authenticator data"),
-                            Modifier::empty()
-                                .fill_max_width()
-                                .test_tag("auth-passkey-auth-data"),
-                            palette,
-                        );
-                        StyledTextField(
-                            passkey_signature,
-                            InputFieldSpec::single_line("Assertion signature"),
-                            Modifier::empty()
-                                .fill_max_width()
-                                .test_tag("auth-passkey-signature"),
-                            palette,
-                        );
-                        Row(
-                            Modifier::empty().fill_max_width(),
-                            RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
-                            move || {
-                                PillButtonEnabled(
-                                    "Complete Passkey Sign-In".to_string(),
-                                    palette.accent,
-                                    palette.text_on_accent,
-                                    !busy,
-                                    Modifier::empty()
-                                        .weight(1.0)
-                                        .test_tag("auth-passkey-submit"),
-                                    move || {
-                                        let id = passkey_cred_id.text().trim().to_owned();
-                                        let user_handle =
-                                            passkey_user_handle.text().trim().to_owned();
-                                        let client_data_json =
-                                            passkey_client_data.text().trim().to_owned();
-                                        let auth_data = passkey_auth_data.text().trim().to_owned();
-                                        let sig = passkey_signature.text().trim().to_owned();
-                                        if id.is_empty()
-                                            || user_handle.is_empty()
-                                            || client_data_json.is_empty()
-                                            || auth_data.is_empty()
-                                            || sig.is_empty()
-                                        {
-                                            error_msg.set(Some(
-                                                "Complete all passkey assertion fields first."
-                                                    .to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        error_msg.set(None);
-                                        vm.get().on_finish_passkey_login(
-                                            crangram_client::PasskeyLoginAssertion {
-                                                raw_id: id.clone(),
-                                                id,
-                                                client_data_json,
-                                                authenticator_data: auth_data.into_bytes(),
-                                                signature: sig.into_bytes(),
-                                                user_handle,
-                                                migration_origin: None,
-                                            },
-                                        );
-                                    },
-                                );
-                                PillButton(
-                                    "Cancel".to_string(),
-                                    palette.surface_elevated,
-                                    palette.text_secondary,
-                                    Modifier::empty().test_tag("auth-passkey-cancel"),
-                                    move || {
-                                        error_msg.set(None);
-                                        vm.get().on_cancel_passkey_login();
-                                    },
-                                );
-                            },
-                        );
-                    },
-                );
-            } else {
-                PillButtonEnabled(
-                    "Sign in with Passkey".to_string(),
-                    palette.surface_elevated,
-                    palette.accent_text,
-                    !busy,
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag("auth-passkey-login"),
-                    move || {
-                        error_msg.set(None);
-                        vm.get().on_init_passkey_login();
-                    },
-                );
-            }
-            if waiting {
-                PillButton(
-                    "Cancel".to_string(),
-                    palette.surface,
-                    palette.text_secondary,
-                    Modifier::empty().fill_max_width(),
-                    move || vm.get().on_back(),
-                );
-                return;
-            }
-            PillButtonEnabled(
-                "Change API Credentials".to_string(),
-                Color::from_rgba_u8(0, 0, 0, 0),
-                palette.text_muted,
-                !busy,
-                Modifier::empty().fill_max_width(),
-                move || vm.get().on_reconfigure_api(),
             );
         },
     );

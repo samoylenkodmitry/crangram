@@ -91,6 +91,7 @@ mod profile_media;
 mod proxy_diagnostics;
 mod rich_documents;
 mod ringtones_and_actions;
+mod saved_chat;
 mod saved_sources;
 mod secret_expiry;
 mod send_as;
