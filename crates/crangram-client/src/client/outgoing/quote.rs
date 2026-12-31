@@ -14,7 +14,7 @@ fn unavailable(c: &TelegramClient, post: ExternalPost) -> ReplyExcerpt {
     // A tap can fetch the original after a restart. Do not store the author's
     // name or the quoted text in the outbox.
     ReplyExcerpt {
-        text: "Open original to check quote".into(),
+        text: "Open original".into(),
         source: Some(Arc::new(QuoteSource {
             chat: post.chat,
             message_id: Some(post.id),

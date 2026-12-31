@@ -1,5 +1,6 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
+mod interrupted_edit;
 mod saved_sheet;
 mod unconfirmed_message;
 
@@ -705,6 +706,7 @@ pub(crate) fn MessagePane(
     let saved_chat = is_active && msgs_slice.saved_chat == Some(chat_id);
     let saved_browser = msgs_slice.saved_browser;
     let messages_arc = msgs_slice.active_messages;
+    let edits_for_list = msgs_slice.interrupted_edits;
     let is_group = matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_));
     let is_broadcast_channel = dialog.as_ref().is_some_and(|d| d.is_channel);
     let show_group_avatars = is_group && !is_broadcast_channel;
@@ -1157,6 +1159,7 @@ pub(crate) fn MessagePane(
         let dialog_col = dialog.clone();
         let timeline_col = Rc::clone(&timeline);
         let msgs_col = Arc::clone(&msgs_for_list);
+        let edits_col = Arc::clone(&edits_for_list);
         let pinned_col = Arc::clone(&pinned_messages);
         let pinned_list_col = pinned_list.clone();
         let unread_alerts_col = unread_alerts.clone();
@@ -1173,6 +1176,7 @@ pub(crate) fn MessagePane(
 
         let timeline_view = Rc::clone(&timeline_col);
         let msgs_box = Arc::clone(&msgs_col);
+        let edits_box = Arc::clone(&edits_col);
         let jump_cb = on_jump_to_reply.clone();
         let arrivals_box = Rc::clone(&arrivals);
 
@@ -1205,6 +1209,7 @@ pub(crate) fn MessagePane(
                 }
                 let tl = Rc::clone(&timeline_view);
                 let msgs_view = Arc::clone(&msgs_box);
+                let edits_view = Arc::clone(&edits_box);
                 let jump_inner = jump_cb.clone();
                 let arrivals_view = Rc::clone(&arrivals_box);
                 LazyColumn(
@@ -1223,6 +1228,7 @@ pub(crate) fn MessagePane(
                         let tl_type = Rc::clone(&tl);
                         let tl_body = Rc::clone(&tl);
                         let msgs_body = Arc::clone(&msgs_view);
+                        let edits_body = Arc::clone(&edits_view);
                         let arrivals_body = Rc::clone(&arrivals_view);
                         let arrivals_key = Rc::clone(&arrivals_view);
                         scope.items(
@@ -1334,6 +1340,10 @@ pub(crate) fn MessagePane(
                                         };
                                         let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg == Some(msg.id);
+                                        let interrupted_edit = edits_body
+                                            .iter()
+                                            .find(|e| e.message_id == msg.id)
+                                            .cloned();
                                         let is_checked =
                                             selected_ids.get().contains(chat_id, msg.id);
                                         let jump_msg = jump_inner.clone();
@@ -1383,6 +1393,7 @@ pub(crate) fn MessagePane(
                                             move || {
                                                 MessageItemRow(
                                                     MessageRowData {
+                                                        interrupted_edit: interrupted_edit.clone(),
                                                         chat_id,
                                                         msg: msg.clone(),
                                                         is_group,
@@ -2497,6 +2508,7 @@ fn CallButton(
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessageRowData {
+    pub(crate) interrupted_edit: Option<crangram_client::InterruptedEdit>,
     pub(crate) chat_id: ChatId,
     pub(crate) msg: ChatMessage,
     pub(crate) is_group: bool,
@@ -2669,6 +2681,7 @@ fn MessageItemRowContent(
             .vertical_alignment(VerticalAlignment::Bottom),
         move || {
             let msg_outer = data.msg.clone();
+            let edit_outer = data.interrupted_edit.clone();
 
             let jump = on_jump_to_reply.clone();
 
@@ -2723,6 +2736,7 @@ fn MessageItemRowContent(
                     .horizontal_alignment(layout.alignment()),
                 move || {
                     let msg_body = msg_outer.clone();
+                    let edit_body = edit_outer.clone();
                     let first_body = Rc::clone(&first_column);
                     let jump_reply = jump.clone();
 
@@ -3167,6 +3181,11 @@ fn MessageItemRowContent(
                                     text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
                                 );
                             }
+                            if let Some(edit) = &edit_body {
+                                key((chat_id, msg_id), || {
+                                    interrupted_edit::EditRecovery(edit.clone(), palette, vm);
+                                });
+                            }
                             if unconfirmed {
                                 key((chat_id, msg_id), || {
                                     unconfirmed_message::UnconfirmedMessage(
@@ -3179,6 +3198,7 @@ fn MessageItemRowContent(
                                 });
                             }
                             let wide_bubble = unconfirmed
+                                || edit_body.is_some()
                                 || msg_body.attachment.is_some()
                                 || msg_body.text.chars().count() > 28
                                 || msg_body.reply_preview.is_some();

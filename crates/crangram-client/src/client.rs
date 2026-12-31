@@ -61,6 +61,7 @@ mod group_moderation;
 mod history_cleanup;
 mod inactivity;
 mod instant_view;
+mod interrupted_edits;
 mod invite_links;
 mod jump_date;
 mod localization;
@@ -1571,6 +1572,7 @@ pub struct TelegramClient {
     pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
+    interrupted_edits: crate::storage::outbox::edits::Edits,
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
@@ -2024,6 +2026,7 @@ impl TelegramClient {
             history_error: None,
             first_unread_id: None,
             channel_pts: HashMap::new(),
+            interrupted_edits: Default::default(),
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
@@ -2421,6 +2424,9 @@ impl TelegramClient {
             }
             ClientCommand::ForwardBatch(batch) => {
                 forwarding::send_batch(self, batch);
+            }
+            ClientCommand::DiscardEdit { chat, message_id } => {
+                interrupted_edits::discard(self, chat, message_id);
             }
             ClientCommand::EditMessage {
                 chat,
@@ -5216,6 +5222,7 @@ impl TelegramClient {
                 text,
                 entities,
             } => {
+                interrupted_edits::finish(self, chat, message_id);
                 messaging::on_edited_message(self, chat, message_id, text, entities);
                 sync::handle_updates_bytes(self, body, now_ms);
             }
@@ -6072,6 +6079,20 @@ impl TelegramClient {
             self.status_banner = Some(error.to_string());
             self.mark_dirty();
             return;
+        }
+        if let PendingRpc::EditMessage {
+            chat, message_id, ..
+        } = &pending
+        {
+            self.mark_dirty_slices(DirtySlices::MESSAGES);
+            match error.message.as_str() {
+                "MESSAGE_NOT_MODIFIED" => {
+                    interrupted_edits::finish(self, *chat, *message_id);
+                    return;
+                }
+                "MESSAGE_ID_INVALID" => interrupted_edits::finish(self, *chat, *message_id),
+                _ => {}
+            }
         }
         match pending {
             PendingRpc::PreviewLink => {
@@ -7658,6 +7679,8 @@ impl TelegramClient {
                 self.active_chat,
                 Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)
             );
+            self.cached_snapshot.interrupted_edits =
+                interrupted_edits::visible(self, &active_messages);
             self.cached_snapshot.active_messages = active_messages;
             self.cached_snapshot.active_draft_reply = self
                 .active_chat
@@ -8079,6 +8102,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_draft_preview: DraftPreviewPreference::Automatic,
         composer_card: None,
         active_draft_reply: None,
+        interrupted_edits: Default::default(),
         active_secret_info: None,
         active_call: None,
         call_history: crate::CallHistoryState::default(),

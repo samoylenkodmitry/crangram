@@ -1223,10 +1223,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                     && i32::try_from(reply.message_id).is_ok_and(|id| u.messages.contains(&id))
             });
             let mut evicted = false;
-            downloads::restore::forget(c, |chat, id| {
+            let deleted = |chat: ChatId, id: i64| {
                 matches!(chat, ChatId::User(_) | ChatId::Group(_))
                     && u.messages.contains(&(id as i32))
-            });
+            };
+            super::interrupted_edits::forget(c, |chat, id, _| deleted(chat, id));
+            downloads::restore::forget(c, deleted);
             let mut touched_chats = Vec::new();
             for (&chat_key, list) in &mut c.messages {
                 // A channel has its own message IDs and its own deletion update.
@@ -1260,9 +1262,11 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 chat == key
                     && i32::try_from(reply.message_id).is_ok_and(|id| u.messages.contains(&id))
             });
-            downloads::restore::forget(c, |chat, id| {
+            let deleted = |chat: ChatId, id: i64| {
                 chat == ChatId::Channel(u.channel_id) && u.messages.contains(&(id as i32))
-            });
+            };
+            super::interrupted_edits::forget(c, |chat, id, _| deleted(chat, id));
+            downloads::restore::forget(c, deleted);
             super::discussion::on_delete(c, u.channel_id, &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
             let chat = ChatId::Channel(u.channel_id);

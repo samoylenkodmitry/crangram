@@ -8,6 +8,10 @@ use crate::{
 };
 
 pub(in crate::client) fn load(c: &mut TelegramClient) {
+    c.interrupted_edits = outbox::edits::load(&c.session).unwrap_or_else(|err| {
+        log::warn!("failed to restore interrupted edits: {err}");
+        Default::default()
+    });
     let entries = match outbox::load(&c.session) {
         Ok(entries) => entries,
         Err(err) => {

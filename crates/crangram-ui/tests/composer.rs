@@ -51,6 +51,100 @@ fn dismissing_a_reply_keeps_the_draft() {
     dismiss("Reply", "Replying");
 }
 
+const RECOVERED: &str = "**Updated** https://example.org";
+
+fn interrupted_edit(
+    original_changed: bool,
+    preview: crangram_client::LinkPreview,
+    dispatch: impl Fn(ClientCommand) + 'static,
+) -> Robot {
+    let mut snap = conversation();
+    snap.interrupted_edits = vec![crangram_client::InterruptedEdit {
+        message_id: 1,
+        text: RECOVERED.into(),
+        preview,
+        original_changed,
+    }]
+    .into();
+    let mut robot = render(snap, dispatch);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot
+}
+
+#[test]
+fn interrupted_edit_restores_the_input_and_link_choice_only_on_request() {
+    use crangram_client::{LinkPreview, PreviewLayout, PreviewSize};
+    for choice in [
+        LinkPreview::Hidden,
+        LinkPreview::Selected {
+            url: "https://example.org".into(),
+            layout: PreviewLayout {
+                above: true,
+                size: PreviewSize::Small,
+            },
+        },
+    ] {
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&edits);
+        let mut robot = interrupted_edit(false, choice.clone(), move |cmd| match cmd {
+            ClientCommand::EditMessage {
+                chat,
+                message_id,
+                text,
+                preview,
+            } => sink.borrow_mut().push((chat, message_id, text, preview)),
+            ClientCommand::SendText { .. } => panic!("an edit became a new message"),
+            _ => {}
+        });
+        robot.find_by_text("Edit unconfirmed").assert_exists();
+        robot.find_by_text(DRAFT).assert_exists();
+        assert!(robot.find_by_tag("resume-edit").click());
+        robot.wait_for_motion();
+        assert_eq!(editor_text(&mut robot), RECOVERED);
+        assert!(edits.borrow().is_empty());
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        assert_eq!(
+            edits.borrow().as_slice(),
+            [(CHAT, 1, RECOVERED.to_owned(), choice)]
+        );
+        robot.find_by_text(DRAFT).assert_exists();
+    }
+}
+
+#[test]
+fn interrupted_edit_requires_confirmation_to_discard_a_conflict() {
+    let discards = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&discards);
+    let mut robot =
+        interrupted_edit(
+            true,
+            crangram_client::LinkPreview::Hidden,
+            move |cmd| match cmd {
+                ClientCommand::DiscardEdit { chat, message_id } => {
+                    sink.borrow_mut().push((chat, message_id));
+                }
+                ClientCommand::EditMessage { .. } | ClientCommand::SendText { .. } => {
+                    panic!("conflicting edit sent")
+                }
+                _ => {}
+            },
+        );
+    robot.find_by_text("Message changed").assert_exists();
+    robot.find_by_tag("copy-edit").assert_exists();
+    assert!(!robot.find_by_tag("resume-edit").exists());
+    for tag in ["discard-edit", "keep-edit", "discard-edit"] {
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_idle();
+    }
+    assert!(discards.borrow().is_empty());
+    assert!(robot.find_by_tag("remove-edit").click());
+    robot.wait_for_idle();
+    assert_eq!(discards.borrow().as_slice(), [(CHAT, 1)]);
+    robot.find_by_text(DRAFT).assert_exists();
+}
+
 #[test]
 fn submitting_an_edit_restores_the_draft() {
     let edits = Rc::new(RefCell::new(Vec::new()));
@@ -845,7 +939,7 @@ fn the_source_link_and_retry_address_the_restored_row_without_changing_the_draft
     msg.delivery = crangram_client::DeliveryState::Unconfirmed;
     msg.id = -71;
     msg.reply_preview = Some(crangram_client::ReplyExcerpt {
-        text: "Open original to check quote".into(),
+        text: "Open original".into(),
         source: Some(
             crangram_client::QuoteSource {
                 chat: crangram_client::ChatId::Channel(37),

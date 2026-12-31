@@ -2,6 +2,7 @@
 //! account's peers only when the user explicitly chooses Retry.
 
 pub(crate) mod document;
+pub(crate) mod edits;
 
 use super::{
     AccountKey, ChatId, ClientError, MAX_STORED_BYTES, MAX_STORED_ITEMS, STORE_NAMESPACE,
@@ -35,7 +36,7 @@ impl QuoteAnchor {
             external: None,
             offset: quote.offset(),
             bytes: quote.text().len(),
-            digest: Self::fingerprint(quote),
+            digest: fingerprint(quote.text(), quote.spans()),
         }
     }
 
@@ -49,17 +50,55 @@ impl QuoteAnchor {
         }
     }
 
-    fn fingerprint(quote: &crate::MessageQuote) -> [u8; 32] {
-        let mut selection = Vec::new();
-        write_string(&mut selection, quote.text());
-        write_entities(&mut selection, quote.spans());
-        crangram_crypto::sha256(&selection)
-    }
-
     pub(crate) fn resolve(&self, message: &crate::ChatMessage) -> Option<crate::MessageQuote> {
         crate::MessageQuote::at(message, self.offset, self.bytes)
-            .filter(|quote| Self::fingerprint(quote) == self.digest)
+            .filter(|quote| fingerprint(quote.text(), quote.spans()) == self.digest)
     }
+}
+
+pub(crate) fn fingerprint(text: &str, spans: &[crate::TextSpan]) -> [u8; 32] {
+    let mut bytes = Vec::new();
+    write_string(&mut bytes, text);
+    write_entities(&mut bytes, spans);
+    crangram_crypto::sha256(&bytes)
+}
+
+fn write_preview(bytes: &mut Vec<u8>, preview: &LinkPreview) {
+    match preview {
+        LinkPreview::Automatic => bytes.push(0),
+        LinkPreview::Hidden => bytes.push(1),
+        LinkPreview::Selected { url, layout } => {
+            bytes.push(2);
+            bytes.push(u8::from(layout.above));
+            bytes.push(match layout.size {
+                PreviewSize::Automatic => 0,
+                PreviewSize::Small => 1,
+                PreviewSize::Large => 2,
+            });
+            write_string(bytes, url);
+        }
+    }
+}
+
+fn read_preview(input: &mut SliceReader<'_>, tag: u8) -> Result<LinkPreview, ClientError> {
+    Ok(match tag {
+        0 => LinkPreview::Automatic,
+        1 => LinkPreview::Hidden,
+        2 => {
+            let above = input.bool_u8()?;
+            let size = match input.u8()? {
+                0 => PreviewSize::Automatic,
+                1 => PreviewSize::Small,
+                2 => PreviewSize::Large,
+                _ => return Err(ClientError::InvalidState("invalid link preview")),
+            };
+            LinkPreview::Selected {
+                url: input.string()?,
+                layout: PreviewLayout { above, size },
+            }
+        }
+        _ => return Err(ClientError::InvalidState("invalid link preview")),
+    })
 }
 
 pub(crate) struct Options {
@@ -169,20 +208,7 @@ pub(crate) fn save(
         bytes.extend_from_slice(&len.to_le_bytes());
         bytes.extend_from_slice(&quote.digest);
     }
-    match &options.preview {
-        LinkPreview::Automatic => bytes.push(0),
-        LinkPreview::Hidden => bytes.push(1),
-        LinkPreview::Selected { url, layout } => {
-            bytes.push(2);
-            bytes.push(u8::from(layout.above));
-            bytes.push(match layout.size {
-                PreviewSize::Automatic => 0,
-                PreviewSize::Small => 1,
-                PreviewSize::Large => 2,
-            });
-            write_string(&mut bytes, url);
-        }
-    }
+    write_preview(&mut bytes, &options.preview);
     if bytes.len() > MAX_STORED_BYTES {
         return Err(ClientError::InvalidState("outbox record exceeds limit"));
     }
@@ -261,25 +287,7 @@ fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, Clie
     } else {
         None
     };
-    let preview = match tag {
-        0 => LinkPreview::Automatic,
-        1 => LinkPreview::Hidden,
-        2 => {
-            let above = input.bool_u8()?;
-            let size = match input.u8()? {
-                0 => PreviewSize::Automatic,
-                1 => PreviewSize::Small,
-                2 => PreviewSize::Large,
-                _ => return Err(invalid()),
-            };
-            LinkPreview::Selected {
-                url: input.string()?,
-                layout: PreviewLayout { above, size },
-            }
-            .checked(&text, &entities)
-        }
-        _ => return Err(invalid()),
-    };
+    let preview = read_preview(&mut input, tag)?.checked(&text, &entities);
     if input.remaining() != 0 {
         return Err(invalid());
     }

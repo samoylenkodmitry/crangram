@@ -401,8 +401,13 @@ pub(crate) fn handle_edit_message(
         return DispatchFeedback::KeepDraft;
     };
     let parsed = prepare_edited_text(c, chat, message_id, &text);
+    let preview = preview.checked(&parsed.text, &parsed.entities);
+    let edit = match super::interrupted_edits::prepare(c, chat, message_id, text, &parsed, &preview)
+    {
+        Ok(edit) => edit,
+        Err(reason) => return DispatchFeedback::rejected(c, reason.into()),
+    };
     let body = parsed.text;
-    let preview = preview.checked(&body, &parsed.entities);
     let tl_entities =
         crate::rich_text::encode_entities_with_users(&body, &parsed.entities, |uid| {
             c.input_user_for(uid)
@@ -432,7 +437,12 @@ pub(crate) fn handle_edit_message(
             entities: parsed.entities,
         },
     ) {
-        Ok(_) => DispatchFeedback::Handled,
+        Ok(_) => {
+            if let Some(edit) = edit {
+                super::interrupted_edits::submitted(c, chat, message_id, edit);
+            }
+            DispatchFeedback::Handled
+        }
         Err(reason) => DispatchFeedback::rejected(c, reason),
     }
 }
@@ -1300,6 +1310,7 @@ pub(crate) fn append_message(
     mut msg: ChatMessage,
     origin: MessageOrigin,
 ) -> bool {
+    super::interrupted_edits::reconcile(c, chat, &msg);
     let key = chat.stable_key();
     if let Some(reply_id) = msg.reply_to_id
         && msg.reply_preview.is_none()
@@ -1447,6 +1458,7 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
         c.pending_doc_downloads
             .remove(&(chat.stable_key(), message_id));
     }
+    super::interrupted_edits::forget(c, |owner, id, _| owner == chat && message_ids.contains(&id));
     super::draft_reply::forget(c, chat, message_ids);
     super::effect_playback::forget(c, chat, message_ids);
     super::discussion::on_local_delete(c, chat, message_ids);
