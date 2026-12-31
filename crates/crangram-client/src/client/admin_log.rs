@@ -56,9 +56,9 @@ pub(crate) fn handle_open_or_filter(
     }
     c.admin_log_load_gen = c.admin_log_load_gen.wrapping_add(1);
     let generation = c.admin_log_load_gen;
-    let rec = c.chats.get(&cid).cloned();
-    let is_broadcast = rec.as_ref().is_some_and(|r| r.is_broadcast);
-    let can_manage_antispam = rec.as_ref().is_some_and(|r| r.can_manage_antispam);
+    let rec = c.chats.get(&cid).filter(|r| r.is_channel);
+    let is_broadcast = rec.is_some_and(|r| r.is_broadcast);
+    let can_manage_antispam = rec.is_some_and(|r| r.can_manage_antispam);
     let preserved_actors = if switching_chat {
         Vec::new()
     } else {
@@ -259,14 +259,6 @@ pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, generation: u
 
     if let enums::ChatFull::ChannelFull(full) = resp.full_chat {
         c.admin_log.antispam_enabled = full.antispam;
-    }
-    if let ChatId::Channel(cid) = chat {
-        if let Some(rec) = c.chats.get(&cid) {
-            c.admin_log.is_broadcast = rec.is_broadcast;
-            c.admin_log.can_manage_antispam = rec.can_manage_antispam;
-        } else {
-            c.admin_log.can_manage_antispam = false;
-        }
     }
     finish_load_success(c, chat, generation, AdminLogPageMode::Replace);
 }

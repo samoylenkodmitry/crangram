@@ -637,61 +637,13 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
 fn moderation_refuses_readonly_noneditable_admin_creator_and_ignores_late_replies_after_group_switch()
  {
     let readonly_supergroup = |id: i64, access_hash: i64| {
-        enums::Chat::Channel(Box::new(types::Channel {
-            creator: false,
-            left: false,
-            broadcast: false,
-            verified: false,
-            megagroup: true,
-            restricted: false,
-            signatures: false,
-            min: false,
-            scam: false,
-            has_link: false,
-            has_geo: false,
-            slowmode_enabled: false,
-            call_active: false,
-            call_not_empty: false,
-            fake: false,
-            gigagroup: false,
-            noforwards: false,
-            join_to_send: false,
-            join_request: false,
-            forum: false,
-            stories_hidden: false,
-            stories_hidden_min: false,
-            stories_unavailable: false,
-            signature_profiles: false,
-            autotranslation: false,
-            broadcast_messages_allowed: false,
-            monoforum: false,
-            forum_tabs: false,
-            in_news: false,
-            forum_sidebar: false,
-            id,
-            access_hash: Some(access_hash),
-            title: "Readonly Group".into(),
-            username: None,
-            photo: enums::ChatPhoto::Empty(types::ChatPhotoEmpty),
-            date: 1_700_000_000,
-            restriction_reason: None,
-            admin_rights: None,
-            banned_rights: None,
-            default_banned_rights: Some(MemberRestrictions::default().to_tl()),
-            participants_count: Some(20),
-            usernames: None,
-            stories_max_id: None,
-            color: None,
-            profile_color: None,
-            emoji_status: None,
-            level: None,
-            subscription_until_date: None,
-            bot_verification_icon: None,
-            send_paid_messages_stars: None,
-            linked_monoforum_id: None,
-            linked_community_id: None,
-            pinned_msg_id: None,
-        }))
+        let mut group = sample_supergroup(id, access_hash);
+        let enums::Chat::Channel(chat) = &mut group else {
+            panic!("expected a supergroup");
+        };
+        chat.creator = false;
+        chat.title = "Readonly Group".into();
+        group
     };
 
     let edit_admin_calls = Arc::new(Mutex::new(0usize));
@@ -1077,6 +1029,29 @@ fn moderation_refuses_readonly_noneditable_admin_creator_and_ignores_late_replie
     );
     assert!(app.client.snapshot_ref().group_moderation.error.is_some());
 
+    for user_id in [100, 303] {
+        app.client.dispatch(ClientCommand::EditMemberRestriction {
+            chat: g1,
+            user_id,
+            restrictions: MemberRestrictions {
+                view_messages: true,
+                ..MemberRestrictions::default()
+            },
+        });
+        app.client.tick();
+        app.client.dispatch(ClientCommand::EditMemberRank {
+            chat: g1,
+            user_id,
+            rank: "Not allowed".into(),
+        });
+        app.client.tick();
+    }
+    assert_eq!(
+        *lock(&other_mutation_calls),
+        0,
+        "locked roles cannot be changed from the members list"
+    );
+
     // 3. Switch from Group 821 (with in-flight unanswered ToggleSlowMode) to Group 822:
     //    Group 822 starts clean (not busy), loads slow_mode == 60, and a late reply for 821
     //    must NOT clobber Group 822's busy flag, slow_mode, or error.
@@ -1097,4 +1072,35 @@ fn moderation_refuses_readonly_noneditable_admin_creator_and_ignores_late_replie
     }));
     assert!(!app.client.snapshot_ref().group_moderation.busy);
     assert!(app.client.snapshot_ref().group_moderation.error.is_none());
+
+    // Revocation can arrive while this panel is still open, without another full load.
+    let push = |chat| {
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![chat],
+            date: 1_700_001_000,
+            seq: 0,
+        }
+        .to_bytes()
+    };
+    app.deliver(push(readonly_supergroup(821, 82_100)));
+    assert!(app.client.snapshot_ref().group_moderation.can_add_admins);
+    app.deliver(push(readonly_supergroup(822, 82_200)));
+    let current = &app.client.snapshot_ref().group_moderation;
+    assert!(current.loaded && current.chat == Some(g2));
+    assert!(!current.can_add_admins && !current.is_creator);
+    assert!(!current.can_ban_users && !current.can_manage_ranks);
+    app.client.dispatch(ClientCommand::SetSlowMode {
+        chat: g2,
+        seconds: 300,
+    });
+    app.client.tick();
+    assert_eq!(*lock(&other_mutation_calls), 1, "rights were revoked");
+    assert_eq!(
+        app.client.snapshot_ref().group_moderation.slow_mode_seconds,
+        60
+    );
+    app.deliver(push(sample_supergroup(822, 82_200)));
+    assert!(app.client.snapshot_ref().group_moderation.can_add_admins);
 }

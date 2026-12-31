@@ -47,52 +47,47 @@ pub(crate) struct TransferOwnershipPending {
     pub(crate) departure: OwnershipTransferDeparture,
 }
 
+/// Apply the latest chat rights to the open panel without resetting its lists or active requests.
+pub(super) fn refresh_rights(c: &mut TelegramClient, chat: ChatId) {
+    let state = &mut c.group_moderation;
+    if state.chat != Some(chat) {
+        return;
+    }
+    let (ChatId::Group(id) | ChatId::Channel(id)) = chat else {
+        return;
+    };
+    let Some(record) = c
+        .chats
+        .get(&id)
+        .filter(|r| r.is_channel == matches!(chat, ChatId::Channel(_)))
+    else {
+        return;
+    };
+    state.is_broadcast = record.is_broadcast;
+    state.can_ban_users = record.can_ban_users;
+    state.can_add_admins = record.can_add_admins;
+    state.can_manage_ranks = record.can_manage_ranks;
+    state.is_creator = record.is_creator;
+    if let Some(defaults) = record.default_banned_rights {
+        state.default_restrictions = defaults;
+    }
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+}
+
 pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
     if matches!(chat, ChatId::User(_) | ChatId::Secret(_)) {
         return;
     }
-    let rec = match chat {
-        ChatId::Group(cid) | ChatId::Channel(cid) => c.chats.get(&cid).cloned(),
-        _ => None,
-    };
-    let is_broadcast = rec.as_ref().is_some_and(|r| r.is_broadcast);
-    let can_ban_users = rec.as_ref().is_some_and(|r| r.can_ban_users);
-    let can_add_admins = rec.as_ref().is_some_and(|r| r.can_add_admins);
-    let can_manage_ranks = rec.as_ref().is_some_and(|r| r.can_manage_ranks);
-    let is_creator = rec.as_ref().is_some_and(|r| r.is_creator);
-    let default_restrictions = rec
-        .as_ref()
-        .and_then(|r| r.default_banned_rights)
-        .unwrap_or_default();
-
     c.moderation_user_cache.clear();
     c.group_moderation = GroupModerationState {
         chat: Some(chat),
-        is_broadcast,
-        loaded: false,
         loading: true,
-        loading_more: false,
         busy: has_pending_mutations(&c.pending_rpcs, chat),
-        error: None,
-        status_message: None,
-        slow_mode_seconds: 0,
-        can_ban_users,
-        can_add_admins,
-        can_manage_ranks,
         self_user_id: c.session.user_id,
-        is_creator,
-        self_rank: String::new(),
-        default_restrictions,
-        admins: Vec::new(),
-        has_more_admins: false,
-        restricted: Vec::new(),
-        has_more_restricted: false,
-        banned: Vec::new(),
-        has_more_banned: false,
-        guard_policy: crate::GuardJoinPolicy::Disabled,
-        guard_bot_id: None,
-        guard_bot_name: None,
+        ..GroupModerationState::default()
     };
+    refresh_rights(c, chat);
+    let is_broadcast = c.group_moderation.is_broadcast;
 
     if !c.link.is_ready() {
         c.group_moderation.loading = false;
@@ -309,23 +304,6 @@ pub(crate) fn on_moderation_full_result(c: &mut TelegramClient, chat: ChatId, bo
         enums::ChatFull::CommunityFull(_) => {}
     }
 
-    if let ChatId::Group(cid) | ChatId::Channel(cid) = chat {
-        if let Some(rec) = c.chats.get(&cid) {
-            c.group_moderation.is_broadcast = rec.is_broadcast;
-            c.group_moderation.can_ban_users = rec.can_ban_users;
-            c.group_moderation.can_add_admins = rec.can_add_admins;
-            c.group_moderation.can_manage_ranks = rec.can_manage_ranks;
-            c.group_moderation.is_creator = rec.is_creator;
-            if let Some(defaults) = rec.default_banned_rights {
-                c.group_moderation.default_restrictions = defaults;
-            }
-        } else {
-            c.group_moderation.can_ban_users = false;
-            c.group_moderation.can_add_admins = false;
-            c.group_moderation.can_manage_ranks = false;
-            c.group_moderation.is_creator = false;
-        }
-    }
     sync_self_moderation_fields(c);
     let still_loading = has_pending_loads(&c.pending_rpcs, chat);
     c.group_moderation.loading = still_loading;
@@ -590,6 +568,10 @@ pub(crate) fn handle_edit_admin_role(
     if !require_admin_permission(c, chat) {
         return;
     }
+    if c.session.user_id == Some(user_id) {
+        set_error(c, "You cannot change your own administrator role");
+        return;
+    }
     if let Some(existing) = c
         .group_moderation
         .admins
@@ -711,6 +693,10 @@ pub(crate) fn handle_edit_member_restriction(
     restrictions: MemberRestrictions,
 ) {
     if !require_ban_permission(c, chat) {
+        return;
+    }
+    if !c.group_moderation.can_target_member(user_id) {
+        set_error(c, "You cannot restrict this member");
         return;
     }
     let ChatId::Channel(cid) = chat else {
@@ -1035,7 +1021,9 @@ fn require_rank_permission_for(c: &mut TelegramClient, chat: ChatId, user_id: i6
     }
     let self_allowed =
         c.session.user_id == Some(user_id) && c.group_moderation.can_edit_self_rank();
-    if !c.group_moderation.can_manage_ranks && !self_allowed {
+    if !self_allowed
+        && (!c.group_moderation.can_manage_ranks || !c.group_moderation.can_target_member(user_id))
+    {
         set_error(c, "You do not have permission to edit member tags");
         return false;
     }
@@ -1048,9 +1036,7 @@ fn sync_self_moderation_fields(c: &mut TelegramClient) {
     };
     c.group_moderation.self_user_id = Some(me);
     if let Some(admin) = c.group_moderation.admins.iter().find(|a| a.user_id == me) {
-        if admin.is_creator {
-            c.group_moderation.is_creator = true;
-        }
+        // An older participant page must not restore rights revoked by a chat update.
         c.group_moderation.self_rank.clone_from(&admin.rank);
     }
 }

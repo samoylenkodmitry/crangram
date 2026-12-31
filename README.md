@@ -792,7 +792,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Search, invite and remove members | Tested | The member panel checks permissions and loads more results. | [UI](crates/crangram-ui/tests/member_actions.rs) |
 | Edit default permissions and slow mode | Tested | The panel prevents changes before settings load. | [UI](crates/crangram-ui/tests/group_moderation.rs) |
 | Edit administrators and custom titles | Tested | The client submits changes to administrator rights and ranks. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
-| Respect administrator hierarchy | Partial | Read-only controls have coverage. Recheck noneditable targets after a rights change. | [UI](crates/crangram-ui/tests/group_moderation.rs) |
+| Respect administrator hierarchy | Tested | The open panel applies new chat rights. Loss of permission cancels pending confirmations. The client blocks changes to owners and protected administrators from the member list. | [UI](crates/crangram-ui/tests/group_moderation.rs) · [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
 | Review restrictions and bans | Tested | The client pages lists and updates restrictions. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
 | Give members custom tags | Tested | Supports both administrator member tags and self-assigned group tags (`messages.editChatParticipantRank`) when group default permissions allow editing own rank. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 | Transfer group ownership | Tested | Creator confirmation panel with optional 2FA SRP password and "Leave group after transfer" toggle commits `messages.editChatCreator` and leaves on confirmation when chosen. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
@@ -801,7 +801,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Request another page of invites | Tested | The client checks exact cursors for second pages. | [Client](crates/crangram-client/tests/transfers/invite_links.rs) |
 | Scroll through large invite lists | Device | Check active, revoked and pending request pages on a phone. | [UI](crates/crangram-ui/tests/invite_links.rs) |
 | Filter recent administrator actions | Tested | The log supports filtering and pagination. | [UI](crates/crangram-ui/tests/admin_log.rs) |
-| Configure antispam and challenge mistakes | Partial | The UI dispatches controls and guards read-only users. Check server permissions. | [UI](crates/crangram-ui/tests/admin_log.rs) · [Client](crates/crangram-client/tests/transfers/admin_log.rs) |
+| Configure antispam and challenge mistakes | Partial | The open log applies changed permissions to anti-spam controls and false-positive reports. Live server enforcement still needs verification. | [UI](crates/crangram-ui/tests/admin_log.rs) · [Client](crates/crangram-client/tests/transfers/admin_log.rs) |
 
 </details>
 

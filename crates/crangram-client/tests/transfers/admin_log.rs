@@ -758,6 +758,37 @@ fn admin_log_readonly_blocks_antispam_and_busy_guards_duplicate_writes() {
         s.loaded && s.chat == Some(editable) && s.can_manage_antispam
     }));
 
+    // A new channel record can revoke access without closing the log.
+    let changed = |chat| {
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![chat],
+            date: 1_700_001_000,
+            seq: 0,
+        }
+        .to_bytes()
+    };
+    app.deliver(changed(sample_channel(981, 98_100, "Readonly Log", false)));
+    assert!(app.client.snapshot_ref().admin_log.can_manage_antispam);
+    app.deliver(changed(sample_channel(982, 98_200, "Editable Log", false)));
+    let log = &app.client.snapshot_ref().admin_log;
+    assert!(log.loaded && log.chat == Some(editable));
+    assert!(!log.can_manage_antispam);
+    app.client.dispatch(ClientCommand::SetChannelAntiSpam {
+        chat: editable,
+        enabled: true,
+    });
+    app.client
+        .dispatch(ClientCommand::ReportAntiSpamFalsePositive {
+            chat: editable,
+            msg_id: 55,
+        });
+    app.client.tick();
+    assert_eq!(*lock(&mutations), 0);
+    app.deliver(changed(sample_channel(982, 98_200, "Editable Log", true)));
+    assert!(app.client.snapshot_ref().admin_log.can_manage_antispam);
+
     app.client.dispatch(ClientCommand::SetChannelAntiSpam {
         chat: editable,
         enabled: true,

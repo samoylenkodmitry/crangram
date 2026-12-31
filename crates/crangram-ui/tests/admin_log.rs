@@ -164,8 +164,16 @@ fn admin_log_readonly_disables_antispam_and_false_positive_controls() {
 
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
-    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-
+    let mut editable = snap.clone();
+    editable.admin_log.can_manage_antispam = true;
+    let updates = coroflow::MutableStateFlow::new(editable.clone());
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(editable.clone(), observer, None);
+    robot.find_by_tag("admin-log-event-1051").assert_exists();
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("admin-log-event-1051").assert_exists();
     let _ = robot.find_by_tag("admin-log-antispam-toggle").click();
     let _ = robot.find_by_tag("admin-log-report-fp-778").click();
     robot.wait_for_motion();
@@ -174,4 +182,10 @@ fn admin_log_readonly_disables_antispam_and_false_positive_controls() {
         "read-only admin log must disable antispam toggle and false-positive report, got {:?}",
         *commands.borrow()
     );
+    updates.set(editable);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("admin-log-antispam-toggle").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SetChannelAntiSpam { chat, enabled:true } if *chat == group)));
 }

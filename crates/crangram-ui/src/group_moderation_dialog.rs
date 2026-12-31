@@ -10,12 +10,12 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
         RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
-        key, remember, rememberMutableStateOf,
+        key, mutableStateOf, remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
@@ -47,9 +47,35 @@ pub(crate) fn GroupModerationDialog(
     let on_close = Callback::new(move || vm.get().on_close());
     let active_tab = rememberMutableStateOf(|| ModerationTab::Permissions);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
-    let confirm_demote = rememberMutableStateOf(|| Option::<i64>::None);
-    let confirm_transfer = rememberMutableStateOf(|| Option::<i64>::None);
-    let confirm_ban = rememberMutableStateOf(|| Option::<i64>::None);
+    let confirm_demote = rememberKeyed(chat, |_| mutableStateOf(None::<i64>));
+    let confirm_transfer = rememberKeyed(chat, |_| mutableStateOf(None::<i64>));
+    let confirm_ban = rememberKeyed(chat, |_| mutableStateOf(None::<i64>));
+    // A later promotion must start a new confirmation, even for the same target.
+    CollectFlow(chat, vm.get().state(), move |current| {
+        if let Some(id) = confirm_demote.get()
+            && (!current.can_add_admins
+                || !current.can_target_member(id)
+                || !current.admins.iter().any(|entry| entry.user_id == id))
+        {
+            confirm_demote.set(None);
+        }
+        if let Some(id) = confirm_transfer.get()
+            && (!current.is_creator
+                || !current
+                    .admins
+                    .iter()
+                    .any(|entry| entry.user_id == id && !entry.is_creator))
+        {
+            confirm_transfer.set(None);
+        }
+        if let Some(id) = confirm_ban.get()
+            && (!current.can_ban_users
+                || !current.can_target_member(id)
+                || !current.restricted.iter().any(|entry| entry.user_id == id))
+        {
+            confirm_ban.set(None);
+        }
+    });
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let state = state.clone();
@@ -75,22 +101,14 @@ pub(crate) fn GroupModerationDialog(
                     Row(
                         Modifier::empty().fill_max_width(),
                         RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            Row(
-                                Modifier::empty(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    VectorIcon(IconKind::Shield, palette.accent_text, 18.0);
-                                    Text(
-                                        "Moderation & Permissions",
-                                        Modifier::empty(),
-                                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
-                                    );
-                                },
+                            VectorIcon(IconKind::Shield, palette.accent_text, 18.0);
+                            Text(
+                                "Moderation & Permissions",
+                                Modifier::empty().weight(1.0),
+                                text_style(16.0, FontWeight::BOLD, palette.text_primary),
                             );
                             let close_btn = close_hdr.clone();
                             VectorIconButtonWithModifier(
@@ -420,9 +438,10 @@ fn AdminsSection(
         );
         return;
     }
-    let can_edit_admins = state.can_add_admins && !state.busy;
     let can_transfer = state.is_creator && !state.busy;
     for entry in state.admins.iter().cloned() {
+        let can_edit_admins =
+            state.can_add_admins && !state.busy && state.self_user_id != Some(entry.user_id);
         key(entry.user_id, move || {
             AdminRow(
                 chat,
@@ -534,11 +553,11 @@ fn AdminRow(
                 );
                 let rank_save = current_rank.clone();
                 let rights = entry.rights;
-                Row(
+                FlowRow(
                     Modifier::empty().fill_max_width(),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    FlowSpec::new()
+                        .main_axis_spacing(8.0)
+                        .cross_axis_spacing(8.0),
                     move || {
                         let r_val = rank_save.clone();
                         PillButtonEnabled(
@@ -611,9 +630,10 @@ fn RestrictedSection(
         );
         return;
     }
-    let can_ban = state.can_ban_users && !state.busy;
-    let can_rank = state.can_manage_ranks && !state.busy;
     for entry in state.restricted.iter().cloned() {
+        let editable = !state.busy && state.can_target_member(entry.user_id);
+        let can_ban = state.can_ban_users && editable;
+        let can_rank = state.can_manage_ranks && editable;
         key(entry.user_id, move || {
             RestrictedRow(
                 chat,
@@ -684,20 +704,22 @@ fn RestrictedRow(
                 text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
                 single_line_options(),
             );
-            StyledTextField(
-                tag_field,
-                InputFieldSpec::single_line("Member tag (max 16 chars)"),
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag(format!("mod-member-tag-input-{uid}")),
-                palette,
-            );
+            if actions.can_rank {
+                StyledTextField(
+                    tag_field,
+                    InputFieldSpec::single_line("Member tag (max 16 chars)"),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(format!("mod-member-tag-input-{uid}")),
+                    palette,
+                );
+            }
             let tag_save = tag_now.clone();
-            Row(
+            FlowRow(
                 Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                FlowSpec::new()
+                    .main_axis_spacing(8.0)
+                    .cross_axis_spacing(8.0),
                 move || {
                     let t = tag_save.clone();
                     PillButtonEnabled(
@@ -768,9 +790,9 @@ fn BannedSection(
         );
         return;
     }
-    let can_unban = state.can_ban_users && !state.busy;
     for entry in state.banned.iter().cloned() {
         let uid = entry.user_id;
+        let can_unban = state.can_ban_users && !state.busy && state.can_target_member(uid);
         let name = entry.name;
         key(uid, move || {
             let n = name.clone();
@@ -849,13 +871,9 @@ fn TabChip(
     };
     let text = label.to_owned();
     Box(
-        crate::glass::pill(
-            Modifier::empty()
-                .test_tag(tag)
-                .clickable(move |_: Point| on_click.call())
-                .padding_symmetric(10.0, 5.0),
-            bg,
-        ),
+        crate::glass::pill(Modifier::empty().test_tag(tag), bg)
+            .clickable(move |_: Point| on_click.call())
+            .padding_symmetric(10.0, 5.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             Text(
