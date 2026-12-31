@@ -93,6 +93,14 @@ pub(crate) struct ChatUiState {
 }
 
 impl ChatUiState {
+    pub(crate) fn contact_policy(&self, chat: ChatId) -> crangram_client::ContactPolicy {
+        if self.active_chat == Some(chat) && matches!(chat, ChatId::User(_)) {
+            self.messages.active_contact_policy
+        } else {
+            crangram_client::ContactPolicy::Free
+        }
+    }
+
     pub(crate) fn draft_target(&self, chat: ChatId) -> DraftTarget {
         let topic_id = self
             .messages
@@ -835,8 +843,14 @@ impl ChatViewModel {
         }
     }
 
+    pub(crate) fn on_refresh_contact_policy(&self) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshContactPolicy(self.chat));
+    }
+
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
         if !self.connection().value().can_submit_message()
+            || !self.ui_state.value().contact_policy(chat).can_send()
             || self.scheduled_send().value() == ScheduledSend::Pending
             || self.pending_text.borrow().is_some()
         {
@@ -1676,6 +1690,47 @@ impl ChatViewModel {
             .dispatch(ClientCommand::OpenBotRequestedPeerPicker(request));
     }
 
+    pub(crate) fn on_review_invoice(&self, source: i64) {
+        self.telegram.dispatch(ClientCommand::ReviewInvoice {
+            chat: self.chat,
+            source,
+        });
+    }
+
+    pub(crate) fn on_check_order(&self, session: u64, details: crangram_client::OrderDetails) {
+        self.telegram
+            .dispatch(ClientCommand::CheckOrder { session, details });
+    }
+
+    pub(crate) fn on_choose_shipping(&self, session: u64, id: String) {
+        self.telegram
+            .dispatch(ClientCommand::ChooseShipping { session, id });
+    }
+
+    pub(crate) fn on_edit_order(&self, session: u64) {
+        self.telegram.dispatch(ClientCommand::EditOrder(session));
+    }
+
+    pub(crate) fn on_close_checkout(&self, session: u64) {
+        self.telegram
+            .dispatch(ClientCommand::CloseCheckout(session));
+    }
+
+    pub(crate) fn on_open_receipt(&self, chat: ChatId, source: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenPaymentReceipt { chat, source });
+    }
+
+    pub(crate) fn on_contact_seller(&self, bot_id: i64) {
+        self.on_close_receipt();
+        self.telegram
+            .dispatch(ClientCommand::OpenChat(Some(ChatId::User(bot_id))));
+    }
+
+    pub(crate) fn on_close_receipt(&self) {
+        self.telegram.dispatch(ClientCommand::ClosePaymentReceipt);
+    }
+
     pub(crate) fn on_dismiss_bot_callback_feedback(&self) {
         self.telegram
             .dispatch(ClientCommand::DismissBotCallbackFeedback);
@@ -2065,6 +2120,13 @@ impl ChatViewModel {
             return;
         }
         self.telegram.dispatch(ClientCommand::LoadOlderHistory);
+    }
+
+    pub(crate) fn on_paid_previews_visible(&self, visible: Vec<i64>) {
+        self.telegram.dispatch(ClientCommand::RefreshPaidPreviews {
+            chat: self.chat,
+            visible,
+        });
     }
 
     pub(crate) fn on_mark_read(&self, chat: ChatId, max_id: i64) {

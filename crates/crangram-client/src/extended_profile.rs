@@ -244,6 +244,10 @@ pub struct ExtendedProfileView {
 pub struct SelfExtendedProfileState {
     /// Read-only Stars balance requested for this signed-in account.
     pub stars_balance: crate::StarsBalance,
+    /// Activity loaded by the current account's transaction history page.
+    pub stars_history: crate::StarsHistory,
+    /// Recurring Stars payments for this account.
+    pub stars_subscriptions: crate::StarsSubscriptions,
     /// Whether `users.getFullUser(self)` has loaded at least once.
     pub loaded: bool,
     /// Whether initial or refresh load is in flight.

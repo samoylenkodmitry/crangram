@@ -131,7 +131,17 @@ mod cdn;
 mod channel_direct_messages;
 mod channel_feed;
 pub mod chat_settings;
+mod contact_policy;
+pub use contact_policy::ContactPolicy;
+mod checkout;
+pub use checkout::{
+    Checkout, CheckoutStatus, ContactField, InvoiceOffer, InvoiceReview, OrderDetails, OrderQuote,
+    PriceLine, ShippingChoice,
+};
 mod invoice;
+mod paid_media;
+pub use paid_media::PaidPreviewItem;
+mod payment_receipt;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
     ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
@@ -142,6 +152,7 @@ pub use channel_feed::{
     FeedChannelVisibility, FeedInterestCategory, FeedPostEntry, FeedPostFeedback,
     HiddenFeedChannel,
 };
+pub use payment_receipt::{PaymentReceipt, ReceiptDetails, ReceiptSeller, ReceiptStatus};
 mod chat_stats;
 pub use chat_stats::{
     BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,
@@ -203,6 +214,11 @@ pub use emoji_suggestions::{
 };
 pub mod error;
 pub mod extended_profile;
+mod stars_history;
+pub use stars_history::{
+    StarSubscription, StarTransaction, StarTransferStatus, StarsHistory, StarsList, StarsPage,
+    StarsSubscriptions, SubscriptionStatus,
+};
 mod stars_balance;
 pub use stars_balance::{StarAmount, StarsBalance};
 mod fact_check;

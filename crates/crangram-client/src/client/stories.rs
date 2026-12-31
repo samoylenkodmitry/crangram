@@ -18,10 +18,7 @@ use crate::{
     StoryMediaKind, StoryMuteAction, StoryPinAction, StoryPublishUpload, StoryStepDirection,
     StoryViewerRow, StoryViewersPage, StoryViewersState,
     media::{NewUpload, UploadPayload},
-    updates::{
-        expand_stripped_jpeg, extract_chat_record, extract_user_record, peer_display_name,
-        peer_to_chat_id,
-    },
+    updates::{expand_stripped_jpeg, extract_chat_record, peer_display_name, peer_to_chat_id},
     validate_story_draft,
 };
 
@@ -163,13 +160,7 @@ pub(crate) fn on_all_stories(c: &mut TelegramClient, mode: TrayFetchMode, seq: u
                     resp_chats.insert(rec.id, rec);
                 }
             }
-            let mut resp_users = HashMap::new();
-            for u in &all.users {
-                if let Some(rec) = extract_user_record(u, 0) {
-                    c.users.insert(rec.id, rec.clone());
-                    resp_users.insert(rec.id, rec);
-                }
-            }
+            sync::ingest_users_chats(c, &all.users, &[]);
 
             let self_uid = c.session.user_id;
             let mut parsed = Vec::new();
@@ -183,8 +174,8 @@ pub(crate) fn on_all_stories(c: &mut TelegramClient, mode: TrayFetchMode, seq: u
                 if stories.is_empty() {
                     continue;
                 }
-                let title = resolve_peer_title(c, &resp_users, &resp_chats, &ps.peer);
-                let username = resolve_peer_username(c, &resp_users, &resp_chats, peer);
+                let title = peer_display_name(&c.users, &c.chats, &ps.peer);
+                let username = resolve_peer_username(c, &resp_chats, peer);
                 let is_self = matches!(peer, ChatId::User(uid) if Some(uid) == self_uid);
                 let key = peer.stable_key();
                 parsed.push(PeerStoriesTrayItem {
@@ -1324,24 +1315,15 @@ pub(crate) fn on_story_views_list(
         return;
     };
 
-    let mut resp_users = HashMap::new();
-    for u in &resp.users {
-        if let Some(rec) = extract_user_record(u, 0) {
-            c.users.insert(rec.id, rec.clone());
-            resp_users.insert(rec.id, rec);
-        }
-    }
+    sync::ingest_users_chats(c, &resp.users, &[]);
 
     let mut parsed_rows = Vec::new();
     for view in resp.views {
         if let enums::StoryView::StoryView(v) = view {
-            let display_name = resp_users
-                .get(&v.user_id)
-                .or_else(|| c.users.get(&v.user_id))
-                .map_or_else(
-                    || format!("User {}", v.user_id),
-                    crate::updates::UserRecord::display_name,
-                );
+            let display_name = c.users.get(&v.user_id).map_or_else(
+                || format!("User {}", v.user_id),
+                crate::updates::UserRecord::display_name,
+            );
             parsed_rows.push(StoryViewerRow {
                 user_id: v.user_id,
                 display_name,
@@ -1548,48 +1530,13 @@ fn input_peer_for_story(c: &TelegramClient, peer: ChatId) -> Option<enums::Input
     c.input_peer_for(peer)
 }
 
-fn resolve_peer_title(
-    c: &TelegramClient,
-    resp_users: &HashMap<i64, crate::updates::UserRecord>,
-    resp_chats: &HashMap<i64, crate::updates::ChatRecord>,
-    peer: &enums::Peer,
-) -> String {
-    match peer {
-        enums::Peer::User(u) => resp_users
-            .get(&u.user_id)
-            .or_else(|| c.users.get(&u.user_id))
-            .map_or_else(
-                || peer_display_name(resp_users, resp_chats, peer),
-                crate::updates::UserRecord::display_name,
-            ),
-        enums::Peer::Channel(ch) => resp_chats
-            .get(&ch.channel_id)
-            .or_else(|| c.chats.get(&ch.channel_id))
-            .map_or_else(
-                || peer_display_name(resp_users, resp_chats, peer),
-                |r| r.title.clone(),
-            ),
-        enums::Peer::Chat(ch) => resp_chats
-            .get(&ch.chat_id)
-            .or_else(|| c.chats.get(&ch.chat_id))
-            .map_or_else(
-                || peer_display_name(resp_users, resp_chats, peer),
-                |r| r.title.clone(),
-            ),
-    }
-}
-
 fn resolve_peer_username(
     c: &TelegramClient,
-    resp_users: &HashMap<i64, crate::updates::UserRecord>,
     resp_chats: &HashMap<i64, crate::updates::ChatRecord>,
     peer: ChatId,
 ) -> Option<String> {
     match peer {
-        ChatId::User(uid) => resp_users
-            .get(&uid)
-            .or_else(|| c.users.get(&uid))
-            .and_then(|u| u.username.clone()),
+        ChatId::User(uid) => c.users.get(&uid).and_then(|u| u.username.clone()),
         ChatId::Channel(cid) | ChatId::Group(cid) => resp_chats
             .get(&cid)
             .or_else(|| c.chats.get(&cid))

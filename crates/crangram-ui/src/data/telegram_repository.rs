@@ -71,6 +71,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) source: Option<ChatId>,
     pub(crate) has_discussion: bool,
     pub(crate) active_messages: Arc<[ChatMessage]>,
+    pub(crate) stale_paid_previews: Arc<[i64]>,
     pub(crate) interrupted_edits: Arc<[crangram_client::InterruptedEdit]>,
     pub(crate) active_draft_reply: Option<crangram_client::AttachmentReply>,
     pub(crate) active_draft_external: Option<crangram_client::SelectedQuote>,
@@ -99,6 +100,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) active_forum_topic_id: Option<i32>,
     pub(crate) forum_topic_layout: crangram_client::ForumTopicLayout,
     pub(crate) active_private_no_forwards: Option<crangram_client::PrivateNoForwardsState>,
+    pub(crate) active_contact_policy: crangram_client::ContactPolicy,
     pub(crate) interactive_emoji: Option<crangram_client::InteractiveEmojiPlayback>,
 }
 
@@ -173,6 +175,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
     MessagesSlice {
         source: snap.active_chat,
         has_discussion: snap.has_discussion,
+        stale_paid_previews: Arc::from(snap.stale_paid_previews.as_slice()),
         active_messages: Arc::from(snap.active_messages.as_slice()),
         active_draft_reply: snap.active_draft_reply.clone(),
         active_draft_external: snap.active_draft_external.clone(),
@@ -205,6 +208,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         active_forum_topic_id: snap.active_forum_topic_id,
         forum_topic_layout: snap.forum_topic_layout,
         active_private_no_forwards: snap.active_private_no_forwards,
+        active_contact_policy: snap.active_contact_policy,
         interactive_emoji: snap.interactive_emoji.clone(),
     }
 }

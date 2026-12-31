@@ -66,6 +66,10 @@ impl SyncState {
 /// Cached minimal Telegram user metadata indexed by user ID.
 #[derive(Clone, Debug)]
 pub struct UserRecord {
+    /// Public price and Premium requirement before account-specific exceptions.
+    pub(crate) contact_hint: (Option<i64>, bool),
+    /// Result of a full profile lookup, scoped to the account's user cache.
+    pub(crate) contact_policy: Option<crate::ContactPolicy>,
     /// Telegram user ID.
     pub id: i64,
     /// Access hash for RPC calls.
@@ -637,6 +641,8 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
             .map(|entry| entry.username.clone())
     });
     Some(UserRecord {
+        contact_hint: (u.send_paid_messages_stars, u.contact_require_premium),
+        contact_policy: None,
         id: u.id,
         access_hash: u.access_hash.unwrap_or(0),
         first_name: u.first_name.clone().unwrap_or_default(),
@@ -1858,8 +1864,11 @@ pub fn extract_chat_message(
                 DeliveryState::Read
             };
             let is_ephemeral = matches!(attachment, Some(MessageAttachment::EphemeralMedia(_)));
+            let own_protected = m.noforwards
+                || is_ephemeral
+                || matches!(&m.media, Some(enums::MessageMedia::PaidMedia(_)));
             let chat_msg = ChatMessage {
-                protected: m.noforwards || is_ephemeral || chat_protected(chat, chats),
+                protected: own_protected || chat_protected(chat, chats),
                 comments: m
                     .replies
                     .as_ref()
@@ -1895,7 +1904,7 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
-                own_protected: m.noforwards || is_ephemeral,
+                own_protected,
                 auto_download,
                 deferred_download,
                 ephemeral_download,
@@ -2214,6 +2223,7 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
                 "Requested to allow sharing".to_owned()
             }
         }
+        Some(MessageAttachment::PaidPreview { price, .. }) => format!("Locked media · {price}"),
         Some(MessageAttachment::InfoCard { badge, title, .. }) => {
             if title.is_empty() {
                 badge.clone()
@@ -2667,6 +2677,12 @@ pub(crate) fn extract_media(
     Option<DownloadTarget>,
     Option<DownloadTarget>,
 ) {
+    let media = match media {
+        enums::MessageMedia::PaidMedia(post) => {
+            crate::paid_media::single(&post.extended_media).unwrap_or(media)
+        }
+        other => other,
+    };
     match media {
         enums::MessageMedia::Photo(p) => {
             let Some(enums::Photo::Photo(photo)) = p.photo.as_ref() else {
@@ -2878,15 +2894,7 @@ pub(crate) fn extract_media(
             None,
         ),
         enums::MessageMedia::Invoice(inv) => (Some(crate::invoice::preview(inv)), None, None),
-        enums::MessageMedia::PaidMedia(pm) => (
-            Some(MessageAttachment::InfoCard {
-                badge: "PAID MEDIA".to_owned(),
-                title: format!("{} Telegram Stars", pm.stars_amount),
-                subtitle: format!("{} media item(s)", pm.extended_media.len()),
-            }),
-            None,
-            None,
-        ),
+        enums::MessageMedia::PaidMedia(pm) => (Some(crate::paid_media::summary(pm)), None, None),
         enums::MessageMedia::VideoStream(_) => (
             Some(MessageAttachment::InfoCard {
                 badge: "LIVE STREAM".to_owned(),

@@ -912,6 +912,8 @@ pub(crate) fn on_self_mutation_error(c: &mut TelegramClient, err: &RpcErrorInfo)
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     super::stars_balance::failed(c, c.stars_balance_seq);
+    super::stars_history::failed(c, c.stars_history_seq);
+    super::stars_history::subscriptions_failed(c, c.stars_subscriptions_seq);
     c.common_chats_seq = c.common_chats_seq.wrapping_add(1);
     c.saved_music_seq = c.saved_music_seq.wrapping_add(1);
     c.self_extended_seq = c.self_extended_seq.wrapping_add(1);

@@ -221,6 +221,10 @@ pub(crate) fn handle_send_attachment(
     caption: String,
 ) {
     let chat = target.chat;
+    if super::contact_policy::reject(c, chat) {
+        return;
+    }
+
     if target != super::DraftTarget::active(c, chat) {
         c.status_banner = Some("The selected topic changed. Choose the attachment again.".into());
         c.mark_dirty_slices(DirtySlices::BANNER);

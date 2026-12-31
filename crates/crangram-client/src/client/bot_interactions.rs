@@ -47,6 +47,10 @@ pub(crate) struct BotRuntimeStore {
     pub(crate) inline_seq: u64,
     pub(crate) start_seq: u64,
     pub(crate) callback_seq: u64,
+    pub(crate) checkout_seq: u64,
+    pub(crate) checkout: Option<crate::Checkout>,
+    pub(crate) receipt_seq: u64,
+    pub(crate) receipt: Option<crate::PaymentReceipt>,
     pub(crate) callback_in_flight: Option<(ChatId, i64)>,
     pub(crate) callback_feedback: Option<BotCallbackFeedback>,
     pub(crate) inline_query: InlineQueryState,
@@ -101,6 +105,15 @@ pub(crate) fn ingest_message_markup(
     message: &types::Message,
 ) {
     let key = chat.stable_key();
+    if c.bot_store
+        .checkout
+        .as_ref()
+        .is_some_and(|v| v.chat == chat && v.source == message_id)
+        && (message.edit_date.is_some()
+            || !matches!(&message.media,Some(enums::MessageMedia::Invoice(i)) if i.receipt_msg_id.is_none()))
+    {
+        super::checkout::dismiss(c);
+    }
     let Some(markup) = message.reply_markup.as_ref() else {
         c.bot_store.remove_inline_keyboard(key, message_id);
         return;
@@ -109,14 +122,23 @@ pub(crate) fn ingest_message_markup(
         enums::ReplyMarkup::ReplyInlineMarkup(inline) => {
             let mut rows = decode_inline_rows(&inline.rows);
             if let Some(enums::MessageMedia::Invoice(invoice)) = message.media.as_ref()
-                && let Some(receipt) = crate::invoice::receipt(invoice)
                 && let Some(button) = rows
                     .iter_mut()
                     .flatten()
                     .find(|button| button.action == InlineButtonAction::Buy)
             {
-                button.text = "Receipt".into();
-                button.action = InlineButtonAction::Receipt(receipt);
+                if let Some(receipt) = crate::invoice::receipt(invoice) {
+                    button.text = "Receipt".into();
+                    button.action = InlineButtonAction::Receipt(receipt);
+                } else if invoice.receipt_msg_id.is_none() && invoice.total_amount > 0 {
+                    button.text = "Review order".into();
+                    button.action = InlineButtonAction::ReviewInvoice(crate::InvoiceOffer {
+                        currency: invoice.currency.clone(),
+                        amount: invoice.total_amount,
+                        test: invoice.test,
+                        shipping: invoice.shipping_address_requested,
+                    });
+                }
             }
             if rows.is_empty() {
                 c.bot_store.remove_inline_keyboard(key, message_id);
@@ -241,21 +263,9 @@ pub(crate) fn on_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
             .bot_store
             .commands_by_chat
             .contains_key(&ChatId::User(uid).stable_key())
-        && let Some(user) = c.users.get(&uid)
         && c.link.is_ready()
     {
-        let req = functions::users::GetFullUser {
-            id: enums::InputUser::InputUser(types::InputUser {
-                user_id: uid,
-                access_hash: user.access_hash,
-            }),
-        };
-        c.send_rpc_tracked(
-            &req,
-            PendingRpc::GetFullUser {
-                chat: ChatId::User(uid),
-            },
-        );
+        super::contact_policy::request(c, ChatId::User(uid));
     }
 }
 
@@ -704,6 +714,8 @@ pub(crate) fn on_rpc_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    super::payment_receipt::failed(c, c.bot_store.receipt_seq);
+    super::checkout::failed(c, c.bot_store.checkout_seq, "OFFLINE");
     let had_work = c.bot_store.starting_bot
         || c.bot_store.callback_in_flight.is_some()
         || c.bot_store.inline_query.loading;
@@ -753,6 +765,18 @@ pub(crate) fn snapshot_for_active(
         force_reply: c.bot_store.force_replies.get(&key).cloned(),
         callback_in_flight: c.bot_store.callback_in_flight,
         callback_feedback: c.bot_store.callback_feedback.clone(),
+        checkout: c
+            .bot_store
+            .checkout
+            .as_ref()
+            .filter(|view| view.chat == chat)
+            .cloned(),
+        receipt: c
+            .bot_store
+            .receipt
+            .as_ref()
+            .filter(|receipt| receipt.chat == chat)
+            .cloned(),
         inline_query: c.bot_store.inline_query.clone(),
         starting_bot: c.bot_store.starting_bot,
         status_message: c.bot_store.status_message.clone(),

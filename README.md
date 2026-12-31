@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **597 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **625 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -50,22 +50,25 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 - [#204](https://github.com/samoylenkodmitry/crangram/pull/204) adds timed mutes to the [forum menu](crates/crangram-ui/tests/forum_topics.rs). The [client](crates/crangram-client/tests/transfers/topic_actions.rs) checks the server response before changing the topic. See G02 in #39.
 - [#205](https://github.com/samoylenkodmitry/crangram/pull/205) adds a confirmation step. [Incoming Telegram links](crates/crangram-ui/tests/notification_taps.rs) show a destination and the active account before navigation. A change of account dismisses the prompt. See M16 and X04 in #39.
 - [#206](https://github.com/samoylenkodmitry/crangram/pull/206) adds file recovery. [Resume upload](crates/crangram-client/tests/transfers/offline_composer/resume.rs) continues an interrupted cloud document after a restart. The [composer](crates/crangram-ui/tests/composer.rs) distinguishes a paused upload from a missing delivery receipt. See A12 in #39.
-- Invoice previews use [Telegram’s currency metadata](https://core.telegram.org/bots/payments/currencies.json). Receipt buttons open the existing message. Channel inboxes show the current Stars price for a direct message. Checkout and paid sending remain disabled. See E02 and E03 in #39.
-- Settings shows the [Stars balance](https://core.telegram.org/method/payments.getStarsStatus) on request. The [client](crates/crangram-client/tests/transfers/stars_balance.rs) keeps fractional amounts and accepts a newer Telegram update during a refresh. Switching accounts clears the balance. See E03 in #39.
+- Invoice previews use [Telegram’s currency metadata](https://core.telegram.org/bots/payments/currencies.json). The [Receipt button](https://core.telegram.org/method/payments.getPaymentReceipt) opens read-only payment details. View message returns to the original receipt. Channel inboxes show the current Stars price for a direct message. Unpaid invoices support order review and delivery quotes. Payment submission and paid sending remain disabled. See E02 and E03 in #39.
+- [#207](https://github.com/samoylenkodmitry/crangram/pull/207) fixes long jumps and returns to replies. The [history tests](crates/crangram-ui/tests/large_history.rs) check the destination and draft across 10,000 messages.
+- Settings shows the [Stars balance](https://core.telegram.org/method/payments.getStarsStatus) on request. The [client](crates/crangram-client/tests/transfers/stars_balance.rs) keeps fractional amounts and accepts a newer Telegram update during a refresh. The [transaction list](https://core.telegram.org/method/payments.getStarsTransactions) shows pending transfers and refunds. Switching accounts clears both views. See E03 in #39.
+- [Order review](https://github.com/samoylenkodmitry/crangram/pull/212) shows the delivery quote before payment. [Private chats](https://github.com/samoylenkodmitry/crangram/pull/213) check the price for the current account. The composer keeps the draft if the check fails. Paid sending stays disabled.
+- [Protected albums](https://github.com/samoylenkodmitry/crangram/pull/214) show public thumbnails. A reconnect can recover an [unlock missed while offline](crates/crangram-client/tests/transfers/paid_media.rs) for a visible photo. Full album playback remains open under E03.
 
 **How to read the tables**
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 436 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
-| Partial | 36 | CranGram implements part of the workflow. The row names the remaining check. |
+| Tested | 464 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
-| Eligibility | 32 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
+| Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #206](https://github.com/samoylenkodmitry/crangram/pull/206#issuecomment-8257220556) covered 1,206 client and UI tests in 133 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 384 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 390 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1085,7 +1088,7 @@ The [offline suite at #206](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>12 checks · E01–E03</summary>
+<summary>40 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1095,12 +1098,40 @@ The [offline suite at #206](https://github.com/samoylenkodmitry/crangram/pull/20
 | Manage a subscription | Eligibility | Check renewal, cancellation and the storefront for the selected platform. | — |
 | Redeem or send a gift subscription | Eligibility | Check recipient identity and gift code validity. | — |
 | Set an animated emoji status | Eligibility | Check expiration and account rights. | — |
-| Preview an invoice | Partial | [Invoice cards](https://core.telegram.org/constructor/messageMediaInvoice) show the total in currency units or Stars. They identify test invoices and shipping address requests. Extended paid media and checkout remain unavailable. | [Prices](crates/crangram-client/tests/media_playback.rs) · [Checkout guard](crates/crangram-ui/tests/bot_interactions.rs) |
-| Choose shipping and payment details | Eligibility | Check consent and the final price before submission. | — |
-| Find a receipt or request a refund | Partial | The Receipt button opens the receipt in the same chat. [Service messages](crates/crangram-client/tests/media_playback.rs) show payments, renewals and refunds. The detailed provider view and refund requests remain unavailable. | [Keyboard](crates/crangram-client/tests/transfers/bot_interactions.rs) · [Navigation](crates/crangram-ui/tests/bot_interactions.rs) |
-| View a Stars balance or buy Stars | Partial | My Stars in Settings requests the current account’s [balance](https://core.telegram.org/constructor/starsAmount). A failed request offers Retry. Purchases and transaction history remain unavailable. | [Account and update tests](crates/crangram-client/tests/transfers/stars_balance.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
-| Unlock a paid media item | Eligibility | Check preview restrictions and cancelled purchases. | — |
-| Send a paid message | Partial | The [linked channel inbox](https://core.telegram.org/api/paid-messages) shows the Stars price per message and updates it when the price changes. Paid sends remain disabled. Private peer prices and exceptions still need support. | [Price changes](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [Send guard](crates/crangram-ui/tests/channel_direct_messages.rs) |
+| Preview an invoice | Partial | [Invoice cards](https://core.telegram.org/constructor/messageMediaInvoice) show the total in currency units or Stars. They identify test invoices and shipping address requests. Unpaid cards open an order review. Invoice attachments and payment submission remain incomplete. | [Prices](crates/crangram-client/tests/media_playback.rs) · [Checkout guard](crates/crangram-ui/tests/bot_interactions.rs) |
+| Review an unpaid invoice | Tested | Review order requests the [payment form](https://core.telegram.org/method/payments.getPaymentForm) for the selected message. The dialog identifies test orders and recurring payments. | [Client](crates/crangram-client/tests/transfers/checkout.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Check item prices and discounts | Tested | The client checks the sum of signed line items against the original currency and amount. A changed price requires a new review. | [Invoice checks](crates/crangram-client/tests/transfers/checkout.rs) |
+| Review details before sharing | Tested | The form names the merchant. The buyer can edit the fields before sending. The [validation request](https://core.telegram.org/method/payments.validateRequestedInfo) includes only requested fields and disables saving. | [Consent](crates/crangram-ui/tests/bot_interactions.rs) · [Request](crates/crangram-client/tests/transfers/checkout.rs) |
+| Compare delivery options | Tested | The buyer selects a shipping option and sees the updated total. Editing the details invalidates the quote. Duplicate option IDs and overflowing totals fail validation. | [Options](crates/crangram-client/tests/transfers/checkout.rs) · [Selection](crates/crangram-ui/tests/bot_interactions.rs) |
+| Leave an order review | Tested | Closing the dialog or changing chats clears the review. Deleting the invoice dismisses the form even if the server reply arrives later. | [Client](crates/crangram-client/tests/transfers/checkout.rs) · [Dismissal](crates/crangram-ui/tests/bot_interactions.rs) |
+| Choose payment details and pay | Eligibility | Provider selection and charge confirmation remain unavailable. Verify live shipping and payment cancellation with an eligible account. | — |
+| Open an existing payment receipt | Tested | Receipt requests the message ID from the paid invoice. The Buy button cannot load a receipt. | [Client](crates/crangram-client/tests/transfers/bot_interactions.rs) · [Dialog](crates/crangram-ui/tests/bot_interactions.rs) |
+| Review a card receipt | Tested | The dialog shows the test label, payment time and exact total. It can show the tip and shipping method. It omits the address and card label. | [Provider response](crates/crangram-client/tests/transfers/bot_interactions.rs) · [Dialog](crates/crangram-ui/tests/bot_interactions.rs) |
+| Identify a Stars payment | Tested | The client reads the transaction ID and amount from a [Stars receipt](https://core.telegram.org/constructor/payments.paymentReceiptStars). It rejects conflicting currencies. | [Stars receipt](crates/crangram-client/tests/transfers/bot_interactions.rs) |
+| Retry a receipt or open its message | Tested | Retry requests the same invoice. View message closes the dialog and jumps to the receipt in the original chat. | [Navigation](crates/crangram-ui/tests/bot_interactions.rs) |
+| Recognize a payment or refund in a chat | Tested | Service messages identify payments and renewals. A refund shows its amount without the payment payload. | [Service messages](crates/crangram-client/tests/media_playback.rs) |
+| Contact the merchant from a receipt | Tested | Contact seller opens the invoice bot when its identity matches the receipt. The dialog suggests [`/paysupport`](https://core.telegram.org/bots/payments-stars) for Stars or [`/support`](https://core.telegram.org/bots/payments) for provider payments. The action sends no message. | [Merchant](crates/crangram-client/tests/transfers/bot_interactions.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Request a refund | Eligibility | The buyer can contact the seller from a receipt. The seller handles the request. Live processing and confirmation remain unverified. | — |
+| Reveal a Stars balance | Tested | My Stars requests the signed-in account’s [balance](https://core.telegram.org/constructor/starsAmount) on demand. It preserves fractional and negative amounts. | [Amounts](crates/crangram-client/tests/transfers/stars_balance.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Refresh a balance during an incoming update | Tested | A new Stars update wins over a late response. An update in a different currency leaves the balance unchanged. | [Update order](crates/crangram-client/tests/transfers/stars_balance.rs) |
+| Recover a balance after a failed request | Tested | A failed request offers Retry. An unavailable balance never appears as zero. | [Disconnect](crates/crangram-client/tests/transfers/stars_balance.rs) · [Retry](crates/crangram-ui/tests/profile_media.rs) |
+| Load older Stars transactions | Tested | Stars history uses the server cursor. Retry preserves earlier rows and the correct cursor. The error stays inside Settings. | [Pagination](crates/crangram-client/tests/transfers/stars_history.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Distinguish a refund from a charge | Tested | A pending entry can change status. A refund keeps its own row even when the two entries share an ID. | [History](crates/crangram-client/tests/transfers/stars_history.rs) · [Rows](crates/crangram-ui/tests/profile_media.rs) |
+| Switch accounts after viewing Stars | Tested | Starting another account clears the balance, transaction history and subscriptions. | [Balance](crates/crangram-client/tests/transfers/stars_balance.rs) · [History](crates/crangram-client/tests/transfers/stars_history.rs) |
+| Inspect Stars subscriptions | Tested | My Stars lists the price per billing period and the end date. It shows canceled renewals and insufficient funds. Failed requests preserve earlier entries. [Subscriptions](https://core.telegram.org/method/payments.getStarsSubscriptions) use a separate page cursor. | [Client](crates/crangram-client/tests/transfers/stars_subscriptions.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Buy Stars | Eligibility | Purchases remain unavailable. Check storefront eligibility and confirmation before enabling a purchase. | — |
+| Inspect a locked post | Tested | A [preview](https://core.telegram.org/constructor/messageExtendedMediaPreview) shows the Stars price. Individual previews can show duration and size. Locked posts and mixed sets have no media download target. | [Extraction](crates/crangram-client/tests/media_playback.rs) |
+| Inspect a locked album | Tested | The post shows one total price. Each item shows its type and available details in Telegram order. CranGram renders inline [thumbnails](https://core.telegram.org/constructor/messageExtendedMediaPreview) without opening a gallery or requesting the original. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) · [Extraction](crates/crangram-client/tests/media_playback.rs) |
+| Refresh album previews | Tested | An update for the same protected post can refresh the inline previews. An update with a different item count leaves the album intact. | [Client](crates/crangram-client/tests/transfers/paid_media.rs) |
+| View a full paid photo or video | Tested | A single photo or video from Telegram uses the existing media controls. The photo viewer hides Save and Share. Full multi-item playback remains unavailable. | [Transfer targets](crates/crangram-client/tests/media_playback.rs) · [Gallery](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Replace an open paid preview | Tested | A [server update](https://core.telegram.org/constructor/updateMessageExtendedMedia) replaces the matching single preview in the current chat and keeps content protection. | [In-memory server](crates/crangram-client/tests/transfers/paid_media.rs) |
+| Recover an unlock missed during a disconnect | Tested | The conversation batches visible previews from before the disconnect into a [refresh request](https://core.telegram.org/method/messages.getExtendedMedia). The client skips fresh posts and respects Telegram’s [per-message interval](https://core.telegram.org/api/paid-media). This check covers a single photo in a running session. | [Client](crates/crangram-client/tests/transfers/paid_media.rs) · [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
+| Unlock a paid media item | Eligibility | Checkout remains unavailable. Verify payment confirmation and cancellation with an eligible account. | — |
+| Check the private message price | Tested | The composer shows the [account-specific price](https://core.telegram.org/api/paid-messages) in Stars. A new price during lookup invalidates an older waiver. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Send without a fee after a waiver | Tested | An explicit zero price restores the draft. The outgoing text request carries no spending authorization. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Check a [Premium contact requirement](https://core.telegram.org/api/privacy) | Tested | The private chat checks the full profile before blocking contact. An eligible account can use the composer. Ordinary chats skip the extra lookup. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |
+| Retry a private contact check | Tested | A failed lookup or a response for another user keeps sending disabled. Retry preserves the draft. Repeated requests share a lookup. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Send a paid message | Partial | The [linked channel inbox](https://core.telegram.org/api/paid-messages) shows the Stars price per message and updates it when the price changes. Paid sends remain disabled in both private chats and channel inboxes. Confirmation and payment still need support. | [Price changes](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [Send guard](crates/crangram-ui/tests/channel_direct_messages.rs) |
 | Send a paid reaction | Eligibility | Check identity visibility, amount and undo. | — |
 | Join a paid channel | Eligibility | The current invitation preview refuses a paid subscription. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
 
@@ -1169,6 +1200,8 @@ The [offline suite at #206](https://github.com/samoylenkodmitry/crangram/pull/20
 </details>
 
 ## Platforms & Releases
+
+[v0.1.25](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.25) has [nine verified packages](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8258063676). The published simulator build passed cold launch and return to sign-in. The changes under “Changes since v0.1.25” require a newer build.
 
 [GitHub Releases](https://github.com/samoylenkodmitry/crangram/releases) lists the files that have finished uploading for each tag. The [release workflow](.github/workflows/release.yml) builds the following packages. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) records package verification and outstanding device checks.
 

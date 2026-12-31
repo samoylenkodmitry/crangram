@@ -124,8 +124,10 @@ pub enum InlineButtonAction {
     UserProfile(i64),
     /// Launches a Telegram HTML5 game callback.
     Game,
-    /// Paid checkout button (never auto-authorized; surfaced honestly as unsupported paid action).
+    /// Raw Buy button without a matching invoice.
     Buy,
+    /// Review a specific unpaid invoice. The original total guards against stale forms.
+    ReviewInvoice(crate::InvoiceOffer),
     /// Open an existing receipt in this conversation without initiating checkout.
     Receipt(i64),
     /// Disabled / non-interactive button.
@@ -227,6 +229,10 @@ pub struct BotChatState {
     pub callback_in_flight: Option<(ChatId, i64)>,
     /// Most recent callback toast or modal alert.
     pub callback_feedback: Option<BotCallbackFeedback>,
+    /// Receipt shown for a paid invoice in this conversation.
+    pub receipt: Option<crate::PaymentReceipt>,
+    /// Current invoice review. Contact values stay in the form.
+    pub checkout: Option<crate::Checkout>,
     /// Live `@bot query` inline results state.
     pub inline_query: InlineQueryState,
     /// Whether `messages.startBot` is currently in flight.

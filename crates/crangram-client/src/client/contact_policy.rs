@@ -1,0 +1,159 @@
+//! Resolve the recipient's public hint with Telegram's account-specific full user.
+use crangram_tl::api::{functions, types};
+
+use super::{PendingRpc, TelegramClient, tracked_rpc};
+use crate::{ChatId, ContactPolicy, DirtySlices};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContactHint {
+    price: Option<i64>,
+    premium_required: bool,
+    contact: bool,
+}
+
+pub(super) fn hint(c: &TelegramClient, chat: ChatId) -> Option<ContactHint> {
+    let ChatId::User(uid) = chat else { return None };
+    let u = c.users.get(&uid)?;
+    Some(ContactHint {
+        price: u.contact_hint.0,
+        premium_required: u.contact_hint.1,
+        contact: u.is_contact,
+    })
+}
+
+pub(super) fn policy(c: &TelegramClient, chat: ChatId) -> ContactPolicy {
+    let ChatId::User(uid) = chat else {
+        return ContactPolicy::Free;
+    };
+    let Some(user) = c.users.get(&uid) else {
+        return ContactPolicy::Free;
+    };
+    if user.is_self || user.is_bot || c.session.user_id == Some(uid) {
+        return ContactPolicy::Free;
+    }
+    if let Some(resolved) = user.contact_policy {
+        return resolved;
+    }
+    let (stars, premium) = user.contact_hint;
+    if stars.is_some_and(|amount| amount > 0) || (premium && !c.is_premium()) {
+        ContactPolicy::Checking
+    } else {
+        ContactPolicy::Free
+    }
+}
+
+pub(super) fn ensure(c: &mut TelegramClient, chat: ChatId) {
+    if policy(c, chat) == ContactPolicy::Checking {
+        request(c, chat);
+    }
+}
+
+pub(super) fn request(c: &mut TelegramClient, chat: ChatId) {
+    let ChatId::User(uid) = chat else { return };
+    if c.pending_rpcs
+        .values()
+        .any(|p| matches!(p, PendingRpc::GetFullUser { chat: pending, .. } if *pending == chat))
+    {
+        return;
+    }
+    let Some(id) = c.input_user_for(uid) else {
+        failed(c, chat);
+        return super::chat_info::finish_info_loading(c, chat);
+    };
+    let hint = hint(c, chat);
+    if tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &functions::users::GetFullUser { id },
+        PendingRpc::GetFullUser { chat, hint },
+    )
+    .is_err()
+    {
+        failed(c, chat);
+        super::chat_info::finish_info_loading(c, chat);
+    }
+}
+
+pub(super) fn refresh(c: &mut TelegramClient, chat: ChatId) {
+    if c.active_chat == Some(chat) && !policy(c, chat).can_send() {
+        set(c, chat, ContactPolicy::Checking);
+        request(c, chat);
+    }
+}
+
+fn set(c: &mut TelegramClient, chat: ChatId, policy: ContactPolicy) {
+    if let ChatId::User(uid) = chat
+        && let Some(user) = c.users.get_mut(&uid)
+    {
+        user.contact_policy = Some(policy);
+        if c.active_chat == Some(chat) {
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+        }
+    }
+}
+
+pub(super) fn resolve(c: &mut TelegramClient, chat: ChatId, full: &types::UserFull) {
+    let result = match full.send_paid_messages_stars {
+        Some(stars) if stars > 0 => ContactPolicy::Stars(stars),
+        Some(stars) if stars < 0 => ContactPolicy::Unavailable,
+        _ if full.contact_require_premium => ContactPolicy::Premium,
+        Some(_) => ContactPolicy::Exempt,
+        None => ContactPolicy::Free,
+    };
+    set(c, chat, result);
+}
+
+pub(super) fn failed(c: &mut TelegramClient, chat: ChatId) {
+    if policy(c, chat) == ContactPolicy::Checking {
+        set(c, chat, ContactPolicy::Unavailable);
+    }
+}
+
+pub(super) fn disconnect(c: &mut TelegramClient) {
+    for user in c.users.values_mut() {
+        if user.contact_policy == Some(ContactPolicy::Checking) {
+            user.contact_policy = None;
+        }
+    }
+    if let Some(chat) = c.active_chat {
+        failed(c, chat);
+    }
+}
+
+// These paths can start in a picker or a second window without a visible composer.
+// Text, uploads and forwards also have non-command entry points and check at their shared send sites.
+pub(super) fn reject_extra_send(c: &mut TelegramClient, cmd: &crate::ClientCommand) -> bool {
+    use crate::ClientCommand as Cmd;
+    let chat = match cmd {
+        Cmd::SendExistingDocument { chat, .. }
+        | Cmd::SendInlineBotResult { chat, .. }
+        | Cmd::SendInlineGif { chat, .. }
+        | Cmd::SendChecklistItemReply { chat, .. }
+        | Cmd::SendPopoutText { chat, .. }
+        | Cmd::SendSharedText { chat, .. }
+        | Cmd::ReplyToStory { peer: chat, .. }
+        | Cmd::SendDice { chat, .. } => *chat,
+        Cmd::SendRoundVideo { target, .. } | Cmd::SendEditedMedia { target, .. } => target.chat,
+        Cmd::SendEphemeralMedia(draft) => draft.chat,
+        Cmd::CreatePoll(draft) => draft.chat,
+        Cmd::SendRichDocument(draft) => draft.chat,
+        Cmd::SendContact(draft) => draft.chat,
+        Cmd::SendVenue(draft) => draft.chat,
+        Cmd::SendLocation(draft) => draft.chat,
+        _ => return false,
+    };
+    reject(c, chat)
+}
+
+pub(super) fn reject(c: &mut TelegramClient, chat: ChatId) -> bool {
+    let current = policy(c, chat);
+    let Some(reason) = current.restriction() else {
+        return false;
+    };
+    if current == ContactPolicy::Checking {
+        request(c, chat);
+    }
+    c.status_banner = Some(reason);
+    c.mark_dirty_slices(DirtySlices::BANNER);
+    true
+}

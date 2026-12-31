@@ -320,6 +320,9 @@ pub(super) fn send_album(c: &mut TelegramClient) {
         return;
     };
     let chat = route.chat();
+    if super::contact_policy::reject(c, chat) {
+        return;
+    }
     if chat.is_secret() {
         c.album_store.state.error =
             Some("Media albums are not supported in secret chats.".to_owned());

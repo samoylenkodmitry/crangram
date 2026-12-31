@@ -104,13 +104,18 @@ fn submit_reply() -> ClientCommand {
 }
 
 // Install after SignedIn has acquired exclusive use of the process services.
-struct AfterReconnect;
+pub(super) struct AfterReconnect;
 
 impl AfterReconnect {
-    fn advance() -> Self {
-        let now = unix_time_ms() + 60_000;
+    pub(super) fn advance() -> Self {
+        let clock = Self;
+        clock.elapse(std::time::Duration::from_secs(60));
+        clock
+    }
+
+    pub(super) fn elapse(&self, elapsed: std::time::Duration) {
+        let now = unix_time_ms() + u64::try_from(elapsed.as_millis()).expect("test duration");
         set_platform_clock(Arc::new(ResumedClock(now)));
-        Self
     }
 }
 

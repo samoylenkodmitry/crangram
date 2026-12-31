@@ -14,7 +14,9 @@ mod chat_settings;
 mod chat_stats;
 mod chat_tools;
 mod checklists;
+mod checkout;
 mod community_discovery;
+mod contact_policy;
 mod contacts_manage;
 mod data_portability;
 mod data_usage;
@@ -31,6 +33,7 @@ mod effects_dice_emoji;
 mod emoji_suggestions;
 mod ephemeral_media;
 mod member_directory;
+mod payment_receipt;
 mod saved;
 pub mod storage_usage;
 mod watch_companion;
@@ -76,6 +79,7 @@ mod mutes;
 mod notifications;
 mod notify_settings;
 mod outgoing;
+mod paid_recovery;
 mod passkeys;
 mod passport;
 mod pinned;
@@ -92,6 +96,7 @@ mod ringtones;
 mod scheduled;
 mod scheduled_edits;
 mod stars_balance;
+mod stars_history;
 pub(crate) use sync::media_object_id;
 mod scheduled_text;
 mod search_history;
@@ -361,6 +366,7 @@ pub(crate) enum PendingRpc {
         first_name: String,
         last_name: String,
     },
+    RefreshPaidPreviews,
     GetHistory {
         chat: ChatId,
         offset_id: i32,
@@ -417,6 +423,7 @@ pub(crate) enum PendingRpc {
     },
     GetFullUser {
         chat: ChatId,
+        hint: Option<contact_policy::ContactHint>,
     },
     GetFullChat {
         chat: ChatId,
@@ -550,6 +557,8 @@ pub(crate) enum PendingRpc {
     },
     Devices(devices::Request),
     StarsBalance(u64),
+    StarsHistory(u64),
+    StarsSubscriptions(u64),
     Websites(websites::Request),
     GetAllStickers,
     GetStickerSet {
@@ -1316,6 +1325,8 @@ pub(crate) enum PendingRpc {
     StartBot {
         seq: u64,
     },
+    PaymentReceipt(u64),
+    Checkout(u64),
     BotCallbackAnswer {
         seq: u64,
         chat: ChatId,
@@ -1457,6 +1468,7 @@ pub(crate) enum MediaObjectId {
     Photo(i64),
     Document(i64),
     WebPagePhoto(i64),
+    PaidPreview,
 }
 
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
@@ -1587,6 +1599,7 @@ pub struct TelegramClient {
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
+    paid_recovery: paid_recovery::PaidRecovery,
     pub(crate) message_media_ids: HashMap<(i64, i64), MediaObjectId>,
     pub(crate) cached_media_keys: HashSet<String>,
     pub(crate) queued_avatars: HashSet<String>,
@@ -1683,6 +1696,8 @@ pub struct TelegramClient {
     saved_music_seq: u64,
     self_extended_seq: u64,
     stars_balance_seq: u64,
+    stars_history_seq: u64,
+    stars_subscriptions_seq: u64,
     pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
     pub(crate) active_contact_photo_users: HashSet<i64>,
     forward_batches: HashMap<u64, forwarding::ForwardBatchProgress>,
@@ -2044,6 +2059,7 @@ impl TelegramClient {
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
+            paid_recovery: paid_recovery::PaidRecovery::default(),
             message_media_ids: HashMap::new(),
             cached_media_keys: list_media_keys(),
             queued_avatars: HashSet::new(),
@@ -2143,6 +2159,8 @@ impl TelegramClient {
             saved_music_seq: 0,
             self_extended_seq: 0,
             stars_balance_seq: 0,
+            stars_history_seq: 0,
+            stars_subscriptions_seq: 0,
             self_extended_profile: crate::SelfExtendedProfileState::default(),
             active_contact_photo_users: HashSet::new(),
             forward_batches: HashMap::new(),
@@ -2193,6 +2211,9 @@ impl TelegramClient {
     /// Dispatches a command and tells the composer when to keep the input for retry.
     #[must_use]
     pub fn dispatch_with_feedback(&mut self, cmd: ClientCommand) -> DispatchFeedback {
+        if contact_policy::reject_extra_send(self, &cmd) {
+            return DispatchFeedback::KeepDraft;
+        }
         match cmd {
             ClientCommand::SetApiCredentials {
                 api_id,
@@ -2340,6 +2361,9 @@ impl TelegramClient {
             ClientCommand::DismissHistoryError => {
                 self.history_error = None;
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
+            ClientCommand::RefreshPaidPreviews { chat, visible } => {
+                paid_recovery::refresh(self, chat, visible);
             }
             ClientCommand::LoadOlderHistory => sync::handle_load_older_history(self),
             ClientCommand::Search(query) => {
@@ -3122,6 +3146,8 @@ impl TelegramClient {
                     file_reference,
                 );
             }
+            ClientCommand::LoadStarsSubscriptions(page) => stars_history::subscriptions(self, page),
+            ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
@@ -3887,6 +3913,18 @@ impl TelegramClient {
                     bot_interactions::CallbackButtonKind::Data
                 },
             ),
+            ClientCommand::OpenPaymentReceipt { chat, source } => {
+                payment_receipt::open(self, chat, source);
+            }
+            ClientCommand::ClosePaymentReceipt => payment_receipt::close(self),
+            ClientCommand::RefreshContactPolicy(chat) => contact_policy::refresh(self, chat),
+            ClientCommand::ReviewInvoice { chat, source } => checkout::open(self, chat, source),
+            ClientCommand::CloseCheckout(session) => checkout::close(self, session),
+            ClientCommand::CheckOrder { session, details } => {
+                checkout::validate(self, session, details);
+            }
+            ClientCommand::ChooseShipping { session, id } => checkout::select(self, session, id),
+            ClientCommand::EditOrder(session) => checkout::edit(self, session),
             ClientCommand::DismissBotCallbackFeedback => {
                 bot_interactions::handle_dismiss_callback_feedback(self);
             }
@@ -4682,6 +4720,8 @@ impl TelegramClient {
                 archive_snooze::on_disconnect(self);
                 member_actions::on_disconnect(self);
                 reactions::on_disconnect(self);
+                paid_recovery::disconnect(self);
+                contact_policy::disconnect(self);
                 bot_interactions::on_disconnect(self);
                 bot_extensions::on_disconnect(self);
                 emoji_suggestions::on_disconnect(self);
@@ -4891,6 +4931,7 @@ impl TelegramClient {
                 first_name,
                 last_name,
             } => sync::on_profile_updated(self, first_name, last_name, body),
+            PendingRpc::RefreshPaidPreviews => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::GetHistory { chat, .. } => sync::on_history(self, chat, body),
             PendingRpc::PeekHistory { chat } => sync::on_peek_history(self, chat, body),
             PendingRpc::LoadPinnedMessages {
@@ -4939,7 +4980,14 @@ impl TelegramClient {
                 kind,
                 step,
             } => unread_alerts::on_read_all_result(self, chat, topic_id, kind, step, body),
-            PendingRpc::GetFullUser { chat } => chat_info::on_full_user(self, chat, body),
+            PendingRpc::GetFullUser { chat, hint } => {
+                if hint == contact_policy::hint(self, chat) {
+                    chat_info::on_full_user(self, chat, body);
+                } else {
+                    // A newer user update has invalidated the price or contact status.
+                    contact_policy::request(self, chat);
+                }
+            }
             PendingRpc::GetFullChat { chat } => chat_info::on_full_chat(self, chat, body),
             PendingRpc::GetFullChannelInfo { chat } => chat_info::on_full_channel(self, chat, body),
             PendingRpc::GetChannelParticipants { chat } => {
@@ -4997,6 +5045,10 @@ impl TelegramClient {
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::StarsBalance(seq) => stars_balance::receive(self, seq, body),
+            PendingRpc::StarsSubscriptions(seq) => {
+                stars_history::receive_subscriptions(self, seq, body);
+            }
+            PendingRpc::StarsHistory(seq) => stars_history::receive(self, seq, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
             PendingRpc::GetStickerSet { set_id } => {
@@ -6022,6 +6074,8 @@ impl TelegramClient {
             PendingRpc::StartBot { seq } => {
                 bot_interactions::on_bot_started(self, seq, body, now_ms);
             }
+            PendingRpc::PaymentReceipt(seq) => payment_receipt::receive(self, seq, body),
+            PendingRpc::Checkout(seq) => checkout::receive(self, seq, body),
             PendingRpc::BotCallbackAnswer {
                 seq,
                 chat,
@@ -6249,6 +6303,7 @@ impl TelegramClient {
                 log::debug!("optional dialog/participant fetch failed: {error}");
                 return;
             }
+            PendingRpc::RefreshPaidPreviews => return,
             PendingRpc::GetHistory { chat, offset_id } => {
                 self.fail_history(chat, None, offset_id, &error);
                 return;
@@ -6357,9 +6412,12 @@ impl TelegramClient {
                 unread_alerts::on_read_all_error(self, chat, topic_id, kind, &error);
                 return;
             }
-            PendingRpc::GetFullUser { chat }
-            | PendingRpc::GetFullChat { chat }
-            | PendingRpc::GetFullChannelInfo { chat } => {
+            PendingRpc::GetFullUser { chat, .. } => {
+                contact_policy::failed(self, chat);
+                chat_info::finish_info_loading(self, chat);
+                return;
+            }
+            PendingRpc::GetFullChat { chat } | PendingRpc::GetFullChannelInfo { chat } => {
                 chat_info::finish_info_loading(self, chat);
                 return;
             }
@@ -6482,6 +6540,14 @@ impl TelegramClient {
             }
             PendingRpc::GetDefaultHistoryTtl | PendingRpc::SetDefaultHistoryTtl { .. } => {
                 history_cleanup::on_default_history_ttl_error(self, &error);
+                return;
+            }
+            PendingRpc::StarsSubscriptions(seq) => {
+                stars_history::subscriptions_failed(self, seq);
+                return;
+            }
+            PendingRpc::StarsHistory(seq) => {
+                stars_history::failed(self, seq);
                 return;
             }
             PendingRpc::StarsBalance(seq) => {
@@ -7280,6 +7346,14 @@ impl TelegramClient {
                 self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
             }
+            PendingRpc::Checkout(seq) => {
+                checkout::failed(self, seq, &error.message);
+                return;
+            }
+            PendingRpc::PaymentReceipt(seq) => {
+                payment_receipt::failed(self, seq);
+                return;
+            }
             PendingRpc::StartBot { .. }
             | PendingRpc::BotCallbackAnswer { .. }
             | PendingRpc::ResolveInlineBot { .. }
@@ -7747,6 +7821,9 @@ impl TelegramClient {
             );
             self.cached_snapshot.interrupted_edits =
                 interrupted_edits::visible(self, &active_messages);
+            self.cached_snapshot.stale_paid_previews = self
+                .paid_recovery
+                .visible(self.active_chat, &active_messages);
             self.cached_snapshot.active_messages = active_messages;
             let draft = self
                 .active_chat
@@ -7829,6 +7906,10 @@ impl TelegramClient {
                 self.group_ephemeral
                     .snapshot_for(self.active_chat, self.session.user_id, now_secs);
             self.cached_snapshot.forum_topic_layout = self.forum_topic_layout;
+            self.cached_snapshot.active_contact_policy =
+                self.active_chat.map_or(crate::ContactPolicy::Free, |chat| {
+                    contact_policy::policy(self, chat)
+                });
             self.cached_snapshot.active_private_no_forwards = self
                 .active_chat
                 .filter(|chat| matches!(chat, ChatId::User(_)))
@@ -8176,6 +8257,7 @@ fn empty_snapshot() -> AppSnapshot {
         default_folder_id: None,
         forum_topic_layout: crate::ForumTopicLayout::VerticalList,
         active_private_no_forwards: None,
+        active_contact_policy: crate::ContactPolicy::Free,
         interactive_emoji: None,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),
@@ -8186,6 +8268,7 @@ fn empty_snapshot() -> AppSnapshot {
         can_send_when_online: false,
         has_discussion: false,
         active_chat: None,
+        stale_paid_previews: Vec::new(),
         active_messages: Vec::new(),
         active_draft_preview: DraftPreviewPreference::Automatic,
         composer_card: None,

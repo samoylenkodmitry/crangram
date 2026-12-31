@@ -161,6 +161,8 @@ pub(super) fn open_chat(
     if c.active_chat != chat {
         super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
+        super::payment_receipt::close(c);
+        super::checkout::dismiss(c);
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
         super::chat_info::handle_close_chat_info(c);
@@ -197,6 +199,9 @@ pub(super) fn open_chat(
         {
             fetch_history(c, chat_id, 0);
         }
+    }
+    if let Some(chat) = chat {
+        super::contact_policy::ensure(c, chat);
     }
     super::bot_interactions::on_open_chat(c, chat);
     c.mark_dirty_slices(DirtySlices::ACTIVE_CHAT.union(DirtySlices::MESSAGES));
@@ -1219,6 +1224,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::transcribe_translate::on_update_transcribed_audio(c, u);
         }
         enums::Update::DeleteMessages(u) => {
+            super::checkout::deleted(c, None, &u.messages);
             super::draft_reply::forget_matching(c, |key, reply| {
                 key > -ChatId::CHANNEL_OFFSET
                     && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
@@ -1258,6 +1264,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             c.mark_dirty();
         }
         enums::Update::DeleteChannelMessages(u) => {
+            super::checkout::deleted(c, Some(u.channel_id), &u.messages);
             let key = ChatId::Channel(u.channel_id).stable_key();
             super::draft_reply::forget_matching(c, |chat, reply| {
                 chat == key && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
@@ -1593,6 +1600,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::discussion::on_remote_reactions(c, chat, i64::from(u.msg_id), &reactions);
             super::reactions::request_missing_custom_emojis(c, custom_ids);
         }
+        enums::Update::MessageExtendedMedia(update) => apply_paid_media(c, update),
         enums::Update::WebPage(u) => {
             c.sync.apply_pts(u.pts);
             apply_webpage_update(c, &u.webpage);
@@ -1635,6 +1643,72 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         _ => {}
     }
+}
+
+fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtendedMedia) {
+    let chat = peer_to_chat_id(&update.peer);
+    let id = i64::from(update.msg_id);
+    let key = (chat.stable_key(), id);
+    if c.message_media_ids.get(&key) != Some(&super::MediaObjectId::PaidPreview) {
+        return;
+    }
+    let Some(list) = c.messages.get_mut(&key.0) else {
+        return;
+    };
+    let Some(index) = list.iter().position(|message| {
+        message.id == id && message.protected
+            && matches!(&message.attachment, Some(crate::MessageAttachment::PaidPreview { items, .. })
+                if items.len() == update.extended_media.len())
+    }) else {
+        return;
+    };
+    if let Some(items) = crate::paid_media::previews(&update.extended_media) {
+        c.paid_recovery.received(key);
+        if let Some(crate::MessageAttachment::PaidPreview { items: current, .. }) =
+            &mut list[index].attachment
+        {
+            *current = items;
+        }
+        if c.discussion.is_some() {
+            let attachment = list[index].attachment.clone();
+            super::discussion::for_message_mut(c, chat, id, |message| {
+                message.attachment.clone_from(&attachment);
+                message.protected = true;
+            });
+        }
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    let Some(media) = crate::paid_media::single(&update.extended_media) else {
+        return;
+    };
+    let Some(object) = media_object_id(Some(media)) else {
+        return;
+    };
+    let (attachment, auto_download, deferred_download) =
+        crate::updates::extract_media(chat, id, media, &c.users, &c.chats);
+    // Register the new targets with the same cache and transfer rules as history.
+    let mut extracted = crate::updates::ExtractedMessage {
+        chat,
+        message: list.swap_remove(index),
+        own_protected: true,
+        auto_download,
+        deferred_download,
+        ephemeral_download: None,
+    };
+    extracted.message.attachment = attachment;
+    register_extracted_media(c, &mut extracted);
+    super::discussion::for_message_mut(c, chat, id, |msg| {
+        msg.attachment.clone_from(&extracted.message.attachment);
+        msg.protected = true;
+    });
+    let list = c.messages.entry(key.0).or_default();
+    let last = list.len();
+    list.push(extracted.message);
+    list.swap(index, last);
+    c.paid_recovery.received(key);
+    c.message_media_ids.insert(key, object);
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
 fn apply_webpage_update(c: &mut TelegramClient, update: &enums::WebPage) {
@@ -1714,18 +1788,48 @@ pub(crate) fn ingest_users_chats(
     users: &[enums::User],
     chats: &[enums::Chat],
 ) {
+    ingest_profiles(c, users, chats, None);
+}
+
+pub(super) fn ingest_full_profile(c: &mut TelegramClient, response: &types::users::UserFull) {
+    let chat = ChatId::User(response.full_user.id);
+    ingest_profiles(c, &response.users, &response.chats, Some(chat));
+    super::contact_policy::resolve(c, chat, &response.full_user);
+}
+
+fn ingest_profiles(
+    c: &mut TelegramClient,
+    users: &[enums::User],
+    chats: &[enums::Chat],
+    resolving: Option<ChatId>,
+) {
     let now_secs = unix_time_secs() as i32;
     let self_uid = c.session.user_id;
     for user in users {
         if let Some(mut rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
             let is_self = rec.is_self || self_uid == Some(uid);
+            let mut changed = true;
             if let Some(prev) = c.users.get(&uid) {
                 rec.can_pin = prev.can_pin;
+                if matches!(user, enums::User::User(u) if u.min) {
+                    rec.is_contact = prev.is_contact;
+                    rec.contact_hint = prev.contact_hint;
+                    rec.access_hash = prev.access_hash;
+                }
+                changed =
+                    rec.contact_hint != prev.contact_hint || rec.is_contact != prev.is_contact;
+                if !changed {
+                    rec.contact_policy = prev.contact_policy;
+                }
             }
             super::bot_management::record_special_bot_user(c, &rec);
             c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
+            if changed && resolving != Some(chat) && c.active_chat == Some(chat) {
+                super::contact_policy::ensure(c, chat);
+                c.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
             if is_self || c.dialogs.contains_key(&chat.stable_key()) || c.active_chat == Some(chat)
             {
                 queue_peer_avatar(c, chat);
@@ -1866,6 +1970,21 @@ pub(crate) fn register_extracted_media(
 }
 
 pub(crate) fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<super::MediaObjectId> {
+    let media = match media {
+        Some(enums::MessageMedia::PaidMedia(post))
+            if !post.extended_media.is_empty()
+                && post
+                    .extended_media
+                    .iter()
+                    .all(|item| matches!(item, enums::MessageExtendedMedia::Preview(_))) =>
+        {
+            return Some(super::MediaObjectId::PaidPreview);
+        }
+        Some(enums::MessageMedia::PaidMedia(post)) => {
+            crate::paid_media::single(&post.extended_media)
+        }
+        other => other,
+    };
     match media {
         Some(enums::MessageMedia::Photo(p)) => match p.photo.as_ref() {
             Some(enums::Photo::Photo(photo)) => Some(super::MediaObjectId::Photo(photo.id)),
@@ -1964,6 +2083,7 @@ pub(crate) fn ingest_message(
     };
     if let enums::Message::Message(m) = msg {
         let key = (extracted.chat.stable_key(), extracted.message.id);
+        c.paid_recovery.received(key);
         match media_object_id(m.media.as_ref()) {
             Some(id) => {
                 c.message_media_ids.insert(key, id);
@@ -2096,4 +2216,18 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
         other_uids: Vec::new(),
     };
     c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok.token });
+}
+
+pub(super) fn display_name_for_peer(c: &TelegramClient, peer: ChatId) -> String {
+    match peer {
+        ChatId::User(uid) => c.users.get(&uid).map_or_else(
+            || format!("User {uid}"),
+            super::super::updates::UserRecord::display_name,
+        ),
+        ChatId::Group(cid) | ChatId::Channel(cid) => c
+            .chats
+            .get(&cid)
+            .map_or_else(|| format!("Chat {cid}"), |r| r.title.clone()),
+        ChatId::Secret(sid) => format!("Secret {sid}"),
+    }
 }

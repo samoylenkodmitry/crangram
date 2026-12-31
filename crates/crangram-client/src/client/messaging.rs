@@ -65,6 +65,9 @@ pub(super) fn handle_send_text(
     delivery_mode: SendDeliveryMode,
     preview: crate::LinkPreview,
 ) -> DispatchFeedback {
+    if super::contact_policy::reject(c, chat) {
+        return DispatchFeedback::KeepDraft;
+    }
     let trimmed_start = text.trim_start();
     let lead = text.len() - trimmed_start.len();
     let body = trimmed_start.trim_end().to_owned();
@@ -1760,6 +1763,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         | MessageAttachment::Unsupported
         | MessageAttachment::SuggestedProfilePhoto { .. }
         | MessageAttachment::NoForwardsRequest { .. }
+        | MessageAttachment::PaidPreview { .. }
         | MessageAttachment::InfoCard { .. }
         | MessageAttachment::EphemeralMedia(_)
         | MessageAttachment::Dice { .. } => None,

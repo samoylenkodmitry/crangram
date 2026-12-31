@@ -25,7 +25,12 @@ use crangram_tl::{
 
 use super::support::{Reply, SignedIn, blobs::lock};
 
-fn sample_bot_user(id: i64, access_hash: i64, name: &str, username: &str) -> enums::User {
+pub(super) fn sample_bot_user(
+    id: i64,
+    access_hash: i64,
+    name: &str,
+    username: &str,
+) -> enums::User {
     enums::User::User(Box::new(types::User {
         self_: false,
         contact: false,
@@ -196,6 +201,178 @@ fn paid_invoice(peer: enums::Peer, markup: enums::ReplyMarkup) -> enums::Message
     msg
 }
 
+pub(super) fn sample_invoice(currency: &str) -> types::Invoice {
+    types::Invoice {
+        test: true,
+        name_requested: false,
+        phone_requested: false,
+        email_requested: false,
+        shipping_address_requested: false,
+        flexible: false,
+        phone_to_provider: false,
+        email_to_provider: false,
+        recurring: false,
+        currency: currency.into(),
+        prices: vec![],
+        max_tip_amount: None,
+        suggested_tip_amounts: None,
+        terms_url: None,
+        subscription_period: None,
+    }
+}
+
+fn receipt_examples() -> [Reply; 4] {
+    [
+        Reply::Error(400, "RECEIPT_UNAVAILABLE".into()),
+        // The amount in the stale reply belongs to a different currency.
+        Reply::Result(
+            types::payments::PaymentReceiptStars {
+                date: 1_700_000_000,
+                bot_id: 901,
+                title: "Wrong currency".into(),
+                description: String::new(),
+                photo: None,
+                invoice: sample_invoice("USD"),
+                currency: "XTR".into(),
+                total_amount: 145,
+                transaction_id: "wrong".into(),
+                users: vec![],
+            }
+            .to_bytes(),
+        ),
+        Reply::Result(
+            types::payments::PaymentReceipt {
+                date: 1_700_000_000,
+                bot_id: 901,
+                provider_id: 321,
+                title: "Notebook".into(),
+                description: String::new(),
+                photo: None,
+                invoice: sample_invoice("USD"),
+                info: None,
+                shipping: Some(types::ShippingOption {
+                    id: "locker".into(),
+                    title: "Parcel locker".into(),
+                    prices: vec![],
+                }),
+                tip_amount: Some(15),
+                currency: "USD".into(),
+                total_amount: 145,
+                credentials_title: "Private card label".into(),
+                users: vec![sample_bot_user(
+                    321,
+                    9002,
+                    "Payment provider",
+                    "provider_bot",
+                )],
+            }
+            .to_bytes(),
+        ),
+        Reply::Result(
+            types::payments::PaymentReceiptStars {
+                date: 1_700_000_001,
+                bot_id: 901,
+                title: "Journal".into(),
+                description: String::new(),
+                photo: None,
+                invoice: sample_invoice("XTR"),
+                currency: "XTR".into(),
+                total_amount: 10,
+                transaction_id: "stars-transaction".into(),
+                users: vec![
+                    sample_bot_user(321, 9002, "Payment provider", "provider_bot"),
+                    sample_bot_user(901, 9001, "Helper Bot", "helper_bot"),
+                ],
+            }
+            .to_bytes(),
+        ),
+    ]
+}
+
+fn check_receipts(app: &mut SignedIn, chat: ChatId) {
+    use crangram_client::ReceiptStatus;
+    let open = |app: &mut SignedIn| {
+        app.client
+            .dispatch(ClientCommand::OpenPaymentReceipt { chat, source: 10 });
+    };
+    app.client
+        .dispatch(ClientCommand::OpenPaymentReceipt { chat, source: 11 });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().bot_chat.receipt.is_none());
+    let banner = app.client.snapshot_ref().status_banner.clone();
+    for _ in 0..2 {
+        open(app);
+        open(app);
+        // Publish the new request before checking for an error identical to the last one.
+        app.client.tick();
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .bot_chat
+                .receipt
+                .as_ref()
+                .is_some_and(|r| r.status == ReceiptStatus::Unavailable)
+        }));
+        assert_eq!(app.client.snapshot_ref().status_banner, banner);
+    }
+    for stars in [false, true] {
+        open(app);
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .bot_chat
+                .receipt
+                .as_ref()
+                .is_some_and(|r| matches!(r.status, ReceiptStatus::Ready(_)))
+        }));
+        let receipt = app
+            .client
+            .snapshot_ref()
+            .bot_chat
+            .receipt
+            .as_ref()
+            .expect("receipt");
+        assert_eq!(
+            (receipt.chat, receipt.source, receipt.message_id),
+            (chat, 10, 13)
+        );
+        let ReceiptStatus::Ready(data) = &receipt.status else {
+            panic!("details")
+        };
+        assert!(data.test);
+        if stars {
+            let seller = data.seller.as_ref().expect("seller");
+            assert_eq!(seller.bot_id, 901);
+            assert_eq!(seller.name, "Helper Bot");
+            assert_eq!(data.total, "10 Stars");
+            assert_eq!(data.transaction_id.as_deref(), Some("stars-transaction"));
+        } else {
+            assert!(
+                data.seller.is_none(),
+                "a provider cannot substitute for a missing merchant"
+            );
+            assert_eq!(data.total, "1.45 USD");
+            assert_eq!(data.tip.as_deref(), Some("0.15 USD"));
+            assert_eq!(data.shipping.as_deref(), Some("Parcel locker"));
+            assert!(!format!("{data:?}").contains("Private card label"));
+        }
+        app.client.dispatch(ClientCommand::ClosePaymentReceipt);
+        app.client.tick();
+        assert!(app.client.snapshot_ref().bot_chat.receipt.is_none());
+    }
+    open(app);
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .bot_chat
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r.status == ReceiptStatus::Loading)
+    );
+    app.client.dispatch(ClientCommand::ClosePaymentReceipt);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().bot_chat.receipt.is_none());
+}
+
 #[test]
 fn bot_discovery_start_reply_keyboard_and_inline_callbacks() {
     let bot_peer = enums::Peer::User(types::PeerUser { user_id: 901 });
@@ -203,6 +380,7 @@ fn bot_discovery_start_reply_keyboard_and_inline_callbacks() {
     let started_srv = Arc::clone(&started_params);
     let callback_payloads = Arc::new(Mutex::new(Vec::<(i32, Option<Vec<u8>>, bool)>::new()));
     let callback_srv = Arc::clone(&callback_payloads);
+    let mut responses = receipt_examples().into_iter().chain([Reply::Silence]);
 
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = GetDialogs::from_bytes(query) {
@@ -438,6 +616,12 @@ fn bot_discovery_start_reply_keyboard_and_inline_callbacks() {
             return Reply::Result(updates.to_bytes());
         }
 
+        if let Ok(req) = crangram_tl::api::functions::payments::GetPaymentReceipt::from_bytes(query)
+        {
+            assert_eq!(req.msg_id, 13);
+            assert!(matches!(req.peer,enums::InputPeer::User(user) if user.user_id==901));
+            return responses.next().expect("unexpected receipt request");
+        }
         if let Ok(req) = GetBotCallbackAnswer::from_bytes(query) {
             lock(&callback_srv).push((req.msg_id, req.data, req.game));
             let answer = types::messages::BotCallbackAnswer {
@@ -507,6 +691,7 @@ fn bot_discovery_start_reply_keyboard_and_inline_callbacks() {
         .rows[0][2];
     assert_eq!(receipt.text, "Receipt");
     assert_eq!(receipt.action, InlineButtonAction::Receipt(13));
+    check_receipts(&mut app, bot_chat);
 
     // 2. StartBot sends start_param.
     app.client.dispatch(ClientCommand::StartBot {

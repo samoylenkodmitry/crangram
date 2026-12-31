@@ -1033,6 +1033,13 @@ pub enum MessageAttachment {
         /// Whether the request expired before acceptance.
         expired: bool,
     },
+    /// Paid post with server-supplied previews only. No original media is available.
+    PaidPreview {
+        /// Total price for the post.
+        price: String,
+        /// Public previews in Telegram order.
+        items: Vec<crate::PaidPreviewItem>,
+    },
     /// Structured summary card for specialized Telegram media (ToDo, Story, Giveaway, Game, Invoice, PaidMedia).
     InfoCard {
         /// Short category badge label (e.g. `"TODO"`, `"STORY"`, `"GIVEAWAY"`).
@@ -2284,6 +2291,8 @@ pub struct AppSnapshot {
     pub forum_topic_layout: ForumTopicLayout,
     /// Private 1:1 chat sharing restriction state for the currently open chat, if applicable (`L166`).
     pub active_private_no_forwards: Option<PrivateNoForwardsState>,
+    /// Current private chat restrictions after Telegram resolves exceptions.
+    pub active_contact_policy: crate::ContactPolicy,
     /// Latest synchronized interactive emoji playback in the active chat (`L506`).
     pub interactive_emoji: Option<InteractiveEmojiPlayback>,
     /// The chats of the active folder, sorted.
@@ -2296,6 +2305,8 @@ pub struct AppSnapshot {
     pub active_chat: Option<ChatId>,
     /// Messages in the active chat (oldest to newest).
     pub active_messages: Vec<ChatMessage>,
+    /// Active locked messages received before the last disconnect, in timeline order.
+    pub stale_paid_previews: Vec<i64>,
     /// Link preview choice of the active chat or forum topic draft.
     pub active_draft_preview: crate::DraftPreviewPreference,
     /// Live metadata for the selected link in the active cloud composer.
@@ -2614,6 +2625,13 @@ pub enum ClientCommand {
     LoadMoreDialogs,
     /// Loads older messages for the active chat.
     LoadOlderHistory,
+    /// Rechecks visible locked posts after reconnecting without starting a purchase.
+    RefreshPaidPreviews {
+        /// Conversation currently in view.
+        chat: ChatId,
+        /// Message IDs intersecting the viewport.
+        visible: Vec<i64>,
+    },
     /// Repeat the failed history request for the visible conversation.
     RetryHistory,
     /// Hide the visible conversation's history warning.
@@ -3659,6 +3677,10 @@ pub enum ClientCommand {
     },
     /// Requests the current account's read-only Telegram Stars balance.
     LoadStarsBalance,
+    /// Requests one page of the current account's Telegram Stars transactions.
+    LoadStarsHistory(crate::StarsPage),
+    /// Request the current user's Stars subscriptions without changing their renewal state.
+    LoadStarsSubscriptions(crate::StarsPage),
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
@@ -4603,6 +4625,42 @@ pub enum ClientCommand {
     },
     /// Dismisses the active callback toast or modal alert.
     DismissBotCallbackFeedback,
+    /// Load a receipt only for an invoice with a receipt button in the current chat.
+    OpenPaymentReceipt {
+        /// Chat containing the invoice.
+        chat: ChatId,
+        /// Invoice message ID.
+        source: i64,
+    },
+    /// Discard the visible receipt and ignore any late response.
+    ClosePaymentReceipt,
+    /// Recheck the active recipient after a failed lookup or changed restriction.
+    RefreshContactPolicy(ChatId),
+    /// Fetch a form for an unpaid invoice after an explicit tap.
+    ReviewInvoice {
+        /// Invoice conversation.
+        chat: ChatId,
+        /// Invoice message identifier.
+        source: i64,
+    },
+    /// Ask Telegram to validate only the fields requested by the invoice.
+    CheckOrder {
+        /// Review session that collected the values.
+        session: u64,
+        /// Values entered by the user for this request only.
+        details: crate::OrderDetails,
+    },
+    /// Select one of the shipping options returned by the seller.
+    ChooseShipping {
+        /// Current review session.
+        session: u64,
+        /// Opaque shipping option identifier.
+        id: String,
+    },
+    /// Clear a quote before changing order information.
+    EditOrder(u64),
+    /// Dismiss an invoice review without submitting a payment.
+    CloseCheckout(u64),
     /// Dismisses the active custom reply keyboard for the given chat.
     DismissReplyKeyboard {
         /// Target chat.
