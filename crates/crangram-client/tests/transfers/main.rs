@@ -109,6 +109,7 @@ mod voip_screen_share;
 mod watch_companion;
 
 mod account_limits;
+mod business_bots;
 mod business_links;
 mod devices;
 mod quick_replies;

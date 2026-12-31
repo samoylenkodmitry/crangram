@@ -483,6 +483,16 @@ impl SettingsViewModel {
         super::QuickRepliesViewModel::new(scope, self.telegram.clone(), None)
     }
 
+    pub(crate) fn on_open_business_bots(&self) {
+        self.page.set(super::SettingsPage::BusinessBots);
+        self.telegram.dispatch(ClientCommand::LoadBusinessBots);
+    }
+
+    pub(crate) fn on_disconnect_business_bot(&self, bot: i64, revision: u64) {
+        self.telegram
+            .dispatch(ClientCommand::DisconnectBusinessBot { bot, revision });
+    }
+
     pub(crate) fn on_open_business_links(&self) {
         self.page.set(super::SettingsPage::BusinessLinks);
         self.telegram.dispatch(ClientCommand::LoadBusinessLinks);

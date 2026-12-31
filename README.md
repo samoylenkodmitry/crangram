@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **690 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **692 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 529 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 531 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 423 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 425 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1204,7 +1204,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Business and automation
 
 <details>
-<summary>33 checks · E05 E08</summary>
+<summary>35 checks · E05 E08</summary>
 
 [Business](https://core.telegram.org/api/business) · [Connected business bots](https://core.telegram.org/api/bots/connected-business-bots) · [Guest mode](https://core.telegram.org/api/bots/guest-mode) · [Managed bots](https://core.telegram.org/api/bots/managed-bots) · [Bot to bot](https://core.telegram.org/api/bots/bot-to-bot) · [AI](https://core.telegram.org/api/ai) · [Automation](https://telegram.org/blog/ai-bot-revolution-11-new-features)
 
@@ -1236,7 +1236,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Edit a business chat link | Tested | The form starts with the existing label and suggested message. The client checks the [updated address](https://core.telegram.org/method/account.editBusinessChatLink) before replacing the row. | [Editor](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
 | Delete a business chat link | Tested | The owner can cancel or confirm. A stale selection cannot revoke a changed link. The row stays until [Telegram confirms](https://core.telegram.org/method/account.deleteBusinessChatLink) deletion. | [Confirmation](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/business_links.rs) |
 | Verify business chat links on Telegram | Eligibility | Check account access, the live view counter and the suggested message on a recipient account. Check the old URL after revocation. | — |
-| Connect a bot to selected chats | Eligibility | CranGram still needs the connected bot list and controls to grant or revoke access. Check excluded chats and per-chat pauses. | — |
+| Inspect a [connected business bot](https://core.telegram.org/method/account.getConnectedBots) | Tested | Settings shows the bot’s name and granted [permissions](https://core.telegram.org/constructor/businessBotRights). The recipient summary distinguishes selected chats from excluded chats. | [Client](crates/crangram-client/tests/transfers/business_bots.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Disconnect a [business bot](https://core.telegram.org/method/account.updateConnectedBot) | Tested | Cancel keeps the connection. Confirmation applies only to the reviewed list. The client loads the list again after an update. A failed disconnect requires a refresh. | [Client](crates/crangram-client/tests/transfers/business_bots.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Connect a bot to selected chats | Eligibility | CranGram still needs the permission editor for new connections and controls to pause access in one chat. Check exclusions and revocation on Telegram. | — |
 | Mention a guest bot in a conversation | Tested | Decodes `user.bot_guestchat` and `message.guestchat_via_from`, displays composer message-scope notice (`guest-bot-scope-banner`) and bubble reply attribution (`guest-bot-reply-badge-*`) in `bot_management.rs` + `message_view.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Allow communication between bots | Tested | Layer 237 `bots.setBotSettings` (`bot_to_bot_communication_mode`) toggle with explicit shared-chat exchange visibility notice in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |
 | Create or manage a delegated bot | Tested | Layer 237 `bots.getAdminedBots`, `bots.createBot`, `bots.setBotInfo`, and `bots.exportBotToken` (masked by default, explicit reveal and revoke/rotate) in `bot_management.rs` + `bot_management_dialog.rs`. | [Client](crates/crangram-client/tests/transfers/parity_wave3c.rs) · [UI](crates/crangram-ui/tests/parity_wave3c.rs) |

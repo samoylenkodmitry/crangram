@@ -1214,3 +1214,84 @@ fn business_hours_do_not_treat_an_empty_or_invalid_day_as_a_removal() {
     assert!(!robot.find_by_tag("business-hours-confirm").exists());
     assert!(commands.borrow().is_empty());
 }
+
+#[test]
+fn business_bot_settings_show_granted_access_and_send_only_a_confirmed_revocation() {
+    use crangram_client::{BusinessBot, BusinessBots, BusinessBotsStatus};
+    let mut snap = business_settings();
+    snap.self_extended_profile.business_bots = BusinessBots {
+        status: BusinessBotsStatus::Ready,
+        revision: 95,
+        entries: vec![BusinessBot {
+            id: 513,
+            name: "Bookings (@booking_bot)".into(),
+            audience: "All private chats except contacts".into(),
+            permissions: vec!["Mark messages as read", "Transfer or spend your Stars"],
+            can_disconnect: true,
+        }]
+        .into(),
+    };
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&changes);
+    let loads = Rc::new(RefCell::new(0));
+    let read = Rc::clone(&loads);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::LoadBusinessBots => *read.borrow_mut() += 1,
+        ClientCommand::DisconnectBusinessBot { bot, revision } => {
+            sink.borrow_mut().push((bot, revision));
+        }
+        _ => {}
+    });
+    let click = |robot: &mut support::Robot, tag: &str| {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    click(&mut robot, "open-settings-btn");
+    assert_eq!(*loads.borrow(), 0);
+    click(&mut robot, "settings-business-bots");
+    assert_eq!(*loads.borrow(), 1);
+    robot.set_viewport(320, 700);
+    robot.wait_for_motion();
+    for line in [
+        "Bookings (@booking_bot)",
+        "All private chats except contacts",
+        "Mark messages as read",
+        "Transfer or spend your Stars",
+    ] {
+        robot.find_by_text(line).assert_exists();
+    }
+    assert!(!robot.find_by_text("Delete incoming messages").exists());
+    click(&mut robot, "business-bot-disconnect-513");
+    click(&mut robot, "business-bot-cancel");
+    assert!(changes.borrow().is_empty());
+    click(&mut robot, "business-bot-disconnect-513");
+    click(&mut robot, "business-bot-confirm");
+    assert_eq!(*changes.borrow(), [(513, 95)]);
+    assert!(!robot.find_by_tag("business-bot-confirm").exists());
+    click(&mut robot, "business-bots-back");
+    robot.find_by_tag("settings-business-bots").assert_exists();
+}
+
+#[test]
+fn an_unknown_business_bot_result_allows_a_refresh_only() {
+    let mut snap = business_settings();
+    snap.self_extended_profile.business_bots.status =
+        crangram_client::BusinessBotsStatus::RefreshRequired;
+    let loads = Rc::new(RefCell::new(0));
+    let sink = Rc::clone(&loads);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::LoadBusinessBots => *sink.borrow_mut() += 1,
+        ClientCommand::DisconnectBusinessBot { .. } => panic!("no automatic retry"),
+        _ => {}
+    });
+    for tag in [
+        "open-settings-btn",
+        "settings-business-bots",
+        "business-bots-refresh",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(!robot.find_by_tag("business-bot-confirm").exists());
+    assert_eq!(*loads.borrow(), 2);
+}
