@@ -1,5 +1,5 @@
 //! A lost receipt leaves delivery uncertain until Telegram supplies the message ID.
-use crangram_client::{ChatId, LocalDocument, MessageRecovery};
+use crangram_client::{ChatId, DeliveryState, LocalDocument, MessageRecovery};
 use cranpose::{
     prelude::{Modifier, Text, composable, rememberMutableStateOf},
     text::FontWeight,
@@ -17,6 +17,7 @@ use crate::{
 pub(super) fn UnconfirmedMessage(
     chat: ChatId,
     random_id: i64,
+    delivery: DeliveryState,
     local_document: Option<LocalDocument>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
@@ -29,21 +30,25 @@ pub(super) fn UnconfirmedMessage(
         .get()
         .can_submit_message();
     let writable = state.active_chat == Some(chat) && state.dialog.is_none_or(|d| d.can_post);
+    let paused = delivery == DeliveryState::UploadPaused;
     let missing = local_document == Some(LocalDocument::Missing);
     let confirmation = rememberMutableStateOf(|| false);
     let confirming = confirmation.get();
     Text(
-        if confirming {
-            "Remove the local copy? Telegram may still deliver this message."
-        } else {
-            "Delivery unconfirmed"
+        match (paused, confirming) {
+            (true, true) => "Discard this upload and remove the local copy?",
+            (true, false) => "Upload interrupted",
+            (false, true) => "Remove the local copy? Telegram may still deliver this message.",
+            (false, false) => "Delivery unconfirmed",
         },
         Modifier::empty(),
         text_style(12.0, FontWeight::MEDIUM, palette.text_primary),
     );
     if !confirming && (missing || !connected || !writable) {
         Text(
-            if missing {
+            if missing && paused {
+                "Attach the original file again."
+            } else if missing {
                 "Telegram may still deliver this file."
             } else if !writable {
                 "You cannot send messages here."
@@ -80,7 +85,7 @@ pub(super) fn UnconfirmedMessage(
                 );
             } else {
                 PillButtonEnabled(
-                    "Retry".into(),
+                    if paused { "Resume upload" } else { "Retry" }.into(),
                     palette.sidebar_bg,
                     palette.text_primary,
                     connected && writable && !missing,

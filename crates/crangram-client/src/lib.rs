@@ -131,6 +131,7 @@ mod cdn;
 mod channel_direct_messages;
 mod channel_feed;
 pub mod chat_settings;
+mod invoice;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
     ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,

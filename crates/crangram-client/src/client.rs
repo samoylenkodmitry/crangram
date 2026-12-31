@@ -5751,6 +5751,8 @@ impl TelegramClient {
                 let ack = UploadAck::decode(body);
                 if let Some(payload) = self.media.on_upload_result(job_id, ack) {
                     transfers::on_upload_payload_error(self, payload);
+                } else {
+                    outgoing::checkpoint(self, job_id);
                 }
             }
             PendingRpc::GetDhConfig => secret::on_dh_config(self, body),

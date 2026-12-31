@@ -14,7 +14,14 @@ use crate::{
 
 pub(super) const MARKER: &str = "document_";
 
+#[derive(Clone, Copy)]
+pub(crate) enum Stage {
+    Uploading { acknowledged: i32 },
+    Submitted,
+}
+
 pub(crate) struct Document {
+    pub(crate) stage: Stage,
     pub(crate) file_id: i64,
     pub(crate) kind: AttachmentKind,
     pub(crate) silent: bool,
@@ -56,7 +63,16 @@ pub(crate) fn save(
         return Ok(false);
     };
     let mut bytes = header(target, row)?;
-    bytes.push(u8::from(file.silent));
+    // Values 0 and 1 are the original submitted records. A truncated
+    // partial upload must never be mistaken for a ready file.
+    let silent = u8::from(file.silent);
+    match file.stage {
+        Stage::Submitted => bytes.push(silent),
+        Stage::Uploading { acknowledged } => {
+            bytes.push(2 | silent);
+            bytes.extend_from_slice(&acknowledged.to_le_bytes());
+        }
+    }
     bytes.extend_from_slice(&file.file_id.to_le_bytes());
     bytes.push(u8::from(file.kind == AttachmentKind::File));
     bytes.extend_from_slice(&file.digest);
@@ -67,12 +83,26 @@ pub(crate) fn save(
         }
         write_string(&mut bytes, field);
     }
-    write_and_flush(&key(account, target.chat, row.id), &bytes)?;
+    let name = key(account, target.chat, row.id);
+    if matches!(file.stage, Stage::Uploading { acknowledged } if acknowledged > 0) {
+        // Losing an intermediate update only retransmits an already saved part.
+        super::blob_store().write_cached(super::STORE_NAMESPACE, &name, &bytes)?;
+    } else {
+        write_and_flush(&name, &bytes)?;
+    }
     Ok(true)
 }
 
 pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content), ClientError> {
-    let silent = input.bool_u8()?;
+    let flags = input.u8()?;
+    let silent = flags & 1 != 0;
+    let stage = match flags {
+        0 | 1 => Stage::Submitted,
+        2 | 3 => Stage::Uploading {
+            acknowledged: input.i32()?,
+        },
+        _ => return Err(ClientError::InvalidState("invalid document upload flags")),
+    };
     let file_id = input.i64()?;
     let kind = if input.bool_u8()? {
         AttachmentKind::File
@@ -86,6 +116,17 @@ pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content),
     let text = input.string()?;
     if size_bytes <= 0 || input.remaining() != 0 {
         return Err(ClientError::InvalidState("invalid pending document"));
+    }
+    if let Stage::Uploading { acknowledged } = stage {
+        let size = usize::try_from(size_bytes)
+            .map_err(|_| ClientError::InvalidState("invalid upload size"))?;
+        if size > crate::media::MAX_FILE_BYTES
+            || usize::try_from(acknowledged).map_or(true, |part| {
+                part >= size.div_ceil(crate::media::UPLOAD_PART_BYTES)
+            })
+        {
+            return Err(ClientError::InvalidState("invalid upload progress"));
+        }
     }
     let attachment = MessageAttachment::Document {
         file_name,
@@ -101,6 +142,7 @@ pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content),
         },
         Content::Document(
             Document {
+                stage,
                 file_id,
                 kind,
                 silent,

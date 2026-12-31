@@ -398,3 +398,133 @@ fn message_preview_skips_leading_blank_lines() {
     };
     assert_eq!(message_preview(&msg), "Breaking headline");
 }
+
+fn invoice_preview(
+    currency: &str,
+    total_amount: i64,
+    test: bool,
+    receipt: Option<i32>,
+) -> (String, String) {
+    let mut item = bare_channel_message(42);
+    item.media = Some(enums::MessageMedia::Invoice(Box::new(
+        types::MessageMediaInvoice {
+            title: "Notebook".into(),
+            description: "Hardcover".into(),
+            currency: currency.into(),
+            total_amount,
+            receipt_msg_id: receipt,
+            shipping_address_requested: true,
+            test,
+            photo: None,
+            start_param: String::new(),
+            extended_media: None,
+        },
+    )));
+    let extracted = extract_chat_message(
+        &enums::Message::Message(Box::new(item)),
+        &HashMap::new(),
+        &HashMap::new(),
+        1_750_000_100,
+    )
+    .expect("invoice preview");
+    let Some(MessageAttachment::InfoCard {
+        badge,
+        title,
+        subtitle,
+    }) = extracted.message.attachment
+    else {
+        panic!("missing invoice");
+    };
+    assert_eq!(title, "Notebook");
+    assert!(subtitle.contains("Hardcover"));
+    (badge, subtitle)
+}
+
+#[test]
+fn invoice_prices_use_the_currency_exponent_and_preserve_integer_precision() {
+    for (currency, amount, expected) in [
+        ("USD", 145, "1.45 USD"),
+        ("JPY", 145, "145 JPY"),
+        ("BHD", 145, "0.145 BHD"),
+        ("EUR", i64::MAX, "92233720368547758.07 EUR"),
+        ("XTR", 1, "1 Star"),
+        ("XTR", 12, "12 Stars"),
+    ] {
+        let (badge, detail) = invoice_preview(currency, amount, false, None);
+        assert_eq!(badge, "INVOICE");
+        assert!(detail.starts_with(expected), "{detail}");
+        assert!(detail.contains("Shipping address requested"));
+    }
+}
+
+#[test]
+fn invoice_preview_marks_test_mode_and_receipts_and_refuses_ambiguous_prices() {
+    assert_eq!(invoice_preview("USD", 100, true, None).0, "TEST INVOICE");
+    assert_eq!(invoice_preview("USD", 100, false, Some(25)).0, "RECEIPT");
+    assert_eq!(
+        invoice_preview("USD", 100, true, Some(25)).0,
+        "TEST RECEIPT"
+    );
+    for (currency, amount) in [("ZZZ", 100), ("USD", -1), ("USD\nEUR", 100)] {
+        let (_, detail) = invoice_preview(currency, amount, false, None);
+        assert!(detail.starts_with("Price unavailable"), "{detail}");
+    }
+}
+
+fn receipt_text(action: enums::MessageAction) -> String {
+    let message = enums::Message::Service(Box::new(types::MessageService {
+        out: false,
+        mentioned: false,
+        media_unread: false,
+        reactions_are_possible: false,
+        silent: false,
+        post: false,
+        legacy: false,
+        id: 13,
+        from_id: None,
+        peer_id: bare_channel_message(13).peer_id,
+        saved_peer_id: None,
+        reply_to: None,
+        date: 1,
+        action,
+        reactions: None,
+        ttl_period: None,
+    }));
+    extract_chat_message(&message, &HashMap::new(), &HashMap::new(), 1)
+        .expect("service receipt")
+        .message
+        .text
+}
+
+#[test]
+fn invoice_receipts_show_the_amount_without_exposing_payload_or_charge_identifiers() {
+    for (recurring_init, recurring_used, label) in [
+        (false, false, "Payment sent"),
+        (true, false, "Subscription started"),
+        (false, true, "Subscription renewed"),
+    ] {
+        let payment =
+            enums::MessageAction::PaymentSent(Box::new(types::MessageActionPaymentSent {
+                recurring_init,
+                recurring_used,
+                currency: "XTR".into(),
+                total_amount: 12,
+                invoice_slug: Some("private".into()),
+                subscription_until_date: None,
+            }));
+        assert_eq!(receipt_text(payment), format!("{label} · 12 Stars"));
+    }
+    let charge = types::PaymentCharge {
+        id: "private".into(),
+        provider_charge_id: "private".into(),
+    };
+    let refund =
+        enums::MessageAction::PaymentRefunded(Box::new(types::MessageActionPaymentRefunded {
+            currency: "USD".into(),
+            total_amount: 145,
+            peer: bare_channel_message(14).peer_id,
+            payload: Some(b"private".to_vec()),
+            charge,
+        }));
+    assert_eq!(receipt_text(refund), "Payment refunded · 1.45 USD");
+}

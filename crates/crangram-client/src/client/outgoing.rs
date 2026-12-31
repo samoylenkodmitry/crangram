@@ -4,6 +4,8 @@
 mod document;
 pub(super) use document::pending_document;
 mod parts;
+mod paused;
+pub(super) use paused::checkpoint;
 mod quote;
 pub(super) use quote::refresh_quotes;
 mod restore;
@@ -34,6 +36,7 @@ enum OutgoingState {
     Uploading {
         delivery: SendDeliveryMode,
         digest: Option<[u8; 32]>,
+        checkpointed: bool,
     },
     Submitted(Box<Submission>),
 }
@@ -74,6 +77,7 @@ impl PendingOutgoing {
             state: OutgoingState::Uploading {
                 delivery,
                 digest: cached.map(crangram_crypto::sha256),
+                checkpointed: false,
             },
         }
     }
@@ -134,9 +138,25 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
         return;
     };
     let topic_id = pending.topic_id;
-    let OutgoingState::Uploading { delivery, digest } = pending.state else {
+    let OutgoingState::Uploading {
+        delivery,
+        digest,
+        checkpointed,
+    } = pending.state
+    else {
         return;
     };
+    if checkpointed
+        && (request.send_as.is_some()
+            || c.dialogs
+                .get(&chat.stable_key())
+                .is_some_and(|d| !d.can_post))
+    {
+        super::transfers::mark_upload_failed(c, chat, random_id);
+        c.status_banner = Some("The sender or posting permissions changed during upload.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
     request.clear_draft = false;
     request.silent = delivery == SendDeliveryMode::Silent;
     if delivery.schedule_date().is_some() {
@@ -159,6 +179,12 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
             c.status_banner = Some("This file cannot be recovered after restart.".into());
             false
         });
+        if checkpointed && !persisted {
+            // Do not let a stale incomplete record obscure a lost send receipt.
+            if let Err(err) = storage::outbox::document::remove(&c.session, chat, random_id) {
+                log::warn!("failed to remove upload progress: {err}");
+            }
+        }
         Source::new(
             digest,
             if persisted {
@@ -270,7 +296,7 @@ pub(super) fn recover(
     };
     let Some(index) = rows
         .iter()
-        .position(|m| m.id == random_id && m.outgoing && m.delivery == DeliveryState::Unconfirmed)
+        .position(|m| m.id == random_id && m.outgoing && m.delivery.can_recover())
     else {
         return;
     };
@@ -316,6 +342,44 @@ pub(super) fn recover(
         chat,
         topic_id: pending.topic_id,
     };
+    if let Submission::RestoredDocument(file) = request
+        && let storage::outbox::document::Stage::Uploading { acknowledged } = file.stage
+    {
+        let Some(bytes) = source else { return };
+        let position = crate::media::UploadPosition {
+            file_id: file.file_id,
+            acknowledged,
+        };
+        let restored = paused::resume(c, target, &rows[index], file, bytes)
+            .map_err(str::to_owned)
+            .and_then(|spec| {
+                c.media
+                    .enqueue_upload_from(spec, Some(position))
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(reason) = restored {
+            c.status_banner = Some(reason);
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+        let state = OutgoingState::Uploading {
+            delivery: if file.silent {
+                SendDeliveryMode::Silent
+            } else {
+                SendDeliveryMode::Normal
+            },
+            digest: Some(file.digest),
+            checkpointed: true,
+        };
+        if let Some(pending) = c.pending_random_ids.get_mut(&random_id) {
+            pending.state = state;
+        }
+        if let Some(rows) = c.messages.get_mut(&key) {
+            rows[index].delivery = DeliveryState::Pending;
+        }
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
     let quote = match request.validate_quote(c, target, &rows[index]) {
         Ok(quote) => quote,
         Err(reason) => {

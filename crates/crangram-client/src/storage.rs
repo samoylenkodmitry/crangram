@@ -2007,6 +2007,7 @@ fn encode_stored_secret_msg(out: &mut Vec<u8>, item: &StoredSecretMessage) {
         DeliveryState::Read => 2,
         DeliveryState::Failed => 3,
         DeliveryState::Unconfirmed => 4,
+        DeliveryState::UploadPaused => 5,
     });
     write_reactions(out, &m.reactions);
     write_attachment(out, m.attachment.as_ref());
@@ -2062,6 +2063,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
         2 => DeliveryState::Read,
         3 => DeliveryState::Failed,
         4 => DeliveryState::Unconfirmed,
+        5 => DeliveryState::UploadPaused,
         _ => return Err(ClientError::InvalidState("invalid delivery state")),
     };
     let reactions = read_reactions(r)?;

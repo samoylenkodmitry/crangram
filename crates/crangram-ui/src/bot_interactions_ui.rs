@@ -194,6 +194,10 @@ pub(crate) fn MessageInlineKeyboardView(
                                             "Type @bot {query} in the composer to query inline."
                                         )));
                                     }
+                                    InlineButtonAction::Receipt(id) => {
+                                        local_notice.set(None);
+                                        vm.get().on_jump_to_message(chat, *id);
+                                    }
                                     InlineButtonAction::Buy => {
                                         local_notice.set(Some(
                                             "Paid bot checkout is not authorized in CranGram."

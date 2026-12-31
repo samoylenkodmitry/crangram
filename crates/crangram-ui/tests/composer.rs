@@ -930,7 +930,7 @@ fn offline_submit_preserves_the_composer_until_explicit_retry() {
 
 #[test]
 fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
-    verify_recovery(conversation());
+    verify_recovery(conversation(), crangram_client::DeliveryState::Unconfirmed);
 }
 
 #[test]
@@ -992,6 +992,21 @@ fn the_source_link_and_retry_address_the_restored_row_without_changing_the_draft
 
 #[test]
 fn media_lost_receipt_retry_checks_the_file_and_the_newer_draft_on_narrow_screens() {
+    verify_recovery(
+        recoverable_document(),
+        crangram_client::DeliveryState::Unconfirmed,
+    );
+}
+
+#[test]
+fn an_interrupted_upload_has_a_separate_resume_action_and_keeps_the_newer_draft() {
+    verify_recovery(
+        recoverable_document(),
+        crangram_client::DeliveryState::UploadPaused,
+    );
+}
+
+fn recoverable_document() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::Document {
         file_name: "notes.txt".into(),
@@ -1000,15 +1015,18 @@ fn media_lost_receipt_retry_checks_the_file_and_the_newer_draft_on_narrow_screen
         downloaded: true,
         downloading: false,
     });
-    verify_recovery(snap);
+    snap
 }
 
-fn verify_recovery(mut snap: crangram_client::AppSnapshot) {
+fn verify_recovery(
+    mut snap: crangram_client::AppSnapshot,
+    delivery: crangram_client::DeliveryState,
+) {
     use crangram_client::{ConnectionStatus, DeliveryState};
     let document = snap.active_messages[0].attachment.is_some();
     snap.connection = ConnectionStatus::Disconnected;
     let msg = &mut snap.active_messages[0];
-    msg.delivery = DeliveryState::Unconfirmed;
+    msg.delivery = delivery;
     msg.id = -71;
     let updates = coroflow::MutableStateFlow::new(snap.clone());
     let submitted = Rc::new(RefCell::new(Vec::new()));
@@ -1040,7 +1058,20 @@ fn verify_recovery(mut snap: crangram_client::AppSnapshot) {
         assert!(action.x >= card.x && action.x + action.width <= card.x + card.width);
         assert!(action.y >= card.y && action.y + action.height <= card.y + card.height);
     }
-    robot.find_by_text("Delivery unconfirmed").assert_exists();
+    if delivery == DeliveryState::UploadPaused {
+        robot.find_by_text("Upload interrupted").assert_exists();
+        robot.find_by_text("Resume upload").assert_exists();
+        assert!(!robot.find_by_text("Delivery unconfirmed").exists());
+        assert!(robot.find_by_tag("dismiss-message").click());
+        robot.wait_for_motion();
+        robot
+            .find_by_text("Discard this upload and remove the local copy?")
+            .assert_exists();
+        assert!(robot.find_by_tag("keep-message").click());
+        robot.wait_for_motion();
+    } else {
+        robot.find_by_text("Delivery unconfirmed").assert_exists();
+    }
     robot.find_by_text("Reconnect to retry.").assert_exists();
     let draft = editor_text(&mut robot);
     let enabled = |robot: &mut Robot| {

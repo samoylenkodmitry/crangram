@@ -816,11 +816,11 @@ impl ChatViewModel {
             && (action == crangram_client::MessageRecovery::Dismiss
                 || (state.dialog.is_none_or(|d| d.can_post)
                     && self.connection().value().can_submit_message()))
-            && state.messages.active_messages.iter().any(|m| {
-                m.outgoing
-                    && m.id == random_id
-                    && m.delivery == crangram_client::DeliveryState::Unconfirmed
-            })
+            && state
+                .messages
+                .active_messages
+                .iter()
+                .any(|m| m.outgoing && m.id == random_id && m.delivery.can_recover())
         {
             self.telegram.dispatch(ClientCommand::RecoverMessage {
                 chat,

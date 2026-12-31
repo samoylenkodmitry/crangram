@@ -349,14 +349,20 @@ pub(crate) fn handle_send_attachment_with_reply(
             is_round_video: false,
         },
     };
-    if let Err(err) = c.media.enqueue_upload(NewUpload {
-        file_name,
-        bytes,
-        payload,
-    }) {
-        mark_upload_failed(c, chat, random_id);
-        c.status_banner = Some(err.to_string());
-        c.mark_dirty();
+    match c.media.enqueue_upload_from(
+        NewUpload {
+            file_name,
+            bytes,
+            payload,
+        },
+        None,
+    ) {
+        Ok(job_id) => super::outgoing::checkpoint(c, job_id),
+        Err(err) => {
+            mark_upload_failed(c, chat, random_id);
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty();
+        }
     }
 }
 
