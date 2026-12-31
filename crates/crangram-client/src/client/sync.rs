@@ -1220,7 +1220,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::DeleteMessages(u) => {
             super::draft_reply::forget_matching(c, |key, reply| {
                 key > -ChatId::CHANNEL_OFFSET
-                    && i32::try_from(reply.message_id).is_ok_and(|id| u.messages.contains(&id))
+                    && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
             });
             let mut evicted = false;
             let deleted = |chat: ChatId, id: i64| {
@@ -1259,8 +1259,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::DeleteChannelMessages(u) => {
             let key = ChatId::Channel(u.channel_id).stable_key();
             super::draft_reply::forget_matching(c, |chat, reply| {
-                chat == key
-                    && i32::try_from(reply.message_id).is_ok_and(|id| u.messages.contains(&id))
+                chat == key && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
             });
             let deleted = |chat: ChatId, id: i64| {
                 chat == ChatId::Channel(u.channel_id) && u.messages.contains(&(id as i32))

@@ -2232,6 +2232,8 @@ pub struct AppSnapshot {
     pub composer_card: Option<crate::ComposerCard>,
     /// Same-chat reply or selected excerpt in the open composer.
     pub active_draft_reply: Option<AttachmentReply>,
+    /// A reply to an excerpt from a different cloud conversation.
+    pub active_draft_external: Option<crate::SelectedQuote>,
     /// Edits that lost their receipt for messages in the current history.
     pub interrupted_edits: Arc<[InterruptedEdit]>,
     /// Info for the active secret chat, if one is open.
@@ -2578,6 +2580,26 @@ pub enum ClientCommand {
         destination: ChatId,
         /// Reply typed in the recipient picker.
         response: crate::RichText,
+    },
+    /// Opens the original from a restored cross-chat quote banner.
+    OpenDraftQuote {
+        /// Composer that currently owns the draft.
+        target: crate::client::DraftTarget,
+        /// Selection shown when the banner was pressed.
+        selection: crate::SelectedQuote,
+    },
+    /// Submits the current draft only if its external selection still matches.
+    SendDraftQuote {
+        /// Current chat or forum topic.
+        target: crate::client::DraftTarget,
+        /// Exact original shown in the composer.
+        selection: crate::SelectedQuote,
+        /// Edited text and formatting.
+        response: crate::RichText,
+        /// Link card selected by the author.
+        preview: crate::LinkPreview,
+        /// Normal, silent or scheduled delivery.
+        delivery_mode: SendDeliveryMode,
     },
     /// Sends a text message (optionally with rich formatting entities and reply target).
     SendText {

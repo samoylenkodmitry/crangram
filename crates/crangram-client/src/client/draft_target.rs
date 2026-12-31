@@ -11,7 +11,7 @@ use super::{PendingRpc, TelegramClient, draft_reply, messaging};
 use crate::{
     AttachmentReply, AuthStage, ChatId, ClientCommand, DirtySlices,
     storage::{
-        DraftSync, save_draft_preview_prefs_for_session, save_drafts_for_session,
+        DraftReply, DraftSync, save_draft_preview_prefs_for_session, save_drafts_for_session,
         save_topic_drafts_for_session,
     },
 };
@@ -285,14 +285,14 @@ impl DraftTarget {
         }
     }
 
-    pub(super) fn reply(self, c: &TelegramClient) -> Option<&AttachmentReply> {
+    pub(super) fn reply(self, c: &TelegramClient) -> Option<&DraftReply> {
         self.state(c)?
             .reply
             .as_ref()
             .filter(|r| draft_reply::accepts(self, c, r))
     }
 
-    fn store_reply(self, c: &mut TelegramClient, reply: Option<AttachmentReply>) -> bool {
+    fn store_reply(self, c: &mut TelegramClient, reply: Option<DraftReply>) -> bool {
         if self.state(c).and_then(|s| s.reply.as_ref()) == reply.as_ref() {
             return false;
         }
@@ -309,6 +309,7 @@ impl DraftTarget {
     }
 
     pub(super) fn set_reply(self, c: &mut TelegramClient, reply: Option<AttachmentReply>) {
+        let reply = reply.map(DraftReply::Local);
         if !matches!(c.auth_stage, AuthStage::Authorized)
             || !self.valid()
             || self.chat.is_secret()
@@ -324,15 +325,26 @@ impl DraftTarget {
         self.send_cloud_draft(c, parsed);
     }
 
-    fn attach_reply(self, c: &TelegramClient, header: &mut Option<enums::InputReplyTo>) {
+    fn attach_reply(
+        self,
+        c: &TelegramClient,
+        header: &mut Option<enums::InputReplyTo>,
+    ) -> Option<()> {
         if let Some(reply) = self.reply(c) {
-            *header = self.reply_header(Some(reply.message_id));
-            if let Some(quote) = &reply.quote {
+            *header = match reply {
+                DraftReply::Local(reply) => self.reply_header(Some(reply.message_id)),
+                DraftReply::External(selection) => {
+                    let source = super::quoted_reply::peer(c, selection.source)?;
+                    super::quoted_reply::header(self, selection.message_id, source)
+                }
+            };
+            if let Some(quote) = reply.quote() {
                 quote
                     .clone()
                     .apply_with_users(header, |uid| c.input_user_for(uid));
             }
         }
+        Some(())
     }
 
     fn effect(self, c: &TelegramClient) -> Option<i64> {
@@ -441,7 +453,10 @@ impl DraftTarget {
             if let Some(mut req) =
                 self.cloud_request_with_options(peer, parsed.text, entities, preference)
             {
-                self.attach_reply(c, &mut req.reply_to);
+                // Keep the edit locally pending until the source peer can be resolved.
+                if self.attach_reply(c, &mut req.reply_to).is_none() {
+                    return;
+                }
                 if !req.message.is_empty() {
                     req.effect = self.effect(c);
                 }

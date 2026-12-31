@@ -6,7 +6,36 @@ use super::{
     ClientError, MAX_STORED_BYTES, MAX_STORED_ITEMS, SliceReader, read_entities, write_entities,
     write_string,
 };
-use crate::{AttachmentReply, MessageQuote};
+use crate::{AttachmentReply, ChatId, MessageQuote, SelectedQuote};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DraftReply {
+    Local(AttachmentReply),
+    External(SelectedQuote),
+}
+
+impl DraftReply {
+    pub(crate) fn source(&self) -> Option<ChatId> {
+        match self {
+            Self::Local(_) => None,
+            Self::External(selection) => Some(selection.source),
+        }
+    }
+
+    pub(crate) fn id(&self) -> i64 {
+        match self {
+            Self::Local(reply) => reply.message_id,
+            Self::External(selection) => selection.message_id.into(),
+        }
+    }
+
+    pub(crate) fn quote(&self) -> Option<&MessageQuote> {
+        match self {
+            Self::Local(reply) => reply.quote.as_ref(),
+            Self::External(selection) => Some(&selection.excerpt),
+        }
+    }
+}
 
 /// Last Telegram update and the status of a local edit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,7 +48,7 @@ pub(crate) struct DraftSync {
 #[derive(Default)]
 pub(crate) struct DraftState {
     pub(crate) sync: Option<DraftSync>,
-    pub(crate) reply: Option<AttachmentReply>,
+    pub(crate) reply: Option<DraftReply>,
 }
 
 #[derive(Default)]
@@ -57,10 +86,7 @@ impl<K: Eq + Hash> DraftCache<K> {
         }
     }
 
-    pub(crate) fn forget_replies(
-        &mut self,
-        matches: impl Fn(&K, &AttachmentReply) -> bool,
-    ) -> bool {
+    pub(crate) fn forget_replies(&mut self, matches: impl Fn(&K, &DraftReply) -> bool) -> bool {
         let mut changed = false;
         self.states.retain(|key, state| {
             if state
@@ -80,6 +106,7 @@ impl<K: Eq + Hash> DraftCache<K> {
 
 // Older CGDR and CGTD readers stop after the last text.
 const SYNC_MAGIC: [u8; 4] = *b"CGDS";
+const SOURCES_MAGIC: [u8; 4] = *b"CGDX";
 const REPLIES_MAGIC: [u8; 4] = *b"CGDQ";
 
 pub(super) fn write_sync<K>(
@@ -96,7 +123,14 @@ pub(super) fn write_sync<K>(
     }
     let count = u32::try_from(count)
         .map_err(|_| ClientError::InvalidState("draft state count overflow"))?;
-    out.extend_from_slice(&REPLIES_MAGIC);
+    let sources = states
+        .values()
+        .any(|s| matches!(s.reply, Some(DraftReply::External(_))));
+    out.extend_from_slice(if sources {
+        &SOURCES_MAGIC
+    } else {
+        &REPLIES_MAGIC
+    });
     out.extend_from_slice(&count.to_le_bytes());
     for (target, state) in states {
         let Some(sync) = state.sync else { continue };
@@ -108,9 +142,15 @@ pub(super) fn write_sync<K>(
         }
         out.push(u8::from(state.reply.is_some()));
         if let Some(reply) = &state.reply {
-            out.extend_from_slice(&reply.message_id.to_le_bytes());
-            out.push(u8::from(reply.quote.is_some()));
-            if let Some(quote) = &reply.quote {
+            if sources {
+                out.push(u8::from(reply.source().is_some()));
+                if let Some(source) = reply.source() {
+                    super::outbox::write_peer(out, source)?;
+                }
+            }
+            out.extend_from_slice(&reply.id().to_le_bytes());
+            out.push(u8::from(reply.quote().is_some()));
+            if let Some(quote) = reply.quote() {
                 if quote.text().len() > MAX_STORED_BYTES || quote.spans().len() > MAX_STORED_ITEMS {
                     return Err(ClientError::InvalidState("draft quote exceeds limit"));
                 }
@@ -130,9 +170,10 @@ pub(super) fn read_sync<K: Eq + Hash>(
     if r.remaining() == 0 {
         return Ok(HashMap::new());
     }
-    let replies = match r.fixed::<4>()? {
-        SYNC_MAGIC => false,
-        REPLIES_MAGIC => true,
+    let (replies, sources) = match r.fixed::<4>()? {
+        SYNC_MAGIC => (false, false),
+        REPLIES_MAGIC => (true, false),
+        SOURCES_MAGIC => (true, true),
         _ => return Err(ClientError::InvalidState("invalid draft state record")),
     };
     let count = usize::try_from(r.u32()?)
@@ -146,7 +187,7 @@ pub(super) fn read_sync<K: Eq + Hash>(
         let pending = r.bool_u8()?;
         let date = r.bool_u8()?.then(|| r.i32()).transpose()?;
         let reply = (replies && r.bool_u8()?)
-            .then(|| read_reply(r))
+            .then(|| read_reply(r, sources))
             .transpose()?;
         states.insert(
             key,
@@ -159,7 +200,10 @@ pub(super) fn read_sync<K: Eq + Hash>(
     Ok(states)
 }
 
-fn read_reply(r: &mut SliceReader<'_>) -> Result<AttachmentReply, ClientError> {
+fn read_reply(r: &mut SliceReader<'_>, sources: bool) -> Result<DraftReply, ClientError> {
+    let source = (sources && r.bool_u8()?)
+        .then(|| super::outbox::peer(r))
+        .transpose()?;
     let message_id = r.i64()?;
     if message_id <= 0 || i32::try_from(message_id).is_err() {
         return Err(ClientError::InvalidState("invalid reply message ID"));
@@ -176,5 +220,13 @@ fn read_reply(r: &mut SliceReader<'_>) -> Result<AttachmentReply, ClientError> {
     } else {
         None
     };
-    Ok(AttachmentReply { message_id, quote })
+    Ok(match source {
+        Some(source) => DraftReply::External(SelectedQuote {
+            source,
+            message_id: i32::try_from(message_id)
+                .map_err(|_| ClientError::InvalidState("invalid reply message ID"))?,
+            excerpt: quote.ok_or(ClientError::InvalidState("missing external quote"))?,
+        }),
+        None => DraftReply::Local(AttachmentReply { message_id, quote }),
+    })
 }

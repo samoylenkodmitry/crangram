@@ -264,7 +264,7 @@ fn DiscussionPane(
             }
             edit_state
         }
-        ComposerMode::Normal | ComposerMode::Reply { .. } => {
+        ComposerMode::Normal | ComposerMode::Reply { .. } | ComposerMode::External(_) => {
             if last_edit.get_non_reactive().is_some() {
                 last_edit.set(None);
             }

@@ -45,6 +45,7 @@ impl From<String> for ReplyPreview {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ComposerMode {
+    External(crangram_client::SelectedQuote),
     Normal,
     Reply {
         message_id: i64,
@@ -555,6 +556,10 @@ impl ChatViewModel {
 
     fn restore_reply(&self, state: ChatUiState) {
         let can_sync = self.can_write_cloud_text(&state);
+        if can_sync && let Some(quote) = state.messages.active_draft_external {
+            self.composer_mode.set(ComposerMode::External(quote));
+            return;
+        }
         let mode = match state.messages.active_draft_reply {
             Some(reply) if can_sync => {
                 let message_id = reply.message_id;
@@ -580,11 +585,20 @@ impl ChatViewModel {
         self.composer_mode.set(mode);
     }
 
+    pub(crate) fn on_open_draft_quote(&self) {
+        if let ComposerMode::External(selection) = self.composer_mode.value() {
+            self.telegram.dispatch(ClientCommand::OpenDraftQuote {
+                target: self.ui_state.value().draft_target(self.chat),
+                selection,
+            });
+        }
+    }
+
     pub(crate) fn on_clear_composer_mode(&self) {
         self.links.cancel_edit();
         match self.composer_mode.value() {
             ComposerMode::Edit { .. } => self.restore_reply(self.ui_state.value()),
-            ComposerMode::Reply { .. } => {
+            ComposerMode::Reply { .. } | ComposerMode::External(_) => {
                 self.composer_mode.set(ComposerMode::Normal);
                 self.save_reply(None);
             }
@@ -845,9 +859,12 @@ impl ChatViewModel {
                 }
             }
             mode => {
-                let (reply_to_id, quote) = mode
-                    .into_reply()
-                    .map_or((None, None), |reply| (Some(reply.message_id), reply.quote));
+                let (external, local) = match mode {
+                    ComposerMode::External(selection) => (Some(selection), None),
+                    mode => (None, mode.into_reply()),
+                };
+                let (reply_to_id, quote) =
+                    local.map_or((None, None), |reply| (Some(reply.message_id), reply.quote));
                 let RichText {
                     text: final_text,
                     entities,
@@ -878,9 +895,18 @@ impl ChatViewModel {
                     self.composer_mode.set(ComposerMode::Normal);
                     return false;
                 }
-                if self
-                    .telegram
-                    .dispatch_with_feedback(ClientCommand::SendText {
+                let command = match external {
+                    Some(selection) => ClientCommand::SendDraftQuote {
+                        target: self.ui_state.value().draft_target(chat),
+                        selection,
+                        response: RichText {
+                            text: final_text,
+                            entities,
+                        },
+                        preview,
+                        delivery_mode,
+                    },
+                    None => ClientCommand::SendText {
                         preview,
                         chat,
                         text: final_text,
@@ -888,9 +914,9 @@ impl ChatViewModel {
                         reply_to_id,
                         quote,
                         delivery_mode,
-                    })
-                    == DispatchFeedback::KeepDraft
-                {
+                    },
+                };
+                if self.telegram.dispatch_with_feedback(command) == DispatchFeedback::KeepDraft {
                     return false;
                 }
                 if delivery_mode.schedule_date().is_some() {

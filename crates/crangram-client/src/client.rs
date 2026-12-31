@@ -2347,6 +2347,31 @@ impl TelegramClient {
                 global_search::open(self, chat, message_id);
             }
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
+            ClientCommand::OpenDraftQuote { target, selection } => {
+                draft_reply::open(self, target, &selection);
+            }
+            ClientCommand::SendDraftQuote {
+                target,
+                selection,
+                response,
+                delivery_mode,
+                preview,
+            } => {
+                if !draft_reply::current(self, target, &selection) {
+                    return DispatchFeedback::rejected(
+                        self,
+                        "The quoted draft changed. Check the original before sending.".into(),
+                    );
+                }
+                return messaging::handle_send_text(
+                    self,
+                    target.chat,
+                    response,
+                    messaging::TextReply::DraftQuote(selection),
+                    delivery_mode,
+                    preview,
+                );
+            }
             ClientCommand::ReplyInChat {
                 selection,
                 destination,
@@ -7694,10 +7719,19 @@ impl TelegramClient {
             self.cached_snapshot.interrupted_edits =
                 interrupted_edits::visible(self, &active_messages);
             self.cached_snapshot.active_messages = active_messages;
-            self.cached_snapshot.active_draft_reply = self
+            let draft = self
                 .active_chat
-                .and_then(|chat| DraftTarget::active(self, chat).reply(self))
-                .cloned();
+                .and_then(|chat| DraftTarget::active(self, chat).reply(self));
+            (
+                self.cached_snapshot.active_draft_reply,
+                self.cached_snapshot.active_draft_external,
+            ) = match draft {
+                Some(crate::storage::DraftReply::Local(reply)) => (Some(reply.clone()), None),
+                Some(crate::storage::DraftReply::External(selection)) => {
+                    (None, Some(selection.clone()))
+                }
+                None => (None, None),
+            };
             self.cached_snapshot.active_draft_preview = self
                 .active_chat
                 .map_or(DraftPreviewPreference::Automatic, |chat| {
@@ -8114,6 +8148,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_draft_preview: DraftPreviewPreference::Automatic,
         composer_card: None,
         active_draft_reply: None,
+        active_draft_external: None,
         interrupted_edits: Default::default(),
         active_secret_info: None,
         active_call: None,

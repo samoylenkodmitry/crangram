@@ -1290,6 +1290,79 @@ fn synced_excerpt() -> crangram_client::AttachmentReply {
 }
 
 #[test]
+fn a_remote_cross_chat_quote_never_targets_the_local_message_with_the_same_id() {
+    let selection = crangram_client::SelectedQuote {
+        source: crangram_client::ChatId::User(2),
+        message_id: 1,
+        excerpt: synced_excerpt().quote.expect("quote"),
+    };
+    let mut snap = conversation();
+    let mut source = snap.dialogs[0].clone();
+    source.id = selection.source;
+    source.title = "Other chat".into();
+    source.draft = None;
+    snap.dialogs.push(source);
+    let server = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&commands);
+    let expected = selection.clone();
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::OpenDraftQuote { target, selection } => {
+            assert_eq!(selection, expected);
+            assert_eq!(target.chat, CHAT);
+            observed.borrow_mut().push("open");
+        }
+        ClientCommand::SendDraftQuote {
+            target,
+            selection,
+            response,
+            ..
+        } => {
+            assert_eq!(selection, expected);
+            assert_eq!(target.chat, CHAT);
+            assert_eq!(response.text, DRAFT);
+            observed.borrow_mut().push("send");
+        }
+        ClientCommand::SetDraftReply { target, reply } => {
+            assert_eq!(target.chat, CHAT);
+            assert_eq!(reply, None);
+            observed.borrow_mut().push("cancel");
+        }
+        ClientCommand::SendText { .. } | ClientCommand::JumpToMessage { .. } => {
+            panic!("wrong source")
+        }
+        _ => {}
+    })
+    .with_snapshots(server.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    for quote in [Some(selection.clone()), None, Some(selection)] {
+        let mut state = server.value();
+        let present = quote.is_some();
+        state.active_draft_external = quote;
+        server.set(state);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        assert_eq!(robot.find_by_text("Quoting Other chat").exists(), present);
+        assert_eq!(robot.find_by_tag("composer-attach-btn").exists(), !present);
+        if !present {
+            continue;
+        }
+        robot.find_by_text("blue").assert_exists();
+        assert_eq!(editor_text(&mut robot), DRAFT);
+        if commands.borrow().is_empty() {
+            assert!(robot.find_by_tag("composer-reply-source").click());
+            assert!(robot.find_by_tag("dismiss-composer-mode").click());
+            robot.wait_for_motion();
+            assert_eq!(editor_text(&mut robot), DRAFT);
+        } else {
+            assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        }
+    }
+    assert_eq!(commands.borrow().as_slice(), ["open", "cancel", "send"]);
+}
+
+#[test]
 fn a_restored_quote_survives_edit_mode_and_sends_the_original_excerpt() {
     let mut snap = conversation();
     snap.active_messages[0].text = "🦀 blue".into();

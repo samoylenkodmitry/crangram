@@ -50,6 +50,7 @@ pub(super) enum TextReply {
         quote: Option<crate::MessageQuote>,
     },
     External(crate::SelectedQuote),
+    DraftQuote(crate::SelectedQuote),
     Direct {
         topic_id: Option<i32>,
         parent: Option<i64>,
@@ -92,7 +93,7 @@ pub(super) fn handle_send_text(
         super::scheduled_text::failed(c, chat, "Scheduled messages require a cloud chat.".into());
         return DispatchFeedback::KeepDraft;
     }
-    let from_composer = matches!(reply, TextReply::Local { .. });
+    let from_composer = matches!(reply, TextReply::Local { .. } | TextReply::DraftQuote(_));
     let (target, reply_to_id, quote, external, origin) = match reply {
         TextReply::Local { reply_to_id, quote } => (
             super::DraftTarget::active(c, chat),
@@ -101,7 +102,7 @@ pub(super) fn handle_send_text(
             None,
             MessageOrigin::Live,
         ),
-        TextReply::External(selection) => (
+        TextReply::External(selection) | TextReply::DraftQuote(selection) => (
             super::DraftTarget::active(c, chat),
             None,
             None,
@@ -159,7 +160,7 @@ pub(super) fn handle_send_text(
             .map(crate::storage::outbox::QuoteAnchor::capture)
     };
     let (reply_to, reply_preview) = if let Some(selection) = external {
-        match super::quoted_reply::prepare(c, chat, selection) {
+        match super::quoted_reply::prepare(c, target, selection) {
             Ok(verified) => {
                 let (header, excerpt) = verified.into_parts(c);
                 (header, Some(excerpt))

@@ -537,6 +537,132 @@ fn cross_chat_reply(destination: ChatId) -> ClientCommand {
     }
 }
 
+fn restore_external_quote(app: &mut SignedIn) -> crangram_client::client::DraftTarget {
+    let target = crangram_client::client::DraftTarget {
+        chat: DEST_A,
+        topic_id: None,
+    };
+    let mut update = super::drafts::quoted_update(5, None);
+    update.peer = enums::Peer::User(types::PeerUser { user_id: 88 });
+    let enums::DraftMessage::DraftMessage(body) = &mut update.draft else {
+        panic!("draft")
+    };
+    let Some(enums::InputReplyTo::Message(header)) = &mut body.reply_to else {
+        panic!("reply")
+    };
+    header.reply_to_peer_id = Some(enums::InputPeer::User(types::InputPeerUser {
+        user_id: 77,
+        access_hash: 1,
+    }));
+    header.reply_to_msg_id = 42;
+    header.quote_text = Some("цитата".into());
+    header.quote_offset = Some(10);
+    header.quote_entities = Some(vec![enums::MessageEntity::Bold(types::MessageEntityBold {
+        offset: 0,
+        length: 6,
+    })]);
+    app.client.dispatch(ClientCommand::OpenChat(Some(DEST_A)));
+    super::drafts::deliver_draft(app, update);
+    assert_eq!(
+        app.client.snapshot_ref().active_draft_external,
+        Some(selected_passage())
+    );
+    target
+}
+
+#[test]
+fn sending_a_restored_external_quote_verifies_the_selection_and_consumes_only_its_draft() {
+    use crangram_client::{SendDeliveryMode, client::DispatchFeedback};
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut app = quote_client(Arc::clone(&sent));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: CHAT,
+        text: "Source edit".into(),
+    });
+    let target = restore_external_quote(&mut app);
+    let submit = |selection| ClientCommand::SendDraftQuote {
+        target,
+        selection,
+        response: crangram_client::parse_markdown("**Answer**"),
+        preview: crangram_client::LinkPreview::Hidden,
+        delivery_mode: SendDeliveryMode::Normal,
+    };
+    let mut stale = selected_passage();
+    stale.message_id += 1;
+    assert_eq!(
+        app.client.dispatch_with_feedback(submit(stale)),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(
+        app.client
+            .dispatch_with_feedback(submit(selected_passage())),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|_| !sent.lock().expect("sends").is_empty()));
+    let requests = sent.lock().expect("sends");
+    let [request] = requests.as_slice() else {
+        panic!("one send")
+    };
+    assert!(request.clear_draft);
+    assert_eq!(input_peer_user_id(&request.peer), Some(88));
+    assert_eq!(request.message, "Answer");
+    let Some(enums::InputReplyTo::Message(header)) = &request.reply_to else {
+        panic!("missing source")
+    };
+    assert_eq!(
+        header
+            .reply_to_peer_id
+            .as_ref()
+            .and_then(input_peer_user_id),
+        Some(77)
+    );
+    assert_eq!(
+        (header.reply_to_msg_id, header.quote_offset),
+        (42, Some(10))
+    );
+    assert_eq!(header.quote_text.as_deref(), Some("цитата"));
+    assert!(
+        matches!(header.quote_entities.as_deref(), Some([enums::MessageEntity::Bold(span)]) if span.offset == 0 && span.length == 6)
+    );
+    let snap = app.client.snapshot_ref();
+    assert!(snap.active_draft_external.is_none());
+    for (chat, text) in [(CHAT, Some("Source edit")), (DEST_A, None)] {
+        assert_eq!(
+            snap.dialogs
+                .iter()
+                .find(|d| d.id == chat)
+                .expect("dialog")
+                .draft
+                .as_deref(),
+            text
+        );
+    }
+}
+
+#[test]
+fn opening_a_restored_external_quote_visits_the_original_and_preserves_the_answer() {
+    let mut app = quote_client(Arc::new(Mutex::new(Vec::new())));
+    let target = restore_external_quote(&mut app);
+    app.client.dispatch(ClientCommand::OpenDraftQuote {
+        target,
+        selection: selected_passage(),
+    });
+    app.client.tick();
+    let snapshot = app.client.snapshot_ref();
+    assert_eq!(snapshot.active_chat, Some(CHAT));
+    assert!(snapshot.active_messages.iter().any(|m| m.id == 42));
+    assert_eq!(
+        snapshot
+            .dialogs
+            .iter()
+            .find(|d| d.id == DEST_A)
+            .expect("dialog")
+            .draft
+            .as_deref(),
+        Some("A draft")
+    );
+}
+
 #[test]
 fn external_reply_preserves_the_source_and_both_drafts() {
     use crangram_client::client::DispatchFeedback;

@@ -74,7 +74,7 @@ impl Submission {
                 message_id: post.id,
                 excerpt: quote,
             };
-            quoted_reply::prepare(c, target.chat, selection)?
+            quoted_reply::prepare(c, target, selection)?
         } else {
             quoted_reply::VerifiedQuote::local(target.reply_header(row.reply_to_id), quote)
         };

@@ -133,7 +133,7 @@ fn key(account: AccountKey, id: i64) -> String {
     format!("{}{id}", prefix(account))
 }
 
-fn write_peer(out: &mut Vec<u8>, chat: ChatId) -> Result<(), ClientError> {
+pub(super) fn write_peer(out: &mut Vec<u8>, chat: ChatId) -> Result<(), ClientError> {
     let (kind, id) = match chat {
         ChatId::User(id) => (1, id),
         ChatId::Group(id) => (2, id),
@@ -145,7 +145,7 @@ fn write_peer(out: &mut Vec<u8>, chat: ChatId) -> Result<(), ClientError> {
     Ok(())
 }
 
-fn peer(input: &mut SliceReader<'_>) -> Result<ChatId, ClientError> {
+pub(super) fn peer(input: &mut SliceReader<'_>) -> Result<ChatId, ClientError> {
     let kind = input.u8()?;
     let id = input.i64()?;
     if !(1..ChatId::CHANNEL_OFFSET).contains(&id) {
