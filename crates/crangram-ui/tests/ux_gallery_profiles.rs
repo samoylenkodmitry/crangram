@@ -744,10 +744,12 @@ fn a_locked_post_has_no_viewer_until_the_full_photo_arrives_and_stays_protected(
     let mut full = photo_message(113, "Photo post");
     full.protected = true;
     let mut locked = full.clone();
-    locked.attachment = Some(MessageAttachment::InfoCard {
-        badge: "LOCKED".into(),
-        title: "17 Stars".into(),
-        subtitle: "Photo · 1920 × 1080".into(),
+    locked.attachment = Some(MessageAttachment::PaidPreview {
+        price: "17 Stars".into(),
+        items: vec![crangram_client::PaidPreviewItem {
+            description: "Photo · 1920 × 1080".into(),
+            thumbnail: None,
+        }],
     });
     let mut snap = conversation();
     snap.active_messages = vec![locked];
@@ -766,4 +768,47 @@ fn a_locked_post_has_no_viewer_until_the_full_photo_arrives_and_stays_protected(
     robot.find_by_tag("media-gallery-modal").assert_exists();
     assert!(!robot.find_by_tag("gallery-save-btn").exists());
     assert!(!robot.find_by_tag("gallery-share").exists());
+}
+
+#[test]
+fn a_locked_album_shows_public_thumbnails_and_metadata_without_a_gallery() {
+    use crangram_client::PaidPreviewItem;
+    let mut album = photo_message(114, "Album post");
+    album.protected = true;
+    let Some(MessageAttachment::Photo { bytes, .. }) = album.attachment.take() else {
+        panic!("generated image")
+    };
+    album.attachment = Some(MessageAttachment::PaidPreview {
+        price: "29 Stars".into(),
+        items: vec![
+            PaidPreviewItem {
+                description: "Photo · 800 × 600".into(),
+                thumbnail: bytes,
+            },
+            PaidPreviewItem {
+                description: "Video · 1:05 · 800 × 600".into(),
+                thumbnail: None,
+            },
+        ],
+    });
+    let mut snap = conversation();
+    snap.active_messages = vec![album];
+    let mut robot = render(snap, |_| {});
+    robot.find_by_text("29 Stars").assert_exists();
+    robot.find_by_text("Photo · 800 × 600").assert_exists();
+    robot
+        .find_by_text("Video · 1:05 · 800 × 600")
+        .assert_exists();
+    robot.find_by_tag("paid-preview-thumb-0").assert_exists();
+    assert!(!robot.find_by_tag("paid-preview-thumb-1").exists());
+    assert!(!robot.find_by_tag("photo-attachment-114").exists());
+    robot.find_by_tag("paid-preview").assert_exists();
+    assert!(robot.find_by_tag("paid-preview-item-0").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("media-gallery-modal").exists());
+    robot.find_by_tag("reaction-quick-bar").assert_exists();
+    robot.find_by_text("Reply").assert_exists();
+    assert!(!robot.find_by_text("Forward").exists());
+    assert!(!robot.find_by_text("Save").exists());
+    assert!(!robot.find_by_text("Share").exists());
 }

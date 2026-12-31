@@ -140,6 +140,7 @@ pub use checkout::{
 };
 mod invoice;
 mod paid_media;
+pub use paid_media::PaidPreviewItem;
 mod payment_receipt;
 pub use channel_direct_messages::{
     ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,

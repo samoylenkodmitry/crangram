@@ -5,7 +5,37 @@ use crangram_tl::api::{
     types::{MessageExtendedMediaPreview, MessageMediaPaidMedia},
 };
 
-use crate::MessageAttachment;
+use crate::{MessageAttachment, SharedBytes};
+
+/// One public preview in a locked post. This contains no download target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaidPreviewItem {
+    /// Media type, duration and dimensions when known.
+    pub description: String,
+    /// Only an inline Telegram preview, never the underlying photo or video.
+    pub thumbnail: Option<SharedBytes>,
+}
+
+pub(crate) fn previews(items: &[Item]) -> Option<Vec<PaidPreviewItem>> {
+    if items.is_empty() {
+        return None;
+    }
+    items
+        .iter()
+        .map(|item| {
+            let Item::Preview(info) = item else {
+                return None;
+            };
+            let thumbnail = info.thumb.as_ref().and_then(|thumb| {
+                crate::updates::inline_photo_preview(std::slice::from_ref(thumb))
+            });
+            Some(PaidPreviewItem {
+                description: preview(info),
+                thumbnail,
+            })
+        })
+        .collect()
+}
 
 /// One server-supplied photo or video can use the message's ordinary transfer slot.
 /// Albums need per-item transfer identities. Never unwrap a preview or a nested post.
@@ -41,18 +71,22 @@ fn preview(info: &MessageExtendedMediaPreview) -> String {
 
 pub(crate) fn summary(post: &MessageMediaPaidMedia) -> MessageAttachment {
     let items = post.extended_media.as_slice();
+    let price = || {
+        crate::invoice::price("XTR", post.stars_amount)
+            .unwrap_or_else(|| "Price unavailable".into())
+    };
+    if let Some(items) = previews(items) {
+        return MessageAttachment::PaidPreview {
+            price: price(),
+            items,
+        };
+    }
     let locked = items.iter().any(|item| matches!(item, Item::Preview(_)));
     let subtitle = match items {
-        [Item::Preview(info)] => preview(info),
         [] | [_] => "Media unavailable".into(),
         _ => format!("{} media items", items.len()),
     };
-    let title = if locked {
-        crate::invoice::price("XTR", post.stars_amount)
-            .unwrap_or_else(|| "Price unavailable".into())
-    } else {
-        "Paid media".into()
-    };
+    let title = if locked { price() } else { "Paid media".into() };
     MessageAttachment::InfoCard {
         badge: if locked { "LOCKED" } else { "PAID MEDIA" }.to_owned(),
         title,

@@ -2218,6 +2218,7 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
                 "Requested to allow sharing".to_owned()
             }
         }
+        Some(MessageAttachment::PaidPreview { price, .. }) => format!("Locked media · {price}"),
         Some(MessageAttachment::InfoCard { badge, title, .. }) => {
             if title.is_empty() {
                 badge.clone()
