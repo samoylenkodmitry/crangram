@@ -1,4 +1,4 @@
-// The shell owns the decoder. A recycled message row only owns the frame and controls.
+// The shell owns the decoder and picture. The message row measures its position.
 use std::cell::OnceCell;
 
 use cranpose::prelude::{
@@ -16,6 +16,8 @@ pub(crate) const NOTE_SIZE: f32 = 184.0;
 struct Session {
     source: ActiveRoundVideo,
     inline: MutableState<Rect>,
+    floating: bool,
+    detached: MutableState<Rect>,
     #[cfg(feature = "video")]
     player: Player,
 }
@@ -28,8 +30,17 @@ fn local_note() -> CompositionLocal<Option<Session>> {
 }
 
 #[composable]
-fn rememberNote(source: ActiveRoundVideo, vm: Handle<MediaPlayerViewModel>) -> Session {
-    let inline = rememberKeyed(source.stream.clone(), |_| mutableStateOf(Rect::default()));
+fn rememberNote(
+    source: ActiveRoundVideo,
+    vm: Handle<MediaPlayerViewModel>,
+    viewport: Size,
+) -> Session {
+    let (inline, detached) = rememberKeyed(source.stream.clone(), |_| {
+        (
+            mutableStateOf(Rect::default()),
+            mutableStateOf(Rect::default()),
+        )
+    });
     #[cfg(feature = "video")]
     let player = {
         let player = rememberPlayer();
@@ -47,11 +58,21 @@ fn rememberNote(source: ActiveRoundVideo, vm: Handle<MediaPlayerViewModel>) -> S
         });
         player
     };
-    #[cfg(not(feature = "video"))]
-    let _ = vm;
+    let safe = window_insets().combined();
+    let rect = inline.get();
+    // Navigation can retain the old layout during a transition.
+    let current = vm.get().active_chat().collectAsStateWithLifecycle().get();
+    let on_screen = current == source.origin
+        && rect.height > 0.0
+        && rect.y + rect.height > safe.top
+        && rect.y < viewport.height - safe.bottom
+        && rect.x + rect.width > safe.left
+        && rect.x < viewport.width + safe.left;
     Session {
         source,
         inline,
+        floating: !on_screen && viewport.width > 0.0 && viewport.height > 0.0,
+        detached,
         #[cfg(feature = "video")]
         player,
     }
@@ -70,10 +91,12 @@ pub(crate) fn RoundVideoHost(
         .collectAsStateWithLifecycle()
         .get()
         .active_round;
-    let session = active.map(|source| rememberNote(source, vm));
+    let session = active.map(|source| rememberNote(source, vm, viewport));
     CompositionLocalProvider([local_note().provides(session.clone())], content);
     if let Some(session) = session {
-        FloatingNote(session, viewport, palette, vm);
+        FloatingNote(session.clone(), viewport, palette, vm);
+        #[cfg(feature = "video")]
+        NotePicture(session, palette);
     }
 }
 
@@ -91,9 +114,7 @@ pub(crate) fn InlineRoundVideoSurface(
     DisposableEffect(source.stream.clone(), move |scope| {
         scope.on_dispose(move || rect.set(Rect::default()))
     });
-    let modifier = Modifier::empty()
-        .test_tag(format!("video-card-{}", source.stream.message_id()))
-        .report_window_rect_state(rect);
+    let modifier = Modifier::empty().test_tag(format!("video-card-{}", source.stream.message_id()));
     NoteCard(modifier, session, thumb, palette, vm, false);
 }
 
@@ -105,15 +126,9 @@ fn FloatingNote(
     vm: Handle<MediaPlayerViewModel>,
 ) {
     let safe = window_insets().combined();
-    let rect = session.inline.get();
-    let on_screen = rect.height > 0.0
-        && rect.y + rect.height > safe.top
-        && rect.y < viewport.height - safe.bottom
-        && rect.x + rect.width > safe.left
-        && rect.x < viewport.width + safe.left;
     let location = rememberMutableStateOf(|| None::<Point>);
     let size = rememberMutableStateOf(Size::default);
-    if on_screen || viewport.width <= 0.0 || viewport.height <= 0.0 {
+    if !session.floating {
         return;
     }
     let modifier = Modifier::empty()
@@ -192,7 +207,12 @@ fn NoteCard(
                 .rounded_corners(diameter * 0.5)
                 .background(palette.code_bg)
                 .clip_to_bounds()
-                .test_tag("round-video-active-surface");
+                .test_tag("round-video-active-surface")
+                .report_window_rect_state(if floating {
+                    session.detached
+                } else {
+                    session.inline
+                });
             let frame = session.clone();
             let thumb = thumb.clone();
             Box(
@@ -201,51 +221,68 @@ fn NoteCard(
                 move || {
                     let chat = frame.source.stream.chat();
                     let message_id = frame.source.stream.message_id();
-                    let thumb = thumb.clone();
-                    let shutter = move || {
-                        ThumbShutter(
-                            chat,
-                            message_id,
-                            thumb.clone(),
-                            "Video note".to_owned(),
-                            ContentScale::Crop,
-                        );
-                    };
-                    #[cfg(feature = "video")]
-                    {
-                        ContentFrame(
-                            frame.player.clone(),
-                            Modifier::empty().fill_max_size(),
-                            ContentScale::Crop,
-                            shutter,
-                        );
-                        PlaybackNotice(rememberPlaybackStatus(&frame.player));
-                        let frac = rememberPlaybackTimeline(&frame.player, None).fraction();
-                        let accent = palette.accent;
-                        Canvas(Modifier::empty().fill_max_size(), move |scope| {
-                            let size = scope.size();
-                            let radius = size.width.min(size.height) * 0.5 - 3.0;
-                            if radius > 0.0 && frac > 0.0 {
-                                scope.draw_arc(
-                                    Brush::solid(accent),
-                                    Point::new(size.width * 0.5, size.height * 0.5),
-                                    radius,
-                                    -FRAC_PI_2,
-                                    frac * TAU,
-                                    Stroke {
-                                        width: 3.5,
-                                        cap: StrokeCap::Round,
-                                        ..Stroke::default()
-                                    },
-                                );
-                            }
-                        });
-                    }
-                    #[cfg(not(feature = "video"))]
-                    shutter();
+                    ThumbShutter(
+                        chat,
+                        message_id,
+                        thumb.clone(),
+                        "Video note".to_owned(),
+                        ContentScale::Crop,
+                    );
                 },
             );
             RoundVideoControlBar(session.clone(), palette, close);
+        },
+    );
+}
+
+// One surface consumes the decoded frames for the full session. Relayout can move
+// that surface while the decoder is paused and has no new picture to present.
+#[cfg(feature = "video")]
+#[composable]
+fn NotePicture(frame: Session, palette: CrangramPalette) {
+    let rect = if frame.floating {
+        frame.detached
+    } else {
+        frame.inline
+    }
+    .get();
+    let left = window_insets().safe_area.left;
+    Box(
+        Modifier::empty()
+            .absolute_offset(rect.x - left, rect.y)
+            .size_points(rect.width, rect.height)
+            .rounded_corners(rect.width * 0.5)
+            .clip_to_bounds()
+            .test_tag("round-video-picture"),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            ContentFrame(
+                frame.player.clone(),
+                Modifier::empty().fill_max_size(),
+                ContentScale::Crop,
+                || {},
+            );
+            PlaybackNotice(rememberPlaybackStatus(&frame.player));
+            let frac = rememberPlaybackTimeline(&frame.player, None).fraction();
+            let accent = palette.accent;
+            Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                let size = scope.size();
+                let radius = size.width.min(size.height) * 0.5 - 3.0;
+                if radius > 0.0 && frac > 0.0 {
+                    scope.draw_arc(
+                        Brush::solid(accent),
+                        Point::new(size.width * 0.5, size.height * 0.5),
+                        radius,
+                        -FRAC_PI_2,
+                        frac * TAU,
+                        Stroke {
+                            width: 3.5,
+                            cap: StrokeCap::Round,
+                            ..Stroke::default()
+                        },
+                    );
+                }
+            });
         },
     );
 }
@@ -305,7 +342,7 @@ fn RoundVideoControlBar(session: Session, palette: CrangramPalette, close: Callb
                         Text(
                             label.clone(),
                             Modifier::empty(),
-                            text_style(14.0, FontWeight::SEMI_BOLD, palette.accent),
+                            text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
                         );
                     },
                 );

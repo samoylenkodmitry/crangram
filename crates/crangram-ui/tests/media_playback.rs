@@ -633,11 +633,24 @@ mod players {
         robot.find_by_tag("video-card-45").assert_exists();
     }
 
+    fn assert_picture_position(robot: &mut Robot) {
+        let disc = robot
+            .find_by_tag("round-video-active-surface")
+            .bounds()
+            .expect("disc");
+        let picture = robot
+            .find_by_tag("round-video-picture")
+            .bounds()
+            .expect("decoded picture");
+        assert_eq!(picture, disc);
+    }
+
     #[test]
     fn round_video_follows_the_listener_between_chats_without_reopening_the_stream() {
         let size = FILM_BYTES + 202;
         let (mut robot, main, server) = open_round_video(size);
         let original = server.value();
+        assert_picture_position(&mut robot);
         assert!(!robot.find_by_tag("round-video-floating").exists());
         assert!(robot.find_by_tag("round-video-speed-btn").click());
         robot.wait_for_idle();
@@ -648,8 +661,15 @@ mod players {
         other.active_messages.clear();
         server.set(other);
         robot.wait_for_motion();
-        robot.find_by_tag("round-video-floating").assert_exists();
+        assert!(
+            robot.find_by_tag("round-video-floating").exists(),
+            "inline {:?}, player {:?}, controls {:?}",
+            robot.find_by_tag("video-card-45").bounds(),
+            robot.find_by_tag("round-video-active-surface").bounds(),
+            robot.find_by_tag("round-video-controls").bounds(),
+        );
         robot.find_by_text("1.5×").assert_exists();
+        assert_picture_position(&mut robot);
         let before = robot
             .find_by_tag("round-video-active-surface")
             .center()
@@ -664,8 +684,10 @@ mod players {
             after.x < before.x && after.y > before.y,
             "{before:?} -> {after:?}"
         );
+        assert_picture_position(&mut robot);
         server.set(original);
         robot.wait_for_motion();
+        assert_picture_position(&mut robot);
         assert!(!robot.find_by_tag("round-video-floating").exists());
         robot.find_by_text("1.5×").assert_exists();
         assert!(take_stream(size).is_none(), "the decoder reopened");

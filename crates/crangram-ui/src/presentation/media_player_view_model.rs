@@ -67,6 +67,7 @@ pub(crate) struct ActiveRoundVideo {
     pub(crate) stream: MediaStream,
     pub(crate) mime_type: String,
     may_leave_chat: bool,
+    pub(crate) origin: Option<ChatId>,
 }
 
 impl ActiveRoundVideo {
@@ -357,6 +358,10 @@ impl MediaPlayerViewModel {
         }
     }
 
+    pub(crate) fn active_chat(&self) -> StateFlow<Option<ChatId>> {
+        self.telegram.active_chat()
+    }
+
     pub(crate) fn state(&self) -> StateFlow<MediaPlaybackState> {
         self.state.as_state_flow()
     }
@@ -468,6 +473,7 @@ impl MediaPlayerViewModel {
                 .is_some_and(ChatMessage::can_save_attachment);
             next.active_round = Some(ActiveRoundVideo {
                 may_leave_chat,
+                origin: self.telegram.active_chat().value(),
                 stream: self.stream(req.chat, req.message_id, req.size_bytes),
                 mime_type: playable_mime(&req.mime_type, &req.file_name),
             });
