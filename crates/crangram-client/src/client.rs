@@ -3298,6 +3298,12 @@ impl TelegramClient {
             } => {
                 bot_chat::change(self, chat, revision, action);
             }
+            ClientCommand::FindBusinessBot { username, revision } => {
+                business_bots::find(self, &username, revision);
+            }
+            ClientCommand::ConnectBusinessBot(grant) => {
+                business_bots::connect(self, grant);
+            }
             ClientCommand::LoadBusinessBots => business_bots::load(self),
             ClientCommand::DisconnectBusinessBot { bot, revision } => {
                 business_bots::revoke(self, bot, revision);

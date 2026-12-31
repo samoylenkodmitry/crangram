@@ -129,17 +129,6 @@ impl BusinessReplyEditor {
         self.form.set(form);
     }
 
-    pub(crate) fn on_user(&self, id: i64) {
-        self.edit(|form| {
-            let users = &mut form.audience.users;
-            if users.contains(&id) {
-                users.retain(|&uid| uid != id);
-            } else {
-                users.push(id);
-            }
-        });
-    }
-
     pub(crate) fn on_save(&self) {
         if let Some(rule) = self.form.value().rule()
             && Some(&rule) != self.previous.as_ref()

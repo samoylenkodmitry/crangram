@@ -3786,6 +3786,15 @@ pub enum ClientCommand {
         /// Requested change.
         action: crate::BotChatAction,
     },
+    /// Find a business bot without authorizing it.
+    FindBusinessBot {
+        /// Name entered by the account owner.
+        username: String,
+        /// Revision of the reviewed empty connection list.
+        revision: u64,
+    },
+    /// Submit the reviewed bot identity, audience and additional permissions.
+    ConnectBusinessBot(crate::BusinessBotGrant),
     /// Retrieve the bots with business access to this account.
     LoadBusinessBots,
     /// Remove a connection after reviewing the latest permission list.

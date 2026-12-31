@@ -1,4 +1,4 @@
-//! The account owner reviews current access before revoking a business connection.
+//! Account-owned business connections and explicit permission grants.
 use std::{collections::HashSet, sync::Arc};
 
 use crangram_tl::{
@@ -17,7 +17,7 @@ fn publish(c: &mut TelegramClient, status: Status) {
 fn busy(c: &TelegramClient) -> bool {
     matches!(
         c.self_extended_profile.business_bots.status,
-        Status::Loading | Status::Disconnecting
+        Status::Loading | Status::Disconnecting | Status::Finding | Status::Connecting
     )
 }
 
@@ -118,31 +118,6 @@ fn audience(c: &TelegramClient, r: types::BusinessBotRecipients) -> String {
     }
 }
 
-fn permissions(r: types::BusinessBotRights) -> Vec<&'static str> {
-    [
-        (
-            r.reply,
-            "Send and edit replies within 24 hours of an incoming message",
-        ),
-        (r.read_messages, "Mark messages as read"),
-        (r.delete_sent_messages, "Delete the bot’s messages"),
-        (r.delete_received_messages, "Delete incoming messages"),
-        (r.edit_name, "Change your name"),
-        (r.edit_bio, "Change your bio"),
-        (r.edit_profile_photo, "Change your profile photo"),
-        (r.edit_username, "Change your username"),
-        (r.view_gifts, "View gifts and Stars balance"),
-        (r.sell_gifts, "Convert gifts to Stars"),
-        (r.change_gift_settings, "Change gift privacy"),
-        (r.transfer_and_upgrade_gifts, "Transfer and upgrade gifts"),
-        (r.transfer_stars, "Transfer or spend your Stars"),
-        (r.manage_stories, "Post, edit or delete stories"),
-    ]
-    .into_iter()
-    .filter_map(|(allowed, label)| allowed.then_some(label))
-    .collect()
-}
-
 pub(super) fn failed(c: &mut TelegramClient, seq: u64) {
     if seq == c.business_bots_seq && busy(c) {
         publish(c, Status::RefreshRequired);
@@ -153,7 +128,11 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64
     if seq != c.business_bots_seq || !busy(c) {
         return;
     }
-    if c.self_extended_profile.business_bots.status == Status::Disconnecting {
+    let status = c.self_extended_profile.business_bots.status;
+    if status == Status::Finding {
+        return resolved(c, seq, body);
+    }
+    if matches!(status, Status::Disconnecting | Status::Connecting) {
         let Ok(updates) = enums::Updates::from_bytes(body) else {
             return failed(c, seq);
         };
@@ -182,14 +161,108 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64
                 id,
                 name: label(c, id),
                 audience: audience(c, b.recipients),
-                permissions: permissions(b.rights),
+                permissions: crate::BusinessBotPermission::granted(&b.rights),
                 can_disconnect: c.users.get(&id).is_some_and(|u| u.is_bot && !u.is_self)
                     && c.input_user_for(id).is_some(),
             }
         })
         .collect();
     let bots = &mut c.self_extended_profile.business_bots;
+    bots.candidate = None;
     bots.entries = Arc::new(entries);
     bots.revision = seq;
     publish(c, Status::Ready);
+}
+
+pub(super) fn find(c: &mut TelegramClient, username: &str, revision: u64) {
+    let list = &c.self_extended_profile.business_bots;
+    if !matches!(list.status, Status::Ready | Status::Unavailable)
+        || list.revision != revision
+        || !list.entries.is_empty()
+    {
+        return;
+    }
+    let name = username.trim();
+    let username = name.strip_prefix('@').unwrap_or(name);
+    if username.is_empty()
+        || !username
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return publish(c, Status::Unavailable);
+    }
+    begin(
+        c,
+        &crangram_tl::api::functions::contacts::ResolveUsername {
+            username: username.to_owned(),
+            referer: None,
+        },
+        Status::Finding,
+    );
+}
+
+fn resolved(c: &mut TelegramClient, seq: u64, body: &[u8]) {
+    let Ok(peer) = types::contacts::ResolvedPeer::from_bytes(body) else {
+        return publish(c, Status::Unavailable);
+    };
+    let enums::Peer::User(user) = peer.peer else {
+        return publish(c, Status::Unavailable);
+    };
+    let id = user.user_id;
+    let eligible=peer.users.iter().any(|candidate|matches!(candidate,
+        enums::User::User(u) if u.id==id && u.bot && u.bot_business && !u.deleted && !u.min && !u.self_ && u.access_hash.is_some_and(|h|h!=0)
+    ));
+    if !eligible {
+        return publish(c, Status::Unavailable);
+    }
+    sync::ingest_users_chats(c, &peer.users, &[]);
+    let candidate = crate::BusinessBotCandidate {
+        id,
+        name: label(c, id),
+    };
+    let list = &mut c.self_extended_profile.business_bots;
+    list.revision = seq;
+    list.candidate = Some(candidate);
+    publish(c, Status::Ready);
+}
+
+pub(super) fn connect(c: &mut TelegramClient, grant: crate::BusinessBotGrant) {
+    let list = &c.self_extended_profile.business_bots;
+    if list.status != Status::Ready
+        || list.revision != grant.revision
+        || !list.entries.is_empty()
+        || list
+            .candidate
+            .as_ref()
+            .is_none_or(|bot| bot.id != grant.bot)
+        || grant.audience.is_empty()
+    {
+        return;
+    }
+    let Some(bot @ enums::InputUser::InputUser(_)) = c.input_user_for(grant.bot) else {
+        return publish(c, Status::RefreshRequired);
+    };
+    let Ok(filter) = super::business_reply::recipients(c, &grant.audience) else {
+        return publish(c, Status::RefreshRequired);
+    };
+    let recipients = types::InputBusinessBotRecipients {
+        existing_chats: filter.existing_chats,
+        new_chats: filter.new_chats,
+        contacts: filter.contacts,
+        non_contacts: filter.non_contacts,
+        exclude_selected: filter.exclude_selected,
+        users: filter.users,
+        exclude_users: None,
+    };
+    let rights = crate::BusinessBotPermission::rights(&grant.permissions);
+    begin(
+        c,
+        &account::UpdateConnectedBot {
+            deleted: false,
+            rights: Some(rights),
+            bot,
+            recipients,
+        },
+        Status::Connecting,
+    );
 }

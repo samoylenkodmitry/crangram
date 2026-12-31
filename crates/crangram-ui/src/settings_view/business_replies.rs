@@ -1,8 +1,8 @@
 //! Telegram Business automatic replies, scoped to the active Settings page.
-use crangram_client::{ChatId, QuickReplyStatus, ReplyTiming};
+use crangram_client::{QuickReplyStatus, ReplyTiming};
 use cranpose::prelude::{
-    Column, ColumnSpec, LinearArrangement, Modifier, ScrollState, TextFieldState, composable, key,
-    remember, rememberMutableStateOf,
+    Column, ColumnSpec, LinearArrangement, Modifier, ScrollState, composable, key, remember,
+    rememberMutableStateOf,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
@@ -12,7 +12,6 @@ use crate::{
     schedule_picker::{SchedulePicker, delivery_label},
     tab_lens::SegmentedChoice,
     theme::CrangramPalette,
-    widgets::{InputFieldSpec, StyledTextField},
 };
 
 #[composable]
@@ -187,7 +186,7 @@ fn Contents(vm: Handle<SettingsViewModel>, editor: Handle<Editor>, p: CrangramPa
         }
     }
     TimingFields(editor, profile.read(|s| s.business_hours_set), p);
-    Audience(vm, editor, p);
+    super::business_audience::Audience(vm, super::business_audience::Owner::Reply(editor), p);
     if chosen.is_some()
         && let Some(rule) = form.rule()
         && current.as_ref() != Some(&rule)
@@ -313,133 +312,5 @@ fn TimingFields(editor: Handle<Editor>, hours: bool, p: CrangramPalette) {
                 });
             },
         );
-    }
-}
-
-#[composable]
-fn Audience(vm: Handle<SettingsViewModel>, editor: Handle<Editor>, p: CrangramPalette) {
-    let filter = editor
-        .get()
-        .form()
-        .collectAsStateWithLifecycle()
-        .get()
-        .audience;
-    let expanded = rememberMutableStateOf(|| false);
-    let label = if filter.exclude_selected {
-        "Everyone except"
-    } else {
-        "Only selected"
-    };
-    let count = filter.filter_count();
-    let title = match (filter.exclude_selected, count) {
-        (true, 0) => "All private chats".into(),
-        (false, 0) => "Choose recipients".into(),
-        (_, 1) => format!("{label} · 1 filter"),
-        _ => format!("{label} · {count} filters"),
-    };
-    Choice(title, "automatic-audience", false, p, move || {
-        expanded.set(!expanded.get());
-    });
-    if !expanded.get() {
-        return;
-    }
-    SegmentedChoice(
-        vec!["Only selected", "All except"],
-        Some(usize::from(filter.exclude_selected)),
-        p,
-        move |i| editor.get().edit(|f| f.audience.exclude_selected = i == 1),
-    );
-    Choice(
-        "New chats".into(),
-        "automatic-new",
-        filter.new_chats,
-        p,
-        move || {
-            editor
-                .get()
-                .edit(|f| f.audience.new_chats = !f.audience.new_chats);
-        },
-    );
-    Choice(
-        "Existing chats".into(),
-        "automatic-existing",
-        filter.existing_chats,
-        p,
-        move || {
-            editor
-                .get()
-                .edit(|f| f.audience.existing_chats = !f.audience.existing_chats);
-        },
-    );
-    Choice(
-        "Contacts".into(),
-        "automatic-contacts",
-        filter.contacts,
-        p,
-        move || {
-            editor
-                .get()
-                .edit(|f| f.audience.contacts = !f.audience.contacts);
-        },
-    );
-    Choice(
-        "Non-contacts".into(),
-        "automatic-others",
-        filter.non_contacts,
-        p,
-        move || {
-            editor
-                .get()
-                .edit(|f| f.audience.non_contacts = !f.audience.non_contacts);
-        },
-    );
-    let dialogs = vm
-        .get()
-        .dialogs()
-        .collectAsStateWithLifecycle()
-        .read(|s| std::sync::Arc::clone(&s.dialogs));
-    let own = vm
-        .get()
-        .ui_state()
-        .collectAsStateWithLifecycle()
-        .read(|s| s.profile.as_ref().map(|a| a.user_id));
-    let search = remember(|| TextFieldState::new("")).with(|s| *s);
-    StyledTextField(
-        search,
-        InputFieldSpec::single_line("Find a private chat"),
-        Modifier::empty()
-            .fill_max_width()
-            .test_tag("automatic-search"),
-        p,
-    );
-    let query = search.text().to_lowercase();
-    for &uid in &filter.users {
-        let name = dialogs
-            .iter()
-            .find(|d| d.id == ChatId::User(uid))
-            .map_or("Unavailable chat", |d| d.title.as_str());
-        key(uid, || {
-            Choice(
-                format!("Remove {name}"),
-                "automatic-remove",
-                true,
-                p,
-                move || editor.get().on_user(uid),
-            );
-        });
-    }
-    if !query.trim().is_empty() {
-        for d in dialogs.iter().filter(|d| d.matches_search(query.trim())) {
-            if let ChatId::User(uid) = d.id
-                && Some(uid) != own
-                && !filter.users.contains(&uid)
-            {
-                key(uid, || {
-                    Choice(d.title.clone(), "automatic-add", false, p, move || {
-                        editor.get().on_user(uid);
-                    });
-                });
-            }
-        }
     }
 }

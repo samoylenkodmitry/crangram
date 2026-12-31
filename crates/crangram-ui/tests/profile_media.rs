@@ -1220,6 +1220,7 @@ fn business_bot_settings_show_granted_access_and_send_only_a_confirmed_revocatio
     use crangram_client::{BusinessBot, BusinessBots, BusinessBotsStatus};
     let mut snap = business_settings();
     snap.self_extended_profile.business_bots = BusinessBots {
+        candidate: None,
         status: BusinessBotsStatus::Ready,
         revision: 95,
         entries: vec![BusinessBot {
@@ -1294,4 +1295,128 @@ fn an_unknown_business_bot_result_allows_a_refresh_only() {
     }
     assert!(!robot.find_by_tag("business-bot-confirm").exists());
     assert_eq!(*loads.borrow(), 2);
+}
+
+#[test]
+fn a_business_username_search_never_submits_a_grant() {
+    use crangram_client::BusinessBotsStatus;
+    let mut snap = business_settings();
+    let page = &mut snap.self_extended_profile.business_bots;
+    page.status = BusinessBotsStatus::Ready;
+    page.revision = 23;
+    let requested = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requested);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::FindBusinessBot { username, revision } => {
+            sink.borrow_mut().push((username, revision));
+        }
+        ClientCommand::ConnectBusinessBot(_) => panic!("no grant on lookup"),
+        _ => {}
+    });
+    for tag in [
+        "open-settings-btn",
+        "settings-business-bots",
+        "business-bot-username",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(robot.shell_mut().on_paste("@booking_bot"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("business-bot-find").click());
+    robot.wait_for_motion();
+    assert_eq!(*requested.borrow(), [("@booking_bot".to_owned(), 23)]);
+    assert!(!robot.find_by_tag("bot-grant-connect").exists());
+}
+
+#[test]
+fn the_bot_grant_starts_empty_and_requires_review_of_the_chats_and_rights() {
+    use crangram_client::{BusinessBotCandidate, BusinessBotPermission, BusinessBotsStatus};
+    let mut snap = business_settings();
+    let page = &mut snap.self_extended_profile.business_bots;
+    page.status = BusinessBotsStatus::Ready;
+    page.revision = 32;
+    page.candidate = Some(BusinessBotCandidate {
+        id: 513,
+        name: "Bookings (@booking_bot)".into(),
+    });
+    let grants = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&grants);
+    let snapshots = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::ConnectBusinessBot(grant) = cmd {
+            sink.borrow_mut().push(grant);
+        }
+    })
+    .with_snapshots(snapshots.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    let tap = |robot: &mut support::Robot, tag: &str| {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    tap(&mut robot, "open-settings-btn");
+    tap(&mut robot, "settings-business-bots");
+    robot.set_viewport(360, 800);
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Additional permissions · 0")
+        .assert_exists();
+    let _ = robot.find_by_tag("bot-grant-review").click();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("bot-grant-connect").exists());
+    for tag in [
+        "automatic-audience",
+        "automatic-contacts",
+        "automatic-audience",
+        "bot-grant-permissions",
+        "bot-grant-Reply",
+        "bot-grant-permissions",
+        "bot-grant-review",
+    ] {
+        tap(&mut robot, tag);
+    }
+    robot
+        .find_by_text("Grant access to Bookings (@booking_bot)?")
+        .assert_exists();
+    robot
+        .find_by_text("The bot will receive messages in chats with contacts.")
+        .assert_exists();
+    robot
+        .find_by_text(BusinessBotPermission::Reply.label())
+        .assert_exists();
+    assert!(
+        !robot
+            .find_by_text(BusinessBotPermission::TransferStars.label())
+            .exists()
+    );
+    tap(&mut robot, "bot-grant-cancel");
+    assert!(grants.borrow().is_empty());
+    tap(&mut robot, "bot-grant-review");
+    tap(&mut robot, "bot-grant-connect");
+    tap(&mut robot, "bot-grant-review");
+    robot.find_by_tag("bot-grant-connect").assert_exists();
+    // Replacing the candidate while a review is open must clear the draft and approval.
+    let next = &mut snap.self_extended_profile.business_bots;
+    next.revision = 33;
+    next.candidate = Some(BusinessBotCandidate {
+        id: 514,
+        name: "Calendar (@calendar_bot)".into(),
+    });
+    snapshots.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("bot-grant-connect").exists());
+    robot
+        .find_by_text("Connect Calendar (@calendar_bot)")
+        .assert_exists();
+    robot
+        .find_by_text("Additional permissions · 0")
+        .assert_exists();
+    robot.find_by_text("Choose recipients").assert_exists();
+    let changes = grants.borrow();
+    assert_eq!(changes.len(), 1);
+    let grant = &changes[0];
+    assert_eq!((grant.bot, grant.revision), (513, 32));
+    assert!(grant.audience.contacts && !grant.audience.exclude_selected);
+    assert_eq!(grant.audience.filter_count(), 1);
+    assert_eq!(grant.permissions, [BusinessBotPermission::Reply].into());
 }

@@ -54,7 +54,7 @@ pub(super) fn read(state: &mut SelfExtendedProfileState, full: &types::UserFull)
     });
 }
 
-fn recipients(
+pub(super) fn recipients(
     c: &TelegramClient,
     filter: &BusinessAudience,
 ) -> Result<types::InputBusinessRecipients, &'static str> {
