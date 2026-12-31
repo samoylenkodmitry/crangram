@@ -389,6 +389,50 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
         "the motion document and its still image must both arrive"
     );
 
+    let original = crangram_client::model::GalleryPhoto {
+        chat: CHAT,
+        message_id: 404,
+        discussion: None,
+        original: SharedBytes::from(vec![8, 7, 6, 5]),
+    };
+    assert!(
+        s.client.can_export_photo(&original),
+        "downloaded Live Photo still"
+    );
+    assert!(
+        !s.client
+            .can_export_photo(&crangram_client::model::GalleryPhoto {
+                original: SharedBytes::from(downloaded_clip.clone()),
+                ..original
+            })
+    );
+    s.client.dispatch(ClientCommand::RequestGalleryPhoto(
+        original,
+        crangram_client::model::PhotoDestination::Share,
+    ));
+    s.client.tick();
+    assert!(s.client.snapshot_ref().pending_export.is_some());
+    s.client.dispatch(ClientCommand::ClearPendingExport);
+    s.client.tick();
+
+    s.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: 404,
+    });
+    s.client.tick();
+    let pending = s
+        .client
+        .snapshot_ref()
+        .pending_export
+        .as_ref()
+        .expect("live still export");
+    assert!(s.client.can_export(pending));
+    assert!(
+        matches!(&pending.content, crangram_client::model::ExportContent::Bytes(bytes) if bytes.as_slice() == [8,7,6,5])
+    );
+    s.client.dispatch(ClientCommand::ClearPendingExport);
+    s.client.tick();
+
     s.client.dispatch(ClientCommand::ClearChatCache(CHAT));
     s.client.tick();
     assert!(!s.client.snapshot_ref().active_messages.iter().any(paired));

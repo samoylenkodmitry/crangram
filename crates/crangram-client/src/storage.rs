@@ -2414,6 +2414,7 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
             let video_mime_type = r.string()?;
             let caption = r.string()?;
             Ok(Some(MessageAttachment::LivePhoto {
+                still: crate::model::LivePhotoStill::Preview,
                 bytes: None,
                 width,
                 height,

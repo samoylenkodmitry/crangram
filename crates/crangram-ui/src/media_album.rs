@@ -7,7 +7,7 @@ use cranpose::{
     AsyncImage, MutableState,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, ImageRequest,
-        LinearArrangement, Modifier, Point, Row, RowSpec, Text, composable, rememberMutableStateOf,
+        LinearArrangement, Modifier, Point, Row, RowSpec, Text, composable,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -337,7 +337,8 @@ fn AlbumTile(
             ..
         }) => {
             let available = bytes.as_ref().is_some_and(|b| !b.is_empty());
-            let revealed = rememberMutableStateOf(|| false);
+            let revealed =
+                crate::media_cards::rememberMediaReveal(chat_id, msg_id, spoiler, bytes.as_ref());
             let veiled = spoiler && !revealed.get();
             Box(
                 Modifier::empty()
@@ -402,7 +403,12 @@ fn AlbumTile(
             spoiler,
             ..
         }) => {
-            let revealed = rememberMutableStateOf(|| false);
+            let revealed = crate::media_cards::rememberMediaReveal(
+                chat_id,
+                msg_id,
+                spoiler,
+                thumb_bytes.as_ref(),
+            );
             let veiled = spoiler && !revealed.get();
             let req = VideoPlayRequest {
                 chat: chat_id,

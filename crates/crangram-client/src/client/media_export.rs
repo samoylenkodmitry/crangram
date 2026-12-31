@@ -60,11 +60,8 @@ pub(super) fn allowed(client: &TelegramClient, export: &MediaExport) -> bool {
         return false;
     }
     match current {
-        MessageAttachment::Photo {
-            bytes, downloading, ..
-        } => {
-            !downloading
-                && matches!(&export.content, ExportContent::Bytes(original) if bytes.as_ref() == Some(original))
+        MessageAttachment::Photo { .. } | MessageAttachment::LivePhoto { .. } => {
+            matches!(&export.content, ExportContent::Bytes(original) if current.original_photo() == Some(original))
         }
         _ => true,
     }

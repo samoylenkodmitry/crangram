@@ -1260,8 +1260,13 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
 
 fn apply_photo_download(msg: &mut ChatMessage, shared: &SharedBytes) {
     match msg.attachment {
-        Some(MessageAttachment::LivePhoto { ref mut bytes, .. }) => {
+        Some(MessageAttachment::LivePhoto {
+            ref mut bytes,
+            ref mut still,
+            ..
+        }) => {
             *bytes = Some(shared.clone());
+            *still = crate::model::LivePhotoStill::Original;
         }
         Some(MessageAttachment::Photo {
             ref mut bytes,
@@ -1357,6 +1362,11 @@ fn apply_thumb_download(msg: &mut ChatMessage, shared: &SharedBytes) {
 }
 
 fn discard_failed_preview(message: &mut ChatMessage) {
+    if let Some(MessageAttachment::LivePhoto { still, .. }) = &mut message.attachment
+        && *still == crate::model::LivePhotoStill::Downloading
+    {
+        *still = crate::model::LivePhotoStill::Preview;
+    }
     // Telegram's stripped thumbnail cannot be exported as the original.
     if let Some(MessageAttachment::Photo {
         downloading, bytes, ..

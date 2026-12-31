@@ -701,12 +701,9 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
         MessageAttachment::Document { .. } if local.is_some() => Ok(local.map(SharedBytes::from)),
         // A gallery photo has already resolved the original variant. An older
         // message-only cache entry can be a smaller preview or a replaced photo.
-        MessageAttachment::Photo {
-            bytes,
-            downloading: false,
-            ..
-        } => Ok(bytes.clone().filter(|bytes| !bytes.is_empty())),
-        MessageAttachment::Photo { .. } => Ok(None),
+        MessageAttachment::Photo { .. } | MessageAttachment::LivePhoto { .. } => {
+            Ok(attachment.original_photo().cloned())
+        }
         _ if downloads::uses_document_cache(c, chat, message_id) => Ok(None),
         _ => load_media(&message_media_cache_key(chat, message_id))
             .map(|bytes| bytes.map(SharedBytes::from)),

@@ -1763,11 +1763,11 @@ impl TelegramClient {
             return false;
         };
         message.can_save_attachment()
-            && matches!(
-                &message.attachment,
-                Some(MessageAttachment::Photo { bytes: Some(bytes), downloading: false, .. })
-                    if *bytes == photo.original
-            )
+            && message
+                .attachment
+                .as_ref()
+                .and_then(MessageAttachment::original_photo)
+                == Some(&photo.original)
     }
 
     /// Shares the system lock gate between the root UI and the client's alerts.

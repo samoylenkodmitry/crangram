@@ -13,6 +13,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    message_content::LightboxPhoto,
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{PillButton, content_image_key},
@@ -37,12 +38,18 @@ pub(crate) struct LivePhotoViewData {
 #[composable]
 pub(crate) fn LivePhotoAttachment(
     data: LivePhotoViewData,
+    lightbox: cranpose::prelude::MutableState<Option<LightboxPhoto>>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
     let mode_state = rememberMutableStateOf(|| data.initial_mode);
     let playing_once = rememberMutableStateOf(|| false);
-    let revealed = rememberMutableStateOf(|| !data.spoiler);
+    let revealed = crate::media_cards::rememberMediaReveal(
+        data.chat,
+        data.message_id,
+        data.spoiler,
+        data.bytes.as_ref(),
+    );
     let error = rememberMutableStateOf(|| false);
     let active_mode = mode_state.get();
     let is_revealed = revealed.get();
@@ -70,7 +77,9 @@ pub(crate) fn LivePhotoAttachment(
         }
     };
     let play = is_revealed && (active_mode == LivePhotoMode::Loop || playing_once.get());
+    let available = data.bytes.as_ref().is_some_and(|bytes| !bytes.is_empty());
     let status_text = match active_mode {
+        LivePhotoMode::Still if available && is_revealed => "Still photo · tap to open".to_owned(),
         LivePhotoMode::Still => "Still photo".to_owned(),
         _ if !is_revealed => "Live Photo".to_owned(),
         _ if error.get() => "Playback failed · tap to retry".to_owned(),
@@ -107,7 +116,14 @@ pub(crate) fn LivePhotoAttachment(
                             if active_mode == LivePhotoMode::Loop {
                                 request();
                             }
-                        } else if active_mode != LivePhotoMode::Still {
+                        } else if active_mode == LivePhotoMode::Still {
+                            if available {
+                                lightbox.set(Some(LightboxPhoto {
+                                    chat,
+                                    message_id: msg_id,
+                                }));
+                            }
+                        } else {
                             if active_mode == LivePhotoMode::Motion {
                                 playing_once.set(!play || !has_motion || error.get_non_reactive());
                             }

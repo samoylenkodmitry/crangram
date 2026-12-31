@@ -470,11 +470,144 @@ fn changing_gallery(
         ));
     })
     .with_snapshots(updates.as_state_flow());
-    let mut robot = support::render_commands(snap.clone(), observer, None);
+    let mut robot = gallery_with_share_sheet(snap.clone(), observer);
     assert!(robot.find_by_tag("photo-attachment-11").click());
     robot.wait_for_motion();
     robot.find_by_tag("media-gallery-modal").assert_exists();
     (robot, updates)
+}
+
+#[test]
+fn gallery_opens_a_live_photo_still_but_never_exports_the_inline_preview() {
+    let mut message = photo_message(11, "Motion capture");
+    let Some(MessageAttachment::Photo {
+        bytes,
+        width,
+        height,
+        ..
+    }) = message.attachment
+    else {
+        panic!("photo fixture");
+    };
+    message.attachment = Some(MessageAttachment::LivePhoto {
+        bytes,
+        width,
+        height,
+        still: crangram_client::model::LivePhotoStill::Downloading,
+        video_bytes: None,
+        video_mime_type: "video/mp4".into(),
+        duration_secs: 3,
+        mode: crangram_client::LivePhotoMode::Still,
+        caption: String::new(),
+        downloading: false,
+        spoiler: true,
+    });
+    let mut snap = conversation();
+    snap.active_messages = vec![message];
+    let changes = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(cmd, ClientCommand::DownloadDocument { .. }));
+    })
+    .with_snapshots(changes.as_state_flow());
+    let mut robot = gallery_with_share_sheet(snap.clone(), commands);
+    assert!(robot.find_by_tag("live-photo-surface-11").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("media-gallery-modal").exists());
+    assert!(robot.find_by_tag("live-photo-surface-11").click());
+    // The progress indicator animates until the full still arrives.
+    robot.wait_for_idle();
+    robot.find_by_tag("media-gallery-modal").assert_exists();
+    assert!(!robot.find_by_tag("gallery-reveal-11").exists());
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    let Some(MessageAttachment::LivePhoto {
+        still, downloading, ..
+    }) = &mut snap.active_messages[0].attachment
+    else {
+        panic!("live fixture")
+    };
+    *still = crangram_client::model::LivePhotoStill::Original;
+    *downloading = true;
+    changes.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("gallery-save-btn").assert_exists();
+    robot.find_by_tag("gallery-share").assert_exists();
+}
+
+fn hidden_photo(source: i64) -> ChatMessage {
+    let mut message = photo_message(source, "Hidden neighbor");
+    message.id = 12;
+    let Some(MessageAttachment::Photo { spoiler, .. }) = &mut message.attachment else {
+        panic!("photo fixture");
+    };
+    *spoiler = true;
+    message
+}
+
+#[test]
+fn gallery_reveal_does_not_transfer_to_an_edited_album_tile() {
+    let mut snap = conversation();
+    snap.active_messages = vec![photo_message(11, ""), hidden_photo(12)];
+    for message in &mut snap.active_messages {
+        message.grouped_id = Some(777);
+    }
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = gallery_with_share_sheet(snap.clone(), commands);
+    assert!(robot.find_by_tag("media-spoiler-veil-12").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("media-spoiler-veil-12").exists());
+    let mut replacement = hidden_photo(13);
+    replacement.grouped_id = Some(777);
+    snap.active_messages[1] = replacement;
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("media-spoiler-veil-12").assert_exists();
+    assert!(!robot.find_by_tag("media-gallery-modal").exists());
+}
+
+#[test]
+fn gallery_keeps_neighbors_covered_until_reveal_and_covers_replacements() {
+    let mut snap = conversation();
+    snap.active_messages = vec![photo_message(11, "Available"), hidden_photo(12)];
+    let (mut robot, updates) = changing_gallery(&snap);
+    let stage = robot.find_by_tag("gallery-stage").bounds().expect("photo");
+    let y = stage.height * 0.5;
+    robot.drag(stage.width * 0.9, y, stage.width * 0.1, y);
+    robot.wait_for_motion();
+    robot.find_by_text("2 of 2 · 12:12").assert_exists();
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    assert!(!robot.find_by_tag("gallery-share").exists());
+    robot
+        .find_by_tag("gallery-covered-thumb-12")
+        .assert_exists();
+    assert!(robot.find_by_tag("gallery-more").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Save photo").exists());
+    assert!(robot.find_by_tag("gallery-more").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gallery-reveal-12").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("gallery-save-btn").assert_exists();
+    assert!(!robot.find_by_tag("gallery-covered-thumb-12").exists());
+    snap.active_messages[1] = hidden_photo(13);
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("gallery-reveal-12").assert_exists();
+    assert!(!robot.find_by_tag("gallery-share").exists());
+}
+
+#[test]
+fn gallery_withdraws_export_when_the_displayed_photo_gets_a_timer() {
+    let mut snap = conversation();
+    snap.active_messages = vec![photo_message(11, "Temporary")];
+    let (mut robot, updates) = changing_gallery(&snap);
+    robot.find_by_tag("gallery-share").assert_exists();
+    snap.active_messages[0].ttl_seconds = 30;
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    assert!(!robot.find_by_tag("gallery-share").exists());
 }
 
 #[test]
@@ -526,9 +659,11 @@ fn gallery_follows_the_displayed_photo_during_history_changes() {
     assert!(!robot.find_by_tag("media-gallery-modal").exists());
 }
 
-#[test]
-fn platform_share_requires_client_approval_for_the_visible_original() {
-    use crangram_ui::{CrangramPreview, PreviewCommands, PreviewOverlays};
+fn gallery_with_share_sheet(
+    initial: crangram_client::AppSnapshot,
+    observer: crangram_ui::PreviewCommands,
+) -> support::Robot {
+    use crangram_ui::{CrangramPreview, PreviewOverlays};
     use cranpose::prelude::CompositionLocalProvider;
     use cranpose_coroflow::{ProvideViewModelStore, ViewModelStore};
     use cranpose_services::{
@@ -546,6 +681,21 @@ fn platform_share_requires_client_approval_for_the_visible_original() {
         }
     }
     let sheet: ShareSheetRef = Rc::new(OfflineSheet);
+    let store = ViewModelStore::default();
+    store.put((), observer);
+    let mut robot = create_headless_robot_test(320, 640, move || {
+        CompositionLocalProvider([local_share_sheet().provides(Rc::clone(&sheet))], || {
+            ProvideViewModelStore(store.clone(), || {
+                CrangramPreview(initial.clone(), PreviewOverlays::default());
+            });
+        });
+    });
+    robot.wait_for_motion();
+    robot
+}
+
+#[test]
+fn platform_share_requires_client_approval_for_the_visible_original() {
     let mut snap = conversation();
     snap.active_messages = vec![photo_message(11, "Leaf")];
     let Some(MessageAttachment::Photo {
@@ -559,23 +709,13 @@ fn platform_share_requires_client_approval_for_the_visible_original() {
     let requests = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&requests);
     let updates = coroflow::MutableStateFlow::new(snap.clone());
-    let observer = PreviewCommands::new(move |cmd| {
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
         if let ClientCommand::RequestGalleryPhoto(photo, destination) = cmd {
             sink.borrow_mut().push((photo, destination));
         }
     })
     .with_snapshots(updates.as_state_flow());
-    let store = ViewModelStore::default();
-    store.put((), observer);
-    let initial = snap.clone();
-    let mut robot = create_headless_robot_test(320, 640, move || {
-        CompositionLocalProvider([local_share_sheet().provides(Rc::clone(&sheet))], || {
-            ProvideViewModelStore(store.clone(), || {
-                CrangramPreview(initial.clone(), PreviewOverlays::default());
-            });
-        });
-    });
-    robot.wait_for_motion();
+    let mut robot = gallery_with_share_sheet(snap.clone(), observer);
     assert!(robot.find_by_tag("photo-attachment-11").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("gallery-share").click());

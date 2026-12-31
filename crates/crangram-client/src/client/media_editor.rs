@@ -181,6 +181,7 @@ pub(crate) fn handle_send_edited_media(
         None
     } else if let Some((_, probe)) = &motion {
         MessageAttachment::LivePhoto {
+            still: crate::model::LivePhotoStill::Original,
             bytes: Some(SharedBytes::from(processed.bytes.clone())),
             width: processed.width as i32,
             height: processed.height as i32,
