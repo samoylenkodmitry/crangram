@@ -1,7 +1,7 @@
 //! Keep uncertain edits local until the author reviews the corresponding message.
 use std::sync::Arc;
 
-use super::{PendingRpc, TelegramClient, downloads};
+use super::{MediaObjectId, PendingRpc, TelegramClient, downloads};
 use crate::{
     ChatId, ChatMessage, DeliveryState, DirtySlices, InterruptedEdit, LinkPreview,
     MessageAttachment, RichText,
@@ -20,10 +20,15 @@ fn eligible(c: &TelegramClient, chat: ChatId, row: &ChatMessage) -> bool {
         && row.ttl_seconds == 0
         && row.ttl_remaining_secs.is_none()
         && matches!(row.delivery, DeliveryState::Sent | DeliveryState::Read)
-        && matches!(
+        && (matches!(
             row.attachment,
             None | Some(MessageAttachment::WebPage { .. })
-        )
+        ) || (row.grouped_id.is_none()
+            && row.can_replace_media(chat)
+            && matches!(
+                c.message_media_ids.get(&(chat.stable_key(), row.id)),
+                Some(MediaObjectId::Photo(_) | MediaObjectId::Document(_))
+            )))
         && !chat_protected(chat, &c.chats)
 }
 
@@ -34,8 +39,13 @@ fn submitting(c: &TelegramClient, chat: ChatId, id: i64) -> bool {
     })
 }
 
-fn changed(row: &ChatMessage, edit: &Edit) -> bool {
-    edit.original != edits::original(row)
+fn revision(c: &TelegramClient, chat: ChatId, row: &ChatMessage) -> [u8; 32] {
+    edits::original(
+        row,
+        c.message_media_ids
+            .get(&(chat.stable_key(), row.id))
+            .copied(),
+    )
 }
 
 pub(super) fn prepare(
@@ -46,25 +56,27 @@ pub(super) fn prepare(
     parsed: &RichText,
     preview: &LinkPreview,
 ) -> Result<Option<Edit>, &'static str> {
-    if c.interrupted_edits.contains_key(&(chat, id)) && submitting(c, chat, id) {
-        return Err("An edit is already in progress.");
+    if c.interrupted_edits.get(&(chat, id)).is_some_and(|edit| {
+        edit.text.as_ref() == text && edit.preview == *preview && submitting(c, chat, id)
+    }) {
+        return Err("This edit is already in progress.");
     }
     let row = downloads::cloud_message(c, chat, id);
     if let Some(edit) = c.interrupted_edits.get(&(chat, id))
-        && (row.is_none_or(|m| !eligible(c, chat, m) || changed(m, edit))
+        && (row.is_none_or(|m| !eligible(c, chat, m) || edit.original != revision(c, chat, m))
             || c.dialogs
                 .get(&chat.stable_key())
                 .is_some_and(|d| !d.can_post))
     {
         return Err("The original changed. Review the message before editing again.");
     }
-    // The recovery controls live on ordinary sent bubbles, outside media and comment editors.
+    // Standalone text and caption edits belong to a bubble in the open conversation.
     let Some(original) = row.filter(|m| c.active_chat == Some(chat) && eligible(c, chat, m)) else {
         return Ok(None);
     };
     Ok(Some(Edit {
         date: original.date,
-        original: edits::original(original),
+        original: revision(c, chat, original),
         submitted: fingerprint(&parsed.text, &parsed.entities),
         text: text.into(),
         preview: preview.clone(),
@@ -80,7 +92,18 @@ fn persist(c: &mut TelegramClient) {
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
-pub(super) fn submitted(c: &mut TelegramClient, chat: ChatId, id: i64, edit: Edit) {
+pub(super) fn submitted(c: &mut TelegramClient, chat: ChatId, id: i64, request: i64, edit: Edit) {
+    // Keep earlier server updates, but only the latest submission owns the local copy.
+    if c.interrupted_edits.contains_key(&(chat, id)) {
+        for (&pending, rpc) in &mut c.pending_rpcs {
+            if pending != request
+                && matches!(rpc, PendingRpc::EditMessage { chat: owner, message_id, .. }
+                    if *owner == chat && *message_id == id)
+            {
+                *rpc = PendingRpc::SupersededEdit;
+            }
+        }
+    }
     c.interrupted_edits.insert((chat, id), edit);
     persist(c);
 }
@@ -140,7 +163,7 @@ pub(super) fn visible(c: &TelegramClient, rows: &[ChatMessage]) -> Arc<[Interrup
                 message_id: row.id,
                 text: Arc::clone(&edit.text),
                 preview: edit.preview.clone(),
-                original_changed: changed(row, edit),
+                original_changed: edit.original != revision(c, chat, row),
             })
         })
         .collect()

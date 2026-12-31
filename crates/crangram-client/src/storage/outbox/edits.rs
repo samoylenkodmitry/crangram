@@ -17,20 +17,37 @@ pub(crate) struct Edit {
 
 pub(crate) type Edits = HashMap<(ChatId, i64), Edit>;
 
-/// A layout-only change can conflict even when the message text is identical.
-pub(crate) fn original(row: &crate::ChatMessage) -> [u8; 32] {
+/// A new attachment or layout can conflict even when the text is identical.
+pub(crate) fn original(
+    row: &crate::ChatMessage,
+    media: Option<crate::client::MediaObjectId>,
+) -> [u8; 32] {
+    use crate::client::MediaObjectId;
     let body = super::fingerprint(&row.text, &row.entities);
-    let Some(crate::MessageAttachment::WebPage { url, layout, .. }) = &row.attachment else {
+    if row.attachment.is_none() {
         return body;
-    };
+    }
     let mut bytes = body.to_vec();
-    write_preview(
-        &mut bytes,
-        &LinkPreview::Selected {
-            url: url.clone(),
-            layout: *layout,
-        },
-    );
+    match (&row.attachment, media) {
+        (Some(crate::MessageAttachment::WebPage { url, layout, .. }), _) => {
+            write_preview(
+                &mut bytes,
+                &LinkPreview::Selected {
+                    url: url.clone(),
+                    layout: *layout,
+                },
+            );
+        }
+        (_, Some(MediaObjectId::Photo(id))) => {
+            bytes.extend_from_slice(b"photo");
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        (_, Some(MediaObjectId::Document(id))) => {
+            bytes.extend_from_slice(b"document");
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        _ => return body,
+    }
     crangram_crypto::sha256(&bytes)
 }
 

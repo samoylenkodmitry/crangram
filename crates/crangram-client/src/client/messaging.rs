@@ -437,9 +437,9 @@ pub(crate) fn handle_edit_message(
             entities: parsed.entities,
         },
     ) {
-        Ok(_) => {
+        Ok(request) => {
             if let Some(edit) = edit {
-                super::interrupted_edits::submitted(c, chat, message_id, edit);
+                super::interrupted_edits::submitted(c, chat, message_id, request, edit);
             }
             DispatchFeedback::Handled
         }

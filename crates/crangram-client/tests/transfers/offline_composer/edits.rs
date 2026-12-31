@@ -21,8 +21,12 @@ const ORIGINAL: &str = "Lake path";
 const ENTRY: &str = "**River** https://example.org";
 const PROPOSED: &str = "River https://example.org";
 
-fn page(text: &str) -> Vec<u8> {
-    let bytes = history(&[(7, enums::MessageMedia::Empty(types::MessageMediaEmpty {}))]);
+fn page(text: &str, photo: Option<i32>) -> Vec<u8> {
+    let media = photo.map_or_else(
+        || enums::MessageMedia::Empty(types::MessageMediaEmpty {}),
+        |id| super::super::support::photo(id, 4096),
+    );
+    let bytes = history(&[(7, media)]);
     let mut rows = types::messages::Messages::from_bytes(&bytes).expect("page");
     let enums::Message::Message(row) = &mut rows.messages[0] else {
         panic!("row")
@@ -36,6 +40,19 @@ fn page(text: &str) -> Vec<u8> {
         })]);
     }
     rows.to_bytes()
+}
+
+fn acknowledgement() -> Reply {
+    Reply::Result(
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![],
+            date: 2,
+            seq: 1,
+        }
+        .to_bytes(),
+    )
 }
 
 fn submit() -> ClientCommand {
@@ -55,6 +72,10 @@ struct Attempt {
 
 impl Attempt {
     fn lost(next: &'static str) -> Self {
+        Self::with_photo(next, None)
+    }
+
+    fn with_photo(next: &'static str, photo: Option<i32>) -> Self {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&requests);
         let server_version = Arc::new(Mutex::new(next));
@@ -65,14 +86,18 @@ impl Attempt {
                 "edits cannot send new messages"
             );
             if GetHistory::from_bytes(wire).is_ok() {
-                return Reply::Result(page(if log.lock().expect("log").is_empty() {
-                    ORIGINAL
-                } else {
-                    *version.lock().expect("server version")
-                }));
+                return Reply::Result(page(
+                    if log.lock().expect("log").is_empty() {
+                        ORIGINAL
+                    } else {
+                        *version.lock().expect("server version")
+                    },
+                    photo,
+                ));
             }
             if let Ok(req) = EditMessage::from_bytes(wire) {
                 assert_eq!(req.id, 7);
+                assert!(req.media.is_none());
                 assert!(req.no_webpage);
                 assert_eq!(req.message.as_deref(), Some(PROPOSED));
                 let mut edits = log.lock().expect("requests");
@@ -80,16 +105,7 @@ impl Attempt {
                 return if edits.len() == 1 {
                     Reply::Disconnect
                 } else {
-                    Reply::Result(
-                        types::Updates {
-                            updates: vec![],
-                            users: vec![],
-                            chats: vec![],
-                            date: 2,
-                            seq: 1,
-                        }
-                        .to_bytes(),
-                    )
+                    acknowledgement()
                 };
             }
             Reply::Silence
@@ -234,7 +250,8 @@ fn history_that_confirms_the_edit_suppresses_recovery_without_a_second_request()
 }
 
 fn server_edit(protected: bool) -> enums::Update {
-    let mut page = types::messages::Messages::from_bytes(&page(ORIGINAL)).expect("server edit");
+    let mut page =
+        types::messages::Messages::from_bytes(&page(ORIGINAL, None)).expect("server edit");
     let mut message = page.messages.remove(0);
     let enums::Message::Message(row) = &mut message else {
         panic!("edit")
@@ -305,4 +322,95 @@ fn live_formatting_change_blocks_a_stale_retry_even_when_text_matches() {
         DispatchFeedback::KeepDraft
     );
     assert_eq!(attempt.requests.lock().expect("log").len(), 1);
+}
+
+#[test]
+fn an_earlier_receipt_cannot_remove_a_newer_unconfirmed_edit() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |wire| {
+        if GetHistory::from_bytes(wire).is_ok() {
+            return Reply::Result(page(ORIGINAL, None));
+        }
+        if let Ok(req) = EditMessage::from_bytes(wire) {
+            let mut sent = log.lock().expect("request log");
+            sent.push(req.message.expect("new text"));
+            return if sent.len() == 1 {
+                acknowledgement()
+            } else {
+                Reply::Disconnect
+            };
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 7)));
+    assert_eq!(
+        app.client.dispatch_with_feedback(submit()),
+        DispatchFeedback::Handled
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(submit()),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(
+        app.client
+            .dispatch_with_feedback(ClientCommand::EditMessage {
+                chat: CHAT,
+                message_id: 7,
+                text: "New text".into(),
+                preview: LinkPreview::Automatic
+            }),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    assert_eq!(
+        requests.lock().expect("request log").as_slice(),
+        [PROPOSED, "New text"]
+    );
+    assert_eq!(
+        &*app.client.snapshot_ref().interrupted_edits[0].text,
+        "New text"
+    );
+}
+
+#[test]
+fn a_recovered_photo_caption_belongs_to_the_same_photo_only() {
+    let mut retry = Attempt::with_photo(ORIGINAL, Some(17));
+    assert!(!retry.app.client.snapshot_ref().interrupted_edits[0].original_changed);
+    assert_eq!(
+        retry.app.client.dispatch_with_feedback(submit()),
+        DispatchFeedback::Handled
+    );
+    assert!(retry.app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.text == PROPOSED)
+    }));
+    let requests = retry.requests.lock().expect("captions");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    drop(requests);
+    drop(retry);
+
+    let mut replaced = Attempt::with_photo(ORIGINAL, Some(17));
+    let mut items = types::messages::Messages::from_bytes(&page(ORIGINAL, Some(18)))
+        .expect("server replacement");
+    replaced.app.deliver(
+        types::UpdateShort {
+            update: enums::Update::EditMessage(types::UpdateEditMessage {
+                message: items.messages.remove(0),
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 11,
+        }
+        .to_bytes(),
+    );
+    assert!(replaced.app.client.snapshot_ref().interrupted_edits[0].original_changed);
+    assert_eq!(
+        replaced.app.client.dispatch_with_feedback(submit()),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(replaced.requests.lock().expect("captions").len(), 1);
 }

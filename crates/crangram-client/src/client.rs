@@ -756,6 +756,7 @@ pub(crate) enum PendingRpc {
         text: String,
         entities: Vec<TextSpan>,
     },
+    SupersededEdit,
     ReplaceMessageMedia,
     DeleteMessages {
         chat: ChatId,
@@ -5226,6 +5227,9 @@ impl TelegramClient {
                 messaging::on_edited_message(self, chat, message_id, text, entities);
                 sync::handle_updates_bytes(self, body, now_ms);
             }
+            PendingRpc::SupersededEdit => {
+                sync::handle_updates_bytes(self, body, now_ms);
+            }
             PendingRpc::ReplaceMessageMedia => {
                 self.status_banner = None;
                 sync::handle_updates_bytes(self, body, now_ms);
@@ -6095,6 +6099,7 @@ impl TelegramClient {
             }
         }
         match pending {
+            PendingRpc::SupersededEdit => return,
             PendingRpc::PreviewLink => {
                 composer_card::finish(self, req_msg_id, None);
                 return;
