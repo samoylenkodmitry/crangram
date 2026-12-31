@@ -53,6 +53,22 @@ pub(crate) fn rememberReplyTrail(
 }
 
 impl ReplyTrail {
+    // Animate only within reach of the current viewport. A distant reply can be
+    // thousands of differently sized rows away, even within one loaded history.
+    pub(crate) fn show_row(self, row: usize, offset: f32) {
+        let nearby = self.list.with_layout_info_non_reactive(|layout| {
+            let visible = &layout.visible_items_info;
+            visible
+                .iter()
+                .any(|item| item.index.abs_diff(row) <= visible.len())
+        });
+        if nearby == Some(true) {
+            self.list.animate_scroll_to_item(row, offset);
+        } else {
+            self.list.scroll_to_item(row, offset);
+        }
+    }
+
     fn anchor(self) -> Option<Anchor> {
         let first = self.list.first_visible_item_index_non_reactive();
         let offset = self.list.first_visible_item_scroll_offset_non_reactive();
@@ -166,7 +182,7 @@ impl ReplyTrail {
                 trail.stops.clear();
             }
         });
-        self.list.animate_scroll_to_item(row, 0.0);
+        self.show_row(row, 0.0);
     }
 
     /// The return arrow remains available even if the target is at the end of the list.
@@ -194,7 +210,7 @@ impl ReplyTrail {
             None
         });
         if let Some((row, offset)) = stop {
-            self.list.animate_scroll_to_item(row, offset);
+            self.show_row(row, offset);
             return true;
         }
         self.page_target().is_some()

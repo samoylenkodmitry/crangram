@@ -26,8 +26,8 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
-        Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
-        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HapticFeedback,
+        Alignment, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column, ColumnSpec,
+        CornerRadii, DragAndDropTarget, DragHover, DroppedData, HapticFeedback,
         HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems,
         LazyListScope, LazyListState, LinearArrangement, Modifier, PaddingValues, Point,
         PointerEventKind, Rect, RoundedCornerShape, Row, RowSpec, Size, SwipeDismissDirection,
@@ -845,7 +845,7 @@ pub(crate) fn MessagePane(
                 });
             }
             if tail_outgoing || list_state.first_visible_item_index_non_reactive() <= 1 {
-                list_state.animate_scroll_to_item(0, 0.0);
+                trail.show_row(0, 0.0);
                 unseen_below.set(0);
             } else {
                 unseen_below.set(unseen_below.get_non_reactive().saturating_add(1));
@@ -1482,7 +1482,7 @@ pub(crate) fn MessagePane(
                             unseen_below.get().max(unread_count),
                             palette,
                             move || {
-                                list_state.animate_scroll_to_item(0, 0.0);
+                                trail.show_row(0, 0.0);
                                 unseen_below.set(0);
                             },
                         );

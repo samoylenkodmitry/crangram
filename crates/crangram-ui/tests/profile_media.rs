@@ -226,3 +226,86 @@ fn settings_profile_media_manages_photo_history_visibility_and_2step_delete() {
             .any(|cmd| matches!(cmd, ClientCommand::LoadProfilePhotos { load_more: true }))
     );
 }
+
+#[test]
+fn stars_balance_is_requested_only_from_settings() {
+    let snap = settings_snapshot(ProfileMediaState::default());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_text("My Stars").assert_exists();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::LoadStarsBalance))
+    );
+    assert!(robot.find_by_tag("settings-stars-balance").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(|c| matches!(c, ClientCommand::LoadStarsBalance))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn settings_hides_the_last_failure_until_requested_and_offers_retry() {
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    snap.self_extended_profile.stars_balance = crangram_client::StarsBalance::Unavailable;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_text("My Stars").assert_exists();
+    assert!(robot.find_by_tag("settings-stars-balance").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Stars unavailable · Retry")
+        .assert_exists();
+    assert!(robot.find_by_tag("settings-stars-balance").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(|c| matches!(c, ClientCommand::LoadStarsBalance))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn settings_shows_the_exact_fraction_and_blocks_a_second_request_while_loading() {
+    use crangram_client::{StarAmount, StarsBalance};
+    let amount = StarAmount::from_parts(42, 750_000_000).expect("valid amount");
+    for state in [StarsBalance::Available(amount), StarsBalance::Loading] {
+        let mut snap = settings_snapshot(ProfileMediaState::default());
+        snap.self_extended_profile.stars_balance = state;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+        assert!(robot.find_by_tag("open-settings-btn").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_text("42.75 Stars · Refresh").exists());
+        assert!(robot.find_by_tag("settings-stars-balance").click());
+        robot.wait_for_motion();
+        let requested = commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::LoadStarsBalance));
+        if state == StarsBalance::Loading {
+            assert!(!requested);
+            robot.find_by_text("Loading Stars…").assert_exists();
+        } else {
+            assert!(requested);
+            robot.find_by_text("42.75 Stars · Refresh").assert_exists();
+        }
+    }
+}

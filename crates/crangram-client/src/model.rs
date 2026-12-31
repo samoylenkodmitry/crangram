@@ -3632,6 +3632,8 @@ pub enum ClientCommand {
         /// Telegram file reference bytes.
         file_reference: Vec<u8>,
     },
+    /// Requests the current account's read-only Telegram Stars balance.
+    LoadStarsBalance,
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).

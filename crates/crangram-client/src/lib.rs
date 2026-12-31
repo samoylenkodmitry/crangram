@@ -203,6 +203,8 @@ pub use emoji_suggestions::{
 };
 pub mod error;
 pub mod extended_profile;
+mod stars_balance;
+pub use stars_balance::{StarAmount, StarsBalance};
 mod fact_check;
 pub use fact_check::MessageFactCheck;
 mod folders;
