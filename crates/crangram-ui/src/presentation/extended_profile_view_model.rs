@@ -52,6 +52,11 @@ impl ExtendedProfileViewModel {
         });
     }
 
+    pub(crate) fn on_business_zone(&self, chat: crangram_client::ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::LoadBusinessZone(chat));
+    }
+
     pub(crate) fn on_status_visible(&self, chat: crangram_client::ChatId, document: i64) {
         self.telegram.dispatch(ClientCommand::LoadInlineEmoji {
             chat,

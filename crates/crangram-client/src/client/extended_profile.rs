@@ -38,6 +38,7 @@ pub(crate) fn populate_user_extended(
     });
     let pinned_music = full.saved_music.as_ref().and_then(extract_music_track);
     ExtendedProfileView {
+        business: crate::BusinessProfile::read(full),
         local_preview: false,
         birthday: full.birthday.as_ref().and_then(ProfileBirthday::from_tl),
         personal_channel,
@@ -920,6 +921,7 @@ pub(crate) fn on_self_mutation_error(c: &mut TelegramClient, err: &RpcErrorInfo)
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     super::stars_balance::failed(c, c.stars_balance_seq);
     super::account_limits::finish(c, c.limits_seq, None);
+    super::business_zone::finish(c, c.business_zone_seq, None);
     super::emoji_status::finish(c, c.status_choices_seq, None);
     super::stars_history::failed(c, c.stars_history_seq);
     super::stars_history::subscriptions_failed(c, c.stars_subscriptions_seq);

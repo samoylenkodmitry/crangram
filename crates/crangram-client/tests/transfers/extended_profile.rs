@@ -1438,3 +1438,219 @@ fn recently_used_statuses_ignore_stale_results_and_accept_remote_profile_changes
             == StatusChoices::Failed(EmojiStatusList::Recent))
     );
 }
+
+fn business_contact(
+    lat: f64,
+    hours: &[(i32, i32)],
+    address: &str,
+) -> crangram_client::BusinessProfile {
+    let id = 401;
+    let mut full = sample_user_full(id, None, None, None, None, 0);
+    full.business_location = Some(types::BusinessLocation {
+        address: address.to_owned(),
+        geo_point: Some(enums::GeoPoint::GeoPoint(Box::new(types::GeoPoint {
+            lat,
+            long: 21.234567,
+            access_hash: 0,
+            accuracy_radius: None,
+        }))),
+    });
+    full.business_work_hours = Some(types::BusinessWorkHours {
+        open_now: true,
+        timezone_id: "Europe/Belgrade".into(),
+        weekly_open: hours
+            .iter()
+            .map(|&(start_minute, end_minute)| types::BusinessWeeklyOpen {
+                start_minute,
+                end_minute,
+            })
+            .collect(),
+    });
+    let reply = types::users::UserFull {
+        full_user: full,
+        chats: vec![],
+        users: vec![sample_user(id, 1001, "Business", false, None, None)],
+    }
+    .to_bytes();
+    let mut zone_calls = 0;
+    let mut app = SignedIn::new(move |query| {
+        if crangram_tl::api::functions::help::GetTimezonesList::from_bytes(query).is_ok() {
+            zone_calls += 1;
+            match zone_calls {
+                1 => {
+                    return Reply::Result(
+                        types::help::TimezonesList {
+                            hash: 1,
+                            timezones: vec![],
+                        }
+                        .to_bytes(),
+                    );
+                }
+                2 => {
+                    return Reply::Result(
+                        types::help::TimezonesList {
+                            hash: 2,
+                            timezones: vec![types::Timezone {
+                                id: "Europe/Belgrade".into(),
+                                name: "Belgrade".into(),
+                                utc_offset: 3600,
+                            }],
+                        }
+                        .to_bytes(),
+                    );
+                }
+                _ => panic!("duplicate time zone request"),
+            }
+        }
+        if let Ok(request) = GetDialogs::from_bytes(query)
+            && request.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![sample_dialog(enums::Peer::User(types::PeerUser {
+                        user_id: id,
+                    }))],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![sample_user(id, 1001, "Business", false, None, None)],
+                    topics: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        if GetFullUser::from_bytes(query).is_ok() {
+            return Reply::Result(reply.clone());
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(id);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChatInfo(chat));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|info| !info.loading && info.title == "Business")
+    }));
+    if app
+        .client
+        .snapshot_ref()
+        .chat_info
+        .as_ref()
+        .is_some_and(|info| info.extended.business.hours.is_some())
+    {
+        use crangram_client::BusinessZone;
+        for zone in [BusinessZone::Unavailable, BusinessZone::Offset(3600)] {
+            app.client
+                .dispatch(ClientCommand::LoadBusinessZone(ChatId::User(999)));
+            app.client.dispatch(ClientCommand::LoadBusinessZone(chat));
+            app.client.dispatch(ClientCommand::LoadBusinessZone(chat));
+            assert!(app.tick_until(|c| {
+                c.snapshot_ref()
+                    .chat_info
+                    .as_ref()
+                    .and_then(|info| info.extended.business.hours.as_ref())
+                    .is_some_and(|schedule| schedule.zone == zone)
+            }));
+        }
+    }
+    app.client
+        .snapshot()
+        .chat_info
+        .expect("loaded business")
+        .extended
+        .business
+}
+
+#[test]
+fn business_hours_preserve_breaks_and_join_sunday_periods_across_midnight() {
+    use crangram_client::OpeningInterval;
+    let business = business_contact(
+        45.123456,
+        &[
+            (660, 1080),
+            (540, 720),
+            (9900, 10320),
+            (180, 270),
+            (1440, 2880),
+            (0, 45),
+            (1080, 1090),
+            (125, 125),
+            (-50, 900),
+            (3600, 19000),
+        ],
+        "  Market Square  ",
+    );
+    assert_eq!(business.address.as_deref(), Some("Market Square"));
+    assert_eq!(
+        business.location.expect("public pin").degrees(),
+        (45.123456, 21.234567)
+    );
+    let hours = business.hours.expect("published schedule");
+    assert_eq!(hours.timezone, "Europe/Belgrade");
+    assert!(hours.open_at_load);
+    assert_eq!(
+        hours.days[0],
+        [
+            OpeningInterval { start: 0, end: 270 },
+            OpeningInterval {
+                start: 540,
+                end: 1090
+            }
+        ]
+    );
+    assert_eq!(
+        hours.days[1],
+        [OpeningInterval {
+            start: 0,
+            end: 1440
+        }]
+    );
+    assert_eq!(
+        hours.days[6],
+        [OpeningInterval {
+            start: 1260,
+            end: 1440
+        }]
+    );
+    assert!(hours.days[2..6].iter().all(Vec::is_empty));
+    let shifted = hours.in_offset(-1800).expect("90 minutes earlier");
+    assert_eq!(
+        shifted[6],
+        [OpeningInterval {
+            start: 1170,
+            end: 1440
+        }]
+    );
+    assert_eq!(
+        shifted[0],
+        [
+            OpeningInterval { start: 0, end: 180 },
+            OpeningInterval {
+                start: 450,
+                end: 1000
+            },
+            OpeningInterval {
+                start: 1350,
+                end: 1440
+            }
+        ]
+    );
+    let later = hours.in_offset(5 * 3600 + 1800).expect("east");
+    assert!(later[6].is_empty());
+    assert_eq!(
+        later[0][0],
+        OpeningInterval {
+            start: 90,
+            end: 540
+        }
+    );
+}
+
+#[test]
+fn invalid_business_coordinates_or_intervals_never_create_a_map_pin_or_opening_hours() {
+    let profile = business_contact(91.0, &[(800, 400)], "Market Square");
+    assert!(profile.location.is_none() && profile.hours.is_none());
+    assert_eq!(profile.address.as_deref(), Some("Market Square"));
+    assert!(business_contact(f64::NAN, &[], "  ").is_empty());
+}

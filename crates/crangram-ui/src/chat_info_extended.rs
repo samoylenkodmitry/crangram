@@ -57,7 +57,8 @@ pub(crate) fn ExtendedProfileSection(
             || ext.has_fallback_photo
             || ext.contact_photo_busy
             || ext.contact_photo_status.is_some());
-    let has_meta = ext.birthday.is_some()
+    let has_meta = !ext.business.is_empty()
+        || ext.birthday.is_some()
         || ext.personal_channel.is_some()
         || ext.name_color.is_some()
         || ext.profile_color.is_some()
@@ -128,6 +129,9 @@ fn ExtendedMetaCard(
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let ext = &info.extended;
+            if !ext.business.is_empty() {
+                crate::business_profile::BusinessDetails(chat, &ext.business, services, palette);
+            }
             if let Some(bday) = ext.birthday {
                 Column(
                     Modifier::empty().fill_max_width().test_tag("info-birthday"),
