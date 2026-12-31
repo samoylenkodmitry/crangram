@@ -428,6 +428,24 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::ChangeBusinessLink { original, change });
     }
 
+    pub(crate) fn on_open_business_replies(&self) {
+        self.page.set(super::SettingsPage::BusinessReplies);
+        self.telegram
+            .dispatch(ClientCommand::LoadSelfExtendedProfile);
+        self.telegram.dispatch(ClientCommand::QuickReply(
+            crangram_client::QuickReplyAction::Load,
+        ));
+    }
+
+    pub(crate) fn business_reply_editor(
+        &self,
+        scope: MainScope,
+        kind: super::ReplyKind,
+        previous: Option<crangram_client::BusinessReply>,
+    ) -> super::BusinessReplyEditor {
+        super::BusinessReplyEditor::new(scope, self.telegram.clone(), kind, previous)
+    }
+
     pub(crate) fn on_open_quick_replies(&self) {
         self.page.set(super::SettingsPage::QuickReplies);
     }

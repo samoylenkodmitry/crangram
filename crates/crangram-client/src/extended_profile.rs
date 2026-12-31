@@ -269,6 +269,12 @@ pub enum StatusChoices {
 pub struct SelfExtendedProfileState {
     /// Account-wide quick replies for private conversations.
     pub quick_replies: crate::QuickReplies,
+    /// Automatic response for new or returning correspondents.
+    pub greeting: Option<crate::BusinessReply>,
+    /// Automatic absence response.
+    pub away: Option<crate::BusinessReply>,
+    /// Availability of the outside-opening-hours schedule.
+    pub business_hours_set: bool,
     /// Owner's published chat links loaded on demand.
     pub business_links: crate::BusinessLinks,
     /// Read-only Stars balance requested for this signed-in account.

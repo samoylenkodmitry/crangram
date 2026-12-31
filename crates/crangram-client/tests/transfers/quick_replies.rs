@@ -442,3 +442,5 @@ fn management_uses_the_reviewed_id_and_the_complete_server_order() {
         3
     );
 }
+
+mod automatic;
