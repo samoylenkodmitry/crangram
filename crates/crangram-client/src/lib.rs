@@ -246,8 +246,11 @@ mod history_page;
 pub use history_page::HistoryExtent;
 mod inactivity;
 pub use inactivity::{AccountInactivity, InactivityDays};
+mod composer_card;
 pub mod instant_view;
 pub mod invite_links;
+pub use composer_card::{CardContent, ComposerCard, PageSummary, PreviewTarget};
+
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};

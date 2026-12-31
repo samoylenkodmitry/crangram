@@ -277,7 +277,7 @@ impl ChatViewModel {
             finished_effect: Cell::default(),
             pending_tag: MutableStateFlow::new(None),
             pending_quote: MutableStateFlow::new(None),
-            links: LinkEditor::new(discussion_target.is_none().then(|| telegram.clone())),
+            links: LinkEditor::new(&scope, telegram.clone(), discussion_target),
             telegram,
             messages,
             discussion_target,

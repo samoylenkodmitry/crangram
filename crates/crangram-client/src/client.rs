@@ -45,6 +45,7 @@ mod calendar;
 mod call_history;
 mod channel_direct_messages;
 mod channel_feed;
+mod composer_card;
 mod expressions;
 mod extended_profile;
 mod fact_check;
@@ -400,6 +401,7 @@ pub(crate) enum PendingRpc {
         kind: UnreadAlertKind,
         step: u16,
     },
+    PreviewLink,
     GetWebPage {
         seq: u64,
         requested_url: String,
@@ -1678,6 +1680,7 @@ pub struct TelegramClient {
     send_as_peers: HashMap<i64, send_as::SendAsChatState>,
     send_as_defaults: HashMap<i64, ChatId>,
     pub(crate) transcribe_translate: transcribe_translate::TranscribeTranslateStore,
+    preview_slot: composer_card::PreviewSlot,
     instant_view: instant_view::InstantViewStore,
     pub(crate) two_step: crate::TwoStepState,
     pub(crate) two_step_seq: u64,
@@ -2133,6 +2136,7 @@ impl TelegramClient {
             send_as_peers: HashMap::new(),
             send_as_defaults,
             transcribe_translate,
+            preview_slot: composer_card::PreviewSlot::default(),
             instant_view: instant_view::InstantViewStore::default(),
             two_step: crate::TwoStepState::default(),
             two_step_seq: 0,
@@ -2208,6 +2212,7 @@ impl TelegramClient {
             ClientCommand::CancelAddAccount => accounts::handle_cancel_add_account(self),
             ClientCommand::SignOutAccount(key) => accounts::handle_sign_out_account(self, key),
             ClientCommand::SetDraftReply { target, reply } => target.set_reply(self, reply),
+            ClientCommand::PreviewLink { target, url } => composer_card::select(self, target, url),
             ClientCommand::SetDraftPreviewPreference { target, preference } => {
                 target.set_preview_preference(self, preference);
             }
@@ -4497,6 +4502,7 @@ impl TelegramClient {
             self.pending_export = None;
             self.mark_dirty_slices(DirtySlices::EXPORT);
         }
+        composer_card::discard_inactive(self);
         if !self.dirty_rebuild.is_empty() {
             let mask = self.dirty_rebuild;
             self.dirty_rebuild = DirtySlices::NONE;
@@ -4611,6 +4617,7 @@ impl TelegramClient {
                 notify_settings::on_disconnect(self);
                 call_history::on_disconnect(self);
                 group_calls::on_disconnect(self);
+                composer_card::disconnected(self);
                 instant_view::on_disconnect(self);
                 two_step::on_disconnect(self);
                 admin_log::on_disconnect(self);
@@ -5937,6 +5944,7 @@ impl TelegramClient {
             PendingRpc::TogglePeerTranslations { chat, action } => {
                 transcribe_translate::on_toggle_peer_translations_result(self, chat, action, body);
             }
+            PendingRpc::PreviewLink => composer_card::finish(self, req_msg_id, Some(body)),
             PendingRpc::GetWebPage { seq, requested_url } => {
                 instant_view::on_webpage_response(self, seq, &requested_url, Ok(body));
             }
@@ -6061,6 +6069,10 @@ impl TelegramClient {
             return;
         }
         match pending {
+            PendingRpc::PreviewLink => {
+                composer_card::finish(self, req_msg_id, None);
+                return;
+            }
             PendingRpc::Inactivity(request) => {
                 request.fail(self, &error.message);
                 return;
@@ -7948,6 +7960,11 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::DEEP_LINK) {
             self.cached_snapshot.deep_link_preview = self.deep_link_preview.clone();
         }
+        if mask.intersects(DirtySlices::COMPOSER_CARD) {
+            self.cached_snapshot
+                .composer_card
+                .clone_from(&self.preview_slot.card);
+        }
         if mask.intersects(DirtySlices::INSTANT_VIEW) {
             self.cached_snapshot.instant_view = self.instant_view.snapshot();
         }
@@ -8053,6 +8070,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_chat: None,
         active_messages: Vec::new(),
         active_draft_preview: DraftPreviewPreference::Automatic,
+        composer_card: None,
         active_draft_reply: None,
         active_secret_info: None,
         active_call: None,

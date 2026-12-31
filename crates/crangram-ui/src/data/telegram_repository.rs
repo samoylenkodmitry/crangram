@@ -233,6 +233,7 @@ struct TelegramRepositoryInner {
     poll_voters: MutableStateFlow<Option<crangram_client::PollVotersState>>,
     send_as: MutableStateFlow<Option<crangram_client::SendAsState>>,
     instant_view: MutableStateFlow<crangram_client::InstantViewState>,
+    composer_card: MutableStateFlow<Option<crangram_client::ComposerCard>>,
     scheduled_send: MutableStateFlow<ScheduledSend>,
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
@@ -319,6 +320,7 @@ impl TelegramRepository {
         let poll_voters = client.snapshot_ref().poll_voters.clone();
         let send_as = client.snapshot_ref().send_as.clone();
         let instant_view = client.snapshot_ref().instant_view.clone();
+        let composer_card = client.snapshot_ref().composer_card.clone();
         let scheduled_send = client.snapshot_ref().scheduled_send;
         let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
@@ -392,6 +394,7 @@ impl TelegramRepository {
                 poll_voters: MutableStateFlow::new(poll_voters),
                 send_as: MutableStateFlow::new(send_as),
                 instant_view: MutableStateFlow::new(instant_view),
+                composer_card: MutableStateFlow::new(composer_card),
                 scheduled_send: MutableStateFlow::new(scheduled_send),
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
@@ -481,6 +484,7 @@ impl TelegramRepository {
                 poll_voters: MutableStateFlow::new(initial.poll_voters.clone()),
                 send_as: MutableStateFlow::new(initial.send_as.clone()),
                 instant_view: MutableStateFlow::new(initial.instant_view.clone()),
+                composer_card: MutableStateFlow::new(initial.composer_card.clone()),
                 scheduled_send: MutableStateFlow::new(initial.scheduled_send),
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
@@ -793,6 +797,9 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::INSTANT_VIEW) {
             self.inner.instant_view.set(snap.instant_view.clone());
         }
+        if dirty.intersects(DirtySlices::COMPOSER_CARD) {
+            self.inner.composer_card.set(snap.composer_card.clone());
+        }
         if dirty.intersects(DirtySlices::DOWNLOADS) {
             self.inner.downloads.set(Arc::clone(&snap.downloads));
         }
@@ -923,6 +930,10 @@ impl TelegramRepository {
 
     pub(crate) fn instant_view(&self) -> StateFlow<crangram_client::InstantViewState> {
         self.inner.instant_view.as_state_flow()
+    }
+
+    pub(crate) fn composer_card(&self) -> StateFlow<Option<crangram_client::ComposerCard>> {
+        self.inner.composer_card.as_state_flow()
     }
 
     pub(crate) fn can_send_when_online(&self) -> StateFlow<bool> {

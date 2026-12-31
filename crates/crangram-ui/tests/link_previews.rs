@@ -221,3 +221,209 @@ fn canceling_an_edit_restores_the_independent_preview_choice() {
     robot.find_by_tag("preview-restore").assert_exists();
     robot.find_by_text("https://draft.example").assert_exists();
 }
+
+fn draft_card(content: crangram_client::CardContent) -> crangram_client::ComposerCard {
+    crangram_client::ComposerCard {
+        target: crangram_client::PreviewTarget::Chat(crangram_client::client::DraftTarget {
+            chat: CHAT,
+            topic_id: None,
+        }),
+        url: "https://guide.example".into(),
+        content,
+    }
+}
+
+#[test]
+fn live_preview_follows_the_selected_link_and_reuses_the_photo_for_layout_changes() {
+    use crangram_client::{CardContent, PageSummary};
+    let mut snapshot = conversation();
+    snapshot.dialogs[0].draft =
+        Some("Private draft https://guide.example https://roadmap.example".into());
+    let updates = coroflow::MutableStateFlow::new(snapshot.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requests);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::PreviewLink { target, url } = cmd {
+            assert_eq!(target, draft_card(CardContent::Loading).target);
+            sink.borrow_mut().push(url);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snapshot, observer, Some(Rc::clone(&time)));
+    robot.shell_mut().set_buffer_size(320, 640);
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    assert_eq!(
+        *requests.borrow(),
+        [Some("https://guide.example".to_owned())]
+    );
+    let mut next = updates.value();
+    next.composer_card = Some(draft_card(CardContent::Ready(PageSummary {
+        site: Some("Docs".into()),
+        title: Some("Getting started".into()),
+        description: Some("Read the guide".into()),
+        thumbnail: Some(
+            include_bytes!("../../crangram-client/tests/fixtures/sticker_photo.jpg")
+                .to_vec()
+                .into(),
+        ),
+        large_media: true,
+    })));
+    updates.set(next);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_text("Getting started").assert_exists();
+    assert!(robot.find_by_tag("preview-options").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Read the guide").assert_exists();
+    let large = robot
+        .find_by_tag("preview-photo")
+        .bounds()
+        .expect("automatic image");
+    assert!(robot.find_by_text("Small").click());
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    let small = robot
+        .find_by_tag("preview-photo")
+        .bounds()
+        .expect("small image");
+    assert!(small.width < large.width && small.height < large.height);
+    assert_eq!(requests.borrow().len(), 1);
+    assert!(robot.find_by_tag("preview-url-1").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(requests.borrow().len(), 1);
+    assert!(!robot.find_by_tag("preview-photo").exists());
+    assert!(!robot.find_by_text("Getting started").exists());
+    time.advance_until_idle();
+    assert_eq!(
+        requests.borrow().last(),
+        Some(&Some("https://roadmap.example".to_owned()))
+    );
+    assert!(robot.find_by_text("Remove").click());
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    assert_eq!(requests.borrow().last(), Some(&None));
+    robot.find_by_tag("preview-restore").assert_exists();
+}
+
+#[test]
+fn disabled_drafts_do_not_request_a_preview_and_failed_lookups_can_retry() {
+    use crangram_client::{CardContent, DraftPreviewPreference};
+    let mut snapshot = conversation();
+    snapshot.dialogs[0].draft = Some("https://guide.example".into());
+    snapshot.active_draft_preview = DraftPreviewPreference::Disabled;
+    let updates = coroflow::MutableStateFlow::new(snapshot.clone());
+    let requests = Rc::new(std::cell::Cell::new(0));
+    let sink = Rc::clone(&requests);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::PreviewLink { url: Some(_), .. } = cmd {
+            sink.set(sink.get() + 1);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snapshot, observer, Some(Rc::clone(&time)));
+    time.advance_until_idle();
+    assert_eq!(requests.get(), 0);
+    assert!(robot.find_by_tag("preview-restore").click());
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    assert_eq!(requests.get(), 1);
+    let mut next = updates.value();
+    next.active_draft_preview = DraftPreviewPreference::Automatic;
+    next.composer_card = Some(draft_card(CardContent::Unavailable));
+    updates.set(next);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("preview-retry").click());
+    time.advance_until_idle();
+    assert_eq!(requests.get(), 2);
+}
+
+#[test]
+fn a_fixed_card_retains_position_without_forcing_the_chosen_size() {
+    use crangram_client::{CardContent, PageSummary};
+    let mut snapshot = conversation();
+    snapshot.dialogs[0].draft = Some("https://guide.example".into());
+    let updates = coroflow::MutableStateFlow::new(snapshot.clone());
+    let sent = Rc::new(RefCell::new(None));
+    let sink = Rc::clone(&sent);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SendText { preview, .. } = cmd {
+            *sink.borrow_mut() = Some(preview);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snapshot, observer, Some(Rc::clone(&time)));
+    time.advance_until_idle();
+    assert!(robot.find_by_tag("preview-options").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Large").click());
+    robot.wait_for_motion();
+    let mut next = updates.value();
+    next.composer_card = Some(draft_card(CardContent::Ready(PageSummary {
+        site: None,
+        title: Some("Plain text".into()),
+        description: None,
+        thumbnail: None,
+        large_media: false,
+    })));
+    updates.set(next);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_text("Plain text").assert_exists();
+    assert!(!robot.find_by_text("Image size").exists());
+    assert!(robot.find_by_text("Above").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Done").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer").click());
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    assert!(matches!(
+        sent.borrow().as_ref(),
+        Some(LinkPreview::Selected {
+            layout: PreviewLayout {
+                above: true,
+                size: PreviewSize::Automatic
+            },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_typing_burst_sends_only_the_final_unmasked_url() {
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requests);
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_with_scheduler(
+        conversation(),
+        move |cmd| {
+            if let ClientCommand::PreviewLink { url: Some(url), .. } = cmd {
+                sink.borrow_mut().push(url);
+            }
+        },
+        Some(Rc::clone(&time)),
+    );
+    time.advance_until_idle();
+    assert!(robot.find_by_tag("composer").click());
+    assert!(robot.shell_mut().on_ime_set_selection(0, DRAFT.len()));
+    assert!(
+        robot
+            .shell_mut()
+            .on_paste("||https://hidden.example|| https://guide.example")
+    );
+    robot.wait_for_motion();
+    time.run_current();
+    robot.find_by_tag("preview-options").assert_exists();
+    assert!(requests.borrow().is_empty());
+    assert!(robot.shell_mut().on_paste("/plan"));
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    assert_eq!(*requests.borrow(), ["https://guide.example/plan"]);
+}

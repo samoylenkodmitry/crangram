@@ -1,7 +1,7 @@
 //! Preview controls for a single chat or comment composer.
 
 use coroflow::FlowExt;
-use crangram_client::{ChatId, LinkPreview, PreviewSize};
+use crangram_client::{CardContent, ChatId, LinkPreview, PreviewSize};
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LinearArrangement, Modifier, Point, Row, RowSpec, Text, TextFieldState,
@@ -14,6 +14,7 @@ use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 use crate::{
     glass,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    media_cards::{WebPageAttachment, WebPageViewData},
     presentation::ChatViewModel,
     schedule_picker::PickerDialog,
     theme::{CrangramPalette, text_style},
@@ -29,16 +30,21 @@ pub(crate) fn PreviewBar(
     vm: Handle<ChatViewModel>,
 ) {
     CollectFlow(
-        (field.id(), pasted),
+        (chat, field.id(), pasted),
         vm.get()
             .ui_state()
-            .map(|state| state.messages.active_draft_preview)
+            .map(|state| {
+                (
+                    state.messages.active_draft_preview,
+                    state.messages.active_forum_topic_id,
+                )
+            })
             .distinct_until_changed()
             .combine(
                 snapshotFlow(move || field.text_revision()),
                 |preference, revision| (*preference, *revision),
             ),
-        move |(preference, revision)| {
+        move |((preference, _topic), revision)| {
             if revision == field.text_revision() {
                 field.with_text(|text| vm.get().on_preview_input(chat, text, preference));
             }
@@ -50,13 +56,24 @@ pub(crate) fn PreviewBar(
     };
     let show = rememberMutableStateOf(|| false);
     let hidden = state.choice == LinkPreview::Hidden;
-    let caption = if hidden {
-        "Preview removed"
-    } else if layout.above {
-        "Preview above"
-    } else {
-        "Link preview"
-    };
+    let content = state.content(vm.get().links.cards().collectAsStateWithLifecycle().get());
+    let retry = matches!(content, Some(CardContent::Unavailable));
+    let caption = match content {
+        Some(CardContent::Ready(page)) => page.title.or(page.site).or(page.description),
+        Some(CardContent::Loading | CardContent::Pending(_)) => Some("Loading preview…".to_owned()),
+        Some(CardContent::Unavailable) => Some("No preview".to_owned()),
+        None => None,
+    }
+    .unwrap_or_else(|| {
+        if hidden {
+            "Preview removed"
+        } else if layout.above {
+            "Preview above"
+        } else {
+            "Link preview"
+        }
+        .to_owned()
+    });
     let url = url.to_owned();
     Row(
         glass::panel(
@@ -70,6 +87,7 @@ pub(crate) fn PreviewBar(
         RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let url = url.clone();
+            let caption = caption.clone();
             Column(
                 Modifier::empty()
                     .weight(1.0)
@@ -78,10 +96,11 @@ pub(crate) fn PreviewBar(
                     .padding_symmetric(8.0, 5.0),
                 ColumnSpec::new(),
                 move || {
-                    Text(
-                        caption,
+                    TextWithOptions(
+                        caption.clone(),
                         Modifier::empty(),
                         text_style(12.0, FontWeight::BOLD, palette.accent_text),
+                        single_line_options(),
                     );
                     TextWithOptions(
                         url.clone(),
@@ -101,11 +120,21 @@ pub(crate) fn PreviewBar(
                 );
             } else {
                 PillButton(
-                    "Options".into(),
+                    if retry { "Retry" } else { "Options" }.into(),
                     palette.surface,
                     palette.accent_text,
-                    Modifier::empty(),
-                    move || show.set(true),
+                    Modifier::empty().test_tag(if retry {
+                        "preview-retry"
+                    } else {
+                        "preview-open"
+                    }),
+                    move || {
+                        if retry {
+                            vm.get().links.on_retry();
+                        } else {
+                            show.set(true);
+                        }
+                    },
                 );
                 VectorIconButtonWithModifier(
                     IconKind::Close,
@@ -140,6 +169,7 @@ fn PreviewMenu(
     };
     let url = url.to_owned();
     let hidden = state.choice == LinkPreview::Hidden;
+    let content = state.content(vm.get().links.cards().collectAsStateWithLifecycle().get());
     Column(
         panel.padding(14.0).test_tag("preview-menu"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
@@ -149,6 +179,27 @@ fn PreviewMenu(
                 Modifier::empty(),
                 text_style(18.0, FontWeight::BOLD, palette.text_primary),
             );
+            if let Some(CardContent::Ready(page)) = &content {
+                WebPageAttachment(
+                    WebPageViewData {
+                        message: None,
+                        size: if page.large_media {
+                            layout.size
+                        } else {
+                            PreviewSize::Automatic
+                        },
+                        url: url.clone(),
+                        site_name: page.site.clone(),
+                        title: page.title.clone(),
+                        description: page.description.clone(),
+                        photo_bytes: page.thumbnail.clone(),
+                        outgoing: true,
+                        has_instant_view: false,
+                        on_instant_view: None,
+                    },
+                    palette,
+                );
+            }
             for (index, link) in state.links.iter().enumerate() {
                 let active = *link == url && !hidden;
                 let target = link.clone();
@@ -175,26 +226,28 @@ fn PreviewMenu(
                     single_line_options(),
                 );
             }
-            Text(
-                "Image size",
-                Modifier::empty(),
-                text_style(13.0, FontWeight::SEMI_BOLD, palette.text_secondary),
-            );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
-                move || {
-                    for (label, size) in [
-                        ("Auto", PreviewSize::Automatic),
-                        ("Small", PreviewSize::Small),
-                        ("Large", PreviewSize::Large),
-                    ] {
-                        Choice(label, layout.size == size, palette, move || {
-                            vm.get().links.on_size(size);
-                        });
-                    }
-                },
-            );
+            if !matches!(&content,Some(CardContent::Ready(page)) if !page.large_media) {
+                Text(
+                    "Image size",
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                );
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
+                    move || {
+                        for (label, size) in [
+                            ("Auto", PreviewSize::Automatic),
+                            ("Small", PreviewSize::Small),
+                            ("Large", PreviewSize::Large),
+                        ] {
+                            Choice(label, layout.size == size, palette, move || {
+                                vm.get().links.on_size(size);
+                            });
+                        }
+                    },
+                );
+            }
             Text(
                 "Placement",
                 Modifier::empty(),

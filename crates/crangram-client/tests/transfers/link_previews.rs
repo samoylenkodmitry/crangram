@@ -284,3 +284,193 @@ fn an_empty_channel_result_removes_only_the_pending_card_and_keeps_the_message()
             .any(|msg| msg.id == 7 && msg.attachment.is_none() && msg.text == URL)
     }));
 }
+
+fn preview_command(url: Option<&str>) -> ClientCommand {
+    ClientCommand::PreviewLink {
+        target: crangram_client::PreviewTarget::Chat(crangram_client::client::DraftTarget {
+            chat: CHAT,
+            topic_id: None,
+        }),
+        url: url.map(str::to_owned),
+    }
+}
+
+fn card_reply(webpage: enums::WebPage) -> Vec<u8> {
+    types::messages::WebPagePreview {
+        media: enums::MessageMedia::WebPage(types::MessageMediaWebPage {
+            force_large_media: false,
+            force_small_media: false,
+            manual: false,
+            safe: true,
+            webpage,
+        }),
+        users: Vec::new(),
+        chats: Vec::new(),
+    }
+    .to_bytes()
+}
+
+fn card_update(webpage: enums::WebPage) -> Vec<u8> {
+    types::Updates {
+        updates: vec![enums::Update::WebPage(types::UpdateWebPage {
+            webpage,
+            pts: 0,
+            pts_count: 0,
+        })],
+        users: Vec::new(),
+        chats: Vec::new(),
+        date: 1,
+        seq: 0,
+    }
+    .to_bytes()
+}
+
+#[test]
+fn composer_requests_only_one_cloud_url_and_resolves_a_pending_page_by_id() {
+    use crangram_client::{CardContent, ChatId, PreviewTarget, client::DraftTarget};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let mut app = SignedIn::new(move |query| {
+        let Ok(req) = messages::GetWebPagePreview::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        assert_eq!(req.message, URL);
+        assert!(req.entities.is_none());
+        seen.fetch_add(1, Ordering::SeqCst);
+        Reply::Result(card_reply(enums::WebPage::Pending(types::WebPagePending {
+            id: 71,
+            date: 1,
+            url: None,
+        })))
+    });
+    for (chat, topic_id) in [
+        (ChatId::Secret(1), None),
+        (ChatId::User(9), None),
+        (CHAT, Some(5)),
+    ] {
+        app.client.dispatch(ClientCommand::PreviewLink {
+            target: PreviewTarget::Chat(DraftTarget { chat, topic_id }),
+            url: Some(URL.into()),
+        });
+        app.client.tick();
+        assert!(app.client.snapshot_ref().composer_card.is_none());
+    }
+    for input in [
+        "tg://resolve?domain=a",
+        "prose https://example.org",
+        "https://one.org https://two.org",
+    ] {
+        app.client.dispatch(preview_command(Some(input)));
+        app.client.tick();
+        assert!(app.client.snapshot_ref().composer_card.is_none());
+    }
+    app.client.dispatch(preview_command(Some(URL)));
+    app.client.dispatch(preview_command(Some(URL)));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().composer_card.is_some());
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .composer_card
+            .as_ref()
+            .is_some_and(|card| card.content == CardContent::Pending(71))
+    }));
+    app.deliver(card_update(webpage(72)));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .composer_card
+            .as_ref()
+            .expect("pending")
+            .content,
+        CardContent::Pending(71)
+    );
+    app.deliver(card_update(webpage(71)));
+    let card = app
+        .client
+        .snapshot_ref()
+        .composer_card
+        .as_ref()
+        .expect("card");
+    assert!(
+        matches!(&card.content,CardContent::Ready(summary) if summary.title.as_deref()==Some("Travel planner") && summary.large_media)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    app.client.dispatch(preview_command(None));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().composer_card.is_none());
+}
+
+#[test]
+fn a_late_preview_cannot_replace_a_newer_selection_or_follow_the_author_to_another_chat() {
+    use crangram_client::CardContent;
+    const OTHER: &str = "https://other.example/story";
+    let mut app = SignedIn::new(|query| {
+        if let Ok(r) = messages::GetWebPagePreview::from_bytes(query) {
+            if r.message == URL {
+                return Reply::Hold;
+            }
+            assert_eq!(r.message, OTHER);
+            return Reply::Result(card_reply(webpage(24)));
+        }
+        if messages::ToggleDialogPin::from_bytes(query).is_ok() {
+            return Reply::FlushOldestHeldError(400, "WEBPAGE_CURL_FAILED".into());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(preview_command(Some(URL)));
+    app.client.tick();
+    app.client.dispatch(preview_command(Some(OTHER)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .composer_card
+            .as_ref()
+            .is_some_and(|card| matches!(card.content, CardContent::Ready(_)))
+    }));
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: CHAT,
+        pinned: true,
+    });
+    app.client.tick();
+    let latest = app
+        .client
+        .snapshot_ref()
+        .composer_card
+        .as_ref()
+        .expect("second");
+    assert_eq!(latest.url, OTHER);
+    assert!(matches!(latest.content, CardContent::Ready(_)));
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().composer_card.is_none());
+}
+
+#[test]
+fn an_unavailable_link_can_retry_without_overwriting_the_draft_or_showing_a_global_error() {
+    use crangram_client::CardContent;
+    let mut first = true;
+    let mut app = SignedIn::new(move |query| {
+        if messages::GetWebPagePreview::from_bytes(query).is_err() {
+            return Reply::Silence;
+        }
+        if std::mem::take(&mut first) {
+            Reply::Error(400, "WEBPAGE_CURL_FAILED".into())
+        } else {
+            Reply::Result(card_reply(webpage(42)))
+        }
+    });
+    app.client.dispatch(preview_command(Some(URL)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .composer_card
+            .as_ref()
+            .is_some_and(|card| card.content == CardContent::Unavailable)
+    }));
+    assert!(app.client.snapshot_ref().status_banner.is_none());
+    app.client.dispatch(preview_command(Some(URL)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .composer_card
+            .as_ref()
+            .is_some_and(|card| matches!(card.content, CardContent::Ready(_)))
+    }));
+}

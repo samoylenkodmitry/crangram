@@ -1398,8 +1398,7 @@ pub(crate) fn AttachmentView(
             WebPageAttachment(
                 WebPageViewData {
                     size: layout.size,
-                    chat: ctx.chat,
-                    message_id: ctx.message_id,
+                    message: Some((ctx.chat, ctx.message_id)),
                     url,
                     site_name,
                     title,

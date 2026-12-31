@@ -92,8 +92,7 @@ pub(crate) struct AudioViewData {
 #[derive(Clone, PartialEq)]
 pub(crate) struct WebPageViewData {
     pub(crate) size: crangram_client::PreviewSize,
-    pub(crate) chat: ChatId,
-    pub(crate) message_id: i64,
+    pub(crate) message: Option<(ChatId, i64)>,
     pub(crate) url: String,
     pub(crate) site_name: Option<String>,
     pub(crate) title: Option<String>,
@@ -825,21 +824,21 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
         return;
     }
     let small = data.size == crangram_client::PreviewSize::Small;
-    let url_click = data.url.clone();
-    let chat = data.chat;
-    let message_id = data.message_id;
-
+    let message = data.message;
+    let mut panel = Modifier::empty()
+        .fill_max_width()
+        .background(card_bg)
+        .rounded_corners(8.0);
+    if message.is_some() {
+        let url = data.url.clone();
+        panel = panel.clickable(move |_: Point| {
+            if let Err(err) = uri.open_uri(&url) {
+                log::warn!("failed to open webpage preview: {err}");
+            }
+        });
+    }
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(card_bg)
-            .rounded_corners(8.0)
-            .clickable(move |_: Point| {
-                if let Err(err) = uri.open_uri(&url_click) {
-                    log::warn!("failed to open webpage preview URL {url_click}: {err}");
-                }
-            })
-            .padding(8.0),
+        panel.padding(8.0),
         RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Box(
@@ -899,8 +898,7 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
                     }
                     if !small {
                         WebPhoto(
-                            chat,
-                            message_id,
+                            message,
                             &photo,
                             Modifier::empty()
                                 .padding_each(0.0, 4.0, 0.0, 0.0)
@@ -908,7 +906,10 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
                                 .height(136.0),
                         );
                     }
-                    if has_instant_view && let Some(open_iv) = on_instant_view.clone() {
+                    if has_instant_view
+                        && let Some((_, message_id)) = message
+                        && let Some(open_iv) = on_instant_view.clone()
+                    {
                         PillButton(
                             "Instant View".to_owned(),
                             palette.surface_elevated,
@@ -924,8 +925,7 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
             );
             if small {
                 WebPhoto(
-                    chat,
-                    message_id,
+                    message,
                     &data.photo_bytes,
                     Modifier::empty().width(60.0).height(60.0),
                 );
@@ -935,17 +935,20 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
 }
 
 #[composable]
-fn WebPhoto(chat: ChatId, message_id: i64, photo: &Option<SharedBytes>, modifier: Modifier) {
+fn WebPhoto(message: Option<(ChatId, i64)>, photo: &Option<SharedBytes>, modifier: Modifier) {
     let Some(raw) = photo.as_ref().filter(|raw| !raw.is_empty()) else {
         return;
     };
-    let prefix = format!("wp-{}-{message_id}", chat.stable_key());
+    let (prefix, tag) = match message {
+        Some((chat, id)) => (
+            format!("wp-{}-{id}", chat.stable_key()),
+            format!("link-photo-{id}"),
+        ),
+        None => ("wp-composer".to_owned(), "preview-photo".to_owned()),
+    };
     let request = ImageRequest::bytes(content_image_key(&prefix, raw), raw.to_arc());
     Box(
-        modifier
-            .test_tag(format!("link-photo-{message_id}"))
-            .rounded_corners(7.0)
-            .clip_to_bounds(),
+        modifier.test_tag(tag).rounded_corners(7.0).clip_to_bounds(),
         BoxSpec::new(),
         move || {
             AsyncImage(
