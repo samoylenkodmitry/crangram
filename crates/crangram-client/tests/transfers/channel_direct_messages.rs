@@ -259,6 +259,20 @@ fn channel_direct_inbox_threads_history_reply_and_free_suggested_post_review() {
                     schedule_date: Some(1_760_500_000),
                 }),
             );
+            let mut own_post = direct_message(
+                303,
+                "My proposal",
+                Some(types::SuggestedPost {
+                    accepted: false,
+                    rejected: false,
+                    price: None,
+                    schedule_date: None,
+                }),
+            );
+            if let enums::Message::Message(row) = &mut own_post {
+                row.out = true;
+                row.paid_message_stars = Some(7);
+            }
             let paid_post = direct_message(
                 302,
                 "Sponsored Stars post",
@@ -274,7 +288,7 @@ fn channel_direct_inbox_threads_history_reply_and_free_suggested_post_review() {
             );
             return Reply::Result(
                 enums::messages::Messages::Messages(Box::new(types::messages::Messages {
-                    messages: vec![free_post, paid_post],
+                    messages: vec![free_post, paid_post, own_post],
                     topics: vec![],
                     chats: vec![],
                     users: vec![],
@@ -288,6 +302,9 @@ fn channel_direct_inbox_threads_history_reply_and_free_suggested_post_review() {
         }
         if let Ok(req) = functions::messages::ToggleSuggestedPostApproval::from_bytes(data) {
             *app_slot.lock().expect("lock") = Some((req.msg_id, req.reject, req.schedule_date));
+            if req.msg_id == 302 {
+                return Reply::Result(true.to_bytes());
+            }
             return Reply::Result(
                 enums::Updates::Updates(Box::new(types::Updates {
                     updates: vec![],
@@ -344,13 +361,34 @@ fn channel_direct_inbox_threads_history_reply_and_free_suggested_post_review() {
         peer: ChatId::User(SUBSCRIBER_ID),
     });
     app.client.tick();
-    assert!(app.tick_until(|c| c.snapshot().channel_direct_messages.messages.len() == 2));
+    assert!(app.tick_until(|c| c.snapshot().channel_direct_messages.messages.len() == 3));
     assert_eq!(*seen_read.lock().expect("lock"), 302);
     assert_eq!(
         app.client.snapshot().channel_direct_messages.threads[0].unread_count,
         0
     );
 
+    let history = &app.client.snapshot_ref().channel_direct_messages.messages;
+    assert_eq!(history[2].fee_label().as_deref(), Some("You paid 7 Stars"));
+    assert!(
+        history[1].fee_label().is_none(),
+        "A proposed price is not a paid delivery fee"
+    );
+    // Only the recipient can respond to a pending suggestion.
+    for id in [303, 404] {
+        app.client.dispatch(ClientCommand::ReviewSuggestedPost {
+            msg_id: id,
+            decision: SuggestedPostDecision::Approve {
+                schedule_date: None,
+            },
+        });
+        app.client.dispatch(ClientCommand::ReviewSuggestedPost {
+            msg_id: id,
+            decision: SuggestedPostDecision::Reject { comment: None },
+        });
+    }
+    app.client.tick();
+    assert!(seen_approval.lock().expect("lock").is_none());
     // Approving paid Stars suggestion must be honestly refused client-side without RPC.
     app.client.dispatch(ClientCommand::ReviewSuggestedPost {
         msg_id: 302,
@@ -390,6 +428,31 @@ fn channel_direct_inbox_threads_history_reply_and_free_suggested_post_review() {
         *seen_approval.lock().expect("lock"),
         Some((301, false, Some(1_760_500_000)))
     );
+
+    app.client.dispatch(ClientCommand::ReviewSuggestedPost {
+        msg_id: 301,
+        decision: SuggestedPostDecision::Reject { comment: None },
+    });
+    app.client.tick();
+    assert_eq!(
+        *seen_approval.lock().expect("lock"),
+        Some((301, false, Some(1_760_500_000)))
+    );
+    // A malformed reply leaves the suggestion pending and allows another review.
+    app.client.dispatch(ClientCommand::ReviewSuggestedPost {
+        msg_id: 302,
+        decision: SuggestedPostDecision::Reject { comment: None },
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let state = &c.snapshot_ref().channel_direct_messages;
+        state.reviewing_msg_id.is_none()
+            && state
+                .error
+                .as_deref()
+                .is_some_and(|text| text.contains("did not confirm"))
+    }));
+    assert!(app.client.snapshot_ref().channel_direct_messages.messages[1].can_review());
 
     // Submitting a free suggested post sets InputReplyTo::MonoForum and price: None.
     app.client

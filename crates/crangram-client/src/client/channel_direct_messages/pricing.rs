@@ -19,6 +19,7 @@ pub(in crate::client) struct InboxRequests {
     pub(super) check: Option<i64>,
     pub(super) send: Option<i64>,
     pub(super) history: Option<i64>,
+    pub(super) review: Option<i64>,
 }
 
 pub(in crate::client) fn check_price(c: &mut TelegramClient) {

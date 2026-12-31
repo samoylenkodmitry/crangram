@@ -93,8 +93,29 @@ pub struct ChannelDirectMessage {
     pub date: i32,
     /// Plain readable text body.
     pub text: String,
+    /// The fee Telegram recorded for sending this message, separate from any proposed post price.
+    pub paid_stars: Option<std::num::NonZeroU64>,
     /// Suggested-post metadata when this message proposes a channel post.
     pub suggested_post: Option<SuggestedPostView>,
+}
+
+impl ChannelDirectMessage {
+    /// Describes the actual fee paid by the sender, before Telegram's commission.
+    #[must_use]
+    pub fn fee_label(&self) -> Option<String> {
+        let amount = crate::invoice::stars_label(self.paid_stars?.get());
+        let who = if self.outgoing { "You" } else { "Sender" };
+        Some(format!("{who} paid {amount}"))
+    }
+
+    /// Only the recipient may respond to a pending suggestion.
+    #[must_use]
+    pub fn can_review(&self) -> bool {
+        !self.outgoing
+            && self
+                .suggested_post
+                .is_some_and(|s| s.status == SuggestedPostStatus::Pending)
+    }
 }
 
 /// A single-use sender price from Telegram for one subscriber message.

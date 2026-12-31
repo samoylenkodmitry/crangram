@@ -3,7 +3,7 @@
 
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
-    TlDeserialize,
+    TlDeserialize, TlFunction,
     api::{enums, functions, types},
 };
 
@@ -176,10 +176,19 @@ fn load_subscriber_history(c: &mut TelegramClient) {
         min_id: 0,
         hash: 0,
     };
+    request_history(c, monoforum_chat, peer, &req);
+}
+
+fn request_history(
+    c: &mut TelegramClient,
+    monoforum_chat: ChatId,
+    peer: ChatId,
+    req: &impl TlFunction,
+) {
     match tracked_rpc(
         &mut c.link,
         &mut c.pending_rpcs,
-        &req,
+        req,
         PendingRpc::GetChannelDirectHistory {
             monoforum_chat,
             peer,
@@ -189,7 +198,11 @@ fn load_subscriber_history(c: &mut TelegramClient) {
             c.channel_dm.loading_messages = true;
             c.channel_dm_requests.history = Some(id);
         }
-        Err(reason) => c.channel_dm.error = Some(reason),
+        Err(reason) => {
+            c.channel_dm_requests.history = None;
+            c.channel_dm.loading_messages = false;
+            c.channel_dm.error = Some(reason);
+        }
     }
 }
 
@@ -261,8 +274,12 @@ pub(super) fn open_thread(c: &mut TelegramClient, peer: ChatId) {
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
     };
+    if c.channel_dm.active_peer != Some(peer) {
+        c.channel_dm.messages.clear();
+        c.channel_dm.reviewing_msg_id = None;
+        c.channel_dm_requests.review = None;
+    }
     c.channel_dm.active_peer = Some(peer);
-    c.channel_dm.loading_messages = true;
     c.channel_dm.error = None;
     let req = functions::messages::GetSavedHistory {
         parent_peer: Some(parent_peer.clone()),
@@ -275,14 +292,9 @@ pub(super) fn open_thread(c: &mut TelegramClient, peer: ChatId) {
         min_id: 0,
         hash: 0,
     };
-    c.send_rpc_tracked(
-        &req,
-        PendingRpc::GetChannelDirectHistory {
-            monoforum_chat: mf_chat,
-            peer,
-        },
-    );
-    if let Some(thread) = c.channel_dm.threads.iter().find(|t| t.peer == peer)
+    request_history(c, mf_chat, peer, &req);
+    if c.channel_dm.loading_messages
+        && let Some(thread) = c.channel_dm.threads.iter().find(|t| t.peer == peer)
         && thread.unread_count > 0
         && thread.top_message_id > 0
     {
@@ -429,8 +441,18 @@ pub(super) fn review_suggested_post(
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
     };
-    if let Some(msg) = c.channel_dm.messages.iter().find(|m| m.id == msg_id)
-        && msg.suggested_post.is_some_and(|sp| sp.requires_payment)
+    if c.channel_dm.reviewing_msg_id.is_some() || c.channel_dm.loading_messages {
+        return;
+    }
+    let Some(msg) = c
+        .channel_dm
+        .messages
+        .iter()
+        .find(|m| m.id == msg_id && m.can_review())
+    else {
+        return;
+    };
+    if msg.suggested_post.is_some_and(|sp| sp.requires_payment)
         && matches!(decision, SuggestedPostDecision::Approve { .. })
     {
         c.channel_dm.error = Some(
@@ -463,10 +485,20 @@ pub(super) fn review_suggested_post(
         schedule_date,
         reject_comment,
     };
-    c.channel_dm.reviewing_msg_id = Some(msg_id);
     c.channel_dm.error = None;
     c.channel_dm.status_message = None;
-    c.send_rpc_tracked(&req, PendingRpc::ReviewSuggestedPost { msg_id, decision });
+    match tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::ReviewSuggestedPost { msg_id, decision },
+    ) {
+        Ok(id) => {
+            c.channel_dm_requests.review = Some(id);
+            c.channel_dm.reviewing_msg_id = Some(msg_id);
+        }
+        Err(reason) => c.channel_dm.error = Some(reason),
+    }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
@@ -505,7 +537,7 @@ pub(super) fn on_history_loaded(
     {
         return;
     }
-    if c.channel_dm.subscriber && c.channel_dm_requests.history != Some(id) {
+    if c.channel_dm_requests.history != Some(id) {
         return;
     }
     c.channel_dm_requests.history = None;
@@ -549,6 +581,10 @@ pub(super) fn on_history_loaded(
                     outgoing: m.out,
                     date: m.date,
                     text: m.message,
+                    paid_stars: m
+                        .paid_message_stars
+                        .and_then(|value| u64::try_from(value).ok())
+                        .and_then(std::num::NonZeroU64::new),
                     suggested_post,
                 })
             }
@@ -664,14 +700,29 @@ pub(super) fn on_message_sent(
 
 pub(super) fn on_suggested_post_reviewed(
     c: &mut TelegramClient,
+    request_id: i64,
     msg_id: i32,
     decision: SuggestedPostDecision,
     body: &[u8],
     now_ms: u64,
 ) {
-    sync::handle_updates_bytes(c, body, now_ms);
-    if c.channel_dm.reviewing_msg_id == Some(msg_id) {
-        c.channel_dm.reviewing_msg_id = None;
+    let updates = enums::Updates::from_bytes(body);
+    let confirmed = updates.is_ok();
+    if let Ok(updates) = updates {
+        sync::process_updates(c, updates, now_ms);
+    }
+    if c.channel_dm_requests.review != Some(request_id)
+        || c.channel_dm.reviewing_msg_id != Some(msg_id)
+    {
+        return;
+    }
+    c.channel_dm_requests.review = None;
+    c.channel_dm.reviewing_msg_id = None;
+    if !confirmed {
+        c.channel_dm.error =
+            Some("Telegram did not confirm this review. Check the post before retrying.".into());
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+        return;
     }
     if let Some(msg) = c.channel_dm.messages.iter_mut().find(|m| m.id == msg_id)
         && let Some(sp) = msg.suggested_post.as_mut()
@@ -747,7 +798,7 @@ pub(super) fn on_rpc_error(
         } => {
             if c.channel_dm.monoforum_chat != Some(*monoforum_chat)
                 || c.channel_dm.active_peer != Some(*peer)
-                || (c.channel_dm.subscriber && c.channel_dm_requests.history != Some(id))
+                || c.channel_dm_requests.history != Some(id)
             {
                 return;
             }
@@ -771,9 +822,13 @@ pub(super) fn on_rpc_error(
                 return;
             }
         }
-        PendingRpc::ReviewSuggestedPost { msg_id, .. }
-            if c.channel_dm.reviewing_msg_id == Some(*msg_id) =>
-        {
+        PendingRpc::ReviewSuggestedPost { msg_id, .. } => {
+            if c.channel_dm_requests.review != Some(id)
+                || c.channel_dm.reviewing_msg_id != Some(*msg_id)
+            {
+                return;
+            }
+            c.channel_dm_requests.review = None;
             c.channel_dm.reviewing_msg_id = None;
         }
         _ => {}
@@ -785,6 +840,7 @@ pub(super) fn on_rpc_error(
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     c.channel_dm_requests.send = None;
     c.channel_dm_requests.history = None;
+    c.channel_dm_requests.review = None;
     if c.channel_dm.subscriber
         && (c.channel_dm.checking_price || c.channel_dm.price_stars.is_some())
     {

@@ -41,6 +41,7 @@ fn channel_direct_inbox_dialog_toggles_permission_reviews_suggestions_and_sends(
                 id: 301,
                 sender_title: "Alice".into(),
                 outgoing: false,
+                paid_stars: std::num::NonZeroU64::new(1),
                 date: 1_760_000_200,
                 text: "Free community post".into(),
                 suggested_post: Some(SuggestedPostView {
@@ -53,6 +54,7 @@ fn channel_direct_inbox_dialog_toggles_permission_reviews_suggestions_and_sends(
                 id: 302,
                 sender_title: "Alice".into(),
                 outgoing: false,
+                paid_stars: None,
                 date: 1_760_000_210,
                 text: "Paid Stars post".into(),
                 suggested_post: Some(SuggestedPostView {
@@ -70,6 +72,7 @@ fn channel_direct_inbox_dialog_toggles_permission_reviews_suggestions_and_sends(
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
     robot.find_by_tag("channel-dm-dialog").assert_exists();
+    robot.find_by_text("Sender paid 1 Star").assert_exists();
     // Paid Stars suggestion must NOT expose an Approve button.
     assert!(!robot.find_by_tag("suggested-post-approve-302").exists());
     assert!(robot.find_by_tag("suggested-post-approve-301").click());
@@ -239,4 +242,38 @@ fn subscriber_reviews_one_draft_and_rechecks_after_a_price_change() {
     assert!(robot.find_by_tag("channel-dm-send").click());
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("paid-text-confirm").exists());
+}
+
+#[test]
+fn subscriber_sees_the_delivery_fee_without_actions_on_their_own_post() {
+    let mut snap = conversation();
+    snap.channel_direct_messages = ChannelDirectMessagesState {
+        channel: Some(ChatId::Channel(7_100)),
+        channel_title: "Daily Updates".into(),
+        monoforum_chat: Some(ChatId::Channel(7_700)),
+        inbox_enabled: true,
+        subscriber: true,
+        active_peer: Some(ChatId::User(5)),
+        messages: vec![ChannelDirectMessage {
+            id: 303,
+            sender_title: "You".into(),
+            outgoing: true,
+            date: 1_760_000_220,
+            text: "My proposal".into(),
+            paid_stars: std::num::NonZeroU64::new(7),
+            suggested_post: Some(SuggestedPostView {
+                status: SuggestedPostStatus::Pending,
+                schedule_date: None,
+                requires_payment: false,
+            }),
+        }],
+        ..Default::default()
+    };
+    let mut robot = render(snap, |_| {});
+    robot.find_by_text("You paid 7 Stars").assert_exists();
+    robot
+        .find_by_tag("suggested-post-badge-303")
+        .assert_exists();
+    assert!(!robot.find_by_tag("suggested-post-approve-303").exists());
+    assert!(!robot.find_by_tag("suggested-post-reject-303").exists());
 }
