@@ -96,6 +96,10 @@ impl SearchLink {
             TelegramDeepLink::Story { username, story_id } => {
                 ("Open story", format!("@{username} · Story #{story_id}"))
             }
+            TelegramDeepLink::BusinessChat { .. } => (
+                "Review business chat",
+                "Check the recipient and suggested message".to_owned(),
+            ),
             TelegramDeepLink::GiftCode(_) => {
                 ("Check Premium gift", "Review before redeeming".to_owned())
             }

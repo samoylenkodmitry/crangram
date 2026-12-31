@@ -309,3 +309,33 @@ fn gift_review_cancel_and_redeem_dispatch_only_the_displayed_decision() {
         assert_eq!(*commands.borrow(), [(OFFER, decision)]);
     }
 }
+
+#[test]
+fn business_link_shows_the_recipient_and_opens_only_the_reviewed_draft() {
+    let mut snap = conversation();
+    snap.deep_link_preview = DeepLinkPreviewState {
+        preview: Some(DeepLinkPreview::BusinessChat {
+            preview_id: 134,
+            chat: ChatId::User(702),
+            name: "Florist".into(),
+            message: "Reserve a bouquet".into(),
+        }),
+        ..Default::default()
+    };
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::OpenBusinessDraft { preview_id } = cmd {
+            sink.borrow_mut().push(preview_id);
+        }
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    for line in ["Florist", "Reserve a bouquet", "Add to draft"] {
+        robot.find_by_text(line).assert_exists();
+    }
+    assert!(actions.borrow().is_empty());
+    assert!(robot.find_by_tag("business-open-draft").click());
+    robot.wait_for_motion();
+    assert_eq!(*actions.borrow(), [134]);
+}

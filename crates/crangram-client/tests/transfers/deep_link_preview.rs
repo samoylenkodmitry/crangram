@@ -1200,3 +1200,156 @@ fn late_gift_success_syncs_the_account_without_replacing_a_new_sheet() {
     ));
     assert!(!state.busy && state.error.is_none());
 }
+
+#[test]
+fn business_links_require_a_single_slug_in_both_url_forms() {
+    use crangram_client::{TelegramDeepLink, parse_telegram_link};
+    let expected = TelegramDeepLink::BusinessChat {
+        slug: "abc-D_12".into(),
+    };
+    for link in ["https://t.me/m/abc-D_12", "tg://message?slug=abc-D_12"] {
+        assert_eq!(parse_telegram_link(link).as_ref(), Some(&expected));
+    }
+    for link in [
+        "https://t.me/m",
+        "https://t.me/m/foo/bar",
+        "tg://message?slug=",
+        "tg://message?slug=one&slug=two",
+    ] {
+        assert!(parse_telegram_link(link).is_none(), "{link}");
+    }
+}
+
+fn business_prefill() -> Vec<u8> {
+    types::account::ResolvedBusinessChatLinks {
+        peer: enums::Peer::User(types::PeerUser { user_id: 702 }),
+        message: "👋 Hello".into(),
+        entities: Some(vec![enums::MessageEntity::Bold(types::MessageEntityBold {
+            offset: 3,
+            length: 5,
+        })]),
+        chats: vec![],
+        users: vec![sample_user(702, 7702, "Florist", None, false)],
+    }
+    .to_bytes()
+}
+
+#[test]
+fn business_link_preserves_formatted_text_and_the_current_draft_without_sending() {
+    use crangram_tl::api::functions::{account::ResolveBusinessChatLink, messages::SendMessage};
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&saved);
+    let mut app = SignedIn::new(move |query| {
+        assert!(SendMessage::from_bytes(query).is_err());
+        if let Ok(req) = ResolveBusinessChatLink::from_bytes(query) {
+            assert_eq!(req.slug, "hello");
+            return Reply::Result(business_prefill());
+        }
+        if let Ok(req) = SaveDraft::from_bytes(query) {
+            lock(&record).push(req);
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(702);
+    let open = |app: &mut SignedIn, previous: Option<u64>| {
+        app.client.dispatch(ClientCommand::OpenTelegramLink(
+            "tg://message?slug=hello".into(),
+        ));
+        assert!(app.tick_until(|c| matches!(&c.snapshot_ref().deep_link_preview.preview, Some(DeepLinkPreview::BusinessChat { preview_id, .. }) if Some(*preview_id) != previous)));
+        let Some(DeepLinkPreview::BusinessChat {
+            preview_id,
+            chat: recipient,
+            name,
+            message,
+        }) = &app.client.snapshot_ref().deep_link_preview.preview
+        else {
+            panic!("business chat")
+        };
+        assert_eq!(*recipient, chat);
+        assert_eq!(name, "Florist");
+        assert_eq!(message, "👋 **Hello**");
+        *preview_id
+    };
+    let old = open(&mut app, None);
+    assert!(lock(&saved).is_empty());
+    let current = open(&mut app, Some(old));
+    app.client
+        .dispatch(ClientCommand::OpenBusinessDraft { preview_id: old });
+    assert_ne!(app.client.snapshot_ref().active_chat, Some(chat));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat,
+        text: "Note  ".into(),
+    });
+    assert!(app.tick_until(|_| lock(&saved).len() == 1));
+    app.client.dispatch(ClientCommand::OpenBusinessDraft {
+        preview_id: current,
+    });
+    assert!(app.tick_until(|_| lock(&saved).len() == 2));
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(chat));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .dialogs
+            .iter()
+            .find(|d| d.id == chat)
+            .and_then(|d| d.draft.as_deref()),
+        Some("Note  \n👋 **Hello**")
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .deep_link_preview
+            .preview
+            .is_none()
+    );
+    let latest = open(&mut app, Some(current));
+    app.client
+        .dispatch(ClientCommand::OpenBusinessDraft { preview_id: latest });
+    app.client.tick();
+    let saved = lock(&saved);
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1].message, "Note  \n👋 Hello");
+    assert!(
+        matches!(saved[1].entities.as_deref(), Some([enums::MessageEntity::Bold(b)]) if b.offset == 10 && b.length == 5)
+    );
+}
+
+#[test]
+fn closing_a_business_preview_discards_late_resolution() {
+    use crangram_tl::api::functions::{account::ResolveBusinessChatLink, messages::SetTyping};
+    let held = Arc::new(Mutex::new(false));
+    let received = Arc::clone(&held);
+    let mut app = SignedIn::new(move |query| {
+        if ResolveBusinessChatLink::from_bytes(query).is_ok() {
+            *lock(&received) = true;
+            return Reply::Hold;
+        }
+        if SetTyping::from_bytes(query).is_ok() {
+            *lock(&received) = false;
+            return Reply::FlushOldestHeldResult(business_prefill());
+        }
+        assert!(SaveDraft::from_bytes(query).is_err());
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/m/example".into(),
+    ));
+    assert!(app.tick_until(|_| *lock(&held)));
+    app.client.dispatch(ClientCommand::CloseDeepLinkPreview);
+    app.client
+        .dispatch(ClientCommand::SendTyping(super::support::CHAT));
+    assert!(app.tick_until(|_| !*lock(&held)));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .deep_link_preview
+            .preview
+            .is_none()
+    );
+    assert_eq!(
+        app.client.snapshot_ref().active_chat,
+        Some(super::support::CHAT)
+    );
+}
