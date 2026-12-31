@@ -107,6 +107,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) forum_topic_layout: crangram_client::ForumTopicLayout,
     pub(crate) active_private_no_forwards: Option<crangram_client::PrivateNoForwardsState>,
     pub(crate) active_contact_policy: crangram_client::ContactPolicy,
+    pub(crate) private_text: crangram_client::PrivateTextState,
     pub(crate) interactive_emoji: Option<crangram_client::InteractiveEmojiPlayback>,
 }
 
@@ -216,6 +217,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         forum_topic_layout: snap.forum_topic_layout,
         active_private_no_forwards: snap.active_private_no_forwards,
         active_contact_policy: snap.active_contact_policy,
+        private_text: snap.private_text,
         interactive_emoji: snap.interactive_emoji.clone(),
     }
 }

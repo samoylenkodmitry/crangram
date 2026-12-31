@@ -600,14 +600,8 @@ fn private_contact_restrictions_retry_and_restore_the_same_draft() {
             ContactPolicy::Unavailable,
             "Could not check message permissions.",
         ),
-        (
-            ContactPolicy::Stars(17),
-            "17 Stars per message. Paid sending is unavailable.",
-        ),
-        (
-            ContactPolicy::Stars(1),
-            "1 Star per message. Paid sending is unavailable.",
-        ),
+        (ContactPolicy::Stars(17), "17 Stars per message."),
+        (ContactPolicy::Stars(1), "1 Star per message."),
         (
             ContactPolicy::Premium,
             "Telegram Premium is required to message this person.",
@@ -775,4 +769,87 @@ fn stars_payment_requires_a_second_step_with_the_recipient_and_amount() {
         assert!(!robot.find_by_tag("stars-confirm").exists());
         assert!(!robot.find_by_tag("stars-review").exists());
     }
+}
+
+#[test]
+fn private_text_requires_one_review_and_retains_a_newer_draft() {
+    use crangram_client::{ContactPolicy, PrivateTextQuote};
+    let mut snap = conversation();
+    let quote = PrivateTextQuote {
+        sender: crangram_client::ChatId::User(5),
+        recipient: CHAT,
+        stars: std::num::NonZeroU64::new(11).expect("price"),
+        revision: 17,
+    };
+    snap.active_contact_policy = ContactPolicy::Stars(11);
+    snap.private_text.quote = Some(quote);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    assert!(robot.find_by_tag("private-text-input").click());
+    assert!(robot.shell_mut().on_paste(" · My question"));
+    let expected = format!("{} · My question", support::DRAFT);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("private-text-review").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Send to Chat for 11 Stars?")
+        .assert_exists();
+    assert!(robot.find_by_tag("paid-text-cancel").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("private-text-review").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("paid-text-confirm").assert_exists();
+    let changed = PrivateTextQuote {
+        stars: std::num::NonZeroU64::new(12).expect("revised price"),
+        revision: 18,
+        ..quote
+    };
+    snap.private_text.quote = Some(changed);
+    snap.active_contact_policy = ContactPolicy::Stars(12);
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("paid-text-confirm").exists());
+    assert!(!sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::ConfirmPrivateText { .. } | ClientCommand::SendText { .. }
+    )));
+    assert!(robot.find_by_tag("private-text-review").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Pay 12 Stars and send").assert_exists();
+    robot.find_by_text(&expected).assert_exists();
+    assert!(robot.find_by_tag("paid-text-confirm").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::ConfirmPrivateText { quote, text } => Some((*quote, text.as_str())),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![(changed, expected.as_str())]
+    );
+    snap.private_text.sending = true;
+    snap.private_text.quote = None;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("private-text-review").exists());
+    assert!(robot.find_by_tag("private-text-input").click());
+    assert!(robot.shell_mut().on_paste(" draft"));
+    robot.wait_for_motion();
+    snap.private_text.delivered = Some(changed.revision);
+    snap.private_text.sending = false;
+    snap.private_text.quote = Some(PrivateTextQuote {
+        revision: 19,
+        ..changed
+    });
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("private-text-review").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("paid-text-body").assert_exists();
 }

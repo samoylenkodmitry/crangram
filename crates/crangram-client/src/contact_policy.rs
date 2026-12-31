@@ -1,5 +1,37 @@
 //! Private chat contact permissions for the signed-in account.
 
+/// A one-use private chat price for the active sender and recipient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrivateTextQuote {
+    /// Account for which Telegram supplied the price.
+    pub sender: crate::ChatId,
+    /// The private chat that will receive this message.
+    pub recipient: crate::ChatId,
+    /// Maximum charge for sending one text.
+    pub stars: std::num::NonZeroU64,
+    /// Replaced when a chat opens, a price changes or an approval is consumed.
+    pub revision: i64,
+}
+
+impl PrivateTextQuote {
+    /// Stars amount for the review dialog.
+    #[must_use]
+    pub fn amount(self) -> String {
+        crate::invoice::stars_label(self.stars.get())
+    }
+}
+
+/// Paid text state for the current conversation. A quote alone cannot spend Stars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrivateTextState {
+    /// Available only after resolving the recipient's full profile.
+    pub quote: Option<PrivateTextQuote>,
+    /// An explicitly approved request awaits Telegram's receipt.
+    pub sending: bool,
+    /// Revision of the last accepted message for clearing its unchanged draft.
+    pub delivered: Option<i64>,
+}
+
 /// The result of resolving Telegram's public price or Premium hint against the current account.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContactPolicy {
@@ -34,7 +66,7 @@ impl ContactPolicy {
             Self::Unavailable => Some("Could not check message permissions.".into()),
             Self::Premium => Some("Telegram Premium is required to message this person.".into()),
             Self::Stars(amount) => Some(format!(
-                "{} per message. Paid sending is unavailable.",
+                "{} per message.",
                 crate::invoice::stars_label(amount.unsigned_abs())
             )),
         }

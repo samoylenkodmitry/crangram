@@ -762,14 +762,8 @@ pub(super) fn on_rpc_error(
             c.channel_dm_requests.send = None;
             c.channel_dm.sending = false;
             if c.channel_dm.subscriber {
-                let changed = error.message.starts_with("ALLOW_PAYMENT_REQUIRED");
-                c.channel_dm.error = Some(if changed {
-                    "The price changed. Review the new price before sending.".into()
-                } else if error.message == "BALANCE_TOO_LOW" {
-                    "You do not have enough Stars to send this message.".into()
-                } else {
-                    format_rpc_error(error)
-                });
+                let (changed, reason) = super::contact_policy::send_error(error);
+                c.channel_dm.error = Some(reason);
                 if changed || c.channel_dm.price_stars.is_some() {
                     check_price(c);
                 }

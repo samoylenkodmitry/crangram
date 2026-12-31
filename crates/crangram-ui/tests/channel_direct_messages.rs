@@ -174,11 +174,11 @@ fn subscriber_reviews_one_draft_and_rechecks_after_a_price_change() {
         .find_by_text("Send to Daily Updates for 12 Stars?")
         .assert_exists();
     robot.find_by_text("A first question").assert_exists();
-    assert!(robot.find_by_tag("channel-dm-cancel").click());
+    assert!(robot.find_by_tag("paid-text-cancel").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("channel-dm-send").click());
     robot.wait_for_motion();
-    robot.find_by_tag("channel-dm-pay").assert_exists();
+    robot.find_by_tag("paid-text-confirm").assert_exists();
     let revised = ChannelMessageQuote {
         stars: std::num::NonZeroU64::new(1).expect("Star"),
         revision: 2,
@@ -188,7 +188,7 @@ fn subscriber_reviews_one_draft_and_rechecks_after_a_price_change() {
     snap.channel_direct_messages.quote = Some(revised);
     updates.set(snap.clone());
     robot.wait_for_motion();
-    assert!(!robot.find_by_tag("channel-dm-pay").exists());
+    assert!(!robot.find_by_tag("paid-text-confirm").exists());
     assert!(!sent.borrow().iter().any(|cmd| matches!(
         cmd,
         ClientCommand::ConfirmChannelMessage { .. }
@@ -197,7 +197,7 @@ fn subscriber_reviews_one_draft_and_rechecks_after_a_price_change() {
     assert!(robot.find_by_tag("channel-dm-send").click());
     robot.wait_for_motion();
     robot.find_by_text("Pay 1 Star and send").assert_exists();
-    assert!(robot.find_by_tag("channel-dm-pay").click());
+    assert!(robot.find_by_tag("paid-text-confirm").click());
     robot.wait_for_motion();
     assert_eq!(
         sent.borrow()
@@ -231,12 +231,12 @@ fn subscriber_reviews_one_draft_and_rechecks_after_a_price_change() {
     assert!(robot.find_by_tag("channel-dm-send").click());
     robot.wait_for_motion();
     robot.find_by_text("A first question").assert_exists();
-    assert!(robot.find_by_tag("channel-dm-pay").click());
+    assert!(robot.find_by_tag("paid-text-confirm").click());
     robot.wait_for_motion();
     snap.channel_direct_messages.last_sent = Some(42);
     updates.set(snap);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("channel-dm-send").click());
     robot.wait_for_motion();
-    assert!(!robot.find_by_tag("channel-dm-pay").exists());
+    assert!(!robot.find_by_tag("paid-text-confirm").exists());
 }

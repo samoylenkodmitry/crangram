@@ -98,6 +98,7 @@ mod passport;
 mod pinned;
 mod polls;
 mod privacy;
+mod private_text;
 mod profile_gifts;
 mod profile_media;
 mod proxy_diagnostics;
@@ -437,6 +438,7 @@ pub(crate) enum PendingRpc {
         seq: u64,
         requested_url: String,
     },
+    PaidPrivateText(private_text::Submission),
     GetFullUser {
         chat: ChatId,
         hint: Option<contact_policy::ContactHint>,
@@ -1737,6 +1739,7 @@ pub struct TelegramClient {
     pub(crate) album_store: album_composer::AlbumComposerStore,
     pub(crate) poll_uploads: polls::PollUploadStore,
     pub(crate) edited_video_covers: media_editor::EditedVideoCoverStore,
+    private_text: crate::PrivateTextState,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
     channel_dm_requests: channel_direct_messages::InboxRequests,
     pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
@@ -2215,6 +2218,7 @@ impl TelegramClient {
             album_store: album_composer::AlbumComposerStore::default(),
             poll_uploads: polls::PollUploadStore::default(),
             edited_video_covers: media_editor::EditedVideoCoverStore::default(),
+            private_text: crate::PrivateTextState::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
             channel_dm_requests: channel_direct_messages::InboxRequests::default(),
             group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
@@ -4100,6 +4104,9 @@ impl TelegramClient {
             }
             ClientCommand::ClosePaymentReceipt => payment_receipt::close(self),
             ClientCommand::RefreshContactPolicy(chat) => contact_policy::refresh(self, chat),
+            ClientCommand::ConfirmPrivateText { quote, text } => {
+                return private_text::submit(self, quote, text);
+            }
             ClientCommand::ReviewInvoice { chat, source } => checkout::open(self, chat, source),
             ClientCommand::ReviewStarPayment(session) => {
                 checkout::stars::review(self, session);
@@ -5182,6 +5189,9 @@ impl TelegramClient {
                 kind,
                 step,
             } => unread_alerts::on_read_all_result(self, chat, topic_id, kind, step, body),
+            PendingRpc::PaidPrivateText(submission) => {
+                private_text::received(self, submission, body, now_ms);
+            }
             PendingRpc::GetFullUser { chat, hint } => {
                 if hint == contact_policy::hint(self, chat) {
                     chat_info::on_full_user(self, chat, body);
@@ -6665,6 +6675,10 @@ impl TelegramClient {
                 ..
             } => {
                 unread_alerts::on_read_all_error(self, chat, topic_id, kind, &error);
+                return;
+            }
+            PendingRpc::PaidPrivateText(submission) => {
+                private_text::failed(self, submission, &error);
                 return;
             }
             PendingRpc::GetFullUser { chat, .. } => {
@@ -8235,6 +8249,7 @@ impl TelegramClient {
                 self.group_ephemeral
                     .snapshot_for(self.active_chat, self.session.user_id, now_secs);
             self.cached_snapshot.forum_topic_layout = self.forum_topic_layout;
+            self.cached_snapshot.private_text = self.private_text;
             self.cached_snapshot.active_contact_policy =
                 self.active_chat.map_or(crate::ContactPolicy::Free, |chat| {
                     contact_policy::policy(self, chat)
@@ -8587,6 +8602,7 @@ fn empty_snapshot() -> AppSnapshot {
         forum_topic_layout: crate::ForumTopicLayout::VerticalList,
         active_private_no_forwards: None,
         active_contact_policy: crate::ContactPolicy::Free,
+        private_text: crate::PrivateTextState::default(),
         interactive_emoji: None,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),

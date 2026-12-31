@@ -64,48 +64,21 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
 
     if let (Some(quote), Some(body)) = (state.quote, review.get()) {
         let title = state.channel_title.clone();
-        crate::payment_receipt::InvoiceDialog(
-            "channel-dm-review",
+        crate::paid_text::PaidTextReview(
+            title,
+            quote.amount(),
+            body,
             palette,
             Callback::new(move || review.set(None)),
-            move || {
-                Text(
-                    format!("Send to {title} for {}?", quote.amount()),
-                    Modifier::empty(),
-                    text_style(17.0, FontWeight::BOLD, palette.text_primary),
-                );
-                Text(
-                    body.clone(),
-                    Modifier::empty().test_tag("channel-dm-review-text"),
-                    text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
-                );
-                PillButton(
-                    format!("Pay {} and send", quote.amount()),
-                    palette.accent,
-                    palette.text_on_accent,
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag("channel-dm-pay"),
-                    move || {
-                        if let Some(text) = review.get() {
-                            review.set(None);
-                            if text == reply_field.text() {
-                                submitted.set(Some(text.clone()));
-                                vm.get().on_confirm_message(quote, text);
-                            }
-                        }
-                    },
-                );
-                PillButton(
-                    "Cancel".into(),
-                    palette.surface,
-                    palette.accent_text,
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag("channel-dm-cancel"),
-                    move || review.set(None),
-                );
-            },
+            Callback::new(move || {
+                if let Some(text) = review.get() {
+                    review.set(None);
+                    if reply_field.text() == text {
+                        submitted.set(Some(text.clone()));
+                        vm.get().on_confirm_message(quote, text);
+                    }
+                }
+            }),
         );
         return;
     }
