@@ -68,7 +68,7 @@ fn catalog() -> Reply {
     )
 }
 
-fn shop(c: &TelegramClient) -> Option<&GiftShop> {
+pub(super) fn shop(c: &TelegramClient) -> Option<&GiftShop> {
     c.snapshot_ref()
         .chat_info
         .as_ref()?
@@ -76,7 +76,7 @@ fn shop(c: &TelegramClient) -> Option<&GiftShop> {
         .gift_shop
         .as_deref()
 }
-fn dispatch(a: &mut SignedIn, action: Action) {
+pub(super) fn dispatch(a: &mut SignedIn, action: Action) {
     a.client.dispatch(Command::Gift(action));
     a.client.tick();
 }
@@ -120,7 +120,7 @@ fn invoice(source: &enums::InputInvoice) {
     assert_eq!(gift.message.as_ref().expect("note").text, "🎁hi");
 }
 
-fn form(amount: i64) -> Reply {
+pub(super) fn form(amount: i64) -> Reply {
     let mut invoice = sample_invoice("XTR");
     invoice.test = false;
     invoice.prices = vec![types::LabeledPrice {

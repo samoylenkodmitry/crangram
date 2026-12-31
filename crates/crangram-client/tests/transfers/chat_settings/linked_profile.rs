@@ -4,12 +4,12 @@ use super::{
     enums, sample_channel, sample_channel_full_reply, types,
 };
 
-pub(super) const NEWS: i64 = 702;
-pub(super) const COMMENTS: i64 = 701;
-pub(super) const NEWS_CHAT: ChatId = ChatId::Channel(NEWS);
-pub(super) const GROUP_CHAT: ChatId = ChatId::Channel(COMMENTS);
+pub(crate) const NEWS: i64 = 702;
+pub(crate) const COMMENTS: i64 = 701;
+pub(crate) const NEWS_CHAT: ChatId = ChatId::Channel(NEWS);
+pub(crate) const GROUP_CHAT: ChatId = ChatId::Channel(COMMENTS);
 
-pub(super) fn dialogs() -> Vec<u8> {
+pub(crate) fn dialogs() -> Vec<u8> {
     let mut page = super::super::dialogs::forum_dialogs();
     page.messages.clear();
     page.chats = vec![
@@ -30,7 +30,7 @@ pub(super) fn dialogs() -> Vec<u8> {
     enums::messages::Dialogs::Dialogs(Box::new(page)).to_bytes()
 }
 
-pub(super) fn detail(id: i64, linked: Option<i64>) -> types::messages::ChatFull {
+pub(crate) fn detail(id: i64, linked: Option<i64>) -> types::messages::ChatFull {
     let channel = id == NEWS;
     let data = sample_channel_full_reply(
         id,

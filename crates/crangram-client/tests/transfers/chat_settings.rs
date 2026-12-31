@@ -1,7 +1,7 @@
 //! Group and channel identity, public username, history visibility, signatures,
 //! content protection, and basic-group migration (`G03`) through public client commands.
 
-mod linked_profile;
+pub(crate) mod linked_profile;
 mod links;
 
 use std::sync::{Arc, Mutex};

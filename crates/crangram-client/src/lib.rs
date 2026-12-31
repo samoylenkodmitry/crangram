@@ -248,7 +248,9 @@ pub mod error;
 pub mod extended_profile;
 mod gift_shop;
 mod profile_gifts;
-pub use gift_shop::{GiftAccess, GiftAction, GiftDesign, GiftDraft, GiftQuote, GiftShop, GiftStep};
+pub use gift_shop::{
+    GiftAccess, GiftAction, GiftDesign, GiftDraft, GiftQuote, GiftShop, GiftStep, TransferGift,
+};
 pub use profile_gifts::{GiftCollection, ProfileGift, ProfileGiftKey, ProfileGifts};
 mod stars_history;
 pub use stars_history::{

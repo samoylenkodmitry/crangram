@@ -41,6 +41,13 @@ pub(crate) fn populate_user_extended(
         gift_access: user
             .filter(|u| !u.is_bot && !full.blocked)
             .and_then(|_| super::gift_shop::user_access(full.disallowed_gifts.as_ref())),
+        accepts_collectibles: user.is_some_and(|u| !u.is_bot)
+            && !full.blocked
+            && c.session.user_id.is_some_and(|id| id != uid)
+            && !full
+                .disallowed_gifts
+                .as_ref()
+                .is_some_and(|s| s.disallow_unique_stargifts),
         gift_shop: None,
         bot_chat: None,
         gifts: crate::ProfileGifts::advertised(full.stargifts_count),

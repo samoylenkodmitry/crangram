@@ -310,3 +310,4 @@ fn late_all_gifts_cannot_replace_a_collection_and_retry_keeps_the_filter() {
 }
 
 mod purchase;
+mod transfer;

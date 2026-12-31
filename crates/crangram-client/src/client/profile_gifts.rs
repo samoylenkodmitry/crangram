@@ -13,7 +13,7 @@ use crate::{
     updates::{gift_name, inline_photo_preview, peer_to_chat_id},
 };
 
-const PAGE_LIMIT: i32 = 30;
+pub(super) const PAGE_LIMIT: i32 = 30;
 
 fn current(c: &mut TelegramClient) -> Option<&mut ProfileGifts> {
     c.chat_info

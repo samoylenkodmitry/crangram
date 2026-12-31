@@ -423,6 +423,7 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
         info.linked_chat_title = linked_title;
         if let Some(mut ext) = channel_extended {
             if full.stargifts_available && !is_megagroup {
+                ext.accepts_collectibles = true;
                 ext.gift_access = Some(crate::GiftAccess::All);
             }
             if full.stargifts_count.is_some_and(|n| n > 0) {

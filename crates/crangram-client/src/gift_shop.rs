@@ -57,9 +57,41 @@ pub struct GiftQuote {
     pub total: i64,
 }
 
+/// A collectible from the signed-in user's own inventory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferGift {
+    /// Unique collectible ID.
+    pub id: i64,
+    /// Original service message in the owner's account.
+    pub message_id: i32,
+    /// Title with collectible number.
+    pub name: String,
+    /// Telegram omits this field for a free transfer.
+    pub fee: Option<std::num::NonZeroU64>,
+}
+
+impl TransferGift {
+    /// Price displayed on the selector and confirmation.
+    #[must_use]
+    pub fn cost(&self) -> String {
+        self.fee.map_or_else(
+            || "Free".into(),
+            |fee| crate::invoice::stars_label(fee.get()),
+        )
+    }
+}
+
 /// Current stage of a single gift order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiftStep {
+    /// A page of eligible collectibles with an optional next page.
+    Collectibles(Arc<Vec<TransferGift>>, Option<String>),
+    /// Telegram is rechecking ownership and transfer terms.
+    CheckingTransfer(Arc<TransferGift>),
+    /// The user must authorize this one transfer.
+    ConfirmTransfer(Arc<TransferGift>),
+    /// The result of the submitted transfer.
+    TransferResult(StarPayment),
     /// The catalog is in flight.
     Loading,
     /// The user may edit their choice.
@@ -92,6 +124,14 @@ pub struct GiftShop {
 /// Profile and order intents. A price request cannot authorize payment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiftAction {
+    /// Browse transferable collectibles for this recipient.
+    OpenTransfers(ChatId),
+    /// Continue from the current inventory page.
+    MoreTransfers(u64),
+    /// Request a new quote for the selected collectible ID.
+    ReviewTransfer(u64, i64),
+    /// Submit the reviewed collectible transfer once.
+    ConfirmTransfer(u64),
     /// Load offers for this profile.
     Open(ChatId),
     /// Fetch the price for a chosen design.

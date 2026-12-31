@@ -75,6 +75,7 @@ pub(crate) fn ExtendedProfileSection(
         && !has_common_chats
         && ext.gifts.is_none()
         && ext.gift_access.is_none()
+        && !ext.accepts_collectibles
         && ext.bot_chat.is_none()
     {
         return;
@@ -93,7 +94,7 @@ pub(crate) fn ExtendedProfileSection(
             if has_meta {
                 ExtendedMetaCard(Arc::clone(&info), self_user_id, services, palette);
             }
-            if ext_ref.gift_access.is_some() && !info.blocked {
+            if (ext_ref.gift_access.is_some() || ext_ref.accepts_collectibles) && !info.blocked {
                 crate::gift_shop::SendGift(Arc::clone(&info), services, palette);
             }
             if let Some(gifts) = &ext_ref.gifts {
