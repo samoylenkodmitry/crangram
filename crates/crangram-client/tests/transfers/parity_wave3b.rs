@@ -179,12 +179,25 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
     let up_ref = Arc::clone(&uploaded_media);
     let live_ref = Arc::clone(&sent_live_flag);
     let vid_ref = Arc::clone(&sent_video_attached);
+    let downloaded_clip = super::media_editor::synthetic_multi_keyframe_mp4(6, 500, 64, 64);
+    let incoming = downloaded_clip.clone();
     let expected_clip = clip.clone();
     let expected_duration = f64::from(probe.duration_ms) / 1000.0;
     let mut first_part = true;
     let now = unix_time_secs() as i32;
 
     let mut s = SignedIn::new(move |body| {
+        if let Ok(request) = functions::upload::GetFile::from_bytes(body) {
+            match request.location {
+                enums::InputFileLocation::InputDocumentFileLocation(doc) if doc.id == 99_001 => {
+                    return super::support::file(incoming.clone());
+                }
+                enums::InputFileLocation::InputPhotoFileLocation(photo) if photo.id == 55_001 => {
+                    return super::support::file(vec![8, 7, 6, 5]);
+                }
+                _ => return Reply::Silence,
+            }
+        }
         if let Ok(part) = functions::upload::SaveFilePart::from_bytes(body) {
             if first_part {
                 assert_eq!(part.bytes, expected_clip);
@@ -243,7 +256,7 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
                 file_reference: vec![1, 2],
                 date: now,
                 mime_type: "video/mp4".into(),
-                size: 64,
+                size: incoming.len() as i64,
                 thumbs: None,
                 video_thumbs: None,
                 dc_id: 2,
@@ -267,7 +280,12 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
                 access_hash: 55_002,
                 file_reference: vec![3, 4],
                 date: now,
-                sizes: vec![],
+                sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                    r#type: "x".into(),
+                    w: 640,
+                    h: 480,
+                    size: 4,
+                }))],
                 video_sizes: None,
                 dc_id: 2,
             }));
@@ -354,6 +372,34 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
             )
         })
     }));
+
+    s.client.dispatch(ClientCommand::DownloadDocument {
+        chat: CHAT,
+        message_id: 404,
+    });
+    let paired = |m: &crangram_client::ChatMessage| {
+        matches!(
+            &m.attachment,
+            Some(MessageAttachment::LivePhoto { bytes: Some(still), video_bytes: Some(motion), .. })
+                if still.as_slice() == [8, 7, 6, 5] && motion.as_slice() == downloaded_clip
+        )
+    };
+    assert!(
+        s.tick_until(|c| c.snapshot_ref().active_messages.iter().any(paired)),
+        "the motion document and its still image must both arrive"
+    );
+
+    s.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    s.client.tick();
+    assert!(!s.client.snapshot_ref().active_messages.iter().any(paired));
+    s.client.dispatch(ClientCommand::DownloadDocument {
+        chat: CHAT,
+        message_id: 404,
+    });
+    assert!(
+        s.tick_until(|c| c.snapshot_ref().active_messages.iter().any(paired)),
+        "the selected clip must reload after cache eviction"
+    );
 
     let img = RgbaImage::new(4, 4, [20, 140, 220, 255].repeat(16)).unwrap();
     let png = encode_png(&img, 6).unwrap();

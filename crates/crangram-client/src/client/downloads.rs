@@ -597,6 +597,15 @@ pub(super) fn clear(c: &mut TelegramClient) -> Result<(), crate::error::ClientEr
 }
 
 fn has_file_here(message: &ChatMessage) -> bool {
+    if matches!(
+        message.attachment,
+        Some(MessageAttachment::LivePhoto {
+            video_bytes: Some(_),
+            ..
+        })
+    ) {
+        return true;
+    }
     message.attachment.as_ref().is_some_and(|attachment| {
         loads_by_parts(attachment)
             && matches!(
@@ -616,6 +625,18 @@ fn has_file_here(message: &ChatMessage) -> bool {
 }
 
 fn set_state(message: &mut ChatMessage, state: FileState) {
+    if let Some(MessageAttachment::LivePhoto {
+        downloading,
+        video_bytes,
+        ..
+    }) = &mut message.attachment
+    {
+        *downloading = state == FileState::Loading;
+        if state == FileState::Remote {
+            *video_bytes = None;
+        }
+        return;
+    }
     if let Some(
         MessageAttachment::Document {
             downloaded,

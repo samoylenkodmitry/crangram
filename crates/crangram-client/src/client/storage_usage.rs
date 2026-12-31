@@ -177,7 +177,7 @@ fn blob_chat(media: &str) -> Option<i64> {
         let (chat, _) = secret.split_once('_')?;
         return Some(ChatId::Secret(chat.parse().ok()?).stable_key());
     }
-    let rest = ["cloud_thumb_", "cloud_", "photo_", "avatar_"]
+    let rest = ["cloud_thumb_", "cloud_", "photo_", "motion_", "avatar_"]
         .into_iter()
         .find_map(|prefix| media.strip_prefix(prefix))?;
     rest.split_once('_')?.0.parse().ok()
@@ -245,6 +245,24 @@ pub(super) fn clear_chat(
         changed = true;
     }
     if changed {
+        let motion: Vec<_> = c
+            .pending_doc_downloads
+            .iter()
+            .filter_map(|(&(owner, id), target)| {
+                (owner == key
+                    && matches!(
+                        target,
+                        crate::media::DownloadTarget::CloudDocument {
+                            kind: crate::media::CloudDocKind::Motion { .. },
+                            ..
+                        }
+                    ))
+                .then_some(id)
+            })
+            .collect();
+        for id in motion {
+            downloads::mark(c, chat, id, FileState::Remote);
+        }
         store.flush()?;
     }
     Ok(changed || !removed.is_empty())

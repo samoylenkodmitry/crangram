@@ -52,6 +52,11 @@ pub enum CloudDocKind {
     Sticker,
     /// Video clip or looping GIF animation.
     Video,
+    /// MP4 companion of a live photo, independent of the still image.
+    Motion {
+        /// Expected size of the selected document in bytes.
+        size: usize,
+    },
     /// Audio/music track.
     Audio,
 }
@@ -251,17 +256,37 @@ impl DownloadTarget {
         )
     }
 
+    pub(crate) fn motion_cache_key(&self) -> Option<String> {
+        let Self::CloudDocument {
+            chat,
+            message_id,
+            doc_id,
+            kind: CloudDocKind::Motion { .. },
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(format!(
+            "motion_{}_{message_id}_{doc_id}",
+            chat.stable_key()
+        ))
+    }
+
     fn byte_limit(&self) -> usize {
         match self {
-            Self::EffectSticker { size, .. } | Self::CustomEmojiAsset { size, .. } => {
-                (*size).min(MAX_FILE_BYTES)
+            Self::CloudDocument {
+                kind: CloudDocKind::Motion { size },
+                ..
             }
+            | Self::EffectSticker { size, .. }
+            | Self::CustomEmojiAsset { size, .. } => (*size).min(MAX_FILE_BYTES),
             _ => MAX_FILE_BYTES,
         }
     }
 
     fn complete_size(&self, len: usize) -> bool {
-        !matches!(self, Self::EffectSticker { size, .. } if len != *size)
+        !matches!(self, Self::EffectSticker { size, .. } | Self::CloudDocument { kind: CloudDocKind::Motion { size }, .. } if len != *size)
     }
 
     pub(crate) fn to_location(&self) -> enums::InputFileLocation {

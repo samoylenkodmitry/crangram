@@ -1017,6 +1017,28 @@ fn download_matches_current_media(c: &TelegramClient, target: &DownloadTarget) -
         DownloadTarget::CloudDocument {
             chat,
             message_id,
+            kind: CloudDocKind::Motion { .. },
+            ..
+        } => {
+            c.pending_doc_downloads
+                .get(&(chat.stable_key(), message_id))
+                .is_some_and(|current| {
+                    current.is_same_document(target)
+                        && matches!(
+                            current,
+                            DownloadTarget::CloudDocument {
+                                kind: CloudDocKind::Motion { .. },
+                                ..
+                            }
+                        )
+                })
+                && downloads::cloud_message(c, chat, message_id).is_some_and(|m| {
+                    matches!(m.attachment, Some(MessageAttachment::LivePhoto { .. }))
+                })
+        }
+        DownloadTarget::CloudDocument {
+            chat,
+            message_id,
             doc_id,
             ..
         }
@@ -1038,7 +1060,8 @@ fn is_message_keyed_cache_entry(target: &DownloadTarget, cache_key: &str) -> boo
     let Some((chat, message_id)) = target.message_key() else {
         return false;
     };
-    cache_key == crate::storage::message_media_cache_key(chat, message_id)
+    target.motion_cache_key().as_deref() == Some(cache_key)
+        || cache_key == crate::storage::message_media_cache_key(chat, message_id)
         || cache_key == crate::storage::cloud_thumb_cache_key(chat.stable_key(), message_id)
 }
 
@@ -1142,8 +1165,11 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         } => {
             // A player or an export reads a file from the store, so its message keeps no bytes.
             // The bytes of a large file take tens of milliseconds to copy and to hash.
-            let shared = matches!(kind, CloudDocKind::Voice | CloudDocKind::Sticker)
-                .then(|| SharedBytes::from(done.bytes));
+            let shared = matches!(
+                kind,
+                CloudDocKind::Voice | CloudDocKind::Sticker | CloudDocKind::Motion { .. }
+            )
+            .then(|| SharedBytes::from(done.bytes));
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
@@ -1234,6 +1260,9 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
 
 fn apply_photo_download(msg: &mut ChatMessage, shared: &SharedBytes) {
     match msg.attachment {
+        Some(MessageAttachment::LivePhoto { ref mut bytes, .. }) => {
+            *bytes = Some(shared.clone());
+        }
         Some(MessageAttachment::Photo {
             ref mut bytes,
             ref mut downloading,
@@ -1264,6 +1293,17 @@ fn apply_document_download(
     shared: Option<&SharedBytes>,
 ) {
     match (&mut msg.attachment, kind) {
+        (
+            Some(MessageAttachment::LivePhoto {
+                video_bytes,
+                downloading,
+                ..
+            }),
+            CloudDocKind::Motion { .. },
+        ) => {
+            *video_bytes = shared.cloned();
+            *downloading = false;
+        }
         (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), CloudDocKind::Voice) => {
             *ogg_bytes = shared.cloned();
         }
@@ -1364,7 +1404,11 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
         DownloadTarget::CloudDocument {
             chat,
             message_id,
-            kind: CloudDocKind::File | CloudDocKind::Video | CloudDocKind::Audio,
+            kind:
+                CloudDocKind::File
+                | CloudDocKind::Video
+                | CloudDocKind::Audio
+                | CloudDocKind::Motion { .. },
             ..
         } => {
             downloads::mark(c, chat, message_id, FileState::Remote);

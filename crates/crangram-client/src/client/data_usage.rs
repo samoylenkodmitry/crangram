@@ -270,7 +270,7 @@ pub(crate) fn record_completed_download(
         | DownloadTarget::CloudPhoto { .. }
         | DownloadTarget::CloudDocumentThumb { .. } => MediaUsageKind::Photos,
         DownloadTarget::CloudDocument { kind, .. } => match kind {
-            CloudDocKind::Video => MediaUsageKind::Videos,
+            CloudDocKind::Video | CloudDocKind::Motion { .. } => MediaUsageKind::Videos,
             CloudDocKind::Voice | CloudDocKind::Audio => MediaUsageKind::AudioVoice,
             CloudDocKind::File => MediaUsageKind::Files,
             CloudDocKind::Sticker => MediaUsageKind::Photos,

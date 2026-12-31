@@ -5,12 +5,15 @@ use cranpose::{
     AsyncImage,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, ContentScale, ImageRequest, LinearArrangement,
-        Modifier, Point, Row, RowSpec, Text, VerticalAlignment, composable, rememberMutableStateOf,
+        Modifier, Point, Text, composable, rememberMutableStateOf,
     },
     text::FontWeight,
+    widgets::{FlowRow, FlowSpec},
 };
+use cranpose_coroflow::Handle;
 
 use crate::{
+    presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{PillButton, content_image_key},
 };
@@ -24,7 +27,7 @@ pub(crate) struct LivePhotoViewData {
     pub(crate) height: i32,
     pub(crate) duration_secs: i32,
     pub(crate) initial_mode: LivePhotoMode,
-    pub(crate) has_video: bool,
+    pub(crate) video_bytes: Option<SharedBytes>,
     pub(crate) caption: String,
     pub(crate) downloading: bool,
     pub(crate) spoiler: bool,
@@ -32,10 +35,15 @@ pub(crate) struct LivePhotoViewData {
 }
 
 #[composable]
-pub(crate) fn LivePhotoAttachment(data: LivePhotoViewData, palette: CrangramPalette) {
+pub(crate) fn LivePhotoAttachment(
+    data: LivePhotoViewData,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
     let mode_state = rememberMutableStateOf(|| data.initial_mode);
     let playing_once = rememberMutableStateOf(|| false);
     let revealed = rememberMutableStateOf(|| !data.spoiler);
+    let error = rememberMutableStateOf(|| false);
     let active_mode = mode_state.get();
     let is_revealed = revealed.get();
     let msg_id = data.message_id;
@@ -46,17 +54,36 @@ pub(crate) fn LivePhotoAttachment(data: LivePhotoViewData, palette: CrangramPale
         0.72
     };
     let height = (width * aspect).clamp(110.0, 240.0);
-    let status_text = match (active_mode, playing_once.get()) {
-        (LivePhotoMode::Still, _) => "Still photo".to_owned(),
-        (LivePhotoMode::Loop, _) => format!("LOOP · {}s motion", data.duration_secs),
-        (LivePhotoMode::Motion, true) => format!("LIVE PLAYING · {}s", data.duration_secs),
-        (LivePhotoMode::Motion, false) => format!("LIVE · tap to play ({}s)", data.duration_secs),
+    let duration = if data.duration_secs > 0 {
+        format!("{}s", data.duration_secs)
+    } else {
+        String::new()
+    };
+    let motion = data.video_bytes;
+    let has_motion = motion.is_some();
+    let downloading = data.downloading;
+    let chat = data.chat;
+    let request = move || {
+        error.set(false);
+        if !has_motion && !downloading {
+            vm.get().on_download_document(chat, msg_id);
+        }
+    };
+    let play = is_revealed && (active_mode == LivePhotoMode::Loop || playing_once.get());
+    let status_text = match active_mode {
+        LivePhotoMode::Still => "Still photo".to_owned(),
+        _ if !is_revealed => "Live Photo".to_owned(),
+        _ if error.get() => "Playback failed · tap to retry".to_owned(),
+        _ if downloading => "Downloading motion…".to_owned(),
+        _ if play && !has_motion => "Tap to retry motion".to_owned(),
+        LivePhotoMode::Loop if !duration.is_empty() => format!("LOOP · {duration} motion"),
+        LivePhotoMode::Loop => "LOOP".to_owned(),
+        LivePhotoMode::Motion if play => "LIVE · tap to stop".to_owned(),
+        LivePhotoMode::Motion if !duration.is_empty() => format!("LIVE · tap to play ({duration})"),
+        LivePhotoMode::Motion => "LIVE · tap to play".to_owned(),
     };
     let img_bytes = data.bytes;
     let caption = data.caption;
-    let downloading = data.downloading;
-    let has_video = data.has_video;
-    let _chat = data.chat;
 
     Column(
         Modifier::empty()
@@ -65,6 +92,7 @@ pub(crate) fn LivePhotoAttachment(data: LivePhotoViewData, palette: CrangramPale
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             let img_bytes = img_bytes.clone();
+            let motion = motion.clone();
             let status_text = status_text.clone();
             Box(
                 Modifier::empty()
@@ -76,8 +104,14 @@ pub(crate) fn LivePhotoAttachment(data: LivePhotoViewData, palette: CrangramPale
                     .clickable(move |_: Point| {
                         if !is_revealed {
                             revealed.set(true);
-                        } else if active_mode == LivePhotoMode::Motion {
-                            playing_once.set(!playing_once.get_non_reactive());
+                            if active_mode == LivePhotoMode::Loop {
+                                request();
+                            }
+                        } else if active_mode != LivePhotoMode::Still {
+                            if active_mode == LivePhotoMode::Motion {
+                                playing_once.set(!play || !has_motion || error.get_non_reactive());
+                            }
+                            request();
                         }
                     })
                     .test_tag(format!("live-photo-surface-{msg_id}")),
@@ -106,13 +140,23 @@ pub(crate) fn LivePhotoAttachment(data: LivePhotoViewData, palette: CrangramPale
                         Text(
                             if downloading {
                                 "Downloading Live Photo…"
-                            } else if has_video {
-                                "Live Photo ready"
                             } else {
                                 "Live Photo"
                             },
                             Modifier::empty(),
                             text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
+                        );
+                    }
+                    if play
+                        && !error.get()
+                        && let Some(bytes) = &motion
+                    {
+                        crate::media_player::LivePhotoSurface(
+                            bytes.clone(),
+                            msg_id,
+                            active_mode,
+                            playing_once,
+                            error,
                         );
                     }
                     let badge_text = status_text.clone();
@@ -135,11 +179,11 @@ pub(crate) fn LivePhotoAttachment(data: LivePhotoViewData, palette: CrangramPale
                     );
                 },
             );
-            Row(
+            FlowRow(
                 Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                FlowSpec::new()
+                    .main_axis_spacing(4.0)
+                    .cross_axis_spacing(4.0),
                 move || {
                     for mode in LivePhotoMode::ALL {
                         let selected = mode == active_mode;
@@ -157,10 +201,14 @@ pub(crate) fn LivePhotoAttachment(data: LivePhotoViewData, palette: CrangramPale
                             } else {
                                 palette.text_primary
                             },
-                            Modifier::empty().weight(1.0).test_tag(&tag),
+                            Modifier::empty().test_tag(&tag),
                             move || {
                                 mode_state.set(mode);
-                                playing_once.set(mode == LivePhotoMode::Loop);
+                                playing_once.set(false);
+                                error.set(false);
+                                if is_revealed && mode == LivePhotoMode::Loop {
+                                    request();
+                                }
                             },
                         );
                     }

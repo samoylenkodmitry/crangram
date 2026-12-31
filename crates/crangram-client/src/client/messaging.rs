@@ -671,8 +671,10 @@ fn download_whole(
         return Err("it has over 64 MiB");
     }
     downloads::mark(c, chat, message_id, FileState::Loading);
-    c.media
-        .enqueue_download(message_media_cache_key(chat, message_id), target);
+    let key = target
+        .motion_cache_key()
+        .unwrap_or_else(|| message_media_cache_key(chat, message_id));
+    c.media.enqueue_download(key, target);
     c.mark_dirty();
     Ok(())
 }

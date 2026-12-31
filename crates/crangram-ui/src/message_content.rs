@@ -1248,23 +1248,26 @@ pub(crate) fn AttachmentView(
             downloading,
             spoiler,
             ..
-        } => crate::live_photo_view::LivePhotoAttachment(
-            crate::live_photo_view::LivePhotoViewData {
-                chat: ctx.chat,
-                message_id: ctx.message_id,
-                bytes,
-                width,
-                height,
-                duration_secs,
-                initial_mode: mode,
-                has_video: video_bytes.is_some(),
-                caption,
-                downloading,
-                spoiler,
-                max_width: ctx.max_width,
-            },
-            palette,
-        ),
+        } => key((ctx.chat, ctx.message_id, spoiler), || {
+            crate::live_photo_view::LivePhotoAttachment(
+                crate::live_photo_view::LivePhotoViewData {
+                    chat: ctx.chat,
+                    message_id: ctx.message_id,
+                    bytes,
+                    width,
+                    height,
+                    duration_secs,
+                    initial_mode: mode,
+                    video_bytes,
+                    caption,
+                    downloading,
+                    spoiler,
+                    max_width: ctx.max_width,
+                },
+                palette,
+                vm,
+            );
+        }),
         MessageAttachment::Video {
             file_name,
             mime_type,

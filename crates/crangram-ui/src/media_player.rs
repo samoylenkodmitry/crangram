@@ -1232,3 +1232,50 @@ fn ThumbShutter(
         );
     }
 }
+
+/// Keep the still visible until Cranpose presents the first frame.
+#[composable]
+pub(crate) fn LivePhotoSurface(
+    clip: SharedBytes,
+    message_id: i64,
+    mode: crangram_client::LivePhotoMode,
+    playing: cranpose::prelude::MutableState<bool>,
+    failed: cranpose::prelude::MutableState<bool>,
+) {
+    #[cfg(feature = "video")]
+    {
+        let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted));
+        let playback = if mode == crangram_client::LivePhotoMode::Loop {
+            MediaPlayback::Loop
+        } else {
+            MediaPlayback::Once
+        };
+        PlayMedia(
+            player.clone(),
+            MediaItem::from_bytes(clip.to_arc(), "video/mp4"),
+            playback,
+        );
+        let state = rememberPlayerState(&player).value();
+        let error = rememberPlayerError(&player).read(Option::is_some);
+        LaunchedEffect((state, error, mode), async move |_| {
+            if error {
+                failed.set(true);
+            } else if state == PlayerState::Ended {
+                playing.set(false);
+            }
+        });
+        ContentFrame(
+            player,
+            Modifier::empty()
+                .fill_max_size()
+                .test_tag(format!("live-photo-player-{message_id}")),
+            ContentScale::Crop,
+            || {},
+        );
+    }
+    #[cfg(not(feature = "video"))]
+    {
+        let _ = (clip, mode, playing);
+        LaunchedEffect(message_id, async move |_| failed.set(true));
+    }
+}

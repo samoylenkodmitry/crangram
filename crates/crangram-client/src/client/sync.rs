@@ -1895,11 +1895,25 @@ fn invalidate_replaced_media(
     let key = (chat.stable_key(), msg_id);
     let next_id = media_object_id(media);
     let prev_id = c.message_media_ids.get(&key).copied();
-    let changed = match (prev_id, next_id) {
-        (Some(old), Some(new)) => old != new,
-        (Some(_), None) | (None, Some(_)) => true,
-        (None, None) => false,
+    let motion = c
+        .pending_doc_downloads
+        .get(&key)
+        .and_then(|target| match target {
+            crate::media::DownloadTarget::CloudDocument {
+                doc_id,
+                kind: crate::media::CloudDocKind::Motion { .. },
+                ..
+            } => Some(*doc_id),
+            _ => None,
+        });
+    let next_motion = match media {
+        Some(enums::MessageMedia::Photo(photo)) => match &photo.video {
+            Some(enums::Document::Document(doc)) => Some(doc.id),
+            _ => None,
+        },
+        _ => None,
     };
+    let changed = prev_id != next_id || motion != next_motion;
     if !changed {
         return;
     }
@@ -1911,7 +1925,12 @@ fn invalidate_replaced_media(
     super::discussion::for_message_mut(c, chat, msg_id, |existing| {
         existing.attachment = None;
     });
-    c.pending_doc_downloads.remove(&key);
+    if let Some(target) = c.pending_doc_downloads.remove(&key)
+        && let Some(clip) = target.motion_cache_key()
+    {
+        crate::storage::remove_media(&clip);
+        c.cached_media_keys.remove(&media_blob_key(&clip));
+    }
     let next_doc_id = match next_id {
         Some(super::MediaObjectId::Document(id)) => Some(id),
         _ => None,
