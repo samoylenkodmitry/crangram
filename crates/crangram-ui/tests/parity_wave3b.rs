@@ -187,6 +187,7 @@ fn live_photo_only_requests_the_motion_document_after_the_spoiler_is_revealed() 
     let mut snap = conversation();
     let mut live_msg = sample_message(601, "");
     live_msg.attachment = Some(MessageAttachment::LivePhoto {
+        still: crangram_client::model::LivePhotoStill::Preview,
         bytes: None,
         width: 640,
         height: 480,
@@ -236,6 +237,7 @@ fn live_photo_bubble_switches_between_still_motion_and_loop() {
             .expect("motion clip");
     let mut live_msg = sample_message(601, "");
     live_msg.attachment = Some(MessageAttachment::LivePhoto {
+        still: crangram_client::model::LivePhotoStill::Preview,
         bytes: None,
         width: 800,
         height: 600,

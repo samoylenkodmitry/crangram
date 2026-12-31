@@ -1264,6 +1264,7 @@ pub(crate) fn AttachmentView(
                     spoiler,
                     max_width: ctx.max_width,
                 },
+                ctx.lightbox,
                 palette,
                 vm,
             );
@@ -1612,7 +1613,10 @@ fn PhotoAttachment(
     lightbox: MutableState<Option<LightboxPhoto>>,
     palette: CrangramPalette,
 ) {
-    let spoiler_revealed = rememberMutableStateOf(|| false);
+    let spoiler_revealed = crate::media_cards::rememberMediaReveal(
+        data.spoiler.then_some((data.chat, data.message_id)),
+        data.bytes.as_ref(),
+    );
     let veiled = data.spoiler && !spoiler_revealed.get();
     let ratio = if data.width > 0 && data.height > 0 {
         (data.width as f32 / data.height as f32).clamp(0.65, 2.2)

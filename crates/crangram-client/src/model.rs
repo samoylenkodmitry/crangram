@@ -748,6 +748,17 @@ pub struct AttachmentOptions {
     pub delivery: SendDeliveryMode,
 }
 
+/// Availability of a Live Photo still, independent of the motion track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LivePhotoStill {
+    /// No full image is available. A stripped preview can still be displayed.
+    Preview,
+    /// The client requested the full image.
+    Downloading,
+    /// The bytes are from the uploaded photo or completed full-size download.
+    Original,
+}
+
 /// Media attachment displayed inside a message bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageAttachment {
@@ -768,8 +779,10 @@ pub enum MessageAttachment {
     },
     /// Live or Motion Photo carrying a still image and companion video clip (`L565`).
     LivePhoto {
-        /// Optional downloaded still image bytes.
+        /// The largest available image. This can be an inline preview.
         bytes: Option<SharedBytes>,
+        /// Source and availability of the still.
+        still: LivePhotoStill,
         /// Image width in pixels if known.
         width: i32,
         /// Image height in pixels if known.
@@ -784,7 +797,7 @@ pub enum MessageAttachment {
         mode: crate::LivePhotoMode,
         /// Optional caption.
         caption: String,
-        /// Whether the still image or companion clip is currently downloading.
+        /// Whether the companion clip is currently downloading.
         downloading: bool,
         /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
         spoiler: bool,
@@ -1016,6 +1029,24 @@ pub enum MessageAttachment {
 }
 
 impl MessageAttachment {
+    /// Returns a complete still for gallery export. The caller must also check message access.
+    #[must_use]
+    pub fn original_photo(&self) -> Option<&SharedBytes> {
+        match self {
+            Self::Photo {
+                bytes,
+                downloading: false,
+                ..
+            }
+            | Self::LivePhoto {
+                bytes,
+                still: LivePhotoStill::Original,
+                ..
+            } => bytes.as_ref().filter(|image| !image.is_empty()),
+            _ => None,
+        }
+    }
+
     /// Returns whether Telegram allows replacing this attachment in place via
     /// `messages.editMessage` (`media`). Photos, standard videos/GIFs, documents,
     /// and audio files are replaceable; voice notes, round video notes, stickers,

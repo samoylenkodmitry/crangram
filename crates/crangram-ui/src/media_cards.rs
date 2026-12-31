@@ -338,6 +338,17 @@ pub(crate) fn StickerAttachment(
 }
 
 #[composable]
+pub(crate) fn rememberMediaReveal(
+    spoiler: Option<(ChatId, i64)>,
+    pixels: Option<&SharedBytes>,
+) -> cranpose::prelude::MutableState<bool> {
+    // An edit can replace one album tile without changing its message ID.
+    key((spoiler, pixels.map(SharedBytes::fingerprint)), || {
+        rememberMutableStateOf(|| spoiler.is_none())
+    })
+}
+
+#[composable]
 pub(crate) fn MediaSpoilerVeil(
     message_id: i64,
     width: f32,
@@ -430,7 +441,10 @@ pub(crate) fn VideoAttachment(
     vm: Handle<ChatViewModel>,
 ) {
     let media_state = media_vm.get().state().collectAsStateWithLifecycle().get();
-    let spoiler_revealed = rememberMutableStateOf(|| false);
+    let spoiler_revealed = rememberMediaReveal(
+        data.spoiler.then_some((data.chat, data.message_id)),
+        data.thumb_bytes.as_ref(),
+    );
     let veiled = data.spoiler && !spoiler_revealed.get();
     let ratio = if data.is_round {
         1.0

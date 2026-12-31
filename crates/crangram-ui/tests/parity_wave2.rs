@@ -671,9 +671,22 @@ fn move_pending_forward_to_another_recipient_preserves_comment_and_options() {
     snap.dialogs.push(d1);
     snap.dialogs.push(d2);
 
-    let dispatched = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let dispatched = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&dispatched);
-    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    let mut robot = support::render_with_scheduler(
+        snap,
+        move |cmd| match cmd {
+            ClientCommand::ForwardBatch(batch) => sink.borrow_mut().push(batch),
+            ClientCommand::ForwardMessage { .. }
+            | ClientCommand::ForwardMessages { .. }
+            | ClientCommand::SendText { .. }
+            | ClientCommand::SendDraftQuote { .. }
+            | ClientCommand::SendAttachment { .. } => panic!("unexpected direct send: {cmd:?}"),
+            _ => {}
+        },
+        Some(Rc::clone(&time)),
+    );
     robot.set_viewport(420, 780);
     robot.wait_for_motion();
 
@@ -696,6 +709,8 @@ fn move_pending_forward_to_another_recipient_preserves_comment_and_options() {
     assert!(robot.find_by_tag("forward-change-recipient").click());
     robot.wait_for_motion();
     robot.find_by_tag("forward-moved-banner").assert_exists();
+    time.advance_until_idle();
+    robot.wait_for_motion();
     assert!(dispatched.borrow().is_empty());
 
     assert!(robot.find_by_text("Second Team").click());
@@ -703,14 +718,13 @@ fn move_pending_forward_to_another_recipient_preserves_comment_and_options() {
     assert!(robot.find_by_tag("confirm-forward").click());
     robot.wait_for_motion();
 
-    let batch = dispatched
-        .borrow()
-        .iter()
-        .find_map(|cmd| match cmd {
-            ClientCommand::ForwardBatch(req) => Some(req.clone()),
-            _ => None,
-        })
-        .expect("expected ForwardBatch command");
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_text(support::DRAFT).assert_exists();
+    let batches = dispatched.borrow();
+    let [batch] = batches.as_slice() else {
+        panic!("expected exactly one batch, got {}", batches.len());
+    };
     assert_eq!(batch.destinations, vec![dest_b]);
     assert_eq!(batch.comment, "Moved note");
     assert_eq!(

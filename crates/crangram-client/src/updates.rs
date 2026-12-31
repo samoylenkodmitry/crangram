@@ -2693,6 +2693,11 @@ pub(crate) fn extract_media(
                     mime_type: doc.mime_type.clone(),
                 };
                 let attachment = MessageAttachment::LivePhoto {
+                    still: if download.is_some() {
+                        crate::model::LivePhotoStill::Downloading
+                    } else {
+                        crate::model::LivePhotoStill::Preview
+                    },
                     bytes,
                     width,
                     height,

@@ -1,6 +1,6 @@
 // Fullscreen swipeable Liquid Glass media gallery with zoom, keyboard navigation, and filmstrip.
 
-use std::{hash::Hash, rc::Rc};
+use std::{collections::BTreeSet, hash::Hash, rc::Rc};
 
 use crangram_client::model::{
     ChatId, ChatMessage, MessageAttachment, PhotoDestination, SharedBytes,
@@ -36,13 +36,24 @@ pub(crate) struct GalleryItem {
     pub(crate) caption: String,
     pub(crate) downloading: bool,
     protected: bool,
+    covered: bool,
 }
 
+type RevealKey = (ChatId, i64, Option<u64>);
+
 impl GalleryItem {
+    fn reveal_key(&self) -> RevealKey {
+        (
+            self.chat,
+            self.message_id,
+            self.bytes.as_ref().map(SharedBytes::fingerprint),
+        )
+    }
+
     fn original(&self) -> Option<&SharedBytes> {
-        self.bytes
-            .as_ref()
-            .filter(|bytes| !self.protected && !self.downloading && !bytes.is_empty())
+        self.bytes.as_ref().filter(|bytes| {
+            !self.covered && !self.protected && !self.downloading && !bytes.is_empty()
+        })
     }
 }
 
@@ -79,33 +90,54 @@ pub(crate) fn collect_discussion_gallery_items(
 
 fn append_gallery_items(out: &mut Vec<GalleryItem>, chat: ChatId, messages: &[ChatMessage]) {
     for msg in messages {
-        if let Some(MessageAttachment::Photo {
-            bytes,
-            width,
-            height,
-            caption,
+        let Some(attachment) = &msg.attachment else {
+            continue;
+        };
+        let (bytes, width, height, caption, downloading, spoiler) = match attachment {
+            MessageAttachment::Photo {
+                bytes,
+                width,
+                height,
+                caption,
+                downloading,
+                spoiler,
+            } => (bytes, width, height, caption, *downloading, spoiler),
+            MessageAttachment::LivePhoto {
+                bytes,
+                width,
+                height,
+                caption,
+                still,
+                spoiler,
+                ..
+            } => (
+                bytes,
+                width,
+                height,
+                caption,
+                *still == crangram_client::model::LivePhotoStill::Downloading,
+                spoiler,
+            ),
+            _ => continue,
+        };
+        let resolved_caption = if caption.is_empty() {
+            msg.text.clone()
+        } else {
+            caption.clone()
+        };
+        out.push(GalleryItem {
+            chat,
+            message_id: msg.id,
+            bytes: bytes.clone(),
+            width: *width,
+            height: *height,
+            sender_name: msg.sender_name.clone(),
+            time_label: msg.time_label.clone(),
+            caption: resolved_caption,
             downloading,
-            ..
-        }) = &msg.attachment
-        {
-            let resolved_caption = if caption.is_empty() {
-                msg.text.clone()
-            } else {
-                caption.clone()
-            };
-            out.push(GalleryItem {
-                chat,
-                message_id: msg.id,
-                bytes: bytes.clone(),
-                width: *width,
-                height: *height,
-                sender_name: msg.sender_name.clone(),
-                time_label: msg.time_label.clone(),
-                caption: resolved_caption,
-                downloading: *downloading,
-                protected: msg.protected,
-            });
-        }
+            protected: !msg.can_save_attachment() || attachment.original_photo().is_none(),
+            covered: *spoiler,
+        });
     }
 }
 
@@ -126,6 +158,7 @@ pub(crate) fn avatar_gallery_item(
         caption,
         downloading: false,
         protected: false,
+        covered: false,
     }
 }
 
@@ -153,6 +186,24 @@ pub(crate) fn MediaGalleryDialog(
     let pager = key((initial_target, PageOrder(&items)), || {
         rememberPagerState(initial)
     });
+    // The originating attachment requires a reveal before it opens this dialog.
+    // A neighboring page or a replacement with the same message ID does not inherit it.
+    let revealed = key(initial_target, || {
+        rememberMutableStateOf(|| {
+            let mut initial_reveals = BTreeSet::new();
+            if items[initial].covered {
+                initial_reveals.insert(items[initial].reveal_key());
+            }
+            initial_reveals
+        })
+    });
+    let opened = revealed.get();
+    let mut items = items;
+    for item in &mut items {
+        if item.covered {
+            item.covered = !opened.contains(&item.reveal_key());
+        }
+    }
     let total = items.len();
     let items = Rc::new(items);
     let index = pager.current_page().min(total - 1);
@@ -164,6 +215,7 @@ pub(crate) fn MediaGalleryDialog(
         (
             identity,
             current.bytes.as_ref().map(SharedBytes::fingerprint),
+            current.covered,
         ),
         async move |_| {
             visible.set(identity);
@@ -215,7 +267,20 @@ pub(crate) fn MediaGalleryDialog(
                         move |i| {
                             let photo = pages_inner[i].clone();
                             let state = if i == index { Some(zoom) } else { None };
-                            GalleryPage(photo, state, palette);
+                            if photo.covered {
+                                let id = photo.reveal_key();
+                                CoveredPage(
+                                    photo.message_id,
+                                    palette,
+                                    Callback::new(move || {
+                                        let mut entries = revealed.get_non_reactive();
+                                        entries.insert(id);
+                                        revealed.set(entries);
+                                    }),
+                                );
+                            } else {
+                                GalleryPage(photo, state, palette);
+                            }
                         },
                     );
                     let safe = Modifier::empty().fill_max_width().padding_each(
@@ -355,7 +420,7 @@ pub(crate) fn MediaGalleryDialog(
                         bottom,
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                         move || {
-                            if !item.caption.is_empty() {
+                            if !item.covered && !item.caption.is_empty() {
                                 TextWithOptions(
                                     item.caption.clone(),
                                     crate::glass::panel(Modifier::empty(), 16.0, palette.bubble_in)
@@ -371,6 +436,26 @@ pub(crate) fn MediaGalleryDialog(
                         },
                     );
                 },
+            );
+        },
+    );
+}
+
+#[composable]
+fn CoveredPage(message_id: i64, palette: CrangramPalette, reveal: Callback) {
+    BoxWithConstraints(
+        Modifier::empty()
+            .fill_max_size()
+            .test_tag(format!("gallery-reveal-{message_id}")),
+        move |scope| {
+            let bounds = scope.constraints();
+            crate::media_cards::MediaSpoilerVeil(
+                message_id,
+                bounds.max_width,
+                bounds.max_height,
+                0.0,
+                palette,
+                reveal.clone(),
             );
         },
     );
@@ -613,7 +698,15 @@ fn GalleryThumbTile(
             .clickable(move |_: Point| on_select()),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            if let Some(raw) = item.bytes.clone()
+            if item.covered {
+                Box(
+                    Modifier::empty()
+                        .fill_max_size()
+                        .test_tag(format!("gallery-covered-thumb-{}", item.message_id)),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || VectorIcon(IconKind::Eye, palette.text_secondary, 18.0),
+                );
+            } else if let Some(raw) = item.bytes.clone()
                 && !raw.is_empty()
             {
                 AsyncImage(
