@@ -2,7 +2,8 @@
 
 use coroflow::{MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
-    ClientCommand, OutboxStatus, ScheduledAction, ScheduledMessage, client::DraftTarget,
+    ClientCommand, OutboxStatus, ScheduleRepeat, ScheduledAction, ScheduledMessage,
+    client::DraftTarget,
 };
 
 use crate::data::TelegramRepository;
@@ -14,6 +15,8 @@ pub(crate) enum Selection {
     SendNow(ScheduledMessage),
     Delete(ScheduledMessage),
     Reschedule(ScheduledMessage),
+    Repeat(ScheduledMessage),
+    ConfirmRepeat(ScheduledMessage, Option<ScheduleRepeat>),
 }
 
 impl Selection {
@@ -23,6 +26,8 @@ impl Selection {
             | Self::Discard(row)
             | Self::SendNow(row)
             | Self::Delete(row)
+            | Self::Repeat(row)
+            | Self::ConfirmRepeat(row, _)
             | Self::Reschedule(row) => row,
         }
     }
@@ -90,6 +95,20 @@ impl OutboxViewModel {
         }
     }
 
+    fn accepts_repeat(&self, row: &ScheduledMessage, every: Option<ScheduleRepeat>) -> bool {
+        row.can_edit_repeat()
+            && row.repeat() != every
+            && (every.is_none() || self.account().value().is_some_and(|p| p.premium))
+    }
+
+    pub(crate) fn on_repeat(&self, every: Option<ScheduleRepeat>) {
+        if let Some(Selection::Repeat(row)) = self.selection.value() {
+            let next = (self.ready(&row) && self.accepts_repeat(&row, every))
+                .then_some(Selection::ConfirmRepeat(row, every));
+            self.selection.set(next);
+        }
+    }
+
     pub(crate) fn on_confirm(&self, time: Option<i32>) {
         let Some(choice) = self.selection.value() else {
             return;
@@ -100,6 +119,11 @@ impl OutboxViewModel {
         }
         let id = choice.message().id;
         match (choice, time) {
+            (Selection::ConfirmRepeat(original, every), None)
+                if self.accepts_repeat(&original, every) =>
+            {
+                self.dispatch(ScheduledAction::SetRepeat { original, every });
+            }
             (Selection::SendNow(_), None) => self.dispatch(ScheduledAction::SendNow(id)),
             (Selection::Discard(row), None) => self.dispatch(ScheduledAction::DiscardEdit(row)),
             (Selection::Delete(_), None) => self.dispatch(ScheduledAction::Delete(id)),
@@ -121,14 +145,10 @@ impl OutboxViewModel {
 }
 
 pub(crate) fn repeat_label(seconds: i32) -> &'static str {
-    crangram_client::ScheduleRepeat::ALL
-        .into_iter()
-        .find(|period| period.seconds() == seconds)
-        .map_or("Repeats", period_label)
+    ScheduleRepeat::from_seconds(seconds).map_or("Repeats", period_label)
 }
 
-pub(crate) fn period_label(period: crangram_client::ScheduleRepeat) -> &'static str {
-    use crangram_client::ScheduleRepeat;
+pub(crate) fn period_label(period: ScheduleRepeat) -> &'static str {
     match period {
         ScheduleRepeat::Daily => "Daily",
         ScheduleRepeat::Weekly => "Weekly",

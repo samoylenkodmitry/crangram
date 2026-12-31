@@ -120,7 +120,25 @@ pub(super) fn on_attachment_result(
     c.mark_dirty_slices(DirtySlices::BANNER);
 }
 
+// The write can outlive its sheet. Verify the next delivery against fresh history.
+#[derive(Clone, Copy)]
+pub(crate) struct RepeatCheck {
+    id: crate::ScheduledId,
+    topic_id: Option<i32>,
+    date: crate::ScheduleDate,
+    seconds: Option<i32>,
+}
+
+impl RepeatCheck {
+    fn confirmed(self, view: &ScheduledOutbox) -> bool {
+        view.messages.iter().any(|row| {
+            row.id == self.id && row.date == self.date && row.repeat_period == self.seconds
+        })
+    }
+}
+
 pub(super) struct Session {
+    repeat_check: Option<RepeatCheck>,
     pub(super) view: Arc<ScheduledOutbox>,
     pending: Option<i64>,
     changed_during_load: bool,
@@ -181,6 +199,7 @@ pub(super) fn fail(c: &mut TelegramClient, id: i64, reason: String) {
         && session.pending == Some(id)
     {
         session.pending = None;
+        session.repeat_check = None;
         Arc::make_mut(&mut session.view).status = OutboxStatus::Failed(reason);
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     } else {
@@ -192,7 +211,9 @@ pub(super) fn fail(c: &mut TelegramClient, id: i64, reason: String) {
 fn request(c: &mut TelegramClient, rpc: &impl TlFunction, status: OutboxStatus) {
     let Some(session) = &mut c.outbox else { return };
     let pending = match status {
-        OutboxStatus::Updating(id) => PendingRpc::ScheduledChange(session.view.chat, id),
+        OutboxStatus::Updating(id) => {
+            PendingRpc::ScheduledChange(session.view.chat, id, session.repeat_check)
+        }
         OutboxStatus::Loading => PendingRpc::ScheduledHistory,
         _ => return,
     };
@@ -203,7 +224,10 @@ fn request(c: &mut TelegramClient, rpc: &impl TlFunction, status: OutboxStatus) 
             session.pending = Some(id);
             status
         }
-        Err(reason) => OutboxStatus::Failed(reason),
+        Err(reason) => {
+            session.repeat_check = None;
+            OutboxStatus::Failed(reason)
+        }
     };
     c.mark_dirty_slices(DirtySlices::SCHEDULED);
 }
@@ -229,15 +253,18 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         };
         // A write outlives its sheet. A new snapshot could still show the pre-edit row.
         let outstanding = c.pending_rpcs.iter().find_map(|(&request, rpc)| match rpc {
-            PendingRpc::ScheduledChange(owner, id) if *owner == chat => Some((request, *id)),
+            PendingRpc::ScheduledChange(owner, id, check) if *owner == chat => {
+                Some((request, *id, check.filter(|r| r.topic_id == view.topic_id)))
+            }
             _ => None,
         });
-        if let Some((_, id)) = outstanding {
+        if let Some((_, id, _)) = outstanding {
             view.status = OutboxStatus::Updating(id);
         }
         c.outbox = Some(Session {
             view: Arc::new(view),
-            pending: outstanding.map(|(request, _)| request),
+            pending: outstanding.map(|(request, ..)| request),
+            repeat_check: outstanding.and_then(|(_, _, check)| check),
             changed_during_load: false,
         });
         if outstanding.is_none() {
@@ -262,9 +289,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         return;
     }
     let id = match &action {
-        ScheduledAction::Edit { original, .. } | ScheduledAction::DiscardEdit(original) => {
-            original.id
-        }
+        ScheduledAction::Edit { original, .. }
+        | ScheduledAction::SetRepeat { original, .. }
+        | ScheduledAction::DiscardEdit(original) => original.id,
         ScheduledAction::Refresh => return load(c, peer),
         ScheduledAction::Delete(id)
         | ScheduledAction::SendNow(id)
@@ -300,7 +327,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
             },
             updating,
         ),
-        ScheduledAction::Edit { .. } | ScheduledAction::Reschedule(_, _) => {
+        ScheduledAction::Edit { .. }
+        | ScheduledAction::SetRepeat { .. }
+        | ScheduledAction::Reschedule(_, _) => {
             let mut copy = None;
             let mut edit = messages::EditMessage {
                 no_webpage: false,
@@ -324,6 +353,32 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                         return;
                     }
                     edit.schedule_date = Some(at);
+                }
+                ScheduledAction::SetRepeat { original, every } if &original == row => {
+                    if !row.can_edit_repeat() || row.repeat() == every {
+                        return;
+                    }
+                    if every.is_some() && !c.is_premium() {
+                        c.status_banner =
+                            Some("Repeating messages require Telegram Premium.".into());
+                        c.mark_dirty_slices(DirtySlices::BANNER);
+                        return;
+                    }
+                    if validate_delivery(c, chat, row.date).is_err() {
+                        load(c, edit.peer);
+                        return;
+                    }
+                    edit.schedule_repeat_period = every.map(crate::ScheduleRepeat::seconds);
+                    edit.no_webpage = row.body.as_ref().is_some_and(|b| b.no_webpage);
+                    let check = RepeatCheck {
+                        id,
+                        topic_id: session.view.topic_id,
+                        date: row.date,
+                        seconds: edit.schedule_repeat_period,
+                    };
+                    if let Some(session) = &mut c.outbox {
+                        session.repeat_check = Some(check);
+                    }
                 }
                 ScheduledAction::Edit { original, text } if &original == row => {
                     if let crate::ScheduleDate::At(at) = row.date
@@ -376,6 +431,13 @@ pub(super) fn on_history(c: &mut TelegramClient, id: i64, body: &[u8]) {
     };
     if history.is_ok_and(|h| Arc::make_mut(&mut session.view).replace_history(h)) {
         session.pending = None;
+        if let Some(check) = session.repeat_check.take()
+            && !check.confirmed(&session.view)
+        {
+            Arc::make_mut(&mut session.view).status = OutboxStatus::Failed(
+                "Telegram did not confirm the new schedule. Refresh before retrying.".into(),
+            );
+        }
         scheduled_edits::reconcile(c, coverage);
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     } else {

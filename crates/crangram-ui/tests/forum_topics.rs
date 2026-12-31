@@ -479,6 +479,7 @@ fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
             text: "Reminder".into(),
             body: None,
             repeat_period: None,
+            album_id: None,
             invert_media: false,
         });
         state.outbox = Some(Arc::new(queue));

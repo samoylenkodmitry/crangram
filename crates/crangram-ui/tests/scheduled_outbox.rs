@@ -512,3 +512,149 @@ fn changed_scheduled_messages_allow_only_copy_or_confirmed_local_discard_of_the_
         [ScheduledAction::DiscardEdit(original)]
     );
 }
+
+fn premium_queue() -> AppSnapshot {
+    let mut snap = queue(OutboxStatus::Ready);
+    snap.profile = Some(crangram_client::AccountProfile {
+        user_id: 12,
+        premium: true,
+        ..Default::default()
+    });
+    snap
+}
+
+#[test]
+fn queued_repeat_change_requires_confirmation_and_supports_cancel() {
+    let (mut robot, actions) = record(premium_queue());
+    tap(&mut robot, "scheduled-repeat-42");
+    tap(&mut robot, "repeat-cancel");
+    tap(&mut robot, "scheduled-repeat-42");
+    assert!(robot.find_by_text("Weekly").click());
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-cancel");
+    assert!(actions.borrow().is_empty());
+}
+
+#[test]
+fn queued_repeat_updates_the_selected_message_without_rescheduling_it() {
+    use crangram_client::ScheduleRepeat::{Daily, Weekly};
+    for (current, label, every) in [
+        (None, "Weekly", Some(Weekly)),
+        (Some(Weekly), "Daily", Some(Daily)),
+        (Some(Daily), "Once", None),
+    ] {
+        let mut snap = premium_queue();
+        let original = &mut Arc::make_mut(snap.outbox.as_mut().expect("queue")).messages[0];
+        original.repeat_period = current.map(crangram_client::ScheduleRepeat::seconds);
+        let expected = ScheduledAction::SetRepeat {
+            original: original.clone(),
+            every,
+        };
+        let (mut robot, actions) = record(snap);
+        tap(&mut robot, "scheduled-repeat-42");
+        assert!(robot.find_by_text(label).click());
+        robot.wait_for_motion();
+        assert!(actions.borrow().is_empty());
+        if every.is_none() {
+            robot.find_by_text("Stop repeating").assert_exists();
+        }
+        tap(&mut robot, "scheduled-confirm");
+        assert_eq!(actions.borrow().as_slice(), [expected]);
+    }
+}
+
+#[test]
+fn queued_repeat_ignores_the_current_choice_and_hides_ineligible_actions() {
+    let mut album = premium_queue();
+    Arc::make_mut(album.outbox.as_mut().expect("queue")).messages[0].album_id = Some(7);
+    let mut online = premium_queue();
+    Arc::make_mut(online.outbox.as_mut().expect("queue")).messages[0].date =
+        ScheduleDate::WhenOnline;
+    let mut recovery = premium_queue();
+    Arc::make_mut(recovery.outbox.as_mut().expect("queue")).messages[0]
+        .body
+        .as_mut()
+        .expect("body")
+        .recovery = Some(crangram_client::ScheduledRecovery::Resume("Local".into()));
+    for snap in [album, online, recovery, queue(OutboxStatus::Ready)] {
+        let (mut robot, _) = record(snap);
+        assert!(!robot.find_by_tag("scheduled-repeat-42").exists());
+    }
+    let (mut robot, actions) = record(premium_queue());
+    tap(&mut robot, "scheduled-repeat-42");
+    assert!(robot.find_by_text("Once").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("scheduled-confirm").exists());
+    assert!(actions.borrow().is_empty());
+}
+
+#[test]
+fn queued_repeat_confirmation_invalidates_when_the_server_changes_the_message() {
+    let snap = premium_queue();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::Scheduled(_, ScheduledAction::SetRepeat { .. })
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    tap(&mut robot, "scheduled-repeat-42");
+    assert!(robot.find_by_text("Weekly").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("scheduled-confirm").assert_exists();
+    let mut next = snap;
+    Arc::make_mut(next.outbox.as_mut().expect("queue")).messages[0].text =
+        "Edited elsewhere".into();
+    updates.set(next);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("scheduled-confirm").exists());
+    robot.find_by_text("Edited elsewhere").assert_exists();
+}
+
+#[test]
+fn queued_repeat_keeps_the_last_message_in_view_after_leaving_the_picker() {
+    let mut snap = premium_queue();
+    let queue = Arc::make_mut(snap.outbox.as_mut().expect("schedule"));
+    let template = queue.messages[0].clone();
+    queue.messages = (1..=20)
+        .map(|id| crangram_client::ScheduledMessage {
+            id: ScheduledId(id),
+            text: format!("Reminder number {id}").into(),
+            ..template.clone()
+        })
+        .collect();
+    let (mut robot, actions) = record(snap);
+    robot.set_viewport(320, 480);
+    robot.wait_for_motion();
+    let list = robot
+        .find_by_tag("scheduled-outbox")
+        .bounds()
+        .expect("outbox");
+    let x = list.x + list.width / 2.0;
+    for _ in 1..=20 {
+        if robot
+            .find_by_tag("scheduled-repeat-20")
+            .center()
+            .is_some_and(|point| point.y < list.y + list.height * 0.9 && point.y > list.y)
+        {
+            break;
+        }
+        robot.mouse_move(x, list.y + list.height / 2.0);
+        robot.shell_mut().pointer_scrolled(0.0, -list.height / 2.0);
+        robot.wait_for_motion();
+    }
+    tap(&mut robot, "scheduled-repeat-20");
+    assert!(robot.find_by_text("Daily").click());
+    robot.wait_for_motion();
+    let confirm = robot
+        .find_by_tag("scheduled-confirm")
+        .bounds()
+        .expect("last item confirmation");
+    assert!(confirm.y >= list.y && confirm.y + confirm.height <= list.y + list.height);
+    tap(&mut robot, "scheduled-confirm");
+    assert!(
+        matches!(actions.borrow().as_slice(), [ScheduledAction::SetRepeat { original, .. }] if original.id == ScheduledId(20))
+    );
+}

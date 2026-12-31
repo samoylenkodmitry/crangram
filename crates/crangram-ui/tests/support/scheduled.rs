@@ -26,6 +26,7 @@ pub(super) fn queue(status: OutboxStatus) -> AppSnapshot {
                 no_webpage: false,
             }),
             repeat_period: None,
+            album_id: None,
             invert_media: false,
         }],
     }));
