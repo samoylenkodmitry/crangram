@@ -51,6 +51,7 @@ use cranpose_coroflow::{
 
 use crate::{
     arrivals::Arrivals,
+    bubble_avatar::BubbleAvatar,
     bubble_look::BubbleLook,
     chat_bars::{
         InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar, SelectionBarProps,
@@ -2739,8 +2740,6 @@ fn SenderAvatar(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    // Glass stands out over the edge of the picture by this much.
-    const RIM: f32 = 3.0;
     let look = BubbleLook::current();
     let size = look.avatar;
     Box(
@@ -2765,11 +2764,11 @@ fn SenderAvatar(
                 place,
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    Avatar(
+                    BubbleAvatar(
                         name.clone(),
                         AvatarSpec {
                             color_index: colour as u8,
-                            size: if look.is_drop { size - 2.0 * RIM } else { size },
+                            size,
                             online: false,
                             is_secret: false,
                             ring_color: palette.sidebar_bg,
@@ -2778,7 +2777,6 @@ fn SenderAvatar(
                         },
                         palette,
                     );
-                    crate::glass::Bubble(size, palette);
                 },
             );
         },

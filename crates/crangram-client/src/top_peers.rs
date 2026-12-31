@@ -93,6 +93,8 @@ pub struct TopPeerEntry {
     pub avatar_color: u8,
     /// Cached avatar image bytes when already downloaded.
     pub avatar_bytes: Option<SharedBytes>,
+    /// Whether the person is online now.
+    pub online: bool,
     /// Server-computed recency/frequency score (higher is more frequent).
     pub rating: f64,
 }

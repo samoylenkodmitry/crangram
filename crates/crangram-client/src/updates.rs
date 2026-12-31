@@ -1490,7 +1490,12 @@ pub fn extract_dialog_summary(
         return None;
     };
     let id = peer_to_chat_id(&d.peer);
-    let title = peer_display_name(users, chats, &d.peer);
+    let is_self = matches!(&d.peer, enums::Peer::User(u) if users.get(&u.user_id).is_some_and(|r| r.is_self));
+    let title = if is_self {
+        DialogSummary::SAVED.to_owned()
+    } else {
+        peer_display_name(users, chats, &d.peer)
+    };
     let (
         username,
         online,
@@ -1519,7 +1524,7 @@ pub fn extract_dialog_summary(
             |r| {
                 let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
                 let subtitle = if r.is_self {
-                    "Saved Messages".to_owned()
+                    DialogSummary::SAVED.to_owned()
                 } else {
                     r.status_label.clone()
                 };

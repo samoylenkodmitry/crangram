@@ -7655,7 +7655,7 @@ impl TelegramClient {
             self.cached_snapshot
                 .contacts_sync
                 .clone_from(&self.contacts_sync);
-            self.cached_snapshot.top_peers.clone_from(&self.top_peers);
+            self.cached_snapshot.top_peers = top_peers::visible(self);
             let now_secs = cranpose_services::unix_time_secs() as i32;
             self.cached_snapshot.archived_mentions = archive_snooze::archived_mentions(self);
             self.cached_snapshot.dialog_snooze_deadlines =

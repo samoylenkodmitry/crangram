@@ -28,6 +28,7 @@ fn sample_top_peers() -> TopPeersState {
                 username: Some("alice".into()),
                 avatar_color: 1,
                 avatar_bytes: None,
+                online: false,
                 rating: 9.5,
             },
             TopPeerEntry {
@@ -37,6 +38,7 @@ fn sample_top_peers() -> TopPeersState {
                 username: Some("rustnews".into()),
                 avatar_color: 3,
                 avatar_bytes: None,
+                online: false,
                 rating: 5.0,
             },
         ],

@@ -143,6 +143,7 @@ pub(crate) fn on_top_peers_result(
                             title,
                             username,
                             avatar_color: (key.unsigned_abs() % 7) as u8,
+                            online: false,
                             avatar_bytes: None,
                             rating,
                         },
@@ -564,6 +565,17 @@ fn rebuild_display_peers(c: &mut TelegramClient) {
             .then_with(|| a.title.cmp(&b.title))
     });
     c.top_peers.peers = peers;
+}
+
+/// The frequent contacts as the screen shows them, with who is online now.
+pub(super) fn visible(c: &TelegramClient) -> TopPeersState {
+    let mut state = c.top_peers.clone();
+    for entry in &mut state.peers {
+        if let ChatId::User(id) = entry.chat_id {
+            entry.online = c.users.get(&id).is_some_and(|user| user.online);
+        }
+    }
+    state
 }
 
 fn has_pending_mutations(c: &TelegramClient) -> bool {

@@ -19,6 +19,8 @@ pub(crate) enum LineIcon {
     Cup,
     Sort,
     Plus,
+    Bookmark,
+    Cross,
 }
 
 /// One stroke of a pen.
@@ -54,6 +56,8 @@ impl LineIcon {
             Self::Cup => "Small talk",
             Self::Sort => "Order of topics",
             Self::Plus => "New",
+            Self::Bookmark => "Saved",
+            Self::Cross => "Close",
         }
     }
 
@@ -68,6 +72,8 @@ impl LineIcon {
             Self::Cup => CUP,
             Self::Sort => SORT,
             Self::Plus => PLUS,
+            Self::Bookmark => BOOKMARK,
+            Self::Cross => CROSS,
         }
     }
 
@@ -252,4 +258,21 @@ const SORT: &[Mark] = &[
 const PLUS: &[Mark] = &[
     Drawn(&[M(12.0, 3.6), L(12.0, 20.4)]),
     Drawn(&[M(3.6, 12.0), L(20.4, 12.0)]),
+];
+
+const BOOKMARK: &[Mark] = &[Drawn(&[
+    M(8.0, 3.4),
+    L(16.0, 3.4),
+    C(17.5, 3.4, 18.4, 4.3, 18.4, 5.8),
+    L(18.4, 20.8),
+    L(12.0, 15.8),
+    L(5.6, 20.8),
+    L(5.6, 5.8),
+    C(5.6, 4.3, 6.5, 3.4, 8.0, 3.4),
+    Z,
+])];
+
+const CROSS: &[Mark] = &[
+    Drawn(&[M(4.4, 4.4), L(19.6, 19.6)]),
+    Drawn(&[M(19.6, 4.4), L(4.4, 19.6)]),
 ];

@@ -96,6 +96,8 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId) {
                     title: entry.title.clone(),
                     avatar_color: entry.avatar_color,
                     avatar_bytes: entry.avatar_bytes.clone(),
+                    detail: entry.username.as_ref().map(|name| format!("@{name}")),
+                    is_saved: false,
                 })
         })
         .or_else(|| {
