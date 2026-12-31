@@ -150,13 +150,20 @@ pub(super) fn handle_send_text(
         });
     // Remember the range and a digest of the formatted selection. The source
     // text stays in chat history and must still match at retry time.
-    let anchor = quote
-        .as_ref()
-        .filter(|_| reply_to_id.is_some() && schedule.is_none())
-        .map(crate::storage::outbox::QuoteAnchor::capture);
-    let (reply_to, reply_preview) = if let Some(selection) = &external {
+    let anchor = if let Some(selection) = &external {
+        Some(crate::storage::outbox::QuoteAnchor::cross_chat(selection))
+    } else {
+        quote
+            .as_ref()
+            .filter(|_| reply_to_id.is_some() && schedule.is_none())
+            .map(crate::storage::outbox::QuoteAnchor::capture)
+    };
+    let (reply_to, reply_preview) = if let Some(selection) = external {
         match super::quoted_reply::prepare(c, chat, selection) {
-            Ok((header, excerpt)) => (header, Some(excerpt)),
+            Ok(verified) => {
+                let (header, excerpt) = verified.into_parts(c);
+                (header, Some(excerpt))
+            }
             Err(reason) => return DispatchFeedback::rejected(c, reason.into()),
         }
     } else {
@@ -186,8 +193,7 @@ pub(super) fn handle_send_text(
     };
     req.effect = armed_effect;
     let layout = preview.layout();
-    // Cross-chat replies need the separate source peer and its permissions.
-    let options = if schedule.is_none() && external.is_none() {
+    let options = if schedule.is_none() {
         Some(crate::storage::outbox::Options {
             silent: req.silent,
             send_as: req.send_as.as_ref().and_then(|sender| {
@@ -216,10 +222,7 @@ pub(super) fn handle_send_text(
             DispatchFeedback::KeepDraft
         };
     }
-    let selection = external
-        .map(super::outgoing::QuoteCheck::External)
-        .or_else(|| anchor.map(super::outgoing::QuoteCheck::Local));
-    let body = match req.submit_now(c, target, random_id, layout, selection) {
+    let body = match req.submit_now(c, target, random_id, layout, anchor) {
         Ok(sent) => sent,
         Err(reason) => return DispatchFeedback::rejected(c, reason),
     };

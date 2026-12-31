@@ -129,7 +129,7 @@ impl ClockProvider for ResumedClock {
     }
 }
 
-fn accepted() -> Reply {
+pub(super) fn accepted() -> Reply {
     Reply::Result(
         types::UpdateShortSentMessage {
             out: true,

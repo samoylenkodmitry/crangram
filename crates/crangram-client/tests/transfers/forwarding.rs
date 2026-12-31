@@ -458,6 +458,8 @@ fn forward_respects_author_caption_permissions_and_partial_failure_summary() {
     assert_eq!(sent[2], (Some(89), vec![21], true, false));
 }
 
+mod recovery;
+
 fn selected_passage() -> crangram_client::SelectedQuote {
     let rich = crangram_client::parse_markdown("🦀 цитата **цитата**");
     let excerpt = crangram_client::MessageQuote::selected(
@@ -486,6 +488,15 @@ fn quoted_message() -> enums::Message {
 }
 
 fn quote_client(sent: Arc<Mutex<Vec<functions::messages::SendMessage>>>) -> SignedIn {
+    quoted_history(move |req| {
+        sent.lock().expect("send log").push(req);
+        Reply::Result(empty_updates())
+    })
+}
+
+fn quoted_history(
+    mut send: impl FnMut(functions::messages::SendMessage) -> Reply + Send + 'static,
+) -> SignedIn {
     let mut app = SignedIn::new(move |body| {
         if let Ok(req) = functions::messages::GetDialogs::from_bytes(body)
             && req.folder_id != Some(1)
@@ -506,8 +517,7 @@ fn quote_client(sent: Arc<Mutex<Vec<functions::messages::SendMessage>>>) -> Sign
             );
         }
         if let Ok(req) = functions::messages::SendMessage::from_bytes(body) {
-            sent.lock().expect("send log").push(req);
-            return Reply::Result(empty_updates());
+            return send(req);
         }
         assert!(functions::messages::ForwardMessages::from_bytes(body).is_err());
         Reply::Silence

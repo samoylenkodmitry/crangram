@@ -839,6 +839,63 @@ fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
 }
 
 #[test]
+fn the_source_link_and_retry_address_the_restored_row_without_changing_the_draft() {
+    let mut snapshot = conversation();
+    let msg = &mut snapshot.active_messages[0];
+    msg.delivery = crangram_client::DeliveryState::Unconfirmed;
+    msg.id = -71;
+    msg.reply_preview = Some(crangram_client::ReplyExcerpt {
+        text: "Open original to check quote".into(),
+        source: Some(
+            crangram_client::QuoteSource {
+                chat: crangram_client::ChatId::Channel(37),
+                message_id: Some(42),
+                author: "Reading group".into(),
+            }
+            .into(),
+        ),
+        todo_item_id: None,
+    });
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let mut robot = render(snapshot, move |command| {
+        if matches!(
+            command,
+            ClientCommand::OpenQuotedMessage { .. }
+                | ClientCommand::RecoverMessage { .. }
+                | ClientCommand::SendText { .. }
+                | ClientCommand::JumpToMessage { .. }
+        ) {
+            sink.borrow_mut().push(command);
+        }
+    });
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    let draft = editor_text(&mut robot);
+    robot.find_by_text("Delivery unconfirmed").assert_exists();
+    robot.find_by_text("Reading group").assert_exists();
+    assert!(robot.find_by_tag("quoted-source--71").click());
+    robot.wait_for_idle();
+    assert!(robot.find_by_tag("retry-message").click());
+    robot.wait_for_idle();
+    assert!(matches!(
+        log.borrow().as_slice(),
+        [
+            ClientCommand::OpenQuotedMessage {
+                chat: CHAT,
+                message_id: -71
+            },
+            ClientCommand::RecoverMessage {
+                chat: CHAT,
+                random_id: -71,
+                action: crangram_client::MessageRecovery::Retry
+            },
+        ]
+    ));
+    assert_eq!(editor_text(&mut robot), draft);
+}
+
+#[test]
 fn media_lost_receipt_retry_checks_the_file_and_the_newer_draft_on_narrow_screens() {
     let mut snap = conversation();
     snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::Document {

@@ -35,6 +35,7 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
                 if let Some(effect) = options.effect {
                     effects_dice_emoji::record_message_effect(c, chat, random_id, effect);
                 }
+                row.reply_preview = super::quote::restored_link(c, options.quote);
                 Submission::Restored(options)
             }
             outbox::Content::Document(file, mut attachment) => {
@@ -64,7 +65,7 @@ pub(super) fn restored_request(
     target: DraftTarget,
     row: &ChatMessage,
     options: &outbox::Options,
-    quote: Option<crate::MessageQuote>,
+    reply: Option<crangram_tl::api::enums::InputReplyTo>,
 ) -> Result<TextRequest, String> {
     let chat = target.chat;
     let peer = c
@@ -87,10 +88,6 @@ pub(super) fn restored_request(
     } else {
         SendDeliveryMode::Normal
     };
-    let mut reply = target.reply_header(row.reply_to_id);
-    if let Some(quote) = quote {
-        quote.apply_with_users(&mut reply, |uid| c.input_user_for(uid));
-    }
     let mut request =
         messaging::text_request(peer, row.text.clone(), entities, reply, row.id, mode);
     request.clear_draft = false;

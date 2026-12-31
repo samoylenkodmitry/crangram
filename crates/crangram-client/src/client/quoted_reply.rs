@@ -15,7 +15,7 @@ fn peer(c: &TelegramClient, chat: ChatId) -> Option<enums::InputPeer> {
     Some(peer)
 }
 
-pub(super) fn validate<'a>(
+fn validate<'a>(
     c: &'a TelegramClient,
     destination: ChatId,
     selection: &SelectedQuote,
@@ -39,24 +39,49 @@ pub(super) fn validate<'a>(
     if crate::updates::chat_protected(source, &c.chats) {
         return Err("This chat protects its messages.");
     }
+    if !super::quote_jump::accessible(c, source) {
+        return Err("The source chat is unavailable.");
+    }
     let source_peer = peer(c, source).ok_or("The source chat is unavailable.")?;
     Ok((original, source_peer))
+}
+
+// Snapshot refreshes only need the excerpt. Encode the entities at submission.
+pub(super) struct VerifiedQuote {
+    header: Option<enums::InputReplyTo>,
+    quote: crate::MessageQuote,
+    pub(super) excerpt: ReplyExcerpt,
+}
+
+impl VerifiedQuote {
+    pub(super) fn local(header: Option<enums::InputReplyTo>, quote: crate::MessageQuote) -> Self {
+        Self {
+            header,
+            excerpt: quote.text().into(),
+            quote,
+        }
+    }
+
+    pub(super) fn into_parts(
+        mut self,
+        c: &TelegramClient,
+    ) -> (Option<enums::InputReplyTo>, ReplyExcerpt) {
+        self.quote
+            .apply_with_users(&mut self.header, |id| c.input_user_for(id));
+        (self.header, self.excerpt)
+    }
 }
 
 pub(super) fn prepare(
     c: &TelegramClient,
     destination: ChatId,
-    selection: &SelectedQuote,
-) -> Result<(Option<enums::InputReplyTo>, ReplyExcerpt), &'static str> {
-    let (original, source_peer) = validate(c, destination, selection)?;
+    selection: SelectedQuote,
+) -> Result<VerifiedQuote, &'static str> {
+    let (original, source_peer) = validate(c, destination, &selection)?;
     let mut header = messaging::reply_header(Some(selection.message_id), None);
     if let Some(enums::InputReplyTo::Message(reply)) = &mut header {
         reply.reply_to_peer_id = Some(source_peer);
     }
-    selection
-        .excerpt
-        .clone()
-        .apply_with_users(&mut header, |id| c.input_user_for(id));
     let author = if original.sender_name.is_empty() {
         messaging::dialog_title_for(c, selection.source)
     } else {
@@ -71,5 +96,9 @@ pub(super) fn prepare(
         })),
         todo_item_id: None,
     };
-    Ok((header, preview))
+    Ok(VerifiedQuote {
+        header,
+        quote: selection.excerpt,
+        excerpt: preview,
+    })
 }

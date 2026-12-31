@@ -5,7 +5,7 @@ mod document;
 pub(super) use document::pending_document;
 mod parts;
 mod quote;
-pub(super) use quote::{QuoteCheck, refresh_quotes};
+pub(super) use quote::refresh_quotes;
 mod restore;
 use crangram_tl::api::functions::messages::SendMedia;
 use parts::{Retention, Source};
@@ -20,7 +20,11 @@ use crate::{
 };
 
 enum Submission {
-    Text(TextRequest, Option<PreviewLayout>, Option<QuoteCheck>),
+    Text(
+        TextRequest,
+        Option<PreviewLayout>,
+        Option<storage::outbox::QuoteAnchor>,
+    ),
     Restored(storage::outbox::Options),
     RestoredDocument(storage::outbox::document::Document),
     Upload(SendMedia, Option<Source>),
@@ -100,7 +104,7 @@ impl PendingOutgoing {
         target: DraftTarget,
         request: TextRequest,
         preview: Option<PreviewLayout>,
-        selection: Option<QuoteCheck>,
+        selection: Option<storage::outbox::QuoteAnchor>,
     ) -> Self {
         Self {
             chat: target.chat,
@@ -308,7 +312,11 @@ pub(super) fn recover(
             return;
         }
     };
-    let quote = match request.validate_quote(c, chat, &rows[index]) {
+    let target = DraftTarget {
+        chat,
+        topic_id: pending.topic_id,
+    };
+    let quote = match request.validate_quote(c, target, &rows[index]) {
         Ok(quote) => quote,
         Err(reason) => {
             c.status_banner = Some(reason.into());
@@ -316,10 +324,12 @@ pub(super) fn recover(
             return;
         }
     };
-    let excerpt = quote.as_ref().map(|q| crate::ReplyExcerpt::from(q.text()));
-    let target = DraftTarget {
-        chat,
-        topic_id: pending.topic_id,
+    let (reply, excerpt) = match quote {
+        Some(verified) => {
+            let (reply, excerpt) = verified.into_parts(c);
+            (reply, Some(excerpt))
+        }
+        None => (target.reply_header(rows[index].reply_to_id), None),
     };
     let mut resumed = None;
     let (result, rpc) = match request {
@@ -332,7 +342,7 @@ pub(super) fn recover(
             },
         ),
         Submission::Restored(options) => {
-            let result = restored_request(c, target, &rows[index], options, quote)
+            let result = restored_request(c, target, &rows[index], options, reply)
                 .and_then(|req| req.send(&mut c.link));
             (
                 result,
