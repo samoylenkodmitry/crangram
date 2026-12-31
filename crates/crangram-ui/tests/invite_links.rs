@@ -247,3 +247,71 @@ fn join_request_search_hides_old_results_and_bulk_actions_while_filtering() {
     assert!(robot.find_by_tag("join-requests-approve-all").exists());
     assert!(!robot.find_by_text("Confirm Approve All").exists());
 }
+
+#[test]
+fn join_request_search_can_reach_page_two_and_approve_its_last_row_on_a_phone() {
+    let chat = ChatId::Group(415);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(chat));
+    let mut page = ChatInvitesState::for_chat(chat);
+    page.request_query = "Ada".into();
+    page.has_more_requests = true;
+    page.pending_requests_total = 51;
+    let request = |user_id| PendingJoinRequestView {
+        user_id,
+        name: format!("Ada {user_id}"),
+        username: None,
+        about: None,
+        date: 1_700_000_000,
+        via_chatlist: false,
+    };
+    page.pending_requests = (1..=50).map(request).collect();
+    snap.chat_invites = Some(page.clone());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&events);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let preview = crangram_ui::PreviewCommands::new(move |cmd| log.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), preview, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("invites-tab-requests").click());
+    robot.wait_for_motion();
+
+    let reveal = |robot: &mut support::Robot, tag: &str| {
+        let center = robot
+            .find_by_tag("chat-invites-sheet")
+            .center()
+            .expect("sheet");
+        let button = robot.find_by_tag(tag).center().expect("action");
+        robot.mouse_move(center.x, center.y);
+        robot.shell_mut().pointer_scrolled(0.0, center.y - button.y);
+        robot.wait_for_motion();
+        let visible = robot.find_by_tag(tag).bounds().expect("visible action");
+        assert!(
+            visible.y >= 0.0 && visible.y + visible.height <= 568.0,
+            "{visible:?}"
+        );
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    };
+    reveal(&mut robot, "invites-load-more-requests");
+    assert!(events.borrow().iter().any(
+        |cmd| matches!(cmd, ClientCommand::LoadMoreJoinRequests { chat: target } if *target == chat)
+    ));
+    page.pending_requests.push(request(51));
+    page.has_more_requests = false;
+    snap.chat_invites = Some(page);
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("invites-load-more-requests").exists());
+    reveal(&mut robot, "join-request-approve-51");
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::DecideJoinRequest {
+        chat: target, user_id: 51, decision: JoinRequestDecision::Approve,
+    } if *target == chat))
+    );
+}

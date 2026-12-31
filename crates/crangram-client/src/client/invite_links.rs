@@ -196,12 +196,19 @@ pub(crate) fn handle_search_join_requests(c: &mut TelegramClient, chat: ChatId, 
     } else {
         term.clone_into(&mut state.request_query);
     }
+    state.status_message = None;
+    replace_request_page(c, chat);
+}
+
+fn replace_request_page(c: &mut TelegramClient, chat: ChatId) {
+    let Some(state) = c.chat_invites.as_mut().filter(|s| s.chat == chat) else {
+        return;
+    };
     state.pending_requests.clear();
     state.pending_requests_total = 0;
     state.has_more_requests = false;
     state.loading = true;
     state.loading_more = false;
-    state.status_message = None;
     state.error = None;
     cancel_request_pages(&mut c.pending_rpcs);
     if !c.link.is_ready() {
@@ -752,6 +759,16 @@ pub(crate) fn on_decide_join_request_result(
             JoinRequestDecision::Approve => "Join request approved".into(),
             JoinRequestDecision::Decline => "Join request declined".into(),
         });
+        // A reviewed requester can no longer serve as the cursor for the remaining list.
+        if before == 1
+            && state.pending_requests.is_empty()
+            && state.has_more_requests
+            && !state.loading
+            && !state.loading_more
+        {
+            replace_request_page(c, pending.chat);
+            return;
+        }
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
