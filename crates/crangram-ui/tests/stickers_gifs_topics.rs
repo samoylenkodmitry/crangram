@@ -128,6 +128,7 @@ fn a_forum_topic_and_group_seen_by_dispatch_commands() {
     snap.forum_topics = vec![
         ForumTopicSummary {
             mute_override: false,
+            snooze_until: None,
             muted: false,
             draft: None,
             id: 1,
@@ -145,6 +146,7 @@ fn a_forum_topic_and_group_seen_by_dispatch_commands() {
         },
         ForumTopicSummary {
             mute_override: false,
+            snooze_until: None,
             muted: false,
             draft: None,
             id: 42,

@@ -110,6 +110,107 @@ fn forum_topic_mutes_use_the_topic_peer_and_leave_the_rest_of_the_chat_alone() {
 }
 
 #[test]
+fn timed_mutes_update_only_the_acknowledged_topic_and_restore_group_settings() {
+    use crangram_client::SnoozeDuration;
+    use cranpose_services::unix_time_secs;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&sent);
+    let mut app = open(move |query| {
+        if let Ok(req) = functions::account::UpdateNotifySettings::from_bytes(query) {
+            let enums::InputNotifyPeer::InputNotifyForumTopic(topic) = req.peer else {
+                panic!("topic snooze changed the whole forum");
+            };
+            assert_eq!(topic.top_msg_id, GROUP);
+            assert!(
+                matches!(topic.peer, enums::InputPeer::Channel(peer) if peer.channel_id == FORUM)
+            );
+            let mut log = lock(&recorded);
+            log.push(req.settings.mute_until);
+            // The second edit is refused. The first deadline must survive.
+            return Reply::Result((log.len() != 2).to_bytes());
+        }
+        Reply::Silence
+    });
+    let mut accepted = None;
+    for (index, duration) in [
+        SnoozeDuration::OneHour,
+        SnoozeDuration::TwoDays,
+        SnoozeDuration::EightHours,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let earliest = duration.mute_until(unix_time_secs() as i32);
+        perform(&mut app, GROUP, TopicAction::Snooze(duration));
+        let latest = duration.mute_until(unix_time_secs() as i32);
+        let until = lock(&sent)[index].expect("timed request");
+        assert!((earliest..=latest).contains(&until));
+        if index != 1 {
+            accepted = Some(until);
+        }
+        let state = app.client.snapshot_ref();
+        assert!(!state.dialogs[0].muted);
+        for row in &state.forum_topics {
+            assert_eq!(row.muted, row.id == GROUP);
+            assert_eq!(
+                row.snooze_until,
+                if row.id == GROUP { accepted } else { None }
+            );
+        }
+    }
+    perform(&mut app, GROUP, TopicAction::UseGroupSettings);
+    assert_eq!(lock(&sent).last(), Some(&None));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_topics
+            .iter()
+            .all(|row| !row.muted && !row.mute_override && row.snooze_until.is_none())
+    );
+}
+
+#[test]
+fn topic_rows_inherit_the_actual_parent_alert_policy_after_a_reset() {
+    let mut app = open(|query| {
+        if calls::<functions::account::UpdateNotifySettings>(query) {
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    let mut settings = super::dialogs::settings(0);
+    settings.mute_until = None;
+    settings.silent = Some(true);
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NotifySettings(types::UpdateNotifySettings {
+                peer: enums::NotifyPeer::NotifyPeer(types::NotifyPeer {
+                    peer: super::dialogs::forum_peer(),
+                }),
+                notify_settings: settings,
+            }),
+            date: 0,
+        }
+        .to_bytes(),
+    );
+    assert!(app.client.snapshot_ref().dialogs[0].muted);
+    perform(&mut app, GROUP, TopicAction::Unmute);
+    let rows = &app.client.snapshot_ref().forum_topics;
+    assert!(rows.iter().any(|row| row.id == GROUP && !row.muted));
+    assert!(
+        rows.iter().any(|row| row.id == GENERAL && row.muted),
+        "a sibling must inherit silent alerts"
+    );
+    perform(&mut app, GROUP, TopicAction::UseGroupSettings);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_topics
+            .iter()
+            .all(|row| row.muted && !row.mute_override)
+    );
+}
+
+#[test]
 fn a_topic_read_and_a_remote_general_read_decrement_the_forum_once_each() {
     let mut app = open(|query| {
         if let Ok(req) = functions::messages::ReadDiscussion::from_bytes(query) {

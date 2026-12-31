@@ -21,6 +21,7 @@ const FORUM: ChatId = ChatId::Channel(700);
 fn topic(id: i32, title: &str) -> ForumTopicSummary {
     ForumTopicSummary {
         mute_override: false,
+        snooze_until: None,
         muted: false,
         draft: None,
         id,
@@ -493,6 +494,51 @@ fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
         assert!(!view.robot.find_by_tag("scheduled-confirm").exists());
         view.tap("scheduled-delete-6");
         view.robot.find_by_tag("scheduled-confirm").assert_exists();
+    }
+}
+
+#[test]
+fn topic_snooze_uses_the_touched_topic_and_keeps_the_list_open() {
+    use crangram_client::{SnoozeDuration, TopicAction};
+    for (tag, duration) in [
+        ("topic-snooze-1h", SnoozeDuration::OneHour),
+        ("topic-snooze-8h", SnoozeDuration::EightHours),
+        ("topic-snooze-2d", SnoozeDuration::TwoDays),
+    ] {
+        let mut snap = forum();
+        let topic = &mut snap.forum_topics[1];
+        topic.muted = true;
+        topic.mute_override = true;
+        topic.snooze_until =
+            Some(SnoozeDuration::OneHour.mute_until(cranpose_services::unix_time_secs() as i32));
+        let mut view = open(snap);
+        view.robot.set_viewport(320, 640);
+        view.robot.wait_for_motion();
+        view.robot
+            .shell_mut()
+            .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+        assert!(view.robot.find_by_tag("forum-topic-42").long_press());
+        view.robot.wait_for_motion();
+        view.robot.find_by_tag("topic-snooze-badge").assert_exists();
+        let pill = view.robot.find_by_tag(tag).bounds().expect("timed choice");
+        assert!(pill.x >= 0.0 && pill.x + pill.width <= 320.0);
+        assert!(view.robot.find_by_tag(tag).click());
+        view.robot.wait_for_motion();
+        assert!(view.shows_topics());
+        assert!(!view.robot.find_by_tag("row-action-menu").exists());
+        let sent = view.sent.borrow();
+        let actions: Vec<_> = sent
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::TopicAction {
+                    chat,
+                    topic_id,
+                    action,
+                } => Some((*chat, *topic_id, *action)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actions, [(FORUM, 42, TopicAction::Snooze(duration))]);
     }
 }
 

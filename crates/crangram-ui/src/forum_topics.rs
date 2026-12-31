@@ -81,6 +81,7 @@ pub(crate) fn ForumTopicsPage(
         let unread = row.unread_count > 0;
         let muted = row.muted;
         let mute_override = row.mute_override;
+        let snooze_until = row.snooze_until;
         let pinned = row.pinned;
         let closed = row.closed;
         let is_general = id == TopicHistory::GENERAL;
@@ -134,6 +135,12 @@ pub(crate) fn ForumTopicsPage(
                         },
                     );
                 }
+                crate::dialog_snooze::SnoozeControls(
+                    crate::dialog_snooze::SnoozeSurface::Topic,
+                    snooze_until,
+                    palette,
+                    move |duration| run(TopicAction::Snooze(duration)),
+                );
                 let edit_title = row_title.clone();
                 QuickMenuItem(IconKind::Edit, "Edit topic", palette, move || {
                     menu.set(None);

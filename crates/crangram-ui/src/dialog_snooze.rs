@@ -102,12 +102,40 @@ pub(crate) fn SnoozeChoicesSection(
     if chat_id.is_secret() {
         return;
     }
+    SnoozeControls(
+        SnoozeSurface::Dialog,
+        mute_until,
+        palette,
+        move |duration| {
+            vm.get().on_snooze(chat_id, duration);
+            on_dismiss.call();
+        },
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum SnoozeSurface {
+    Dialog,
+    Topic,
+}
+
+#[composable]
+pub(crate) fn SnoozeControls(
+    surface: SnoozeSurface,
+    mute_until: Option<i32>,
+    palette: CrangramPalette,
+    on_select: impl Fn(SnoozeDuration) + Clone + 'static,
+) {
+    let prefix = match surface {
+        SnoozeSurface::Dialog => "dialog-snooze",
+        SnoozeSurface::Topic => "topic-snooze",
+    };
     let badge = mute_until.and_then(format_snooze_label_now);
     Column(
         Modifier::empty()
             .fill_max_width()
             .padding_symmetric(6.0, 4.0)
-            .test_tag("dialog-snooze-section"),
+            .test_tag(format!("{prefix}-section")),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             let badge_hdr = badge.clone();
@@ -125,7 +153,7 @@ pub(crate) fn SnoozeChoicesSection(
                     if let Some(label) = badge_hdr.clone() {
                         Text(
                             label,
-                            Modifier::empty().test_tag("dialog-snooze-badge"),
+                            Modifier::empty().test_tag(format!("{prefix}-badge")),
                             text_style(11.5, FontWeight::MEDIUM, palette.accent_text),
                         );
                     }
@@ -133,56 +161,53 @@ pub(crate) fn SnoozeChoicesSection(
             );
 
             SnoozeRow(
-                chat_id,
+                prefix,
                 &[
-                    ("1h", SnoozeDuration::OneHour, "dialog-snooze-1h"),
-                    ("8h", SnoozeDuration::EightHours, "dialog-snooze-8h"),
-                    ("2d", SnoozeDuration::TwoDays, "dialog-snooze-2d"),
+                    ("1h", SnoozeDuration::OneHour, "1h"),
+                    ("8h", SnoozeDuration::EightHours, "8h"),
+                    ("2d", SnoozeDuration::TwoDays, "2d"),
                 ],
                 palette,
-                on_dismiss.clone(),
-                vm,
+                on_select.clone(),
             );
-            SnoozeRow(
-                chat_id,
-                &[
-                    ("Forever", SnoozeDuration::Forever, "dialog-snooze-forever"),
-                    ("Unmute", SnoozeDuration::Off, "dialog-snooze-off"),
-                ],
-                palette,
-                on_dismiss.clone(),
-                vm,
-            );
+            if surface == SnoozeSurface::Dialog {
+                SnoozeRow(
+                    prefix,
+                    &[
+                        ("Forever", SnoozeDuration::Forever, "forever"),
+                        ("Unmute", SnoozeDuration::Off, "off"),
+                    ],
+                    palette,
+                    on_select.clone(),
+                );
+            }
         },
     );
 }
 
 #[composable]
 fn SnoozeRow(
-    chat_id: ChatId,
-    presets: &[(&'static str, SnoozeDuration, &'static str)],
+    prefix: &'static str,
+    presets: &'static [(&'static str, SnoozeDuration, &'static str)],
     palette: CrangramPalette,
-    on_dismiss: Callback,
-    vm: Handle<DialogListViewModel>,
+    on_select: impl Fn(SnoozeDuration) + Clone + 'static,
 ) {
-    let entries: Vec<_> = presets.to_vec();
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            for &(label, duration, tag) in &entries {
-                let done = on_dismiss.clone();
+            for &(label, duration, tag) in presets {
+                let select = on_select.clone();
                 PillButton(
                     label.to_owned(),
                     palette.surface,
                     palette.accent_text,
-                    Modifier::empty().test_tag(tag),
-                    move || {
-                        vm.get().on_snooze(chat_id, duration);
-                        done.call();
-                    },
+                    Modifier::empty()
+                        .test_tag(format!("{prefix}-{tag}"))
+                        .content_description(duration.label()),
+                    move || select(duration),
                 );
             }
         },

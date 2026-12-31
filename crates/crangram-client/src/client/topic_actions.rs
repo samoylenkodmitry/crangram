@@ -45,6 +45,10 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
         TopicAction::MarkRead => return,
         TopicAction::Mute => Change::MuteUntil(Some(i32::MAX)),
         TopicAction::Unmute => Change::MuteUntil(Some(0)),
+        TopicAction::Snooze(duration) => {
+            let now = cranpose_services::unix_time_secs() as i32;
+            Change::MuteUntil(Some(duration.mute_until(now)))
+        }
         TopicAction::UseGroupSettings if c.mutes.has_override(chat, topic_id) => {
             Change::MuteUntil(None)
         }

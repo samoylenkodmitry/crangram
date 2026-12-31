@@ -20,6 +20,7 @@ const FORUM: ChatId = ChatId::Channel(700);
 fn topic(id: i32, title: &str, pinned: bool, closed: bool) -> ForumTopicSummary {
     ForumTopicSummary {
         mute_override: Default::default(),
+        snooze_until: None,
         unread_mentions_count: Default::default(),
         unread_reactions_count: Default::default(),
         muted: false,
