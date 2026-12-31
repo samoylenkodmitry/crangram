@@ -50,6 +50,37 @@ fn contacts(invoice: &types::Invoice) -> (Vec<ContactField>, Vec<ContactField>) 
     (fields, provider)
 }
 
+fn single_charge(invoice: &types::Invoice) -> bool {
+    !invoice.recurring
+        && invoice.subscription_period.is_none()
+        && invoice.terms_url.is_none()
+        && invoice.max_tip_amount.is_none()
+        && invoice.suggested_tip_amounts.is_none()
+        && !invoice.email_to_provider
+        && !invoice.phone_to_provider
+}
+
+pub(in crate::client) fn gift_form(
+    body: &[u8],
+    expected: i64,
+    env: crangram_mtproto::Environment,
+) -> Option<i64> {
+    let form = types::payments::PaymentFormStarGift::from_bytes(body).ok()?;
+    let invoice = form.invoice;
+    if form.form_id == 0
+        || invoice.currency != "XTR"
+        || invoice.test != (env == crangram_mtproto::Environment::Test)
+        || invoice.flexible
+        || !single_charge(&invoice)
+        || !contacts(&invoice).0.is_empty()
+        || invoice.prices.iter().any(|line| line.amount < 0)
+    {
+        return None;
+    }
+    let (_, total) = prices(&invoice.currency, invoice.prices)?;
+    (total == expected && total > 0).then_some(form.form_id)
+}
+
 pub(super) fn form(
     bytes: &[u8],
     offer: &InvoiceOffer,
@@ -78,6 +109,7 @@ pub(super) fn form(
     {
         return None;
     }
+    let one_time = single_charge(&invoice);
     let (fields, provider_fields) = contacts(&invoice);
     let (lines, total) = prices(&invoice.currency, invoice.prices)?;
     if total != offer.amount || total <= 0 {
@@ -117,11 +149,7 @@ pub(super) fn form(
         || seller.is_none()
         || title.trim().is_empty()
         || !fields.is_empty()
-        || recurring
-        || invoice.terms_url.is_some()
-        || invoice.max_tip_amount.is_some()
-        || invoice.email_to_provider
-        || invoice.phone_to_provider
+        || !one_time
     {
         form_id = None;
     }

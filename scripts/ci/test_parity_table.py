@@ -22,6 +22,15 @@ class ParityTable(unittest.TestCase):
         self.assertIn(f"direct references to {referenced} of {total} declarations", readme)
         self.assertIn(f"[Telegram layer {layer}](schemas/api.tl)", readme)
 
+    def test_standard_gift_methods_appear_in_the_source_inventory(self):
+        details = subprocess.check_output(
+            [sys.executable, "-B", ROOT / "scripts/telegram_methods.py", "--details"], text=True
+        )
+        referenced = details.split("without a source reference")[0]
+        payments = referenced.split("**payments**")[1].split("**")[0]
+        for operation in ("getStarGifts", "checkCanSendGift"):
+            self.assertRegex(payments, rf"\b{operation}\b")
+
     def test_readme(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         section = readme.split("\n## Feature Parity", 1)[1].split("\n## ", 1)[0]

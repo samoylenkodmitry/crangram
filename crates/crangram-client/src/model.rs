@@ -3690,6 +3690,8 @@ pub enum ClientCommand {
     },
     /// Closes the active deep-link preview modal (`D09`).
     CloseDeepLinkPreview,
+    /// Navigate or confirm a standard Star gift for the current profile.
+    Gift(crate::GiftAction),
     /// Fetches only gifts displayed on the current user or channel profile.
     LoadProfileGifts {
         /// Peer whose profile is still open.

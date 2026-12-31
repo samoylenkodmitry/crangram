@@ -1,0 +1,352 @@
+//! Standard gifts use the same explicit review and payment feedback as Stars invoices.
+use std::sync::Arc;
+
+use crangram_client::{ChatInfoView, GiftAction, GiftDesign, GiftDraft, GiftShop, GiftStep};
+use cranpose::{
+    prelude::{
+        Alignment, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LinearArrangement, Modifier, MutableState, Row, RowSpec, Text, TextFieldState,
+        VerticalAlignment, composable, key, mutableStateOf, remember, rememberLazyListState,
+    },
+    text::FontWeight,
+    widgets::DialogSpec,
+};
+use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
+
+use crate::{
+    checkout::{Detail, payment_message},
+    data::AppServices,
+    payment_receipt::InvoiceDialog,
+    presentation::ExtendedProfileViewModel,
+    profile_gifts::GiftImage,
+    theme::{CrangramPalette, text_style},
+    widgets::{
+        Callback, CheckPill, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
+        glass_modal_modifier,
+    },
+};
+
+type Profile = Handle<ExtendedProfileViewModel>;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Editor {
+    selected: MutableState<Option<i64>>,
+    hidden: MutableState<bool>,
+    upgrade: MutableState<bool>,
+    note: TextFieldState,
+}
+
+#[composable]
+pub(crate) fn SendGift(
+    info: Arc<ChatInfoView>,
+    services: Handle<AppServices>,
+    palette: CrangramPalette,
+) {
+    let chat = info.chat;
+    let vm = viewModel(chat, move |scope| {
+        ExtendedProfileViewModel::new(scope, services.get().as_ref())
+    });
+    PillButton(
+        "Send Gift".into(),
+        palette.accent,
+        palette.text_on_accent,
+        Modifier::empty().test_tag("send-gift"),
+        move || vm.get().on_gift(GiftAction::Open(chat)),
+    );
+    let Some(order) = &info.extended.gift_shop else {
+        return;
+    };
+    let premium = services
+        .get()
+        .telegram
+        .profile()
+        .collectAsStateWithLifecycle()
+        .get()
+        .is_some_and(|p| p.premium);
+    let name = info.username.as_ref().map_or_else(
+        || info.title.clone(),
+        |handle| format!("{} (@{handle})", info.title),
+    );
+    let order = Arc::clone(order);
+    key(chat, move || {
+        let editor = remember(|| Editor {
+            selected: mutableStateOf(None),
+            hidden: mutableStateOf(false),
+            upgrade: mutableStateOf(false),
+            note: TextFieldState::new(""),
+        })
+        .with(|state| *state);
+        let session = order.session;
+        if order.step == GiftStep::Choose
+            && editor.selected.get().is_none()
+            && !order.designs.is_empty()
+        {
+            Catalog(Arc::clone(&order), editor, premium, vm, palette);
+            return;
+        }
+        let shop = Arc::clone(&order);
+        let recipient = name.clone();
+        key(session, move || {
+            let data = Arc::clone(&shop);
+            let title = recipient.clone();
+            InvoiceDialog(
+                "gift-order",
+                palette,
+                Callback::new(move || vm.get().on_gift(GiftAction::Close(session))),
+                move || {
+                    Order(&data, &title, editor, vm, palette);
+                },
+            );
+        });
+    });
+}
+
+#[composable]
+fn Catalog(
+    order: Arc<GiftShop>,
+    editor: Editor,
+    premium: bool,
+    vm: Profile,
+    palette: CrangramPalette,
+) {
+    let id = order.session;
+    crate::glass::GlassDialog(
+        DialogSpec::default().with_alignment(Alignment::CENTER),
+        move |_| vm.get().on_gift(GiftAction::Close(id)),
+        move || {
+            let designs = Arc::clone(&order.designs);
+            Column(
+                glass_modal_modifier(
+                    Modifier::empty()
+                        .width_in(0.0, 480.0)
+                        .height_in(0.0, 600.0)
+                        .fill_max_width()
+                        .test_tag("gift-catalog"),
+                    22.0,
+                    palette,
+                )
+                .padding(14.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                move || {
+                    Text(
+                        "Choose a gift",
+                        Modifier::empty(),
+                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    let rows = Arc::clone(&designs);
+                    LazyColumn(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .weight(1.0)
+                            .clip_to_bounds(),
+                        rememberLazyListState(),
+                        LazyColumnSpec::new(),
+                        move |scope| {
+                            let items = Arc::clone(&rows);
+                            let keys = Arc::clone(&rows);
+                            scope.items(
+                                LazyItems::new(items.len())
+                                    .key(move |i| keys[i].id.cast_unsigned()),
+                                move |i| {
+                                    let gifts = Arc::clone(&items);
+                                    Row(
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .padding_symmetric(0.0, 6.0),
+                                        RowSpec::new().vertical_alignment(
+                                            VerticalAlignment::CenterVertically,
+                                        ),
+                                        move || {
+                                            let gift = &gifts[i];
+                                            if let Some(image) = &gift.thumbnail {
+                                                GiftImage(&gift.title, image);
+                                            }
+                                            let gift_id = gift.id;
+                                            let mut label =
+                                                format!("{} · {} Stars", gift.title, gift.stars);
+                                            if let Some(left) = gift.remaining {
+                                                label.push_str(&format!(" · {left} left"));
+                                            }
+                                            if gift.premium {
+                                                label.push_str(" · Premium");
+                                            }
+                                            PillButtonEnabled(
+                                                label,
+                                                palette.surface_elevated,
+                                                palette.accent_text,
+                                                premium || !gift.premium,
+                                                Modifier::empty()
+                                                    .weight(1.0)
+                                                    .test_tag(format!("gift-design-{gift_id}")),
+                                                move || {
+                                                    editor.upgrade.set(false);
+                                                    editor.selected.set(Some(gift_id));
+                                                },
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                        },
+                    );
+                    Close(id, vm, palette);
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn Close(id: u64, vm: Profile, palette: CrangramPalette) {
+    PillButton(
+        "Close".into(),
+        palette.surface_elevated,
+        palette.accent_text,
+        Modifier::empty().test_tag("gift-close"),
+        move || vm.get().on_gift(GiftAction::Close(id)),
+    );
+}
+
+#[composable]
+fn Order(shop: &GiftShop, recipient: &str, editor: Editor, vm: Profile, palette: CrangramPalette) {
+    let session = shop.session;
+    let heading = if shop.test { "Test gift" } else { "Gift" };
+    Text(
+        format!("{heading} for {recipient}"),
+        Modifier::empty(),
+        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+    );
+    let detail = |text: &str| Detail(text.to_owned(), palette);
+    match &shop.step {
+        GiftStep::Loading => detail("Loading gifts…"),
+        GiftStep::Checking(_) => detail("Checking availability and price…"),
+        GiftStep::Choose => {
+            if let Some(design) = shop
+                .designs
+                .iter()
+                .find(|g| Some(g.id) == editor.selected.get())
+            {
+                Edit(design, shop, editor, vm, palette);
+            } else {
+                detail("No gifts are available for this recipient.");
+            }
+        }
+        GiftStep::Confirm(quote) => {
+            let draft = &quote.draft;
+            if let Some(design) = shop.designs.iter().find(|d| d.id == draft.id) {
+                Summary(design, draft.upgrade, palette);
+                if !draft.message.is_empty() {
+                    Detail(format!("Message: {}", draft.message), palette);
+                }
+                detail(if draft.hide_name {
+                    "Only the recipient will see your name."
+                } else {
+                    "Your name can appear on the recipient’s profile."
+                });
+                PillButton(
+                    format!("Send for {} Stars", quote.total),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty().test_tag("gift-confirm"),
+                    move || vm.get().on_gift(GiftAction::Confirm(session)),
+                );
+            }
+        }
+        GiftStep::Error(message) => detail(message),
+        GiftStep::Payment(status) => detail(payment_message(*status)),
+    }
+    if matches!(shop.step, GiftStep::Confirm(_) | GiftStep::Error(_)) && !shop.designs.is_empty() {
+        PillButton(
+            "Back".into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            Modifier::empty().test_tag("gift-back"),
+            move || vm.get().on_gift(GiftAction::Back(session)),
+        );
+    }
+    Close(session, vm, palette);
+}
+
+#[composable]
+fn Summary(design: &GiftDesign, upgrade: bool, palette: CrangramPalette) {
+    if let Some(bytes) = &design.thumbnail {
+        GiftImage(&design.title, bytes);
+    }
+    Detail(
+        format!("{} · {} Stars", design.title, design.stars),
+        palette,
+    );
+    if upgrade && let Some(cost) = design.upgrade {
+        Detail(format!("Prepaid upgrade · {cost} Stars"), palette);
+    }
+}
+
+#[composable]
+fn Edit(
+    design: &GiftDesign,
+    shop: &GiftShop,
+    editor: Editor,
+    vm: Profile,
+    palette: CrangramPalette,
+) {
+    Summary(design, false, palette);
+    let id = design.id;
+    let session = shop.session;
+    let length = editor.note.text().encode_utf16().count();
+    let limit = shop.note_limit.unwrap_or_default() as usize;
+    if limit > 0 {
+        StyledTextField(
+            editor.note,
+            InputFieldSpec::multiline("Gift message", 3),
+            Modifier::empty().fill_max_width().test_tag("gift-message"),
+            palette,
+        );
+        Detail(format!("{length} / {limit}"), palette);
+    } else {
+        Detail("Gift messages are unavailable.".into(), palette);
+    }
+    CheckPill(
+        "Hide my name on the profile".into(),
+        editor.hidden.get(),
+        palette.surface_elevated,
+        palette.text_primary,
+        Modifier::empty().test_tag("gift-private"),
+        move || editor.hidden.set(!editor.hidden.get()),
+    );
+    Detail("The recipient can still see your name.".into(), palette);
+    if let Some(price) = design.upgrade {
+        CheckPill(
+            format!("Prepay upgrade · {price} Stars"),
+            editor.upgrade.get(),
+            palette.surface_elevated,
+            palette.text_primary,
+            Modifier::empty().test_tag("gift-upgrade"),
+            move || editor.upgrade.set(!editor.upgrade.get()),
+        );
+    }
+    PillButtonEnabled(
+        "Review gift".into(),
+        palette.accent,
+        palette.text_on_accent,
+        length <= limit,
+        Modifier::empty().test_tag("gift-review"),
+        move || {
+            vm.get().on_gift(GiftAction::Review(
+                session,
+                GiftDraft {
+                    id,
+                    message: editor.note.text(),
+                    hide_name: editor.hidden.get(),
+                    upgrade: editor.upgrade.get(),
+                },
+            ));
+        },
+    );
+    PillButton(
+        "Choose another gift".into(),
+        palette.surface_elevated,
+        palette.accent_text,
+        Modifier::empty().test_tag("gift-change"),
+        move || editor.selected.set(None),
+    );
+}

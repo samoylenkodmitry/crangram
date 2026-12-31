@@ -1,5 +1,6 @@
 //! Invoice review, voluntary order validation and explicit one-time Stars checkout.
 mod review;
+pub(super) use review::gift_form;
 pub(super) mod stars;
 
 use std::sync::Arc;

@@ -87,7 +87,7 @@ fn review(app: &mut SignedIn) -> u64 {
     current.session
 }
 
-fn paid() -> Reply {
+pub(crate) fn paid() -> Reply {
     let balance = enums::StarsAmount::StarsAmount(types::StarsAmount {
         amount: 37,
         nanos: 0,

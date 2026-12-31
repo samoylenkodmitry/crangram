@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **687 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **690 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 526 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 529 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 34 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 421 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 423 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1113,7 +1113,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Preview a Premium gift code | Tested | Both [link formats](https://core.telegram.org/api/links#premium-giftcode-links) request a [read-only check](https://core.telegram.org/method/payments.checkGiftCode). The sheet shows the duration, original recipient and redemption status. The preview omits the gift code. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) |
 | Review a gift before redemption | Tested | [Gifts can change hands](https://core.telegram.org/api/giveaways). The sheet warns about a different original recipient. Cancel returns to the preview. Changing the account or preview invalidates a pending confirmation. | [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) · [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) |
 | Apply a Premium gift to the current account | Tested | A final tap sends one [redemption request](https://core.telegram.org/method/payments.applyGiftCode). An account update refreshes the profile, limits and effect picker even after the sheet closes. A disconnect requires another check. | [Client](crates/crangram-client/tests/transfers/deep_link_preview.rs) · [Sheet](crates/crangram-ui/tests/deep_link_preview.rs) |
-| Redeem or send a gift subscription | Eligibility | Verify redemption and subscription dates on an eligible account. Gift purchases and delivery still need implementation. | — |
+| Redeem or send a gift subscription | Eligibility | Verify redemption and subscription dates on an eligible account. CranGram still needs purchases of Premium subscriptions as gifts. | — |
 | Choose a profile status from Telegram | Tested | Settings loads [suggestions](https://core.telegram.org/method/account.getDefaultEmojiStatuses) or [recent statuses](https://core.telegram.org/method/account.getRecentEmojiStatuses) on demand. The picker resolves emoji documents in Telegram order and ignores late results from another list. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) · [Picker](crates/crangram-ui/tests/extended_profile.rs) |
 | Set, time or clear a custom emoji status | Tested | The date and time picker sets an optional [expiry](https://core.telegram.org/constructor/emojiStatus). Set Emoji Status applies the selection. Clear removes the status. Invalid dates and zero IDs trigger no request. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Refresh and expire a visible profile status | Tested | The client accepts [status updates](https://core.telegram.org/constructor/updateUserEmojiStatus) from other sessions. A virtual clock tests expiration while the profile stays open. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
@@ -1168,7 +1168,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>21 checks · E04 E06</summary>
+<summary>24 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1177,7 +1177,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Read a Premium or Stars gift in chat | Tested | The receipt shows the duration or Stars count. It keeps redemption codes and payment references private. Gift notes with spoilers stay hidden. | [Client](crates/crangram-client/tests/media_playback.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Read giveaway results and prizes | Tested | The service message distinguishes winners and unclaimed prizes. A Stars prize shows the amount. | [Client](crates/crangram-client/tests/media_playback.rs) |
 | Read collectible transfers and refunds | Tested | The receipt shows the collectible name and number. A refund takes priority over a transfer. An expired offer has a separate label. | [Client](crates/crangram-client/tests/media_playback.rs) |
-| Send a gift with a message | Eligibility | CranGram can show received gifts. It still needs a gift catalog for sending, a message editor and a price confirmation. Check sender visibility and recipient restrictions. | — |
+| Choose a [standard gift](https://core.telegram.org/api/gifts) | Tested | Eligible profiles offer Send Gift even without a public gallery. The catalog excludes unavailable designs and auctions. Telegram can decline a locked design before checkout. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Review a gift with a message | Tested | The editor uses Telegram’s message limit. The sender can hide their name on the public profile or prepay an available upgrade. Review shows the recipient and total before confirmation. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Confirm a gift payment in Stars | Tested | A changed invoice invalidates the quote. An old confirmation cannot pay twice. A lost response prompts the sender to check Stars history. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Verify gift delivery on Telegram | Eligibility | Check message delivery and sender visibility on eligible accounts. Confirm the balance and any prepaid upgrade on the recipient’s device. | — |
 | Open [public gifts](https://core.telegram.org/method/payments.getSavedStarGifts) on a user or channel profile | Tested | The list loads on request. The client omits hidden or refunded entries and private notes. A hidden sender stays anonymous. | [User](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [Channel](crates/crangram-client/tests/transfers/chat_settings/linked_profile.rs) |
 | Inspect a collectible | Tested | The list shows the name and number with public design details. It marks pinned and hosted gifts. The preview uses the embedded thumbnail when available. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Switch [gift collections](https://core.telegram.org/api/gifts#gift-collections) | Tested | Each selection starts at the top. More gifts uses that collection’s cursor. A retry keeps the selection. A late page cannot replace a different collection. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |

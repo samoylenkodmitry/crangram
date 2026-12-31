@@ -427,4 +427,4 @@ fn overflowing_shipping_prices_and_ambiguous_option_ids_can_never_be_selected() 
     }
 }
 
-mod stars;
+pub(super) mod stars;
