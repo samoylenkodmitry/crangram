@@ -52,6 +52,12 @@ impl ScheduleRepeat {
         Self::Yearly,
     ];
 
+    /// Accept only intervals that Telegram exposes in its schedule picker.
+    #[must_use]
+    pub fn from_seconds(seconds: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.seconds() == seconds)
+    }
+
     /// Telegram's schedule_repeat_period field in seconds.
     #[must_use]
     pub const fn seconds(self) -> i32 {
@@ -236,11 +242,28 @@ pub struct ScheduledMessage {
     pub body: Option<ScheduledBody>,
     /// Repeat interval in seconds for a recurring message.
     pub repeat_period: Option<i32>,
+    /// Telegram groups album entries under the same identifier.
+    pub album_id: Option<i64>,
     /// Preserve the media position when changing the date.
     pub invert_media: bool,
 }
 
 impl ScheduledMessage {
+    /// The current interval, if Telegram uses a supported fixed period.
+    #[must_use]
+    pub fn repeat(&self) -> Option<ScheduleRepeat> {
+        self.repeat_period.and_then(ScheduleRepeat::from_seconds)
+    }
+
+    /// Only single, fixed-time items without an unresolved edit can change their repeat interval.
+    #[must_use]
+    pub fn can_edit_repeat(&self) -> bool {
+        matches!(self.date, ScheduleDate::At(_))
+            && self.album_id.is_none()
+            && self.body.as_ref().is_some_and(|b| b.recovery.is_none())
+            && (self.repeat_period.is_none() || self.repeat().is_some())
+    }
+
     pub(crate) fn from_message(chat: ChatId, message: &enums::Message) -> Option<Self> {
         let enums::Message::Message(m) = message else {
             return None;
@@ -273,6 +296,7 @@ impl ScheduledMessage {
             body: ScheduledBody::decode(message, &text),
             text,
             repeat_period: m.schedule_repeat_period,
+            album_id: m.grouped_id,
             invert_media: m.invert_media,
         })
     }
@@ -300,6 +324,13 @@ pub enum ScheduledAction {
     },
     /// Discard only the unconfirmed local edit on the current row.
     DiscardEdit(ScheduledMessage),
+    /// Change only the repeat interval of the selected queued message.
+    SetRepeat {
+        /// The exact queued message at the start of the change.
+        original: ScheduledMessage,
+        /// A missing interval keeps the next delivery and stops subsequent deliveries.
+        every: Option<ScheduleRepeat>,
+    },
     /// Move the item to another Unix timestamp.
     Reschedule(ScheduledId, i32),
 }

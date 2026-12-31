@@ -3,15 +3,15 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    OutboxStatus, ScheduleDate, ScheduledField, ScheduledMessage, ScheduledOutbox,
+    OutboxStatus, ScheduleDate, ScheduleRepeat, ScheduledField, ScheduledMessage, ScheduledOutbox,
     ScheduledRecovery, TopicHistory, client::DraftTarget,
 };
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, key, remember, rememberLazyListState,
-        rememberMutableStateOf,
+        LazyListScope, LazyListState, LinearArrangement, Modifier, Row, RowSpec, Text,
+        TextFieldState, TextWithOptions, VerticalAlignment, composable, key, remember,
+        rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -24,7 +24,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{OutboxViewModel, Selection},
-    schedule_picker::{PickerDialog, SchedulePicker, delivery_label},
+    schedule_picker::{PickerDialog, RepeatPicker, SchedulePicker, delivery_label},
     theme::{CrangramPalette, text_style},
     widgets::{
         CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -67,13 +67,28 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
             let vm = viewModel(target, move |scope| {
                 OutboxViewModel::new(scope, target, services.get().telegram.clone())
             });
+            // Keep the chosen row visible when an editor temporarily replaces the queue.
+            let list = rememberLazyListState();
             let selection = vm
                 .get()
                 .selection()
                 .collectAsStateWithLifecycle()
                 .get()
                 .filter(|s| view.messages.contains(s.message()));
-            if let Some(Selection::Edit(row)) = &selection {
+            if let Some(Selection::Repeat(row)) = &selection {
+                let premium = vm
+                    .get()
+                    .account()
+                    .collectAsStateWithLifecycle()
+                    .read(|profile| profile.as_ref().is_some_and(|p| p.premium));
+                RepeatPicker(
+                    row.repeat(),
+                    if premium { &ScheduleRepeat::ALL } else { &[] },
+                    palette,
+                    move || vm.get().on_select(None),
+                    move |period| vm.get().on_repeat(period),
+                );
+            } else if let Some(Selection::Edit(row)) = &selection {
                 key(row.id, || EditContent(row, &view.status, palette, vm));
             } else if let Some(Selection::Reschedule(row)) = &selection {
                 let initial = match row.date {
@@ -95,6 +110,7 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                             Arc::clone(&view),
                             topic.clone(),
                             selection.clone(),
+                            list,
                             palette,
                             vm,
                         );
@@ -111,14 +127,16 @@ fn Queue(
     view: Arc<ScheduledOutbox>,
     topic: Option<String>,
     selection: Option<Selection>,
+    list: LazyListState,
     palette: CrangramPalette,
     vm: Handle<OutboxViewModel>,
 ) {
-    let reminders = vm
-        .get()
-        .account()
-        .collectAsStateWithLifecycle()
-        .read(|me| view.chat.is_saved_messages(me.as_ref().map(|p| p.user_id)));
+    let (reminders, premium) = vm.get().account().collectAsStateWithLifecycle().read(|me| {
+        (
+            view.chat.is_saved_messages(me.as_ref().map(|p| p.user_id)),
+            me.as_ref().is_some_and(|p| p.premium),
+        )
+    });
     let busy = matches!(
         view.status,
         OutboxStatus::Loading | OutboxStatus::Updating(_)
@@ -203,7 +221,6 @@ fn Queue(
                     text_style(14.0, FontWeight::MEDIUM, color),
                 );
             }
-            let list = rememberLazyListState();
             let rows = Arc::clone(&view);
             let selected = selection.clone();
             Box(
@@ -237,6 +254,8 @@ fn Queue(
                                     ScheduledRow(
                                         row.clone(),
                                         items.status == OutboxStatus::Ready,
+                                        (premium || row.repeat_period.is_some())
+                                            && row.can_edit_repeat(),
                                         confirm,
                                         palette,
                                         vm,
@@ -260,6 +279,7 @@ fn Queue(
 fn ScheduledRow(
     row: ScheduledMessage,
     ready: bool,
+    can_repeat: bool,
     confirm: Option<Selection>,
     palette: CrangramPalette,
     vm: Handle<OutboxViewModel>,
@@ -308,6 +328,16 @@ fn ScheduledRow(
                 );
             }
             if ready {
+                if let Some(Selection::ConfirmRepeat(_, Some(next))) = &confirm {
+                    Text(
+                        format!(
+                            "New interval · {}",
+                            crate::presentation::period_label(*next)
+                        ),
+                        Modifier::empty(),
+                        text_style(14.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                    );
+                }
                 let item = row.clone();
                 let confirm = confirm.clone();
                 FlowRow(
@@ -328,6 +358,16 @@ fn ScheduledRow(
                                 ("Discard edit", palette.danger_soft, palette.danger_red)
                             } else if matches!(selection, Selection::Delete(_)) {
                                 ("Confirm delete", palette.danger_soft, palette.danger_red)
+                            } else if let Selection::ConfirmRepeat(_, every) = selection {
+                                (
+                                    if every.is_some() {
+                                        "Apply repeat"
+                                    } else {
+                                        "Stop repeating"
+                                    },
+                                    palette.accent_soft,
+                                    palette.accent_text,
+                                )
                             } else {
                                 ("Confirm send", palette.accent_soft, palette.accent_text)
                             };
@@ -394,6 +434,19 @@ fn ScheduledRow(
                                         },
                                     );
                                 }
+                            }
+                            if can_repeat {
+                                let original = item.clone();
+                                PillButton(
+                                    "Repeat".into(),
+                                    palette.sidebar_bg,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag(format!("scheduled-repeat-{id}")),
+                                    move || {
+                                        vm.get()
+                                            .on_select(Some(Selection::Repeat(original.clone())));
+                                    },
+                                );
                             }
                             let send = item.clone();
                             let edit = item.clone();
