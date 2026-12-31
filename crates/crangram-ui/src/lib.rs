@@ -118,6 +118,7 @@ mod mini_app_device_ui;
 mod mini_apps_dock;
 mod mini_apps_ui;
 mod motion;
+mod paid_text;
 mod paper_plane;
 mod passkey_panel;
 mod passport_dialog;

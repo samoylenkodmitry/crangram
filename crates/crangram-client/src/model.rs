@@ -2297,6 +2297,8 @@ pub struct AppSnapshot {
     pub active_private_no_forwards: Option<PrivateNoForwardsState>,
     /// Current private chat restrictions after Telegram resolves exceptions.
     pub active_contact_policy: crate::ContactPolicy,
+    /// Approval and delivery state for one private text.
+    pub private_text: crate::PrivateTextState,
     /// Latest synchronized interactive emoji playback in the active chat (`L506`).
     pub interactive_emoji: Option<InteractiveEmojiPlayback>,
     /// The chats of the active folder, sorted.
@@ -4782,6 +4784,13 @@ pub enum ClientCommand {
     ClosePaymentReceipt,
     /// Recheck the active recipient after a failed lookup or changed restriction.
     RefreshContactPolicy(ChatId),
+    /// Sends a single paid text only for the reviewed recipient and amount.
+    ConfirmPrivateText {
+        /// Current one-use price for this chat.
+        quote: crate::PrivateTextQuote,
+        /// Text shown in the payment review.
+        text: String,
+    },
     /// Fetch a form for an unpaid invoice after an explicit tap.
     ReviewInvoice {
         /// Invoice conversation.

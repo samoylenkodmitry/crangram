@@ -87,6 +87,7 @@ fn set(c: &mut TelegramClient, chat: ChatId, policy: ContactPolicy) {
     {
         user.contact_policy = Some(policy);
         if c.active_chat == Some(chat) {
+            super::private_text::update(c);
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
     }
@@ -110,8 +111,16 @@ pub(super) fn failed(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(super) fn disconnect(c: &mut TelegramClient) {
+    if c.private_text.sending {
+        c.status_banner = Some("Connection lost. Check your chat before sending again.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+    c.private_text = crate::PrivateTextState::default();
     for user in c.users.values_mut() {
-        if user.contact_policy == Some(ContactPolicy::Checking) {
+        if matches!(
+            user.contact_policy,
+            Some(ContactPolicy::Checking | ContactPolicy::Stars(_))
+        ) {
             user.contact_policy = None;
         }
     }
@@ -158,4 +167,16 @@ pub(super) fn reject(c: &mut TelegramClient, chat: ChatId) -> bool {
     c.status_banner = Some(reason);
     c.mark_dirty_slices(DirtySlices::BANNER);
     true
+}
+
+pub(super) fn send_error(error: &crangram_mtproto::RpcErrorInfo) -> (bool, String) {
+    let changed = error.message.starts_with("ALLOW_PAYMENT_REQUIRED");
+    let reason = if changed {
+        "The price changed. Review the new price before sending.".into()
+    } else if error.message == "BALANCE_TOO_LOW" {
+        "You do not have enough Stars to send this message.".into()
+    } else {
+        crate::updates::format_rpc_error(error)
+    };
+    (changed, reason)
 }

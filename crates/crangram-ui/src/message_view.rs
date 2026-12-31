@@ -539,6 +539,7 @@ pub(crate) fn MessagePane(
         field
     });
     let contact_policy = state.contact_policy(chat_id);
+    let private_text = state.messages.private_text;
     let dialog = state.dialog;
     // Editing must never change the draft, its selection or its undo history.
     let composer_state = match &composer_mode {
@@ -1262,6 +1263,15 @@ pub(crate) fn MessagePane(
         .report_size_state(pane_size)
         .report_window_rect_state(pane);
     Box(root_modifier, BoxSpec::new(), move || {
+        let paid_title = dialog
+            .as_ref()
+            .filter(|peer| {
+                peer.id == chat_id
+                    && !peer.title.is_empty()
+                    && (private_text.sending
+                        || private_text.quote.is_some_and(|q| q.recipient == chat_id))
+            })
+            .map(|peer| peer.title.clone());
         let dialog_col = dialog.clone();
         let timeline_col = Rc::clone(&timeline);
         let msgs_col = Arc::clone(&msgs_for_list);
@@ -1858,6 +1868,10 @@ pub(crate) fn MessagePane(
                         },
                         palette,
                     );
+                } else if let Some(title) = &paid_title
+                    && matches!(composer_mode_col, ComposerMode::Normal)
+                {
+                    crate::paid_text::PrivateTextBar(draft, title, private_text, palette, vm);
                 } else if !contact_policy.can_send() {
                     ContactBar(contact_policy, palette, vm);
                 } else if !can_post && !pending_secret {

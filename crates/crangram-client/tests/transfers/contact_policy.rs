@@ -237,3 +237,183 @@ fn a_new_price_during_lookup_invalidates_the_old_waiver() {
         DispatchFeedback::KeepDraft
     );
 }
+
+#[test]
+fn paid_private_text_needs_fresh_consent_after_a_reprice_and_never_replays() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sends = Arc::clone(&calls);
+    let mut prices = [17, 24].into_iter();
+    let mut app = SignedIn::new(move |data| {
+        if GetHistory::from_bytes(data).is_ok() {
+            return page(recipient(Some(20), false));
+        }
+        if GetFullUser::from_bytes(data).is_ok() {
+            let amount = prices.next().expect("no repeated lookup");
+            return full(77, recipient(Some(amount), false), Some(amount), false);
+        }
+        if let Ok(req) = SendMessage::from_bytes(data) {
+            let attempt = sends.fetch_add(1, Ordering::SeqCst);
+            assert!(matches!(req.peer,enums::InputPeer::User(user) if user.user_id == 77));
+            assert_eq!(req.message, "hello");
+            assert_eq!(req.entities.as_ref().map(Vec::len), Some(1));
+            assert!(!req.clear_draft && req.schedule_date.is_none());
+            if attempt == 0 {
+                assert_eq!(req.allow_paid_stars, Some(17));
+                return Reply::Error(403, "ALLOW_PAYMENT_REQUIRED_24".into());
+            }
+            assert_eq!(attempt, 1, "no duplicate send");
+            assert_eq!(req.allow_paid_stars, Some(24));
+            return Reply::Result(
+                enums::Updates::UpdateShortSentMessage(Box::new(types::UpdateShortSentMessage {
+                    out: true,
+                    id: 78,
+                    pts: 11,
+                    pts_count: 1,
+                    date: 1_700_000_050,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    let send = |quote| ClientCommand::ConfirmPrivateText {
+        quote,
+        text: "**hello**".into(),
+    };
+    assert!(app.tick_until(|c| c.snapshot_ref().private_text.quote.is_some()));
+    let original = app
+        .client
+        .snapshot_ref()
+        .private_text
+        .quote
+        .expect("first price");
+    assert_eq!(original.stars.get(), 17);
+    assert_eq!(
+        app.client.dispatch_with_feedback(text()),
+        DispatchFeedback::KeepDraft
+    );
+    let mut wrong = original;
+    wrong.recipient = crangram_client::ChatId::User(78);
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(wrong)),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(original)),
+        DispatchFeedback::Handled
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(original)),
+        DispatchFeedback::KeepDraft
+    );
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .private_text
+            .quote
+            .is_some_and(|q| q.stars.get() == 24)
+    }));
+    let revised = app
+        .client
+        .snapshot_ref()
+        .private_text
+        .quote
+        .expect("new price");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(original)),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(revised)),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|c| c.snapshot_ref().private_text.delivered == Some(revised.revision)));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.id == 78 && m.outgoing && m.text == "hello")
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(revised)),
+        DispatchFeedback::KeepDraft
+    );
+    let next = app
+        .client
+        .snapshot_ref()
+        .private_text
+        .quote
+        .expect("next message");
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(next)),
+        DispatchFeedback::KeepDraft
+    );
+    app.client.tick();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn insufficient_balance_and_unconfirmed_payment_keep_the_draft_until_a_receipt() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&attempts);
+    let mut app = SignedIn::new(move |data| {
+        if GetHistory::from_bytes(data).is_ok() {
+            return page(recipient(Some(12), false));
+        }
+        if GetFullUser::from_bytes(data).is_ok() {
+            return full(77, recipient(Some(12), false), Some(12), false);
+        }
+        if let Ok(req) = SendMessage::from_bytes(data) {
+            assert_eq!(req.allow_paid_stars, Some(12));
+            let index = counter.fetch_add(1, Ordering::SeqCst);
+            if index == 0 {
+                return Reply::Error(400, "BALANCE_TOO_LOW".into());
+            }
+            assert_eq!(index, 1);
+            return Reply::Result(
+                types::Updates {
+                    updates: vec![enums::Update::MessageId(types::UpdateMessageId {
+                        id: 91,
+                        random_id: req.random_id.wrapping_add(1),
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_501,
+                    seq: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().private_text.quote.is_some()));
+    for (index, expected) in ["enough Stars", "did not confirm"].into_iter().enumerate() {
+        let quote = app
+            .client
+            .snapshot_ref()
+            .private_text
+            .quote
+            .expect("fresh review");
+        app.client.dispatch(ClientCommand::ConfirmPrivateText {
+            quote,
+            text: "Question".into(),
+        });
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .status_banner
+                .as_deref()
+                .is_some_and(|v| v.contains(expected))
+        }));
+        let state = app.client.snapshot_ref().private_text;
+        assert!(!state.sending);
+        assert!(state.delivered.is_none());
+        assert!(state.quote.is_some_and(|new| new != quote));
+        assert_eq!(attempts.load(Ordering::SeqCst), index + 1);
+    }
+}

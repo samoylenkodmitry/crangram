@@ -843,6 +843,27 @@ impl ChatViewModel {
         }
     }
 
+    pub(crate) fn on_confirm_private_text(
+        &self,
+        quote: crangram_client::PrivateTextQuote,
+        text: &str,
+    ) -> bool {
+        let state = self.ui_state.value();
+        if state.active_chat != Some(quote.recipient)
+            || state.messages.private_text.quote != Some(quote)
+            || !matches!(self.composer_mode.value(), ComposerMode::Normal)
+            || !self.connection().value().can_submit_message()
+        {
+            return false;
+        }
+        self.telegram
+            .dispatch_with_feedback(ClientCommand::ConfirmPrivateText {
+                quote,
+                text: text.to_owned(),
+            })
+            == DispatchFeedback::Handled
+    }
+
     pub(crate) fn on_refresh_contact_policy(&self) {
         self.telegram
             .dispatch(ClientCommand::RefreshContactPolicy(self.chat));

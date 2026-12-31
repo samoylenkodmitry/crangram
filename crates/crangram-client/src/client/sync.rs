@@ -172,8 +172,10 @@ pub(super) fn open_chat(
         c.message_read_by = None;
         c.active_topic = None;
         c.history_error = None;
+        c.private_text = crate::PrivateTextState::default();
     }
     c.active_chat = chat;
+    super::private_text::update(c);
     c.first_unread_id = None;
     if let Some(chat_id) = chat {
         super::dialog_mark::clear(c, chat_id);
@@ -1868,6 +1870,7 @@ fn ingest_profiles(
             c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
             if changed && resolving != Some(chat) && c.active_chat == Some(chat) {
+                super::private_text::update(c);
                 super::contact_policy::ensure(c, chat);
                 c.mark_dirty_slices(DirtySlices::MESSAGES);
             }
