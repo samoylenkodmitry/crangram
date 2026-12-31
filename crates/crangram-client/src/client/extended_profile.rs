@@ -42,6 +42,7 @@ pub(crate) fn populate_user_extended(
             .filter(|u| !u.is_bot && !full.blocked)
             .and_then(|_| super::gift_shop::user_access(full.disallowed_gifts.as_ref())),
         gift_shop: None,
+        bot_chat: None,
         gifts: crate::ProfileGifts::advertised(full.stargifts_count),
         business: crate::BusinessProfile::read(full),
         local_preview: false,
@@ -947,6 +948,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     super::profile_gifts::failed(c, c.profile_gifts_seq);
     super::profile_gifts::collections_failed(c, c.gift_collections_seq);
     super::quick_replies::disconnected(c);
+    super::bot_chat::failed(c, c.bot_chat_seq);
     super::business_bots::failed(c, c.business_bots_seq);
     super::business_links::disconnected(c);
     super::stars_balance::failed(c, c.stars_balance_seq);

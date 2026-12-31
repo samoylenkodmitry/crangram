@@ -48,6 +48,7 @@ pub use draft_target::{DraftPreviewPreference, DraftTarget};
 mod account_limits;
 mod ai_assist;
 mod album_composer;
+mod bot_chat;
 mod bot_management;
 mod business_address;
 mod business_bots;
@@ -592,6 +593,7 @@ pub(crate) enum PendingRpc {
     },
     Devices(devices::Request),
     QuickReplies(u64, quick_replies::Operation),
+    BotChat(bot_chat::Request),
     BusinessBots(u64),
     BusinessLinks(u64, business_links::Operation),
     StarsBalance(u64),
@@ -1757,6 +1759,7 @@ pub struct TelegramClient {
     status_choices_seq: u64,
     self_extended_seq: u64,
     quick_replies_seq: u64,
+    bot_chat_seq: u64,
     business_bots_seq: u64,
     business_links_seq: u64,
     stars_balance_seq: u64,
@@ -2233,6 +2236,7 @@ impl TelegramClient {
             status_choices_seq: 0,
             self_extended_seq: 0,
             quick_replies_seq: 0,
+            bot_chat_seq: 0,
             business_bots_seq: 0,
             business_links_seq: 0,
             stars_balance_seq: 0,
@@ -3287,6 +3291,13 @@ impl TelegramClient {
                 business_links::change(self, original, change);
             }
             ClientCommand::QuickReply(action) => quick_replies::dispatch(self, action),
+            ClientCommand::ChangeBotChat {
+                chat,
+                revision,
+                action,
+            } => {
+                bot_chat::change(self, chat, revision, action);
+            }
             ClientCommand::LoadBusinessBots => business_bots::load(self),
             ClientCommand::DisconnectBusinessBot { bot, revision } => {
                 business_bots::revoke(self, bot, revision);
@@ -5220,6 +5231,7 @@ impl TelegramClient {
             PendingRpc::QuickReplies(seq, action) => {
                 quick_replies::receive(self, seq, action, body, now_ms);
             }
+            PendingRpc::BotChat(request) => bot_chat::receive(self, request, body),
             PendingRpc::BusinessBots(seq) => business_bots::receive(self, seq, body, now_ms),
             PendingRpc::BusinessLinks(seq, action) => {
                 business_links::receive(self, seq, action, body);
@@ -6812,6 +6824,10 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::QuickReplies(seq, _) => quick_replies::failed(self, seq, &error.message),
+            PendingRpc::BotChat(request) => {
+                bot_chat::failed(self, request.revision);
+                return;
+            }
             PendingRpc::BusinessBots(seq) => {
                 business_bots::failed(self, seq);
                 return;

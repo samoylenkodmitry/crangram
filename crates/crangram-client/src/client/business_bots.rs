@@ -74,7 +74,7 @@ pub(super) fn revoke(c: &mut TelegramClient, bot: i64, revision: u64) {
     );
 }
 
-fn label(c: &TelegramClient, id: i64) -> String {
+pub(super) fn label(c: &TelegramClient, id: i64) -> String {
     let Some(user) = c.users.get(&id) else {
         return "Unknown account".into();
     };

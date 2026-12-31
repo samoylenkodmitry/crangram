@@ -197,6 +197,8 @@ pub enum ProfileMusicAction {
 /// Extended profile slice attached to [`crate::ChatInfoView`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtendedProfileView {
+    /// Access granted to the account owner's business bot in this chat.
+    pub bot_chat: Option<crate::BotChatAccess>,
     /// Gift categories accepted on this profile, independent of displayed gifts.
     pub gift_access: Option<crate::GiftAccess>,
     /// Active order for this recipient.

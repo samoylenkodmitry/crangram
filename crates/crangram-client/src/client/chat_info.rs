@@ -258,6 +258,7 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     let extended = match chat {
         ChatId::User(uid) => {
             let mut ext = super::extended_profile::populate_user_extended(c, uid, &resp.full_user);
+            ext.bot_chat = super::bot_chat::read(c, chat, &resp.full_user.settings);
             ext.private_no_forwards = Some(private_no_forwards);
             Some(ext)
         }
