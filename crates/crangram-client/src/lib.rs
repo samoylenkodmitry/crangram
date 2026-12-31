@@ -119,6 +119,8 @@ pub use quick_replies::{
     QuickReplies, QuickReplyAction, QuickReplyStatus, ReplyPart, ReplyReview, ReplyShortcut,
     ShortcutChange, ShortcutId,
 };
+mod bot_chat;
+pub use bot_chat::{BotChatAccess, BotChatAction, BotChatStatus};
 mod business_bots;
 pub use business_bots::{BusinessBot, BusinessBots, BusinessBotsStatus};
 mod business_links;

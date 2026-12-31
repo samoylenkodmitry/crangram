@@ -1655,6 +1655,8 @@ fn invalid_business_coordinates_or_intervals_never_create_a_map_pin_or_opening_h
     assert!(business_contact(f64::NAN, &[], "  ").is_empty());
 }
 
+mod bot_chat;
 mod business_address;
 mod business_hours;
 mod gifts;
+mod peer;

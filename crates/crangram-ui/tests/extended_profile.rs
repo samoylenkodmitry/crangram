@@ -821,3 +821,115 @@ fn gift_options_are_reviewed_before_spending_and_the_button_uses_the_confirmed_q
     robot.wait_for_motion();
     assert_eq!(calls.borrow().last(), Some(&GiftAction::Close(13)));
 }
+
+#[test]
+fn a_managed_chat_can_pause_or_review_resume_and_exclusion_without_disconnecting_the_account() {
+    use crangram_client::{BotChatAccess, BotChatAction as Action, BotChatStatus as Status};
+    let mut snap = peer_profile();
+    let profile = snap.chat_info.as_mut().expect("profile");
+    profile.extended = ExtendedProfileView::default();
+    profile.common_chats_count = None;
+    let chat = profile.chat;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&calls);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |command| match command {
+        ClientCommand::ChangeBotChat {
+            chat,
+            revision,
+            action,
+        } => {
+            sink.borrow_mut().push((chat, revision, action));
+        }
+        ClientCommand::DisconnectBusinessBot { .. } => {
+            panic!("cannot revoke the account connection here")
+        }
+        _ => {}
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(320, 700);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("bot-chat-access").exists());
+    let mut show = |robot: &mut support::Robot, revision, status| {
+        snap.chat_info.as_mut().expect("profile").extended.bot_chat = Some(BotChatAccess {
+            revision,
+            status,
+            name: "Bookings".into(),
+            can_reply: true,
+        });
+        updates.set(snap.clone());
+        robot.wait_for_motion();
+    };
+    let tap = |robot: &mut support::Robot, tag: &str| {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    };
+    show(&mut robot, 1, Status::Active);
+    robot
+        .find_by_text("Business bot · Bookings")
+        .assert_exists();
+    tap(&mut robot, "bot-chat-pause");
+    show(&mut robot, 1, Status::Changing);
+    assert!(!robot.find_by_tag("bot-chat-pause").exists());
+    show(&mut robot, 2, Status::Paused);
+    tap(&mut robot, "bot-chat-resume");
+    tap(&mut robot, "bot-chat-cancel");
+    assert_eq!(*calls.borrow(), [(chat, 1, Action::Pause)]);
+    tap(&mut robot, "bot-chat-resume");
+    tap(&mut robot, "bot-chat-confirm");
+    show(&mut robot, 3, Status::Active);
+    tap(&mut robot, "bot-chat-exclude");
+    show(&mut robot, 4, Status::Active);
+    assert!(!robot.find_by_tag("bot-chat-confirm").exists());
+    tap(&mut robot, "bot-chat-exclude");
+    tap(&mut robot, "bot-chat-confirm");
+    show(&mut robot, 4, Status::RefreshRequired);
+    assert!(!robot.find_by_tag("bot-chat-exclude").exists());
+    robot.find_by_tag("bot-chat-refresh").assert_exists();
+    assert_eq!(
+        *calls.borrow(),
+        [
+            (chat, 1, Action::Pause),
+            (chat, 2, Action::Resume),
+            (chat, 4, Action::Exclude)
+        ]
+    );
+}
+
+#[test]
+fn a_large_text_profile_refreshes_only_the_managed_chat_after_an_uncertain_change() {
+    use crangram_client::{BotChatAccess, BotChatStatus};
+    let mut snap = peer_profile();
+    let profile = snap.chat_info.as_mut().expect("profile");
+    let chat = profile.chat;
+    profile.common_chats_count = None;
+    profile.extended = ExtendedProfileView {
+        bot_chat: Some(BotChatAccess {
+            name: "Support for bookings and appointment reminders".into(),
+            revision: 30,
+            can_reply: false,
+            status: BotChatStatus::RefreshRequired,
+        }),
+        ..Default::default()
+    };
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&opened);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::OpenChatInfo(id) => sink.borrow_mut().push(id),
+        ClientCommand::ChangeBotChat { .. } | ClientCommand::DisconnectBusinessBot { .. } => {
+            panic!("refresh must never replay a mutation")
+        }
+        _ => {}
+    });
+    robot.set_viewport(320, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    assert!(opened.borrow().is_empty());
+    assert!(!robot.find_by_tag("bot-chat-resume").exists());
+    assert!(!robot.find_by_tag("bot-chat-pause").exists());
+    scroll_to(&mut robot, "bot-chat-refresh", 520.0);
+    assert!(robot.find_by_tag("bot-chat-refresh").click());
+    robot.wait_for_motion();
+    assert_eq!(*opened.borrow(), [chat]);
+}

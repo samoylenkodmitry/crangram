@@ -52,6 +52,23 @@ impl ExtendedProfileViewModel {
         });
     }
 
+    pub(crate) fn on_bot_chat(
+        &self,
+        chat: crangram_client::ChatId,
+        revision: u64,
+        action: crangram_client::BotChatAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::ChangeBotChat {
+            chat,
+            revision,
+            action,
+        });
+    }
+
+    pub(crate) fn on_refresh_chat(&self, chat: crangram_client::ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
+    }
+
     pub(crate) fn on_gift(&self, action: crangram_client::GiftAction) {
         self.telegram.dispatch(ClientCommand::Gift(action));
     }

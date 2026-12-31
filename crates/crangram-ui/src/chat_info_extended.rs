@@ -1,6 +1,8 @@
 //! Extended profile cards inside `ChatInfoView`: birthday, personal channel, profile music,
 //! peer colors, emoji status, contact-specific photos, and paginated groups in common (`D07`).
 
+mod bot_chat;
+
 use std::sync::Arc;
 
 use crangram_client::{
@@ -73,6 +75,7 @@ pub(crate) fn ExtendedProfileSection(
         && !has_common_chats
         && ext.gifts.is_none()
         && ext.gift_access.is_none()
+        && ext.bot_chat.is_none()
     {
         return;
     }
@@ -84,6 +87,9 @@ pub(crate) fn ExtendedProfileSection(
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
         move || {
             let ext_ref = &info.extended;
+            if let Some(access) = &ext_ref.bot_chat {
+                bot_chat::BotChatCard(chat, access, services, palette);
+            }
             if has_meta {
                 ExtendedMetaCard(Arc::clone(&info), self_user_id, services, palette);
             }

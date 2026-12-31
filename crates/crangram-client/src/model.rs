@@ -3777,6 +3777,15 @@ pub enum ClientCommand {
         /// Requested change.
         change: crate::BusinessLinkChange,
     },
+    /// Change the account's business bot access for a single private chat.
+    ChangeBotChat {
+        /// Open private chat at the time of review.
+        chat: ChatId,
+        /// Revision of the grant visible in the profile.
+        revision: u64,
+        /// Requested change.
+        action: crate::BotChatAction,
+    },
     /// Retrieve the bots with business access to this account.
     LoadBusinessBots,
     /// Remove a connection after reviewing the latest permission list.
