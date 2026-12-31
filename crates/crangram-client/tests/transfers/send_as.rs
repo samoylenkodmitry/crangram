@@ -12,7 +12,10 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::support::{Reply, SignedIn};
+use super::support::{
+    Reply, SignedIn,
+    channel::{ChannelKind, channel, dialog_for_channel},
+};
 
 const GROUP: ChatId = ChatId::Channel(500);
 const SELF_USER: ChatId = ChatId::User(5);
@@ -76,98 +79,6 @@ fn user(id: i64, first_name: &str, username: Option<&str>) -> enums::User {
     }))
 }
 
-fn channel(id: i64, title: &str, megagroup: bool, broadcast: bool) -> enums::Chat {
-    enums::Chat::Channel(Box::new(types::Channel {
-        creator: true,
-        left: false,
-        broadcast,
-        verified: false,
-        megagroup,
-        restricted: false,
-        signatures: false,
-        min: false,
-        scam: false,
-        has_link: false,
-        has_geo: false,
-        slowmode_enabled: false,
-        call_active: false,
-        call_not_empty: false,
-        fake: false,
-        gigagroup: false,
-        noforwards: false,
-        join_to_send: false,
-        join_request: false,
-        forum: false,
-        stories_hidden: false,
-        stories_hidden_min: false,
-        stories_unavailable: false,
-        signature_profiles: false,
-        autotranslation: false,
-        broadcast_messages_allowed: false,
-        monoforum: false,
-        forum_tabs: false,
-        in_news: false,
-        forum_sidebar: false,
-        id,
-        access_hash: Some(id * 29),
-        title: title.to_owned(),
-        username: Some(format!("chan_{id}")),
-        photo: enums::ChatPhoto::Empty(types::ChatPhotoEmpty),
-        date: 1_700_000_000,
-        restriction_reason: None,
-        admin_rights: None,
-        banned_rights: None,
-        default_banned_rights: None,
-        participants_count: Some(42),
-        usernames: None,
-        stories_max_id: None,
-        color: None,
-        profile_color: None,
-        emoji_status: None,
-        level: None,
-        subscription_until_date: None,
-        bot_verification_icon: None,
-        send_paid_messages_stars: None,
-        linked_monoforum_id: None,
-        linked_community_id: None,
-        pinned_msg_id: None,
-    }))
-}
-
-fn dialog_for_channel(cid: i64) -> enums::Dialog {
-    enums::Dialog::Dialog(Box::new(types::Dialog {
-        pinned: false,
-        unread_mark: false,
-        view_forum_as_messages: false,
-        spam: false,
-        peer: enums::Peer::Channel(types::PeerChannel { channel_id: cid }),
-        top_message: 1,
-        read_inbox_max_id: 1,
-        read_outbox_max_id: 1,
-        unread_count: 0,
-        unread_mentions_count: 0,
-        unread_reactions_count: 0,
-        unread_poll_votes_count: 0,
-        notify_settings: types::PeerNotifySettings {
-            show_previews: None,
-            silent: None,
-            mute_until: None,
-            ios_sound: None,
-            android_sound: None,
-            other_sound: None,
-            stories_muted: None,
-            stories_hide_sender: None,
-            stories_ios_sound: None,
-            stories_android_sound: None,
-            stories_other_sound: None,
-        },
-        pts: None,
-        draft: None,
-        folder_id: Some(0),
-        ttl_period: None,
-    }))
-}
-
 fn input_peer_channel_id(peer: &Option<enums::InputPeer>) -> Option<i64> {
     match peer {
         Some(enums::InputPeer::Channel(c)) => Some(c.channel_id),
@@ -213,7 +124,7 @@ fn send_as_loads_persists_applies_to_text_and_media_and_guards_premium() {
                 dialogs: vec![dialog_for_channel(500)],
                 messages: Vec::new(),
                 topics: None,
-                chats: vec![channel(500, "Rust Guild", true, false)],
+                chats: vec![channel(500, "Rust Guild", ChannelKind::Supergroup)],
                 users: vec![user(5, "Dmitry", Some("dmitry"))],
             }));
             return Reply::Result(dialogs.to_bytes());
@@ -244,8 +155,8 @@ fn send_as_loads_persists_applies_to_text_and_media_and_guards_premium() {
                     },
                 ],
                 chats: vec![
-                    channel(600, "Leetcode Daily", false, true),
-                    channel(601, "VIP Channel", false, true),
+                    channel(600, "Leetcode Daily", ChannelKind::Broadcast),
+                    channel(601, "VIP Channel", ChannelKind::Broadcast),
                 ],
                 users: vec![user(5, "Dmitry", Some("dmitry"))],
             };

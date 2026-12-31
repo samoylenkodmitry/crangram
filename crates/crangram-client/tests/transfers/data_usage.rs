@@ -308,3 +308,199 @@ fn cache_retention_prunes_expired_media_blobs_refreshes_on_load_and_isolates_acc
         None
     );
 }
+
+#[test]
+fn chat_cache_exceptions_survive_restart_and_can_shorten_or_extend_the_default() {
+    use crangram_client::{
+        AuthStage, CacheRetention, CacheScope, ChatId, TelegramClient,
+        storage::message_media_cache_key,
+    };
+    let mut app = SignedIn::new(|_| Reply::Silence);
+    let chat = ChatId::Channel(55);
+    let other = ChatId::User(55);
+    let data = message_media_cache_key(chat, 19);
+    let neighbor = message_media_cache_key(other, 19);
+    app.client
+        .dispatch(ClientCommand::SetCacheRetention(CacheRetention::Forever));
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Chat(chat),
+        retention: Some(CacheRetention::OneDay),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .data_usage
+            .cache_exceptions
+            .get(&CacheScope::Chat(chat))
+            == Some(&CacheRetention::OneDay)
+    }));
+    old(&data);
+    old(&neighbor);
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|c| {
+        let snapshot = c.snapshot_ref();
+        matches!(snapshot.auth, AuthStage::Authorized)
+            && snapshot.data_usage.cache_retention == CacheRetention::Forever
+            && snapshot
+                .data_usage
+                .cache_exceptions
+                .get(&CacheScope::Chat(chat))
+                == Some(&CacheRetention::OneDay)
+    }));
+    assert!(!cached(&data), "restart honors a shorter exception");
+    assert!(
+        cached(&neighbor),
+        "equal numeric IDs refer to different chats"
+    );
+
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Chat(chat),
+        retention: Some(CacheRetention::Forever),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .data_usage
+            .cache_exceptions
+            .get(&CacheScope::Chat(chat))
+            == Some(&CacheRetention::Forever)
+    }));
+    old(&data);
+    app.client
+        .dispatch(ClientCommand::SetCacheRetention(CacheRetention::OneDay));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().data_usage.cache_retention == CacheRetention::OneDay)
+    );
+    assert!(cached(&data));
+    assert!(!cached(&neighbor));
+    app.client.dispatch(ClientCommand::PruneExpiredCache);
+    assert!(app.tick_until(|c| c.snapshot_ref().data_usage.last_pruned_count == 0));
+    assert!(cached(&data), "manual cleanup must respect Forever");
+    old(&neighbor);
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Chat(chat),
+        retention: None,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().data_usage.cache_exceptions.is_empty()));
+    assert!(
+        !cached(&data),
+        "removing the override restores the account interval"
+    );
+    assert!(
+        cached(&neighbor),
+        "a chat edit must leave other chats untouched"
+    );
+    app.client.dispatch(ClientCommand::PruneExpiredCache);
+    assert!(app.tick_until(|_| !cached(&neighbor)));
+}
+
+fn cached(key: &str) -> bool {
+    use crangram_client::storage::{STORE_NAMESPACE, media_blob_key};
+    cranpose_services::blob_store()
+        .read(STORE_NAMESPACE, &media_blob_key(key))
+        .expect("media")
+        .is_some()
+}
+
+fn old(key: &str) {
+    use crangram_client::{
+        CacheRetention,
+        storage::{record_media_timestamp, save_media},
+    };
+    save_media(key, b"local copy").expect("save");
+    let age = CacheRetention::OneWeek
+        .max_age_secs()
+        .expect("finite interval");
+    record_media_timestamp(
+        key,
+        (cranpose_services::unix_time_ms() / 1000).saturating_sub(age),
+    );
+}
+
+#[test]
+fn cache_categories_separate_broadcasts_from_supergroups_and_keep_chat_exceptions() {
+    use crangram_client::{
+        CacheRetention, CacheScope, ChatId, TelegramClient, storage::message_media_cache_key,
+    };
+    use crangram_tl::api::{enums, functions};
+
+    use super::support::channel::{ChannelKind, channel, dialog_for_channel};
+
+    let mut app = SignedIn::new(|body| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(body)
+            && req.folder_id != Some(1)
+        {
+            let list = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![dialog_for_channel(71), dialog_for_channel(72)],
+                messages: Vec::new(),
+                topics: None,
+                chats: vec![
+                    channel(71, "Reading group", ChannelKind::Supergroup),
+                    channel(72, "Announcements", ChannelKind::Broadcast),
+                ],
+                users: Vec::new(),
+            }));
+            return Reply::Result(list.to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+    let supergroup = message_media_cache_key(ChatId::Channel(71), 1);
+    let news = message_media_cache_key(ChatId::Channel(72), 1);
+    let direct = message_media_cache_key(ChatId::User(71), 1);
+    let basic = message_media_cache_key(ChatId::Group(71), 1);
+    let keep = ChatId::Group(72);
+    let quiet = message_media_cache_key(keep, 1);
+    app.client
+        .dispatch(ClientCommand::SetCacheRetention(CacheRetention::Forever));
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Chat(keep),
+        retention: Some(CacheRetention::Forever),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().data_usage.cache_exceptions.len() == 1));
+    for key in [&supergroup, &news, &direct, &basic, &quiet] {
+        old(key);
+    }
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Groups,
+        retention: Some(CacheRetention::OneDay),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().data_usage.last_pruned_count == 2));
+    assert!(!cached(&supergroup) && !cached(&basic));
+    assert!(cached(&direct) && cached(&news) && cached(&quiet));
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Channels,
+        retention: Some(CacheRetention::OneDay),
+    });
+    assert!(app.tick_until(|_| !cached(&news)));
+    assert!(cached(&quiet) && cached(&direct));
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Channels,
+        retention: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .data_usage
+            .category_retention(CacheScope::Channels)
+            == CacheRetention::Forever
+    }));
+    old(&news);
+    old(&basic);
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .data_usage
+            .category_retention(CacheScope::Groups)
+            == CacheRetention::OneDay
+    }));
+    assert!(!cached(&basic));
+    assert!(
+        cached(&news),
+        "unknown channel types must not inherit the shorter interval"
+    );
+    assert!(cached(&quiet));
+    app.client.dispatch(ClientCommand::SetCacheException {
+        scope: CacheScope::Private,
+        retention: Some(CacheRetention::OneDay),
+    });
+    assert!(app.tick_until(|_| !cached(&direct)));
+    assert!(cached(&quiet));
+}

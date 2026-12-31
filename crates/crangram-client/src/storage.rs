@@ -113,20 +113,91 @@ const MEDIA_TIMES_KEY: &str = "cache_timestamps_v1";
 const MEDIA_TIMES_MAGIC: [u8; 4] = *b"CGMT";
 const MEDIA_TIMES_VERSION: u8 = 1;
 
-pub(crate) fn load_cache_retention_for_session(session: &SessionRecord) -> crate::CacheRetention {
+type ChatRetention = std::collections::BTreeMap<crate::CacheScope, crate::CacheRetention>;
+
+pub(crate) fn load_cache_retention_for_session(
+    session: &SessionRecord,
+) -> (crate::CacheRetention, ChatRetention) {
     let key = scoped_key_for_session(session, CACHE_RETENTION_KEY);
     match blob_store().read(STORE_NAMESPACE, &key) {
-        Ok(Some(bytes)) if !bytes.is_empty() => crate::CacheRetention::from_byte(bytes[0]),
-        _ => crate::CacheRetention::default(),
+        Ok(None) => (crate::CacheRetention::default(), ChatRetention::new()),
+        Ok(Some(bytes)) => decode_retention(&bytes).unwrap_or_else(|| {
+            log::warn!("Skipping automatic eviction after an invalid retention record");
+            (crate::CacheRetention::Forever, ChatRetention::new())
+        }),
+        Err(err) => {
+            log::warn!("Could not load cache retention: {err}");
+            (crate::CacheRetention::Forever, ChatRetention::new())
+        }
     }
+}
+
+// A legacy record contains just the default byte. Each subsequent pair identifies
+// a category or cloud peer and its interval. A truncated exception must never shorten retention.
+fn decode_retention(bytes: &[u8]) -> Option<(crate::CacheRetention, ChatRetention)> {
+    let preset = |raw| {
+        crate::CacheRetention::ALL
+            .into_iter()
+            .find(|value| value.to_byte() == raw)
+    };
+    let mut input = SliceReader::new(bytes);
+    let default = preset(input.u8().ok()?)?;
+    let mut exceptions = ChatRetention::new();
+    while input.remaining() > 0 {
+        let scope = match input.u8().ok()? {
+            1 => crate::CacheScope::Private,
+            2 => crate::CacheScope::Groups,
+            3 => crate::CacheScope::Channels,
+            4 => crate::CacheScope::Chat(outbox::peer(&mut input).ok()?),
+            _ => return None,
+        };
+        let window = preset(input.u8().ok()?)?;
+        if exceptions.insert(scope, window).is_some() {
+            return None;
+        }
+    }
+    Some((default, exceptions))
 }
 
 pub(crate) fn save_cache_retention_for_session(
     session: &SessionRecord,
     retention: crate::CacheRetention,
+    exceptions: &ChatRetention,
 ) -> Result<(), ClientError> {
     let key = scoped_key_for_session(session, CACHE_RETENTION_KEY);
-    write_and_flush(&key, &[retention.to_byte()])
+    let mut bytes = vec![retention.to_byte()];
+    for (&scope, &window) in exceptions {
+        match scope {
+            crate::CacheScope::Private => bytes.push(1),
+            crate::CacheScope::Groups => bytes.push(2),
+            crate::CacheScope::Channels => bytes.push(3),
+            crate::CacheScope::Chat(chat) => {
+                bytes.push(4);
+                outbox::write_peer(&mut bytes, chat)?;
+            }
+        }
+        bytes.push(window.to_byte());
+    }
+    write_and_flush(&key, &bytes)
+}
+
+// Keep unrecognised cache formats in the total without guessing the owner.
+pub(crate) fn media_owner(media: &str) -> Option<ChatId> {
+    if let Some(secret) = media.strip_prefix("sec_") {
+        let (chat, _) = secret.split_once('_')?;
+        return Some(ChatId::Secret(chat.parse().ok()?));
+    }
+    let rest = ["cloud_thumb_", "cloud_", "photo_", "motion_", "avatar_"]
+        .into_iter()
+        .find_map(|prefix| media.strip_prefix(prefix))?;
+    let key: i64 = rest.split_once('_')?.0.parse().ok()?;
+    if key > 0 {
+        Some(ChatId::User(key))
+    } else if key < -ChatId::CHANNEL_OFFSET {
+        Some(ChatId::Channel(key.checked_neg()? - ChatId::CHANNEL_OFFSET))
+    } else {
+        Some(ChatId::Group(-key))
+    }
 }
 
 const MEDIA_FOLDER: &str = "media";
@@ -1490,13 +1561,13 @@ pub fn prune_media_cache_older_than(
     keep: &HashSet<String>,
 ) -> Result<usize, ClientError> {
     let session = load_session().ok().flatten().unwrap_or_default();
-    prune_media_cache_for_session(&session, now_secs, max_age_secs, keep)
+    prune_media_cache_for_session(&session, now_secs, |_| Some(max_age_secs), keep)
 }
 
 pub(crate) fn prune_media_cache_for_session(
     session: &SessionRecord,
     now_secs: u64,
-    max_age_secs: u64,
+    max_age: impl Fn(&str) -> Option<u64>,
     keep: &HashSet<String>,
 ) -> Result<usize, ClientError> {
     let store = blob_store();
@@ -1570,7 +1641,10 @@ pub(crate) fn prune_media_cache_for_session(
         let Some(&last_used) = times.get(&key) else {
             continue;
         };
-        if now_secs.saturating_sub(last_used) > max_age_secs {
+        let Some(media) = key.strip_prefix(MEDIA_KEY_PREFIX) else {
+            continue;
+        };
+        if max_age(media).is_some_and(|age| now_secs.saturating_sub(last_used) > age) {
             times.remove(&key);
             index_changed = true;
             if !protected_by_other_accounts.contains(&key) {

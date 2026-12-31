@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **591 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with CranGram. The comparison includes the [v0.1.22 source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) and subsequent changes. The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **593 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with CranGram. The comparison includes the [v0.1.22 source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) and subsequent changes. The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -652,7 +652,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 ### Downloads and local storage
 
 <details>
-<summary>15 checks · M12 M13 A12 A13</summary>
+<summary>17 checks · M12 M13 A12 A13</summary>
 
 [Files](https://core.telegram.org/api/files) · [File references](https://core.telegram.org/api/file-references) · [Download queue](https://telegram.org/blog/downloads-attachments-streaming)
 
@@ -670,6 +670,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Confirm a full cache clear | Tested | The settings panel allows cancellation before removal. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
 | Clear one conversation’s cache | In v0.1.20 | The new confirmation preserves shared files and unsent media. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Remove old cached files automatically | In v0.1.20 | The app removes expired media at startup and when the retention period changes. It keeps unsent files and separates accounts. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) · [Startup](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-client/src/client/data_usage.rs#L179) |
+| Set storage defaults by [chat type](https://telegram.org/blog/hidden-media-zero-storage-profile-pics) | Partial | Private chats, groups and channels can each inherit the account interval or use a separate interval. The app keeps ambiguous channel files when the type is unavailable and the two intervals differ. Streaming cache limits remain separate. | [Client](crates/crangram-client/tests/transfers/data_usage.rs) |
+| Change retention for a single chat | Partial | Chat exceptions lets you search cloud chats. An exception takes priority over its category. Use default removes it. Device restart checks remain open. | [Client](crates/crangram-client/tests/transfers/data_usage.rs) [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) |
 | Set automatic downloads by network | Tested | Settings dispatches media rules and usage reset. | [UI](crates/crangram-ui/tests/data_usage.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) |
 | Resume after a cold device restart | Device | Verify partial files and new platform file permissions on each target. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Transfer a file near the account limit | Device | Check storage pressure, cancellation and retry with synthetic media. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
