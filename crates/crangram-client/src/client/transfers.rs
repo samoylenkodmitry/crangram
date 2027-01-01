@@ -12,7 +12,7 @@ use crangram_voip::audio::extract_waveform_bars;
 use cranpose_services::{unix_time_ms, unix_time_secs};
 
 use super::{
-    PendingRpc, TelegramClient, build_connection_config,
+    DispatchFeedback, PendingRpc, TelegramClient, build_connection_config,
     downloads::{self, FileState},
     messaging::{self, MessageOrigin},
     random_i64, secret,
@@ -304,26 +304,22 @@ pub(super) fn handle_send_attachment(
     mime_type: String,
     bytes: Vec<u8>,
     caption: String,
-) {
+) -> DispatchFeedback {
     let chat = target.chat;
     if super::contact_policy::reject(c, chat) {
-        return;
+        return DispatchFeedback::KeepDraft;
     }
-
     if target != super::DraftTarget::active(c, chat) {
-        c.status_banner = Some("The selected topic changed. Choose the attachment again.".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
+        return DispatchFeedback::rejected(
+            c,
+            "The selected topic changed. Choose the attachment again.".into(),
+        );
     }
     let reply = match choice.prepare(c, target) {
         Ok(reply) => reply,
-        Err(reason) => {
-            c.status_banner = Some(reason.into());
-            c.mark_dirty_slices(DirtySlices::BANNER);
-            return;
-        }
+        Err(reason) => return DispatchFeedback::rejected(c, reason.into()),
     };
-    handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply);
+    handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply)
 }
 
 pub(crate) fn handle_send_attachment_with_reply(
@@ -334,7 +330,7 @@ pub(crate) fn handle_send_attachment_with_reply(
     bytes: Vec<u8>,
     caption: String,
     reply: UploadReplyOptions,
-) {
+) -> DispatchFeedback {
     let as_media = reply.kind == crate::AttachmentKind::Media;
     let is_image = reply.kind.sends_photo(&mime_type);
     let is_gif = as_media && mime_type == "image/gif";
@@ -342,7 +338,7 @@ pub(crate) fn handle_send_attachment_with_reply(
     let is_audio = as_media && mime_type.starts_with("audio/");
     let random_id = random_i64();
     let Some(visibility) = reply.stage(c, chat, random_id) else {
-        return;
+        return DispatchFeedback::KeepDraft;
     };
     let document = || MessageAttachment::Document {
         file_name: file_name.clone(),
@@ -425,7 +421,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             is_round_video: false,
         },
     };
-    enqueue_attachment(
+    if enqueue_attachment(
         c,
         chat,
         random_id,
@@ -434,7 +430,11 @@ pub(crate) fn handle_send_attachment_with_reply(
             bytes,
             payload,
         },
-    );
+    ) {
+        DispatchFeedback::Handled
+    } else {
+        DispatchFeedback::KeepDraft
+    }
 }
 
 // The upload queue cannot reconstruct a different sender after restart.

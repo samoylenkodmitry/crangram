@@ -1,0 +1,126 @@
+//! Resolve files from native shares, drops and the clipboard through the same bounded reader.
+use std::sync::Arc;
+
+use cranpose_services::{IncomingContent, IncomingSource};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum SharedItem {
+    Text(Arc<str>),
+    File(Arc<IncomingContent>),
+}
+
+impl SharedItem {
+    pub(crate) fn new(item: IncomingContent) -> Self {
+        if item
+            .name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+            && item
+                .mime_type
+                .as_deref()
+                .and_then(|mime| mime.split(';').next())
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/plain"))
+            && let IncomingSource::Bytes(bytes) = &item.source
+            && let Ok(text) = std::str::from_utf8(bytes)
+            && !text.trim().is_empty()
+        {
+            return Self::Text(Arc::from(text.trim()));
+        }
+        Self::File(Arc::new(item))
+    }
+
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Text(text) => text.to_string(),
+            Self::File(item) => item.display_name(),
+        }
+    }
+}
+
+pub(crate) struct IncomingFile {
+    pub(crate) name: String,
+    pub(crate) mime: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl IncomingFile {
+    pub(crate) async fn read(item: &IncomingContent) -> Result<Self, &'static str> {
+        const LIMIT: &str = "This file exceeds the upload limit.";
+        const FAILED: &str = "CranGram could not read this file. Check access or share it again.";
+        let mut name = item.display_name();
+        let mut mime = item.mime_type.clone();
+        let bytes = match &item.source {
+            IncomingSource::Bytes(data) => {
+                if data.len() > crangram_client::media::MAX_FILE_BYTES {
+                    return Err(LIMIT);
+                }
+                data.clone()
+            }
+            IncomingSource::Uri(_) => {
+                let handle = item.clone().content().ok_or(FAILED)?;
+                let meta = handle.metadata();
+                if item.name.as_deref().is_none_or(str::is_empty) && !meta.name.is_empty() {
+                    name = meta.name;
+                }
+                if mime
+                    .as_deref()
+                    .is_none_or(|value| value.is_empty() || value == "*/*")
+                {
+                    mime = meta.mime_type;
+                }
+                crate::upload_content::read(handle, LIMIT, FAILED).await?
+            }
+        };
+        if bytes.is_empty() {
+            return Err("This file is empty. Choose another file.");
+        }
+        if name.is_empty() {
+            name = "attachment.bin".into();
+        }
+        let mime = mime
+            .filter(|m| !m.is_empty() && m != "*/*")
+            .unwrap_or_else(|| mime_from_file_name(&name).to_owned());
+        Ok(Self { name, mime, bytes })
+    }
+}
+
+pub(crate) fn mime_from_file_name(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("");
+    if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        "image/jpeg"
+    } else if ext.eq_ignore_ascii_case("png") {
+        "image/png"
+    } else if ext.eq_ignore_ascii_case("webp") {
+        "image/webp"
+    } else if ext.eq_ignore_ascii_case("gif") {
+        "image/gif"
+    } else if ext.eq_ignore_ascii_case("heic") {
+        "image/heic"
+    } else if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("opus") {
+        "audio/ogg"
+    } else if ext.eq_ignore_ascii_case("mp3") {
+        "audio/mpeg"
+    } else if ext.eq_ignore_ascii_case("wav") {
+        "audio/wav"
+    } else if ext.eq_ignore_ascii_case("flac") {
+        "audio/flac"
+    } else if ext.eq_ignore_ascii_case("m4a") {
+        "audio/mp4"
+    } else if ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("m4v") {
+        "video/mp4"
+    } else if ext.eq_ignore_ascii_case("mov") {
+        "video/quicktime"
+    } else if ext.eq_ignore_ascii_case("webm") {
+        "video/webm"
+    } else if ext.eq_ignore_ascii_case("mkv") {
+        "video/x-matroska"
+    } else if ext.eq_ignore_ascii_case("pdf") {
+        "application/pdf"
+    } else if ext.eq_ignore_ascii_case("zip") {
+        "application/zip"
+    } else if ext.eq_ignore_ascii_case("txt") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}

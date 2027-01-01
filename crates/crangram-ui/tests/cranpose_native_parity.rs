@@ -169,6 +169,8 @@ fn screen_privacy_app_badge_and_incoming_share_wire_cranpose_services() {
         let target_tag = format!("incoming-share-target-{}", ChatId::User(2).stable_key());
         assert!(robot.find_by_tag(&target_tag).click());
         robot.wait_for_motion();
+        assert!(robot.find_by_tag("incoming-share-send").click());
+        robot.wait_for_motion();
 
         assert!(
             !robot.find_by_tag("incoming-share-dialog").exists(),

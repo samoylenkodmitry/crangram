@@ -214,46 +214,7 @@ pub(crate) fn format_date_divider(msg_unix: i32, now_unix: i64) -> String {
     ACTIVE_LOCALIZATION.with(|slot| slot.borrow().format_date_divider(msg_unix, now_unix))
 }
 
-pub(crate) fn mime_from_file_name(name: &str) -> &'static str {
-    let ext = name.rsplit('.').next().unwrap_or("");
-    if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
-        "image/jpeg"
-    } else if ext.eq_ignore_ascii_case("png") {
-        "image/png"
-    } else if ext.eq_ignore_ascii_case("webp") {
-        "image/webp"
-    } else if ext.eq_ignore_ascii_case("gif") {
-        "image/gif"
-    } else if ext.eq_ignore_ascii_case("heic") {
-        "image/heic"
-    } else if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("opus") {
-        "audio/ogg"
-    } else if ext.eq_ignore_ascii_case("mp3") {
-        "audio/mpeg"
-    } else if ext.eq_ignore_ascii_case("wav") {
-        "audio/wav"
-    } else if ext.eq_ignore_ascii_case("flac") {
-        "audio/flac"
-    } else if ext.eq_ignore_ascii_case("m4a") {
-        "audio/mp4"
-    } else if ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("m4v") {
-        "video/mp4"
-    } else if ext.eq_ignore_ascii_case("mov") {
-        "video/quicktime"
-    } else if ext.eq_ignore_ascii_case("webm") {
-        "video/webm"
-    } else if ext.eq_ignore_ascii_case("mkv") {
-        "video/x-matroska"
-    } else if ext.eq_ignore_ascii_case("pdf") {
-        "application/pdf"
-    } else if ext.eq_ignore_ascii_case("zip") {
-        "application/zip"
-    } else if ext.eq_ignore_ascii_case("txt") {
-        "text/plain"
-    } else {
-        "application/octet-stream"
-    }
-}
+pub(crate) use crate::data::mime_from_file_name;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct AvatarSpec {
