@@ -3,6 +3,35 @@ use std::sync::Arc;
 
 use cranpose_services::{IncomingContent, IncomingSource};
 
+/// The foreground visit that authorized a file read for immediate delivery.
+#[derive(Clone, Copy)]
+pub(crate) struct IncomingAccess {
+    account: Option<crangram_client::AccountKey>,
+    visit: Option<u64>,
+}
+
+impl IncomingAccess {
+    pub(crate) fn capture(telegram: &super::TelegramRepository) -> Self {
+        Self {
+            account: telegram.accounts().value().active_account,
+            visit: telegram.app_lock().map(|gate| gate.visits().value().0),
+        }
+    }
+
+    pub(crate) fn current(self, telegram: &super::TelegramRepository) -> bool {
+        if self.account != telegram.accounts().value().active_account {
+            return false;
+        }
+        match (self.visit, telegram.app_lock()) {
+            (None, None) => true,
+            (Some(visit), Some(gate)) => {
+                gate.visits().value() == (visit, true) && gate.state().value().admits_content()
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum SharedItem {
     Text(Arc<str>),

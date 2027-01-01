@@ -1,7 +1,5 @@
 // Cross-platform drag-and-drop delivery and visual drop-zone overlay built on Cranpose's service.
 
-use std::cell::Cell;
-
 use coroflow::MainScope;
 use crangram_client::model::ChatId;
 use cranpose::{
@@ -15,64 +13,38 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    data::{IncomingFile, SharedItem},
     icons::{IconKind, VectorIcon},
+    presentation::IncomingShareViewModel,
     theme::{CrangramPalette, text_style},
     widgets::FocusRef,
 };
 
-#[derive(Default)]
-pub(crate) struct DropDispatchGate {
-    target_handled: Cell<u64>,
-    incoming_suppressed: Cell<u64>,
-}
-
-impl DropDispatchGate {
-    pub(crate) fn mark_handled(&self) {
-        self.target_handled
-            .set(self.target_handled.get().saturating_add(1));
+pub(crate) fn review_drop(
+    vm: Handle<IncomingShareViewModel>,
+    recipient: Option<ChatId>,
+    data: &DroppedData,
+) -> bool {
+    if !data.items.is_empty() {
+        vm.get()
+            .on_drop(recipient, data.items.iter().cloned().map(SharedItem::new));
+    } else if let Some(text) = dropped_text_payload(data) {
+        vm.get().on_drop(recipient, [SharedItem::Text(text.into())]);
+    } else {
+        return false;
     }
-
-    pub(crate) fn take_handled(&self) -> bool {
-        let count = self.target_handled.get();
-        if count > 0 {
-            self.target_handled.set(count - 1);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn suppress_incoming(&self, items: usize) {
-        let add = u64::try_from(items).unwrap_or(u64::MAX);
-        self.incoming_suppressed
-            .set(self.incoming_suppressed.get().saturating_add(add));
-    }
-
-    pub(crate) fn take_incoming_suppressed(&self) -> bool {
-        let count = self.incoming_suppressed.get();
-        if count > 0 {
-            self.incoming_suppressed.set(count - 1);
-            true
-        } else {
-            false
-        }
-    }
+    true
 }
 
 pub(crate) fn send_dropped_items(
     scope: Handle<MainScope>,
-    chat_id: ChatId,
     items: Vec<IncomingContent>,
-    on_attachment: impl Fn(ChatId, String, String, Vec<u8>) + Clone + 'static,
+    send: impl Fn(Result<IncomingFile, &'static str>) -> bool + 'static,
 ) {
-    if items.is_empty() {
-        return;
-    }
     scope.get().launch(async move {
         for item in items {
-            match crate::data::IncomingFile::read(&item).await {
-                Ok(file) => on_attachment(chat_id, file.name, file.mime, file.bytes),
-                Err(message) => log::warn!("{message}"),
+            if !send(IncomingFile::read(&item).await) {
+                break;
             }
         }
     });

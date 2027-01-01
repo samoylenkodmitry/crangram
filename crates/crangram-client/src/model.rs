@@ -4046,6 +4046,8 @@ pub enum ClientCommand {
     },
     /// Sets an explicit dark/light override (`None` = follow OS theme).
     SetThemeOverride(Option<bool>),
+    /// Reports a rejected local clipboard or drop operation in the chat banner.
+    IncomingFileError(&'static str),
     /// Dismisses the current transient status banner.
     DismissBanner,
     /// Submits a vote for one or more options in a Telegram poll.

@@ -4,8 +4,7 @@ use coroflow::MainScope;
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 use crangram_client::{
-    AttachmentOptions, DiscussionAction, Posting,
-    client::DraftTarget,
+    AttachmentOptions, DiscussionAction,
     model::{AuthStage, ChatId, ClientCommand},
 };
 use cranpose::{
@@ -13,11 +12,11 @@ use cranpose::{
     liquid::LiquidTheme,
     prelude::{
         Alignment, AppBadgeCount, BackGesture, BackHandler, Box, BoxSpec, CollectEvents, Column,
-        ColumnSpec, CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key,
-        KeyEvent, KeyEventType, Modifier, PredictiveBackHandler, ProtectScreenCapture, Row,
-        RowSpec, Size, UnhandledKeyEvents, composable, derivedStateOf, key, local_indication,
-        local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
-        rememberOpenFileLauncher, window_insets,
+        ColumnSpec, CompositionLocalProvider, DragAndDropTarget, DroppedData, EdgeInsets,
+        FileFilter, FilePickerOptions, Key, KeyEvent, KeyEventType, Modifier,
+        PredictiveBackHandler, ProtectScreenCapture, Row, RowSpec, Size, UnhandledKeyEvents,
+        composable, derivedStateOf, key, local_indication, local_safe_area_insets,
+        rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher, window_insets,
     },
     widgets::DialogSpec,
 };
@@ -39,7 +38,7 @@ use crate::{
     data::{AppServices, GlassStyle, TelegramRepository},
     deep_link_sheet::DeepLinkSlot,
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
-    drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
+    drop_handler::review_drop,
     glass::soft_indication,
     glass_panel::GlassPanelSlot,
     instant_view_sheet::InstantViewSlot,
@@ -52,7 +51,7 @@ use crate::{
     poll_dialogs::PollVotersSlot,
     presentation::{
         AppEvent, AppMessages, AttachmentKind, AttachmentTarget, CallPresentation, CallViewModel,
-        GlassPanel, GlassViewModel, MediaPlayerViewModel,
+        GlassPanel, GlassViewModel, IncomingShareViewModel, MediaPlayerViewModel,
     },
     report_dialog::ReportSlot,
     save_files::SaveExportedFiles,
@@ -311,7 +310,7 @@ struct ShellContext {
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media_vm: Handle<MediaPlayerViewModel>,
-    drop_gate: Handle<DropDispatchGate>,
+    incoming: Handle<IncomingShareViewModel>,
     nav: NavController<Route>,
     pending_search: MutableState<Option<String>>,
     pending_dropped_text: MutableState<Option<(ChatId, String)>>,
@@ -356,7 +355,18 @@ fn AuthorizedShell(
     let show_secret_sheet = rememberMutableStateOf(|| initial_overlays.show_secret_sheet);
     let pending_search = rememberMutableStateOf(|| None::<String>);
     let pending_dropped_text = rememberMutableStateOf(|| None::<(ChatId, String)>);
-    let drop_gate = rememberHandle(DropDispatchGate::default);
+    let incoming = viewModel((), move |scope| {
+        IncomingShareViewModel::new(scope, services.get().telegram.clone())
+    });
+    let share_owner = services
+        .get()
+        .telegram
+        .accounts()
+        .collectAsStateWithLifecycle()
+        .read(|state| state.active_account);
+    cranpose::DisposableEffect(share_owner, move |scope| {
+        scope.on_dispose(move || incoming.get().on_leave_session(share_owner))
+    });
     let shell_size = rememberMutableStateOf(|| Size {
         width: 0.0,
         height: 0.0,
@@ -439,71 +449,11 @@ fn AuthorizedShell(
         },
     );
     let file_scope = rememberCoroutineScope();
+    // Positioned drops go to exactly one hit-tested target. Hosts without a
+    // position cannot select a recipient, so the sender reviews those drops.
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
-        if drop_gate.get().take_handled() {
-            return;
-        }
-        if let Some(disc) = services.get().telegram.discussion().value() {
-            if disc.posting != Posting::Allowed {
-                return;
-            }
-            let target = disc.target;
-            let group_chat = disc
-                .group_chat
-                .unwrap_or(ChatId::Channel(target.channel_id));
-            if !dropped.items.is_empty() {
-                drop_gate.get().suppress_incoming(dropped.items.len());
-                let repo = services.get().telegram.clone();
-                send_dropped_items(
-                    file_scope,
-                    group_chat,
-                    dropped.items,
-                    move |_, file_name, mime_type, bytes| {
-                        repo.dispatch(AttachmentTarget::Discussion(target).send(
-                            AttachmentOptions::default(),
-                            file_name,
-                            mime_type,
-                            bytes,
-                        ));
-                    },
-                );
-            } else if let Some(text) = dropped_text_payload(&dropped) {
-                pending_dropped_text.set(Some((group_chat, text)));
-            }
-            return;
-        }
-        if services.get().telegram.chat_dialog_open() {
-            return;
-        }
-        let Some(chat_id) = services.get().telegram.active_chat().value() else {
-            return;
-        };
-        let dialogs_slice = services.get().telegram.dialogs().value();
-        let can_post = dialogs_slice
-            .find_dialog(chat_id)
-            .is_none_or(|d| d.can_post);
-        if !can_post {
-            return;
-        }
-        if !dropped.items.is_empty() {
-            drop_gate.get().suppress_incoming(dropped.items.len());
-            let repo = services.get().telegram.clone();
-            let topic_id = repo.messages().value().active_forum_topic_id;
-            send_dropped_items(
-                file_scope,
-                chat_id,
-                dropped.items,
-                move |chat, file_name, mime_type, bytes| {
-                    repo.dispatch(AttachmentTarget::Chat(DraftTarget { chat, topic_id }).send(
-                        AttachmentOptions::default(),
-                        file_name,
-                        mime_type,
-                        bytes,
-                    ));
-                },
-            );
-        } else if let Some(text) = dropped_text_payload(&dropped) {
-            pending_dropped_text.set(Some((chat_id, text)));
+        if dropped.position.is_none() {
+            review_drop(incoming, None, &dropped);
         }
     });
     // A layout change can briefly mount two chat panes. Keep the picker and its
@@ -868,7 +818,7 @@ fn AuthorizedShell(
         services,
         messages,
         media_vm,
-        drop_gate,
+        incoming,
         nav,
         pending_search,
         pending_dropped_text,
@@ -881,6 +831,11 @@ fn AuthorizedShell(
     Box(
         Modifier::empty()
             .fill_max_size()
+            .drag_and_drop_target(DragAndDropTarget::new().on_drop(move |payload, _| {
+                payload
+                    .downcast_ref::<DroppedData>()
+                    .is_some_and(|drop| review_drop(incoming, None, drop))
+            }))
             .on_preview_key_event(move |event| {
                 if is_cmd_or_ctrl_k(event) {
                     messages.get().send(AppEvent::FocusSearch);
@@ -994,7 +949,7 @@ fn AuthorizedShell(
             crate::album_composer_dialog::AlbumComposerSlot(services, messages, colors);
             crate::channel_direct_messages_dialog::ChannelDirectMessagesSlot(services, colors);
             crate::group_ephemeral_dialog::GroupEphemeralSlot(services, colors);
-            crate::incoming_share_sheet::IncomingShareSlot(services, drop_gate, colors);
+            crate::incoming_share_sheet::IncomingShareSlot(services, incoming, colors);
             crate::incoming_link::IncomingLinkSlot(
                 services,
                 messages,
@@ -1094,7 +1049,7 @@ fn SplitShell(ctx: ShellContext) {
                             ctx.services,
                             ctx.messages,
                             MessagePaneDrop {
-                                gate: ctx.drop_gate,
+                                incoming: ctx.incoming,
                                 pending_text: ctx.pending_dropped_text,
                             },
                             ctx.pending_search,
@@ -1151,7 +1106,7 @@ fn SplitShell(ctx: ShellContext) {
                                             media_vm: ctx.media_vm,
                                         },
                                         MessagePaneDrop {
-                                            gate: ctx.drop_gate,
+                                            incoming: ctx.incoming,
                                             pending_text: ctx.pending_dropped_text,
                                         },
                                         MessagePaneLayout {
@@ -1173,7 +1128,7 @@ fn SplitShell(ctx: ShellContext) {
                             media_vm: ctx.media_vm,
                         },
                         MessagePaneDrop {
-                            gate: ctx.drop_gate,
+                            incoming: ctx.incoming,
                             pending_text: ctx.pending_dropped_text,
                         },
                         msg_width,
@@ -1203,7 +1158,7 @@ fn StackedShell(ctx: ShellContext) {
             ctx.services,
             ctx.messages,
             MessagePaneDrop {
-                gate: ctx.drop_gate,
+                incoming: ctx.incoming,
                 pending_text: ctx.pending_dropped_text,
             },
             ctx.pending_search,
@@ -1242,7 +1197,7 @@ fn StackedShell(ctx: ShellContext) {
                             media_vm: ctx.media_vm,
                         },
                         MessagePaneDrop {
-                            gate: ctx.drop_gate,
+                            incoming: ctx.incoming,
                             pending_text: ctx.pending_dropped_text,
                         },
                         MessagePaneLayout {
@@ -1311,7 +1266,7 @@ fn SwipedDiscussion(ctx: ShellContext, width: f32, colors: CrangramPalette) {
                     media_vm: ctx.media_vm,
                 },
                 MessagePaneDrop {
-                    gate: ctx.drop_gate,
+                    incoming: ctx.incoming,
                     pending_text: ctx.pending_dropped_text,
                 },
                 width,

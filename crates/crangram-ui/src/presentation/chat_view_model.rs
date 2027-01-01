@@ -1328,19 +1328,63 @@ impl ChatViewModel {
         true
     }
 
-    pub(crate) fn on_send_attachment(
+    // A URI provider may finish after a different topic, reply or send mode is visible.
+    pub(crate) fn dropped_files(
         &self,
         chat: ChatId,
-        file_name: String,
-        mime_type: String,
-        bytes: Vec<u8>,
-    ) {
+    ) -> impl Fn(Result<crate::data::IncomingFile, &'static str>) -> bool + use<> {
         let (target, options) = self.picked_attachment(chat, AttachmentKind::Media);
-        if matches!(target, AttachmentTarget::Disappearing(..)) {
-            self.ephemeral_mode.set(EphemeralMediaMode::Standard);
+        let telegram = self.telegram.clone();
+        let access = crate::data::IncomingAccess::capture(&telegram);
+        let ephemeral = self.ephemeral_mode.clone();
+        move |result| {
+            if !access.current(&telegram) {
+                return false;
+            }
+            let ready = match &target {
+                AttachmentTarget::Discussion(expected) => {
+                    telegram.discussion().value().is_some_and(|d| {
+                        d.target == *expected
+                            && d.posting == Posting::Allowed
+                            && d.group_chat == Some(chat)
+                    })
+                }
+                _ => {
+                    telegram.active_chat().value() == Some(chat)
+                        && !telegram.chat_dialog_open()
+                        && telegram
+                            .dialogs()
+                            .value()
+                            .find_dialog(chat)
+                            .is_none_or(super::share_available)
+                }
+            };
+            if !ready {
+                telegram.dispatch(ClientCommand::IncomingFileError(
+                    "The destination changed. Drop or paste the file again.",
+                ));
+                return false;
+            }
+            let file = match result {
+                Ok(file) => file,
+                Err(reason) => {
+                    telegram.dispatch(ClientCommand::IncomingFileError(reason));
+                    return true;
+                }
+            };
+            let command = target
+                .clone()
+                .send(options.clone(), file.name, file.mime, file.bytes);
+            if telegram.dispatch_with_feedback(command) != DispatchFeedback::Handled {
+                return false;
+            }
+            if let AttachmentTarget::Disappearing(_, mode) = &target
+                && ephemeral.value() == *mode
+            {
+                ephemeral.set(EphemeralMediaMode::Standard);
+            }
+            true
         }
-        self.telegram
-            .dispatch(target.send(options, file_name, mime_type, bytes));
     }
 
     pub(crate) fn deletion_scopes(&self) -> StateFlow<crate::data::DeletionScopes> {

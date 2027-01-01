@@ -15,12 +15,11 @@ use cranpose::{
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
-use cranpose_services::rememberIncomingContent;
+use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner};
+use cranpose_services::rememberIncomingShares;
 
 use crate::{
     data::{AppServices, SharedItem},
-    drop_handler::DropDispatchGate,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::{
         IncomingShareViewModel, ShareReview, share_available, share_recipient_label,
@@ -38,17 +37,12 @@ use crate::{
 #[composable]
 pub(crate) fn IncomingShareSlot(
     services: Handle<AppServices>,
-    drop_gate: Handle<DropDispatchGate>,
+    vm: Handle<IncomingShareViewModel>,
     palette: CrangramPalette,
 ) {
     ViewModelStoreOwner(move || {
-        let vm = viewModel((), move |scope| {
-            IncomingShareViewModel::new(scope, services.get().telegram.clone())
-        });
-        CollectEvents(rememberIncomingContent(), (), move |item| {
-            if !drop_gate.get().take_incoming_suppressed() {
-                vm.get().on_item(SharedItem::new(item));
-            }
+        CollectEvents(rememberIncomingShares(), (), move |item| {
+            vm.get().on_item(SharedItem::new(item));
         });
         let review = vm.get().state().collectAsStateWithLifecycle().get();
         let count = review.items().len();

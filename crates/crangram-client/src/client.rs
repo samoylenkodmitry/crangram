@@ -3503,6 +3503,10 @@ impl TelegramClient {
                 }
                 self.mark_dirty();
             }
+            ClientCommand::IncomingFileError(message) => {
+                self.status_banner = Some(message.into());
+                self.mark_dirty_slices(DirtySlices::BANNER);
+            }
             ClientCommand::DismissBanner => {
                 self.status_banner = None;
                 self.mark_dirty();

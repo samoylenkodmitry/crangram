@@ -18,8 +18,7 @@ use cranpose::{
     widgets::{DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{
-    CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, rememberCoroutineScope,
-    snapshotFlow, viewModel,
+    CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, snapshotFlow, viewModel,
 };
 
 use crate::{
@@ -74,7 +73,6 @@ pub(crate) fn DialogListPane(
     let vm = viewModel((), move |scope| {
         DialogListViewModel::new(scope, services.get().telegram.clone(), messages.get())
     });
-    let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let chat_peek = vm.get().chat_peek().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
@@ -183,7 +181,6 @@ pub(crate) fn DialogListPane(
         selected_chats,
         palette,
         drop,
-        drop_scope,
         vm,
         swipe_right: look.swipe_right,
         swipe_left: look.swipe_left,

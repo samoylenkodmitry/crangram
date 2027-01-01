@@ -686,3 +686,79 @@ fn a_mixed_share_requires_one_explicit_forum_topic_before_sending() {
         .collect::<Vec<_>>();
     assert_eq!(targets, [(chat, Some(42)), (chat, Some(42))]);
 }
+
+#[test]
+fn a_drop_without_coordinates_needs_review_and_does_not_swallow_the_next_share() {
+    use cranpose_services::{DragAndDropServiceEvent, DroppedData, publish_drag_and_drop_event};
+
+    let _guard = IncomingGuard::acquire();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(DroppedData {
+        items: vec![IncomingContent::from_bytes(vec![1]).with_name("drop.bin")],
+        ..Default::default()
+    }));
+    robot.wait_for_motion();
+    let chat = format!("incoming-share-target-{}", CHAT.stable_key());
+    assert!(robot.find_by_tag(&chat).click());
+    robot.wait_for_motion();
+    robot.find_by_text("drop.bin").assert_exists();
+    assert!(!robot.find_by_tag("incoming-share-item-1").exists());
+    publish_incoming_content(IncomingContent::from_text("separate share"));
+    robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-waiting").assert_exists();
+    assert!(robot.find_by_tag("incoming-share-cancel").click());
+    robot.wait_for_motion();
+    robot.find_by_text("separate share").assert_exists();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SendAttachment { .. }
+            | ClientCommand::SendSharedAttachment { .. }
+            | ClientCommand::SendSharedText { .. }
+    )));
+}
+
+#[test]
+fn a_slow_clipboard_file_keeps_the_delivery_mode_chosen_at_paste() {
+    use cranpose_services::{ClipboardData, publish_clipboard_paste};
+
+    let _guard = IncomingGuard::acquire();
+    let gate = Rc::new(RefCell::new(GateState::default()));
+    let uri = "content://example.test/clipboard/photo";
+    set_platform_content_resolver(Rc::new(DelayedResolver {
+        uri: uri.into(),
+        state: Rc::clone(&gate),
+    }));
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("composer").click());
+    publish_clipboard_paste(ClipboardData::from_items(vec![IncomingContent::from_uri(
+        uri,
+    )]));
+    robot.wait_for_motion();
+    assert!(gate.borrow().waker.is_some());
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-silent-toggle").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("composer-silent-banner").assert_exists();
+    let read = {
+        let mut state = gate.borrow_mut();
+        state.payload = Some(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4]);
+        state.waker.take().expect("clipboard read suspended")
+    };
+    read.wake();
+    robot.wait_for_motion();
+    let sends = commands
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SendAttachment { options, .. } => Some(options.delivery),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sends, [crangram_client::SendDeliveryMode::Normal]);
+    robot.find_by_tag("composer-silent-banner").assert_exists();
+}

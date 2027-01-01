@@ -101,14 +101,10 @@ pub(crate) fn handle_clipboard_payload(
     ctx: &PasteContext,
 ) -> PasteOutcome {
     if !data.items.is_empty() {
-        let vm = ctx.vm;
         send_dropped_items(
             ctx.scope,
-            ctx.chat_id,
             data.items,
-            move |chat, name, mime, bytes| {
-                vm.get().on_send_attachment(chat, name, mime, bytes);
-            },
+            ctx.vm.get().dropped_files(ctx.chat_id),
         );
         return PasteOutcome::Consumed;
     }

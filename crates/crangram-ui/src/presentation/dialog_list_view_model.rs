@@ -529,26 +529,6 @@ impl DialogListViewModel {
         self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
     }
 
-    pub(crate) fn on_send_attachment(
-        &self,
-        chat: ChatId,
-        file_name: String,
-        mime_type: String,
-        bytes: Vec<u8>,
-    ) {
-        self.telegram.dispatch(ClientCommand::SendAttachment {
-            target: crangram_client::client::DraftTarget {
-                chat,
-                topic_id: None,
-            },
-            options: crangram_client::AttachmentOptions::default(),
-            file_name,
-            mime_type,
-            bytes,
-            caption: String::new(),
-        });
-    }
-
     pub(crate) fn on_load_more_dialogs(&self) {
         self.telegram.dispatch(ClientCommand::LoadMoreDialogs);
     }

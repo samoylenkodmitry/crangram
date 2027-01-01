@@ -669,7 +669,6 @@ fn DiscussionPane(
     }
     if can_send {
         let cf_drop_target = composer_focus.clone();
-        let drop_gate = drop.gate;
         let target_dnd = DragAndDropTarget::new()
             .on_entered(move |payload| {
                 if let Some(hover) = payload.downcast_ref::<DragHover>() {
@@ -689,16 +688,11 @@ fn DiscussionPane(
                 let Some(dropped) = payload.downcast_ref::<DroppedData>() else {
                     return false;
                 };
-                drop_gate.get().mark_handled();
-                drop_gate.get().suppress_incoming(dropped.items.len());
                 if !dropped.items.is_empty() {
                     send_dropped_items(
                         drop_scope,
-                        group_chat,
                         dropped.items.clone(),
-                        move |chat, name, mime, bytes| {
-                            vm.get().on_send_attachment(chat, name, mime, bytes);
-                        },
+                        vm.get().dropped_files(group_chat),
                     );
                 } else if let Some(text) = dropped_text_payload(dropped) {
                     append_text_to_composer(composer_state, &text, &cf_drop_target);
