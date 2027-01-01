@@ -1,7 +1,9 @@
 //! Durable session, Secret Chat, and media cache persistence via `cranpose_services::blob_store`.
 
 mod cache_references;
+mod consumed_media;
 pub(crate) use cache_references::{CacheReferences, MediaIndex};
+pub(crate) use consumed_media::ConsumedMedia;
 pub(crate) mod downloads;
 mod draft_cache;
 pub(crate) mod giveaway;
@@ -688,6 +690,7 @@ pub fn clear_account_blobs(
         CONTACT_RECEIPTS,
         DEVICE_LOCATIONS,
         SCHEDULE_OFFSETS,
+        consumed_media::PREFIX,
     ];
     let secret_ids: Vec<i32> = load_secrets_at_key(&account_blob_key(key, SECRETS_KEY))
         .unwrap_or_default()
