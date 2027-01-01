@@ -1954,6 +1954,7 @@ pub(crate) fn extract_scoped_message(
                         title: None,
                         description: None,
                         photo_bytes: None,
+                        video: crate::PreviewVideo::Unavailable,
                         has_instant_view: false,
                     });
                 }
@@ -3290,6 +3291,10 @@ pub fn extract_webpage_from_page(
         title: page.title.clone().filter(|s| !s.is_empty()),
         description: page.description.clone().filter(|s| !s.is_empty()),
         photo_bytes,
+        video: crate::YouTubePreview::from_url(&page.url, page.duration).map_or(
+            crate::PreviewVideo::Unavailable,
+            crate::PreviewVideo::YouTube,
+        ),
         has_instant_view: page.cached_page.is_some(),
     };
     (attachment, auto_dl)
@@ -3315,6 +3320,7 @@ fn extract_webpage_media(
                 title: None,
                 description: None,
                 photo_bytes: None,
+                video: crate::PreviewVideo::Pending,
                 has_instant_view: false,
             },
             None,

@@ -92,6 +92,7 @@ fn webpage_card_opens_instant_view_and_reader_handles_details_anchors_related_an
             title: Some("Instant View Architecture".into()),
             description: Some("Fast native reader".into()),
             photo_bytes: None,
+            video: crangram_client::PreviewVideo::Unavailable,
             has_instant_view: true,
         });
         let commands = Rc::new(RefCell::new(Vec::new()));

@@ -990,6 +990,8 @@ pub enum MessageAttachment {
         description: Option<String>,
         /// Optional preview thumbnail bytes.
         photo_bytes: Option<SharedBytes>,
+        /// Playback target for timestamps in the message and direct replies.
+        video: crate::PreviewVideo,
         /// Whether Telegram attached an Instant View `cached_page` to this preview.
         has_instant_view: bool,
     },

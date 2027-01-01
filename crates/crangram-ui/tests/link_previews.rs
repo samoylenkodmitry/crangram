@@ -179,6 +179,7 @@ fn received_cards_follow_message_placement() {
                 title: Some("Preview title".into()),
                 description: None,
                 photo_bytes: None,
+                video: crangram_client::PreviewVideo::Unavailable,
                 has_instant_view: false,
             });
         let mut robot = render(snapshot, |_| {});

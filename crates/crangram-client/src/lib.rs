@@ -371,6 +371,8 @@ pub use voice_recorder::{
 };
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
+mod youtube_preview;
+pub use youtube_preview::{PreviewVideo, YouTubePreview};
 mod video_quality;
 pub use video_quality::{VideoAlternatives, VideoQuality};
 mod media_stream;

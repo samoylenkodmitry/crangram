@@ -1207,10 +1207,15 @@ pub(crate) fn MessagePane(
     let on_navigate = IdCallback::new(move |id| navigate(id, JumpOrigin::Navigation));
 
     // When JumpToMessage loads an older history window containing the target, scroll & highlight it.
-    let timeline_jump = Rc::clone(&timeline);
-    let msgs_jump = Arc::clone(&msgs_for_list);
+    // A replacement history window can contain a different post at the same list length.
+    let jump_index = jump_target_id.and_then(|target| {
+        timeline
+            .iter()
+            .position(|item| item.contains_message(target, &msgs_for_list))
+            .map(|pos| timeline.len() - 1 - pos)
+    });
     LaunchedEffect(
-        (chat_id, jump_target_id, jump_media_time, total_items),
+        (chat_id, jump_target_id, jump_media_time, jump_index),
         async move |_| {
             let Some(target) = jump_target_id else {
                 last_jumped_id.set(None);
@@ -1219,15 +1224,11 @@ pub(crate) fn MessagePane(
             if last_jumped_id.get_non_reactive() == Some((target, jump_media_time)) {
                 return;
             }
-            if let Some(pos) = timeline_jump
-                .iter()
-                .position(|item| item.contains_message(target, &msgs_jump))
-            {
+            if let Some(rev_idx) = jump_index {
                 last_jumped_id.set(Some((target, jump_media_time)));
                 if let Some(at) = jump_media_time {
                     media_vm.get().on_linked_playback(chat_id, target, at);
                 }
-                let rev_idx = timeline_jump.len() - 1 - pos;
                 trail.loaded(target, rev_idx);
                 vm.get().on_jump_handled(chat_id, target);
             }

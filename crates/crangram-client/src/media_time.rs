@@ -23,14 +23,15 @@ pub struct MediaTime {
 }
 
 impl MediaTime {
-    /// Finds whole m:ss or h:mm:ss labels within this item's playback duration.
+    /// Finds whole m:ss or h:mm:ss labels. A known playback duration bounds the range.
     /// Formatted text stays intact. Code and existing links keep their own behavior.
     pub fn in_text<'a>(
         text: &'a str,
         entities: &'a [TextSpan],
-        duration: Duration,
+        duration: impl Into<Option<Duration>> + 'a,
         spoilers: SpoilerVisibility,
     ) -> impl Iterator<Item = Self> + 'a {
+        let duration = duration.into();
         let mut cursor = 0;
         std::iter::from_fn(move || {
             while let Some(relative) =
@@ -44,7 +45,7 @@ impl MediaTime {
                 let Some(position) = parse(&text[range.clone()]) else {
                     continue;
                 };
-                if position >= duration
+                if duration.is_some_and(|end| position >= end)
                     || text[..start].ends_with(in_word)
                     || text[cursor..].starts_with(in_word)
                     || entities.iter().any(|span| {
