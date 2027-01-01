@@ -197,7 +197,10 @@ fn chat_info_peer_notify_dialog_guards_unloaded_and_dispatches_per_chat_patch() 
         peer_target: Some(CHAT),
         peer: NotifySettingsSlot {
             loaded: true,
-            config: PeerNotifyConfig::default(),
+            config: PeerNotifyConfig {
+                mute_until: 1,
+                ..PeerNotifyConfig::default()
+            },
             ..NotifySettingsSlot::default()
         },
         ..NotifySettingsState::default()
@@ -208,6 +211,7 @@ fn chat_info_peer_notify_dialog_guards_unloaded_and_dispatches_per_chat_patch() 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
     robot.find_by_tag("peer-notify-dialog").assert_exists();
+    robot.find_by_text("Mute schedule (Active)").assert_exists();
     assert!(robot.find_by_tag("notify-mute-1h").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(

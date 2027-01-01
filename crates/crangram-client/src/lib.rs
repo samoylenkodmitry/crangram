@@ -483,7 +483,7 @@ mod website_access;
 
 pub use archive_snooze::{
     ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
-    SnoozeDuration, format_snooze_label, format_snooze_label_now,
+    MuteInterval, SnoozeDuration, format_snooze_label, format_snooze_label_now,
 };
 pub use chat_settings::{
     ChatSettingsState, EditableChatKind, MAX_CHAT_ABOUT_LEN, MAX_CHAT_TITLE_LEN,

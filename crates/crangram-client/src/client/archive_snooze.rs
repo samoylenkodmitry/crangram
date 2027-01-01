@@ -143,7 +143,11 @@ pub(crate) fn handle_snooze_dialog(
         return false;
     };
     let now_secs = unix_time_secs() as i32;
-    let until = duration.mute_until(now_secs);
+    let Some(until) = duration.checked_until(now_secs) else {
+        c.status_banner = Some("Choose a shorter mute duration".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return false;
+    };
     let target = enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer });
     let req = super::mutes::request(c, chat, target, until);
     if let Err(reason) = tracked_rpc(
@@ -183,6 +187,9 @@ pub(crate) fn on_snooze_dialog_result(
     }
     c.status_banner = Some(match duration {
         SnoozeDuration::Off => "Notifications unmuted".into(),
+        SnoozeDuration::Custom(_) => {
+            crate::format_snooze_label_now(until).unwrap_or_else(|| "Notifications unmuted".into())
+        }
         _ => format!("Notifications set to {}", duration.label()),
     });
     c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));

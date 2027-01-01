@@ -606,7 +606,9 @@ fn apply_secret_action(
         }
         NotificationQuickAction::Mute(preset) => {
             let now_secs = unix_time_secs() as i32;
-            let until = preset.mute_until(now_secs);
+            let Some(until) = preset.checked_until(now_secs) else {
+                return false;
+            };
             notify_settings::record_quick_mute(c, chat, until);
             notify_settings::sync_dialog_muted_states(c, now_secs);
             true

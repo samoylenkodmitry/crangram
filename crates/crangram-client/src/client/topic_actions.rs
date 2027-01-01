@@ -78,7 +78,11 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
         TopicAction::Unmute => Change::MuteUntil(0),
         TopicAction::Snooze(duration) => {
             let now = cranpose_services::unix_time_secs() as i32;
-            Change::MuteUntil(duration.mute_until(now))
+            let Some(until) = duration.checked_until(now) else {
+                failed(c);
+                return;
+            };
+            Change::MuteUntil(until)
         }
         TopicAction::Previews(value) => Change::Previews(value),
         TopicAction::Sound(TopicSound::Ringtone(id))
@@ -203,7 +207,10 @@ impl Request {
         };
         mutes::observe_topic(c, self.chat, self.topic_id, &settings);
         c.mark_dirty_slices(DirtySlices::MESSAGES);
-        let until = preset.mute_until(cranpose_services::unix_time_secs() as i32);
+        let Some(until) = preset.checked_until(cranpose_services::unix_time_secs() as i32) else {
+            failed(c);
+            return;
+        };
         if !submit(
             c,
             self.chat,

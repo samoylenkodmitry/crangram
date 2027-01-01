@@ -551,6 +551,55 @@ fn topic_snooze_uses_the_touched_topic_and_keeps_the_list_open() {
 }
 
 #[test]
+fn custom_topic_mute_cancels_without_writing_and_scopes_confirmation_to_the_topic() {
+    use crangram_client::{SnoozeDuration, TopicAction};
+    let mut view = open(forum());
+    view.robot
+        .shell_mut()
+        .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+    assert!(view.robot.find_by_tag("forum-topic-42").long_press());
+    view.robot.wait_for_motion();
+    assert!(view.robot.find_by_tag("topic-snooze-custom").click());
+    view.robot.wait_for_motion();
+    assert!(view.robot.find_by_tag("topic-snooze-amount").click());
+    assert!(view.robot.shell_mut().on_paste("0"));
+    view.robot.wait_for_motion();
+    view.robot.find_by_tag("topic-snooze-error").assert_exists();
+    assert!(view.robot.find_by_tag("topic-snooze-cancel").click());
+    view.robot.wait_for_motion();
+    assert!(
+        !view
+            .sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::TopicAction { .. }))
+    );
+    assert!(view.robot.find_by_tag("topic-snooze-custom").click());
+    view.robot.wait_for_motion();
+    assert!(view.robot.find_by_tag("topic-snooze-hours").click());
+    assert!(view.robot.find_by_tag("topic-snooze-amount").click());
+    assert!(view.robot.shell_mut().on_paste("3"));
+    view.robot.wait_for_motion();
+    assert!(view.robot.find_by_tag("topic-snooze-confirm").click());
+    view.robot.wait_for_motion();
+    assert!(view.shows_topics());
+    let actions: Vec<_> = view
+        .sent
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::TopicAction {
+                chat,
+                topic_id,
+                action: TopicAction::Snooze(SnoozeDuration::Custom(interval)),
+            } => Some((*chat, *topic_id, interval.minutes())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actions, [(FORUM, 42, 180)]);
+}
+
+#[test]
 fn topic_alerts_announce_separate_sound_and_preview_choices() {
     use std::sync::Arc;
 
