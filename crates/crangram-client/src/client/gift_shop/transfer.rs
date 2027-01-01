@@ -28,7 +28,7 @@ pub(super) struct Submitted {
     result: StarPayment,
 }
 
-fn target(c: &TelegramClient) -> Option<(ChatId, enums::InputPeer)> {
+pub(super) fn target(c: &TelegramClient) -> Option<(ChatId, enums::InputPeer)> {
     let info = c
         .chat_info
         .as_ref()

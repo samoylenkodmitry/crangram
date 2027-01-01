@@ -1,5 +1,6 @@
 //! Standard gifts use the same explicit review and payment feedback as Stars invoices.
 pub(crate) mod auction;
+mod resale;
 mod wins;
 use std::sync::Arc;
 
@@ -61,6 +62,13 @@ pub(crate) fn SendGift(
         );
     }
     if info.extended.accepts_collectibles {
+        PillButton(
+            "Collectible marketplace".into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            Modifier::empty().test_tag("gift-market"),
+            move || vm.get().on_gift(GiftAction::Market(chat)),
+        );
         PillButton(
             "Transfer collectible".into(),
             palette.surface_elevated,
@@ -134,7 +142,16 @@ fn Catalog(
     GiftDialog(
         id,
         "gift-catalog",
-        "Choose a gift".into(),
+        if order
+            .designs
+            .first()
+            .is_some_and(|d| matches!(d.price, GiftPrice::Resale(_)))
+        {
+            "Collectible gifts"
+        } else {
+            "Choose a gift"
+        }
+        .into(),
         vm,
         palette,
         move || {
@@ -167,6 +184,7 @@ fn Catalog(
                                     let gift_id = gift.id;
                                     let mut label = price_label(gift);
                                     let auction = gift.price == GiftPrice::Auction;
+                                    let resale = matches!(gift.price, GiftPrice::Resale(_));
                                     if let Some(left) = gift.remaining {
                                         label.push_str(&format!(" · {left} left"));
                                     }
@@ -183,7 +201,9 @@ fn Catalog(
                                             .test_tag(format!("gift-design-{gift_id}")),
                                         move || {
                                             editor.upgrade.set(false);
-                                            if auction {
+                                            if resale {
+                                                vm.get().on_gift(GiftAction::Listings(id, gift_id));
+                                            } else if auction {
                                                 editor.amount.set_text("");
                                                 editor.note.set_text("");
                                                 editor.hidden.set(false);
@@ -273,6 +293,10 @@ fn Order(
     );
     let detail = |text: &str| Detail(text.to_owned(), palette);
     match &shop.step {
+        GiftStep::LoadingResale(_) => detail("Loading collectible gifts…"),
+        GiftStep::Market(page) => resale::Offers(shop, page, editor, vm, palette),
+        GiftStep::CheckingResale(_) => detail("Checking the listing price…"),
+        GiftStep::ConfirmResale(review) => resale::Review(session, review, vm, palette),
         GiftStep::Collectibles(gifts, cursor) => {
             detail("Choose a collectible from your gifts.");
             if gifts.is_empty() {
@@ -377,6 +401,9 @@ fn Order(
     if matches!(
         shop.step,
         GiftStep::Confirm(_)
+            | GiftStep::Market(_)
+            | GiftStep::CheckingResale(_)
+            | GiftStep::ConfirmResale(_)
             | GiftStep::Error(_)
             | GiftStep::Auction(_)
             | GiftStep::ConfirmBid(_)
@@ -398,6 +425,7 @@ fn price_label(design: &GiftDesign) -> String {
     match design.price {
         GiftPrice::Fixed(price) => format!("{} · {price} Stars", design.title),
         GiftPrice::Auction => format!("{} · Auction", design.title),
+        GiftPrice::Resale(price) => format!("{} · From {price} Stars", design.title),
     }
 }
 
@@ -453,7 +481,7 @@ fn Edit(
 }
 
 #[composable]
-fn Message(shop: &GiftShop, editor: Editor, palette: CrangramPalette) -> bool {
+fn Note(shop: &GiftShop, editor: Editor, palette: CrangramPalette) -> bool {
     let length = editor.note.text().encode_utf16().count();
     let limit = shop.note_limit.unwrap_or_default() as usize;
     if limit > 0 {
@@ -467,6 +495,12 @@ fn Message(shop: &GiftShop, editor: Editor, palette: CrangramPalette) -> bool {
     } else {
         Detail("Gift messages are unavailable.".into(), palette);
     }
+    length <= limit
+}
+
+#[composable]
+fn Message(shop: &GiftShop, editor: Editor, palette: CrangramPalette) -> bool {
+    let valid = Note(shop, editor, palette);
     CheckPill(
         "Hide my name on the profile".into(),
         editor.hidden.get(),
@@ -476,7 +510,7 @@ fn Message(shop: &GiftShop, editor: Editor, palette: CrangramPalette) -> bool {
         move || editor.hidden.set(!editor.hidden.get()),
     );
     Detail("The recipient can still see your name.".into(), palette);
-    length <= limit
+    valid
 }
 
 #[composable]

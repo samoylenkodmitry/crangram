@@ -13,11 +13,14 @@ use crate::{
 };
 
 fn invoice(c: &TelegramClient, id: u64) -> Option<(ChatId, enums::InputInvoice)> {
+    let order = shop(c).filter(|s| s.session == id)?;
+    if let GiftStep::CheckingResale(q) | GiftStep::ConfirmResale(q) = &order.step {
+        return super::resale::invoice(c, q);
+    }
     let info = c
         .chat_info
         .as_ref()
         .filter(|info| !info.blocked && info.extended.gift_access.is_some())?;
-    let order = shop(c).filter(|s| s.session == id)?;
     let gift = match &order.step {
         GiftStep::CheckingBid(bid) | GiftStep::ConfirmBid(bid) => bid.auction.gift_id,
         GiftStep::Checking(q) | GiftStep::Confirm(q) => q.draft.id,
@@ -129,6 +132,7 @@ pub(super) fn form(c: &mut TelegramClient, id: u64, bytes: &[u8]) {
     };
     let (total, confirmed) = match step {
         GiftStep::Checking(quote) => (quote.total, GiftStep::Confirm(Arc::clone(quote))),
+        GiftStep::CheckingResale(q) => (q.item.stars, GiftStep::ConfirmResale(Arc::clone(q))),
         GiftStep::CheckingBid(bid) => (bid.charge, GiftStep::ConfirmBid(Arc::clone(bid))),
         _ => return,
     };
@@ -147,7 +151,11 @@ pub(super) fn form(c: &mut TelegramClient, id: u64, bytes: &[u8]) {
 
 pub(super) fn confirm(c: &mut TelegramClient, id: u64) {
     if !shop(c).is_some_and(|s| {
-        s.session == id && matches!(s.step, GiftStep::Confirm(_) | GiftStep::ConfirmBid(_))
+        s.session == id
+            && matches!(
+                s.step,
+                GiftStep::Confirm(_) | GiftStep::ConfirmBid(_) | GiftStep::ConfirmResale(_)
+            )
     }) {
         return;
     }
