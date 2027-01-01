@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.10"
+version = "31.0.11"
 source = "git+https://github.com/samoylenkodmitry/Cranpose.git?rev=c19c2eaab1c756c89f61a21ca8b41a4c97d21051#c19c2eaab1c756c89f61a21ca8b41a4c97d21051"
 dependencies = [
  "arrayvec",
@@ -1536,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.8"
+version = "31.0.9"
 source = "git+https://github.com/samoylenkodmitry/Cranpose.git?rev=c19c2eaab1c756c89f61a21ca8b41a4c97d21051#c19c2eaab1c756c89f61a21ca8b41a4c97d21051"
 dependencies = [
  "arrayvec",
