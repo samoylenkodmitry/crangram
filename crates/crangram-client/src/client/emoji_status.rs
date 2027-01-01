@@ -1,5 +1,4 @@
-//! Suggested and recently used profile statuses. Only plain custom emoji are
-//! selectable here. Collectible gifts require a separate, explicit decision.
+//! The profile picker separates ordinary emoji from account-specific collectible gifts.
 use std::collections::HashSet;
 
 use crangram_tl::{
@@ -28,6 +27,12 @@ pub(super) fn load(c: &mut TelegramClient, list: EmojiStatusList) {
             &account::GetDefaultEmojiStatuses { hash: 0 },
             pending,
         ),
+        EmojiStatusList::Collectibles => tracked_rpc(
+            &mut c.link,
+            &mut c.pending_rpcs,
+            &account::GetCollectibleEmojiStatuses { hash: 0 },
+            pending,
+        ),
         EmojiStatusList::Recent => tracked_rpc(
             &mut c.link,
             &mut c.pending_rpcs,
@@ -50,6 +55,9 @@ pub(super) fn finish(c: &mut TelegramClient, seq: u64, body: Option<&[u8]>) {
     let response = body.and_then(|bytes| enums::account::EmojiStatuses::from_bytes(bytes).ok());
     c.self_extended_profile.status_choices =
         if let Some(enums::account::EmojiStatuses::EmojiStatuses(statuses)) = response {
+            if list == EmojiStatusList::Collectibles {
+                return collectibles(c, seq, statuses.statuses);
+            }
             let mut seen = HashSet::new();
             let choices: Vec<_> = statuses
                 .statuses
@@ -73,6 +81,42 @@ pub(super) fn finish(c: &mut TelegramClient, seq: u64, body: Option<&[u8]>) {
         } else {
             StatusChoices::Failed(list)
         };
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+fn collectibles(c: &mut TelegramClient, revision: u64, statuses: Vec<enums::EmojiStatus>) {
+    let mut seen = HashSet::new();
+    let mut documents = HashSet::new();
+    let items: Vec<_> = statuses
+        .into_iter()
+        .filter_map(|item| {
+            let enums::EmojiStatus::Collectible(gift) = item else {
+                return None;
+            };
+            if gift.collectible_id == 0
+                || gift.document_id == 0
+                || gift.title.trim().is_empty()
+                || !seen.insert(gift.collectible_id)
+            {
+                return None;
+            }
+            Some(crate::CollectibleStatus {
+                id: gift.collectible_id,
+                document_id: gift.document_id,
+                title: gift.title,
+                slug: gift.slug,
+                revision,
+            })
+        })
+        .collect();
+    reactions::request_missing_custom_emojis(
+        c,
+        items
+            .iter()
+            .map(|item| item.document_id)
+            .filter(|id| documents.insert(*id)),
+    );
+    c.self_extended_profile.status_choices = StatusChoices::Collectibles(items);
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 

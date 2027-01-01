@@ -897,6 +897,46 @@ pub(crate) fn handle_update_emoji_status(
         None => enums::EmojiStatus::Empty(types::EmojiStatusEmpty),
     };
     let next = extract_emoji_status(Some(&tl_status));
+    send_status(c, tl_status, next);
+}
+
+pub(super) fn set_collectible(c: &mut TelegramClient, id: i64, revision: u64, until: Option<i32>) {
+    if !guard_self_ready(c) {
+        return;
+    }
+    let crate::StatusChoices::Collectibles(choices) = &c.self_extended_profile.status_choices
+    else {
+        return;
+    };
+    let Some(choice) = choices
+        .iter()
+        .find(|item| item.id == id && item.revision == revision)
+    else {
+        return;
+    };
+    if until.is_some_and(|end| i64::from(end) <= crate::schedule_now()) {
+        c.self_extended_profile.error = Some("Choose a future expiry.".into());
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    }
+    let next = EmojiStatusSummary {
+        document_id: choice.document_id,
+        collectible_title: Some(choice.title.clone()),
+        until,
+    };
+    let status =
+        enums::EmojiStatus::InputEmojiStatusCollectible(types::InputEmojiStatusCollectible {
+            collectible_id: id,
+            until,
+        });
+    send_status(c, status, Some(next));
+}
+
+fn send_status(
+    c: &mut TelegramClient,
+    tl_status: enums::EmojiStatus,
+    next: Option<EmojiStatusSummary>,
+) {
     c.self_extended_profile.busy = true;
     c.self_extended_profile.error = None;
     c.self_extended_profile.status_message = None;

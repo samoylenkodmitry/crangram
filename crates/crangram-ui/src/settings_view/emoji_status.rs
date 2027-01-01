@@ -19,6 +19,12 @@ use crate::{
     widgets::{InputFieldSpec, PillButtonEnabled, StyledTextField},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Emoji(i64),
+    Gift { id: i64, revision: u64 },
+}
+
 #[composable]
 pub(super) fn StatusPicker(
     state: &SelfExtendedProfileState,
@@ -28,7 +34,7 @@ pub(super) fn StatusPicker(
 ) {
     let manual = rememberMutableStateOf(|| false);
     let field = remember(|| TextFieldState::new("")).with(|s| *s);
-    let selected = rememberMutableStateOf(|| None::<i64>);
+    let selected = rememberMutableStateOf(|| None::<Selection>);
     let until = rememberMutableStateOf(|| None::<i32>);
     let picking = rememberMutableStateOf(|| false);
     let busy = state.busy;
@@ -47,6 +53,13 @@ pub(super) fn StatusPicker(
         && (status.until.is_none()
             || crate::deadline::rememberBeforeDeadline(status.until.map(i64::from)))
     {
+        if let Some(title) = &status.collectible_title {
+            Text(
+                title.clone(),
+                Modifier::empty().test_tag("ext-current-collectible"),
+                text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+            );
+        }
         let current = status.until.map_or_else(
             || "Status active until cleared".to_owned(),
             |t| format!("Status expires {}", delivery_label(t)),
@@ -62,6 +75,7 @@ pub(super) fn StatusPicker(
         | StatusChoices::Ready(list, _)
         | StatusChoices::Failed(list) => Some(*list),
         StatusChoices::Closed => None,
+        StatusChoices::Collectibles(_) => Some(EmojiStatusList::Collectibles),
     };
     let loading = matches!(state.status_choices, StatusChoices::Loading(_));
     FlowRow(
@@ -77,6 +91,11 @@ pub(super) fn StatusPicker(
                     "ext-status-suggested",
                 ),
                 (EmojiStatusList::Recent, "Recent", "ext-status-recent"),
+                (
+                    EmojiStatusList::Collectibles,
+                    "Collectibles",
+                    "ext-status-collectibles",
+                ),
             ] {
                 let chosen = !manual.get() && active == Some(list);
                 PillButtonEnabled(
@@ -108,6 +127,7 @@ pub(super) fn StatusPicker(
                 !busy,
                 Modifier::empty().test_tag("ext-status-manual"),
                 move || {
+                    selected.set(None);
                     manual.set(true);
                     error.set(None);
                 },
@@ -167,6 +187,7 @@ pub(super) fn StatusPicker(
                             .parse::<i64>()
                             .ok()
                             .filter(|id| *id != 0)
+                            .map(Selection::Emoji)
                     } else {
                         selected.get()
                     };
@@ -177,7 +198,14 @@ pub(super) fn StatusPicker(
                         return;
                     };
                     error.set(None);
-                    vm.get().on_save_emoji_status(Some(id), until.get());
+                    match id {
+                        Selection::Emoji(document) => {
+                            vm.get().on_save_emoji_status(Some(document), until.get());
+                        }
+                        Selection::Gift { id, revision } => {
+                            vm.get().on_wear_gift(id, revision, until.get());
+                        }
+                    }
                 },
             );
             PillButtonEnabled(
@@ -198,7 +226,7 @@ pub(super) fn StatusPicker(
 #[composable]
 fn StatusOptions(
     choices: &StatusChoices,
-    selected: MutableState<Option<i64>>,
+    selected: MutableState<Option<Selection>>,
     palette: CrangramPalette,
     vm: Handle<ExtendedProfileViewModel>,
 ) {
@@ -206,6 +234,81 @@ fn StatusOptions(
         StatusChoices::Closed => "Choose a list to see status emoji.",
         StatusChoices::Failed(_) => "Telegram could not load this list. Tap the list to retry.",
         StatusChoices::Loading(_) => "Loading status emoji…",
+        StatusChoices::Collectibles(items) if items.is_empty() => {
+            "No collectible gifts are available for this account."
+        }
+        StatusChoices::Collectibles(items) => {
+            let assets = vm.get().emoji_assets().collectAsStateWithLifecycle().get();
+            for gift in items {
+                let pick = Selection::Gift {
+                    id: gift.id,
+                    revision: gift.revision,
+                };
+                let document = gift.document_id;
+                let title = if gift.slug.trim().is_empty() {
+                    gift.title.clone()
+                } else {
+                    format!("{} · {}", gift.title, gift.slug)
+                };
+                let raw = assets.inline_thumbnails.get(&document).cloned();
+                let chosen = selected.get() == Some(pick);
+                let tag = format!("ext-status-gift-{}", gift.id);
+                let label = if chosen {
+                    format!("Selected status {title}")
+                } else {
+                    format!("Select status {title}")
+                };
+                cranpose::prelude::Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .rounded_corners(12.0)
+                        .background(if chosen {
+                            palette.accent
+                        } else {
+                            palette.surface_elevated
+                        })
+                        .test_tag(tag)
+                        .content_description(label)
+                        .clickable(move |_: Point| selected.set(Some(pick)))
+                        .padding(8.0),
+                    cranpose::prelude::RowSpec::new()
+                        .vertical_alignment(cranpose::prelude::VerticalAlignment::CenterVertically)
+                        .horizontal_arrangement(cranpose::prelude::LinearArrangement::SpacedBy(
+                            8.0,
+                        )),
+                    move || {
+                        if let Some(raw) = raw.clone() {
+                            Box(
+                                Modifier::empty().size_points(36.0, 36.0),
+                                BoxSpec::new(),
+                                move || {
+                                    CustomEmojiIcon(
+                                        document,
+                                        String::new(),
+                                        Some(raw.clone()),
+                                        palette,
+                                    );
+                                },
+                            );
+                        }
+                        Text(
+                            title.clone(),
+                            Modifier::empty().weight(1.0),
+                            text_style(
+                                14.0,
+                                FontWeight::MEDIUM,
+                                if chosen {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_primary
+                                },
+                            ),
+                        );
+                    },
+                );
+            }
+            return;
+        }
         StatusChoices::Ready(_, items) if items.is_empty() => "No custom emoji in this list.",
         StatusChoices::Ready(_, items) => {
             let assets = vm.get().emoji_assets().collectAsStateWithLifecycle().get();
@@ -231,7 +334,7 @@ fn StatusOptions(
                     move || {
                         for (id, alt, raw) in &tiles {
                             let id = *id;
-                            let chosen = selected.get() == Some(id);
+                            let chosen = selected.get() == Some(Selection::Emoji(id));
                             let label = if chosen {
                                 format!("Selected status {alt}")
                             } else {
@@ -250,7 +353,9 @@ fn StatusOptions(
                                     })
                                     .test_tag(format!("ext-status-option-{id}"))
                                     .content_description(label)
-                                    .clickable(move |_: Point| selected.set(Some(id)))
+                                    .clickable(move |_: Point| {
+                                        selected.set(Some(Selection::Emoji(id)));
+                                    })
                                     .padding(5.0),
                                 BoxSpec::new().content_alignment(Alignment::CENTER),
                                 move || CustomEmojiIcon(id, fallback.clone(), raw.clone(), palette),
