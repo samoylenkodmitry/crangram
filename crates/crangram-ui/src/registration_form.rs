@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use crangram_client::{JoinNotification, RegistrationTerms, TextStyleKind};
 use cranpose::{
-    liquid::{LiquidCheckbox, LiquidTheme},
+    liquid::LiquidTheme,
     prelude::{
         Column, ColumnSpec, ImeAction, LinearArrangement, LinkAnnotation, LinkedText, Modifier,
-        Row, RowSpec, ScrollState, Text, TextFieldState, VerticalAlignment, composable,
-        local_uri_handler, remember, rememberMutableStateOf,
+        ScrollState, Text, TextFieldState, composable, local_uri_handler, remember,
+        rememberMutableStateOf,
     },
     text::{AnnotatedString, FontWeight},
 };
@@ -17,8 +17,8 @@ use crate::{
     presentation::AuthViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-        glass_modal_modifier,
+        Callback, CheckOption as Choice, InputFieldSpec, PillButton, PillButtonEnabled,
+        StyledTextField, glass_modal_modifier,
     },
 };
 
@@ -137,36 +137,6 @@ pub(crate) fn RegistrationForm(
         !busy,
         Modifier::empty().fill_max_width(),
         move || vm.get().on_back(),
-    );
-}
-
-#[composable]
-fn Choice(
-    label: String,
-    tag: &'static str,
-    checked: bool,
-    palette: CrangramPalette,
-    change: impl Fn(bool) + Copy + 'static,
-) {
-    Row(
-        Modifier::empty().fill_max_width(),
-        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            LiquidCheckbox(
-                Modifier::empty()
-                    .test_tag(tag)
-                    .content_description(label.clone()),
-                checked,
-                change,
-            );
-            Text(
-                label.clone(),
-                Modifier::empty()
-                    .weight(1.0)
-                    .clickable(move |_| change(!checked)),
-                text_style(14.0, FontWeight::NORMAL, palette.text_primary),
-            );
-        },
     );
 }
 

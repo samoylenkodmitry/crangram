@@ -84,6 +84,25 @@ fn make_channel(id: i64, hash: i64, title: &str, post_stories: bool) -> enums::C
     }))
 }
 
+mod prepaid;
+fn boosts_status(prepaid_giveaways: Option<Vec<enums::PrepaidGiveaway>>) -> Reply {
+    Reply::Result(
+        types::premium::BoostsStatus {
+            my_boost: false,
+            level: 2,
+            current_level_boosts: 2,
+            boosts: 5,
+            gift_boosts: None,
+            next_level_boosts: Some(8),
+            premium_audience: None,
+            boost_url: "https://t.me/boost/daily_chan".to_owned(),
+            prepaid_giveaways,
+            my_boost_slots: None,
+        }
+        .to_bytes(),
+    )
+}
+
 fn folder(req: GetDialogs) -> Reply {
     if req.folder_id == Some(1) {
         return Reply::Result(
@@ -165,21 +184,7 @@ fn channel_story_checks_permissions_loads_quota_and_boosts_and_publishes_to_chan
             );
         }
         if GetBoostsStatus::from_bytes(body).is_ok() {
-            return Reply::Result(
-                types::premium::BoostsStatus {
-                    my_boost: false,
-                    level: 2,
-                    current_level_boosts: 2,
-                    boosts: 5,
-                    gift_boosts: None,
-                    next_level_boosts: Some(8),
-                    premium_audience: None,
-                    boost_url: "https://t.me/boost/daily_chan".to_owned(),
-                    prepaid_giveaways: None,
-                    my_boost_slots: None,
-                }
-                .to_bytes(),
-            );
+            return boosts_status(None);
         }
         if SaveFilePart::from_bytes(body).is_ok() {
             return Reply::Result(true.to_bytes());
@@ -299,7 +304,7 @@ fn open_boosts(app: &mut SignedIn, channel: ChatId) -> i64 {
     app.client
         .dispatch(ClientCommand::ChannelBoost(BoostAction::Open(channel)));
     assert!(app.tick_until(|c| matches!(
-        c.snapshot_ref().channel_boost.as_ref().map(|p| &p.step),
+        c.snapshot_ref().channel_boost.as_ref().filter(|p|p.channel==channel).map(|p| &p.step),
         Some(BoostStep::Choose(_))
     )));
     app.client

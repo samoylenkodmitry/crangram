@@ -30,6 +30,8 @@ impl BoostSlot {
 /// Current step in the profile boost dialog.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum BoostStep {
+    /// Channel administration for existing prepaid prizes.
+    Giveaway(crate::GiveawayStep),
     /// Fetch available and assigned slots.
     Loading,
     /// Pick a slot, including eligible transfers.
@@ -47,6 +49,8 @@ pub enum BoostStep {
 /// A boost dialog bound to a particular profile.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct ChannelBoost {
+    /// The profile can administer existing prepaid giveaways.
+    pub manages_giveaways: bool,
     /// Channel or supergroup to boost.
     pub channel: ChatId,
     /// Identifies one step so queued taps cannot authorize another step.
@@ -58,6 +62,8 @@ pub struct ChannelBoost {
 /// An intent scoped to the visible boost dialog.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum BoostAction {
+    /// Act on a prepaid prize from this panel revision.
+    Giveaway(i64, crate::GiveawayAction),
     /// Load boost slots for this profile.
     Open(ChatId),
     /// Choose a slot from the given revision.

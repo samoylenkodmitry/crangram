@@ -230,6 +230,8 @@ pub struct ChatRecord {
     pub can_manage_antispam: bool,
     /// Whether the logged-in user has permission to publish broadcast channel stories (`G13`).
     pub can_post_stories: bool,
+    /// Full profile reports channel posting rights or an admin role in a supergroup.
+    pub can_manage_giveaways: bool,
     /// Whether the logged-in user is the creator/owner of this group or channel.
     pub is_creator: bool,
     /// Whether the logged-in user can invite new members to this group or channel.
@@ -759,6 +761,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 signature_profiles: false,
                 can_manage_antispam: false,
                 can_post_stories: false,
+                can_manage_giveaways: false,
                 is_creator: !c.left && !c.deactivated && c.creator,
                 can_invite_users,
                 can_remove_members,
@@ -898,6 +901,11 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 signature_profiles: c.signature_profiles,
                 can_manage_antispam,
                 can_post_stories,
+                can_manage_giveaways: !c.min
+                    && !c.left
+                    && !c.monoforum
+                    && ((c.broadcast && can_post)
+                        || (c.megagroup && (c.creator || c.admin_rights.is_some()))),
                 is_creator: !c.min && !c.left && c.creator,
                 can_invite_users,
                 can_remove_members,
@@ -964,6 +972,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             signature_profiles: false,
             can_manage_antispam: false,
             can_post_stories: false,
+            can_manage_giveaways: false,
             is_creator: false,
             can_invite_users: false,
             can_remove_members: false,
@@ -1011,6 +1020,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             signature_profiles: false,
             can_manage_antispam: false,
             can_post_stories: false,
+            can_manage_giveaways: false,
             is_creator: false,
             can_invite_users: false,
             can_remove_members: false,
@@ -1062,6 +1072,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 signature_profiles: false,
                 can_manage_antispam: false,
                 can_post_stories: false,
+                can_manage_giveaways: false,
                 is_creator: !c.min && !c.left && c.creator,
                 can_invite_users: false,
                 can_remove_members: false,
@@ -1117,6 +1128,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             signature_profiles: false,
             can_manage_antispam: false,
             can_post_stories: false,
+            can_manage_giveaways: false,
             is_creator: false,
             can_invite_users: false,
             can_remove_members: false,

@@ -178,6 +178,32 @@ fn channel_dialog(channel_id: i64) -> enums::Dialog {
     }))
 }
 
+#[test]
+fn giveaway_setup_uses_admin_status_without_requiring_promotion_rights() {
+    use crangram_client::updates::extract_chat_record;
+
+    let can_manage = |chat: &enums::Chat| {
+        extract_chat_record(chat)
+            .expect("channel")
+            .can_manage_giveaways
+    };
+    for broadcast in [false, true] {
+        let mut chat = channel_record(723, broadcast, !broadcast, false, true, false);
+        assert!(can_manage(&chat));
+        if let enums::Chat::Channel(ch) = &mut chat {
+            ch.min = true;
+        }
+        assert!(!can_manage(&chat));
+        if let enums::Chat::Channel(ch) = &mut chat {
+            ch.min = false;
+            ch.left = true;
+        }
+        assert!(!can_manage(&chat));
+        let member = channel_record(723, broadcast, !broadcast, false, false, false);
+        assert!(!can_manage(&member));
+    }
+}
+
 fn channel_record(
     id: i64,
     broadcast: bool,

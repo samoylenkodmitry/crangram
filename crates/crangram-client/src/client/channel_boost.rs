@@ -11,6 +11,8 @@ use crate::{
     updates::peer_to_chat_id,
 };
 
+pub(super) mod giveaway;
+
 pub(crate) struct Request {
     revision: i64,
     operation: Operation,
@@ -24,6 +26,7 @@ enum Operation {
 
 fn show(c: &mut TelegramClient, channel: ChatId, step: BoostStep) {
     c.channel_boost = Some(ChannelBoost {
+        manages_giveaways: giveaway::allowed(c, channel),
         channel,
         revision: random_i64(),
         step,
@@ -62,6 +65,7 @@ fn load(c: &mut TelegramClient, channel: ChatId) {
 
 pub(super) fn dispatch(c: &mut TelegramClient, action: BoostAction) {
     match action {
+        BoostAction::Giveaway(revision, action) => giveaway::dispatch(c, revision, action),
         BoostAction::Open(channel) => {
             if c.channel_boost.is_none() {
                 load(c, channel);
@@ -102,7 +106,13 @@ pub(super) fn dispatch(c: &mut TelegramClient, action: BoostAction) {
         }
         BoostAction::Refresh(revision) => {
             if let Some(panel) = active(c, revision)
-                && !matches!(panel.step, BoostStep::Applying | BoostStep::Loading)
+                && matches!(
+                    panel.step,
+                    BoostStep::Choose(_)
+                        | BoostStep::Applied(_)
+                        | BoostStep::Review(_)
+                        | BoostStep::Failed(_)
+                )
             {
                 load(c, panel.channel);
             }
@@ -201,12 +211,17 @@ pub(super) fn received(c: &mut TelegramClient, req: Request, body: &[u8]) {
 
 pub(super) fn on_disconnect(c: &mut TelegramClient) {
     if let Some(panel) = &c.channel_boost
-        && matches!(panel.step, BoostStep::Loading | BoostStep::Applying)
+        && matches!(
+            panel.step,
+            BoostStep::Loading
+                | BoostStep::Applying
+                | BoostStep::Giveaway(crate::GiveawayStep::Starting | crate::GiveawayStep::Loading)
+        )
     {
         show(
             c,
             panel.channel,
-            BoostStep::Failed("Connection lost. Check your boosts before retrying.".into()),
+            BoostStep::Failed("Connection lost. Check the channel before retrying.".into()),
         );
     }
 }

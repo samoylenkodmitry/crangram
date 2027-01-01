@@ -14,6 +14,8 @@ use crate::{
     widgets::{Callback, PillButton},
 };
 
+mod giveaway;
+
 type Boosts = Handle<ChannelBoostViewModel>;
 
 #[composable]
@@ -36,15 +38,36 @@ pub(crate) fn ChannelBoostDialog(
     let close = Callback::new(move || vm.get().on_action(BoostAction::Close(revision)));
     InvoiceDialog("channel-boost", palette, close.clone(), move || {
         Text(
-            format!("Boost {title}"),
+            if matches!(panel.step, BoostStep::Giveaway(_)) {
+                format!("Giveaway · {title}")
+            } else {
+                format!("Boost {title}")
+            },
             Modifier::empty(),
             text_style(18.0, FontWeight::BOLD, palette.text_primary),
         );
         match &panel.step {
+            BoostStep::Giveaway(step) => giveaway::Content(step, revision, vm, palette),
             BoostStep::Loading => Note("Checking your boosts…".into(), palette),
             BoostStep::Applying => Note("Checking the assignment…".into(), palette),
             BoostStep::Failed(error) => Note(error.clone(), palette),
             BoostStep::Choose(slots) => {
+                if panel.manages_giveaways {
+                    PillButton(
+                        "Prepaid giveaways".into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag("giveaways-open"),
+                        move || {
+                            vm.get().on_action(BoostAction::Giveaway(
+                                revision,
+                                crangram_client::GiveawayAction::Open,
+                            ));
+                        },
+                    );
+                }
                 if slots.is_empty() {
                     Note("This account has no active boosts.".into(), palette);
                 }
@@ -100,7 +123,11 @@ pub(crate) fn ChannelBoostDialog(
         }
         let dismiss = close.clone();
         PillButton(
-            if matches!(panel.step, BoostStep::Review(_)) {
+            if matches!(
+                panel.step,
+                BoostStep::Review(_)
+                    | BoostStep::Giveaway(crangram_client::GiveawayStep::Review(_))
+            ) {
                 "Cancel"
             } else {
                 "Close"

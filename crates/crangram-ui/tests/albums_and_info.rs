@@ -657,6 +657,7 @@ fn channel_profile_reviews_the_source_and_target_before_moving_a_boost() {
     assert_eq!(*commands.borrow(), [BoostAction::Open(channel)]);
     snap.channel_boost = Some(ChannelBoost {
         channel,
+        manages_giveaways: false,
         revision: 11,
         step: BoostStep::Choose(vec![boost.clone(), locked]),
     });
@@ -671,6 +672,7 @@ fn channel_profile_reviews_the_source_and_target_before_moving_a_boost() {
     for revision in [12, 13] {
         snap.channel_boost = Some(ChannelBoost {
             channel,
+            manages_giveaways: false,
             revision,
             step: BoostStep::Review(boost.clone()),
         });
@@ -698,5 +700,96 @@ fn channel_profile_reviews_the_source_and_target_before_moving_a_boost() {
             BoostAction::Close(12),
             BoostAction::Confirm(13)
         ]
+    );
+}
+
+#[test]
+fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
+    use crangram_client::{
+        BoostAction, BoostStep, ChannelBoost, GiveawayAction, GiveawayPrize, GiveawayReview,
+        GiveawayStep, PrepaidGiveaway,
+    };
+    let channel = ChatId::Channel(505);
+    let mut snap = profile();
+    let info = snap.chat_info.as_mut().expect("profile");
+    info.chat = channel;
+    info.title = "Local news".into();
+    info.is_channel = true;
+    let prize = PrepaidGiveaway {
+        id: 55,
+        quantity: 2,
+        prize: GiveawayPrize::Stars(600),
+    };
+    let panel = |revision, step| {
+        Some(ChannelBoost {
+            channel,
+            revision,
+            step,
+            manages_giveaways: true,
+        })
+    };
+    snap.channel_boost = panel(101, BoostStep::Choose(Vec::new()));
+    let steps = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::ChannelBoost(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(steps.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("giveaways-open").click());
+    robot.wait_for_motion();
+    snap.channel_boost = panel(102, BoostStep::Giveaway(GiveawayStep::Choose(vec![prize])));
+    steps.set(snap.clone());
+    robot.wait_for_motion();
+    robot.find_by_text("Giveaway · Local news").assert_exists();
+    robot
+        .find_by_text("2 winners · 600 Stars total")
+        .assert_exists();
+    assert!(robot.find_by_tag("giveaway-pick-55").click());
+    robot.wait_for_motion();
+    snap.channel_boost = panel(103, BoostStep::Giveaway(GiveawayStep::Setup(prize, 86400)));
+    steps.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("giveaway-launch").exists());
+    for tag in [
+        "giveaway-date",
+        "schedule-next",
+        "schedule-apply",
+        "giveaway-new",
+        "giveaway-review",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    let [
+        BoostAction::Giveaway(101, GiveawayAction::Open),
+        BoostAction::Giveaway(102, GiveawayAction::Select(55)),
+        BoostAction::Giveaway(103, GiveawayAction::Review(terms)),
+    ] = *commands.borrow().as_slice()
+    else {
+        panic!("unexpected giveaway actions: {:?}", commands.borrow())
+    };
+    assert!(terms.new_members_only && !terms.show_winners);
+    let reviewed = GiveawayStep::Review(GiveawayReview {
+        prepaid: prize,
+        terms,
+    });
+    snap.channel_boost = panel(104, BoostStep::Giveaway(reviewed));
+    steps.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_text("New members only").assert_exists();
+    robot
+        .find_by_text("Winners will stay private")
+        .assert_exists();
+    assert!(robot.find_by_tag("giveaway-launch").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().last(),
+        Some(&BoostAction::Giveaway(104, GiveawayAction::Launch))
     );
 }
