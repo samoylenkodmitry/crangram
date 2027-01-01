@@ -31,7 +31,7 @@ use crate::{
 pub(super) struct Visit {
     id: u64,
     call: GroupCallRef,
-    audio: bool,
+    mode: Mode,
     joining: Option<Joining>,
     active: Option<Active>,
     previous_tip: Option<[u8; 32]>,
@@ -41,7 +41,7 @@ pub(super) struct Visit {
 
 impl Visit {
     pub(super) fn audio_keys(&mut self, id: u64) -> Option<&mut Conference> {
-        if !self.audio || self.id != id {
+        if self.mode != Mode::Audio || self.id != id {
             return None;
         }
         Some(&mut self.active.as_mut()?.crypto)
@@ -99,6 +99,7 @@ fn request(
     .map(|_| ())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Text,
     Audio,
@@ -126,7 +127,7 @@ pub(super) fn join(c: &mut TelegramClient, mode: Mode) {
     c.conference = Some(Visit {
         id,
         call,
-        audio: matches!(mode, Mode::Audio),
+        mode,
         joining: None,
         active: None,
         previous_tip: None,
@@ -179,7 +180,7 @@ fn prepare(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), Strin
     }
     let me = c.session.user_id.ok_or("Sign in to join")?;
     let (crypto, block) = Conference::propose(me, tip, entropy).map_err(|e| e.to_string())?;
-    let media = if visit.audio && cranpose_services::camera_supported() {
+    let media = if visit.mode == Mode::Audio && cranpose_services::camera_supported() {
         MediaOffer::WithCamera
     } else {
         MediaOffer::AudioOnly
@@ -217,12 +218,16 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
     room.self_muted = true;
     room.join_mode = GroupCallJoinMode::ListenerViewer;
     room.self_source = offer.source();
-    room.media_mode = visit.audio.then_some(crate::GroupCallMediaMode::WebRtc);
+    let audio = visit.mode == Mode::Audio;
+    room.media_mode = audio.then_some(crate::GroupCallMediaMode::WebRtc);
     let height = crypto.height().ok_or("Missing conference membership")?;
+    let emojis = crypto.fingerprint();
     c.group_call.conference = Some(ConferenceChat {
+        call_ref: visit.call,
+        verifying: emojis.is_none(),
         visit: visit.id,
         participants: crypto.participants(),
-        emojis: crypto.fingerprint(),
+        emojis,
         messages: Default::default(),
         reactions: Default::default(),
         sending: false,
@@ -240,7 +245,7 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
     c.group_call.status_message = None;
     c.group_call.error = None;
     let interrupted = visit.interrupted_broadcast.take();
-    let audio_visit = visit.audio.then_some(visit.id);
+    let audio_visit = audio.then_some(visit.id);
     c.mark_dirty_slices(DirtySlices::CALL);
     updates::publish(c, height, commit)?;
     if let Some(id) = audio_visit {
@@ -330,6 +335,13 @@ pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInf
             Operation::Page(_) | Operation::Publish { .. }
         )
     {
+        if c.group_call
+            .joined_conference()
+            .is_none_or(|chat| chat.visit != id || chat.call_ref != call)
+        {
+            clear(c);
+            return;
+        }
         if visit.recovering {
             abort(
                 c,
@@ -342,8 +354,9 @@ pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInf
             _ => None,
         };
         // A new membership and hash need a fresh key pair and nonce commitment.
+        let mode = visit.mode;
         clear(c);
-        join(c);
+        join(c, mode);
         if let Some(next) = &mut c.conference {
             next.recovering = true;
             next.interrupted_broadcast = interrupted;

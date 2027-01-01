@@ -14,13 +14,9 @@ pub(super) fn start(repo: TelegramRepository, scope: &MainScope) {
     let cadence = repo
         .group_call()
         .map(|state| {
-            state.conference.map(|chat| {
-                let interval = if chat.emojis.is_none() {
-                    VERIFYING
-                } else {
-                    JOINED
-                };
-                (chat.visit, interval)
+            state.joined_conference().map(|chat| {
+                let interval = if chat.verifying { VERIFYING } else { JOINED };
+                (chat.call_ref, chat.visit, interval)
             })
         })
         .distinct_until_changed();
@@ -28,7 +24,7 @@ pub(super) fn start(repo: TelegramRepository, scope: &MainScope) {
         // Changing visits, leaving or completing verification cancels the old delay.
         cadence
             .collect_latest(move |current| async move {
-                let Some((visit, interval)) = current else {
+                let Some((_, visit, interval)) = current else {
                     return;
                 };
                 loop {

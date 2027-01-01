@@ -559,6 +559,10 @@ impl std::fmt::Debug for ConferenceMessage {
 /// The authenticated state of one encrypted conference visit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConferenceChat {
+    /// Call whose membership Telegram confirmed for this visit.
+    pub call_ref: GroupCallRef,
+    /// A new membership has started a round of verification.
+    pub verifying: bool,
     /// Identifies the visit across asynchronous refresh and send actions.
     pub visit: u64,
     /// Number of identities in the signed membership.
@@ -666,4 +670,15 @@ pub struct GroupCallState {
     pub error: Option<String>,
     /// Latest confirmed status message.
     pub status_message: Option<String>,
+}
+
+impl GroupCallState {
+    /// Returns the current signed visit only while this room is joined.
+    #[must_use]
+    pub fn joined_conference(&self) -> Option<&ConferenceChat> {
+        let room = self.room.as_ref()?;
+        self.conference.as_ref().filter(|chat| {
+            room.joined && room.kind == GroupCallKind::Conference && room.call_ref == chat.call_ref
+        })
+    }
 }

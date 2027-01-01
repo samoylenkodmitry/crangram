@@ -112,7 +112,20 @@ pub(super) fn retry(c: &mut TelegramClient, height: i32, block: Vec<u8>) {
     }
 }
 
+fn joined_visit(c: &TelegramClient) -> Option<u64> {
+    let chat = c.group_call.joined_conference()?;
+    let visit = c.conference.as_ref()?;
+    (c.link.is_ready()
+        && chat.visit == visit.id
+        && chat.call_ref == visit.call
+        && visit.active.is_some())
+    .then_some(visit.id)
+}
+
 pub(super) fn fetch(c: &mut TelegramClient, index: usize) {
+    if joined_visit(c).is_none() {
+        return;
+    }
     let Some(visit) = &c.conference else { return };
     let Some(active) = &visit.active else { return };
     // A gap in a fetched page must not recursively request that same range.
@@ -138,6 +151,9 @@ pub(super) fn fetch(c: &mut TelegramClient, index: usize) {
 }
 
 pub(in crate::client) fn refresh(c: &mut TelegramClient, id: u64) {
+    if joined_visit(c) != Some(id) {
+        return;
+    }
     let Some(active) = c
         .conference
         .as_mut()
@@ -184,6 +200,9 @@ fn apply(
 }
 
 pub(in crate::client) fn blocks(c: &mut TelegramClient, page: &types::UpdateGroupCallChainBlocks) {
+    if joined_visit(c).is_none() {
+        return;
+    }
     let Some(visit) = &mut c.conference else {
         return;
     };
@@ -236,8 +255,10 @@ pub(in crate::client) fn blocks(c: &mut TelegramClient, page: &types::UpdateGrou
     };
     if let Some(chat) = &mut c.group_call.conference {
         chat.participants = active.crypto.participants();
+        let symbols = active.crypto.fingerprint();
+        chat.verifying = symbols.is_none();
         chat.emojis = if active.offsets == active.required_offsets {
-            active.crypto.fingerprint()
+            symbols
         } else {
             None
         };

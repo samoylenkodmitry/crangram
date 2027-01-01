@@ -57,7 +57,8 @@ pub(super) fn ConferencePanel(
                 "Compare these symbols with everyone in the call\n{}",
                 icons.join("  ")
             ),
-            None => "Waiting for participants to confirm their keys…".to_owned(),
+            None if chat.verifying => "Waiting for participants to confirm their keys…".to_owned(),
+            None => "Catching up on conference updates…".to_owned(),
         };
         Text(
             format!("Participants: {}", chat.participants),
