@@ -31,7 +31,9 @@ static CRANGRAM_FONTS: &[&[u8]] = &[
 #[must_use]
 pub fn build_launcher() -> AppLauncher<AppFonts> {
     let launcher = AppLauncher::new()
-        .with_capabilities(&CAPABILITIES)
+        // Native packages declare links in their manifests. The portable desktop host
+        // also needs the scheme at launch to offer the app in Default Apps.
+        .with_capabilities(&CAPABILITIES.linking(&["tg"]))
         .with_title("CranGram")
         .with_application_id(APP_ID)
         .with_size(INITIAL_WIDTH, INITIAL_HEIGHT)
