@@ -4,7 +4,7 @@
 mod settings;
 use std::{fmt, time::Duration};
 
-pub use settings::SettingsLink;
+pub use settings::{SettingsLink, SettingsSection};
 
 /// Target scope for a bot start deep link (`?start`, `?startgroup`, `?startchannel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
