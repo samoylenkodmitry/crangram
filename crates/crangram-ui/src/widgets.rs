@@ -1043,6 +1043,7 @@ pub(crate) fn StyledSearchField(
                                 && let Some(clear) = &clear_key
                             {
                                 clear.call();
+                                escape_focus.request_focus();
                                 return true;
                             }
                         }

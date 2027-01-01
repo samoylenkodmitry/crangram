@@ -191,7 +191,10 @@ pub(super) fn SearchAction(
             IconKind::ClearSearch,
             IconButtonSpec::round(Color::TRANSPARENT, palette.text_secondary, 26.0),
             Modifier::empty().test_tag("clear-search"),
-            move || clear.call(),
+            move || {
+                clear.call();
+                focus.request_focus();
+            },
         );
     } else if speech_supported() {
         let access = rememberMicrophonePermission().get();

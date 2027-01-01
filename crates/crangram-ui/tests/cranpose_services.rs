@@ -1192,14 +1192,19 @@ fn speech_dictation_escape_cancels_before_a_late_transcript_can_restart_search()
     });
 }
 
+fn start_voice_search_from_keyboard(robot: &mut support::Robot, time: &coroflow::TestScheduler) {
+    use cranpose::prelude::Key;
+    key(robot, Key::Tab);
+    key(robot, Key::Enter);
+    time.run_current();
+    robot.wait_for_motion();
+}
+
 #[test]
 fn speech_dictation_works_from_the_keyboard_without_submitting_a_result() {
     use cranpose::prelude::Key;
     with_voice_search(|robot, time, backend, _| {
-        key(robot, Key::Tab);
-        key(robot, Key::Enter);
-        time.run_current();
-        robot.wait_for_motion();
+        start_voice_search_from_keyboard(robot, time);
         assert_eq!(backend.starts.lock().expect("speech requests").len(), 1);
         publish_speech_event(SpeechEvent::PartialTranscript("Chat".into()));
         time.run_current();
@@ -1221,12 +1226,8 @@ fn speech_dictation_works_from_the_keyboard_without_submitting_a_result() {
 
 #[test]
 fn finishing_voice_search_keeps_the_transcript_editable_from_the_keyboard() {
-    use cranpose::prelude::Key;
     with_voice_search(|robot, time, _, _| {
-        key(robot, Key::Tab);
-        key(robot, Key::Enter);
-        time.run_current();
-        robot.wait_for_motion();
+        start_voice_search_from_keyboard(robot, time);
         publish_speech_event(SpeechEvent::FinalTranscript("river".into()));
         time.run_current();
         robot.wait_for_motion();
@@ -1243,16 +1244,12 @@ fn finishing_voice_search_keeps_the_transcript_editable_from_the_keyboard() {
 
 #[test]
 fn speech_dictation_allows_typing_after_a_recognizer_error_or_stop() {
-    use cranpose::prelude::Key;
     for event in [
         SpeechEvent::Error(SpeechError::NoSpeech),
         SpeechEvent::Ended,
     ] {
         with_voice_search(|robot, time, _, _| {
-            key(robot, Key::Tab);
-            key(robot, Key::Enter);
-            time.run_current();
-            robot.wait_for_motion();
+            start_voice_search_from_keyboard(robot, time);
             publish_speech_event(event);
             time.run_current();
             robot.wait_for_motion();
@@ -1265,13 +1262,34 @@ fn speech_dictation_allows_typing_after_a_recognizer_error_or_stop() {
 }
 
 #[test]
-fn speech_dictation_respects_keyboard_focus_outside_the_field() {
+fn speech_dictation_accepts_a_new_query_after_clearing_the_transcript() {
     use cranpose::prelude::Key;
     with_voice_search(|robot, time, _, _| {
+        start_voice_search_from_keyboard(robot, time);
+        publish_speech_event(SpeechEvent::FinalTranscript("river".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_tag("clear-search").assert_exists();
         key(robot, Key::Tab);
         key(robot, Key::Enter);
         time.run_current();
         robot.wait_for_motion();
+        assert!(!robot.find_by_tag("clear-search").exists());
+        assert!(
+            robot.shell_mut().on_paste("coast"),
+            "Clear should return typing to search"
+        );
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("coast").assert_exists();
+    });
+}
+
+#[test]
+fn speech_dictation_respects_keyboard_focus_outside_the_field() {
+    use cranpose::prelude::Key;
+    with_voice_search(|robot, time, _, _| {
+        start_voice_search_from_keyboard(robot, time);
         key(robot, Key::Tab);
         publish_speech_event(SpeechEvent::FinalTranscript("river".into()));
         time.run_current();
@@ -1289,10 +1307,7 @@ fn speech_dictation_respects_keyboard_focus_outside_the_field() {
 fn escape_from_the_voice_button_returns_typing_to_search() {
     use cranpose::prelude::{Key, KeyEvent};
     with_voice_search(|robot, time, backend, requests| {
-        key(robot, Key::Tab);
-        key(robot, Key::Enter);
-        time.run_current();
-        robot.wait_for_motion();
+        start_voice_search_from_keyboard(robot, time);
         key(robot, Key::Escape);
         time.run_current();
         robot.wait_for_motion();
