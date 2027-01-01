@@ -219,7 +219,7 @@ fn FolderTabLabel(
     )
     .get();
     let light = Color(ink.0, ink.1, ink.2, 0.12);
-    let place = Modifier::empty()
+    let place = crate::widgets::tab_modifier(active.is_some())
         .height(HEIGHT)
         .test_tag(format!("folder-tab-{}", tab.id));
     let place = touch.wash(place, HEIGHT * 0.5, light);

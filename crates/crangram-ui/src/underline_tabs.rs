@@ -103,13 +103,9 @@ fn TabLabel(
         "tab ink",
     )
     .get();
-    let place = Modifier::empty()
+    let place = crate::widgets::tab_modifier(is_chosen)
         .height(spec.height)
-        .test_tag(tab.tag.clone())
-        .semantics(move |config| {
-            config.role = Some(SemanticsWidgetRole::Tab);
-            config.selected = Some(is_chosen);
-        });
+        .test_tag(tab.tag.clone());
     Row(
         touch
             .clickable(

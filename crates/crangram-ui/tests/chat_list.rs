@@ -7,6 +7,8 @@ mod header_blur;
 #[path = "support/search.rs"]
 mod search;
 mod support;
+#[path = "support/tab.rs"]
+mod tab;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -294,6 +296,10 @@ fn press_and_move(robot: &mut Robot, from: f32, to: f32) {
 #[test]
 fn a_swipe_turns_to_the_next_folder_and_back() {
     let (mut robot, chosen) = live(full_folders());
+    let selection = |robot: &mut Robot, first| {
+        tab::assert_tabs(robot, &[("folder-tab-0", first), ("folder-tab-2", !first)]);
+    };
+    selection(&mut robot, true);
     let before = lens_middle(&mut robot);
     let next = robot.find_by_text("Personal").center().expect("a tab").x;
 
@@ -309,6 +315,7 @@ fn a_swipe_turns_to_the_next_folder_and_back() {
     robot.wait_for_motion();
     settle(&mut robot);
     assert_eq!(*chosen.borrow(), [2]);
+    selection(&mut robot, false);
     assert!(on_screen(&mut robot, "Row 1 of 2"));
     assert!(!on_screen(&mut robot, "Chat 1"));
     assert!(off_centre(&mut robot, "Personal") < 1.0);
@@ -316,6 +323,7 @@ fn a_swipe_turns_to_the_next_folder_and_back() {
     robot.drag(60.0, 500.0, 420.0, 500.0);
     settle(&mut robot);
     assert_eq!(*chosen.borrow(), [2, 0]);
+    selection(&mut robot, true);
     assert!(on_screen(&mut robot, "Chat 1"));
 }
 
@@ -381,6 +389,7 @@ fn a_tapped_tab_brings_its_folder_near_or_far() {
         assert!(robot.find_by_text(title).click(), "the tab {title}");
         robot.wait_for_motion();
         settle(&mut robot);
+        tab::assert_tabs(&mut robot, &[(&format!("folder-tab-{id}"), true)]);
         assert!(on_screen(&mut robot, &format!("Row 1 of {id}")), "{title}");
         let off = off_centre(&mut robot, title);
         assert!(off < 1.0, "the lens lies {off} dp beside {title}");

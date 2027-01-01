@@ -857,7 +857,7 @@ fn ProfileSegmentTab(
     };
     Box(
         tab_mod
-            .clickable(move |_: Point| on_click())
+            .selectable(selected, Some(cranpose::SemanticsWidgetRole::Tab), on_click)
             .padding_symmetric(10.5, 7.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {

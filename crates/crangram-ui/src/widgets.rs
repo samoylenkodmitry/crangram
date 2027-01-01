@@ -441,6 +441,14 @@ pub(crate) fn GlassVerticalDivider(palette: CrangramPalette, height: f32) {
     );
 }
 
+/// Adds tab semantics to controls that already handle clicks and press feedback.
+pub(crate) fn tab_modifier(selected: bool) -> Modifier {
+    Modifier::empty().semantics(move |config| {
+        config.role = Some(cranpose::SemanticsWidgetRole::Tab);
+        config.selected = Some(selected);
+    })
+}
+
 #[composable]
 pub(crate) fn PillButton(
     label: String,
