@@ -234,3 +234,19 @@ pub struct EphemeralMediaViewer {
     /// Live playback progress (`0.0..=1.0`) for one-time voice or video playback.
     pub playback_progress: f32,
 }
+
+impl EphemeralMediaViewer {
+    /// A private note takes over audio only once its content is available.
+    #[must_use]
+    pub fn owns_playback(&self) -> bool {
+        matches!(
+            self.kind,
+            EphemeralMediaKind::VoiceNote | EphemeralMediaKind::Video { .. }
+        ) && !self.loading
+            && self.error.is_none()
+            && self
+                .media_bytes
+                .as_ref()
+                .is_some_and(|bytes| !bytes.is_empty())
+    }
+}

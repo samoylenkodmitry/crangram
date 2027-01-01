@@ -2069,6 +2069,15 @@ impl VoicePlayer {
         bridge.stop_playback();
     }
 
+    // A later focus gain must not restart a message underneath another player.
+    pub(crate) fn pause_for_private_note(&mut self, bridge: &mut CallAudioBridge) {
+        if self.is_playing() {
+            self.pause(VoicePause::Manual, bridge);
+        } else if self.paused == Some(VoicePause::Interruption) {
+            self.paused = Some(VoicePause::Manual);
+        }
+    }
+
     /// Applies a Cranpose audio interruption to the current note or local preview.
     /// A user pause always survives a later gain of focus.
     pub fn on_audio_focus(

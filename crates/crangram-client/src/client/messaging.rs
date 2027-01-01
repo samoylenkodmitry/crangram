@@ -666,6 +666,9 @@ pub(crate) fn handle_voice_playback(
     message_id: i64,
     position: Option<std::time::Duration>,
 ) {
+    if super::ephemeral_media::owns_playback(c) {
+        return;
+    }
     let msg_opt = super::downloads::media_message(c, chat, message_id);
     let ogg_opt = match msg_opt.and_then(|msg| msg.attachment.as_ref()) {
         Some(MessageAttachment::VoiceNote {
@@ -711,8 +714,9 @@ pub(crate) fn handle_seek_voice_playback(
     message_id: i64,
     fraction: f32,
 ) {
-    if c.voice_player
-        .seek(chat, message_id, fraction, &mut c.audio)
+    if !super::ephemeral_media::owns_playback(c)
+        && c.voice_player
+            .seek(chat, message_id, fraction, &mut c.audio)
     {
         c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
     }
