@@ -189,6 +189,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         send_as: None,
         instant_view: Default::default(),
         forum_topics: vec![],
+        share_forum: None,
         forum_paging: crangram_client::ForumPaging::Complete,
         forum_manage: Default::default(),
         active_forum_topic_id: None,

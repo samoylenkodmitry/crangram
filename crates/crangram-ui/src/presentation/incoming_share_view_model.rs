@@ -3,12 +3,18 @@ use std::{cell::Cell, collections::VecDeque};
 
 use coroflow::{Job, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
-    AccountKey, AccountProfile, AttachmentOptions, ChatId, ClientCommand, DialogSummary,
+    AccountKey, AccountProfile, ChatId, ClientCommand, DialogSummary, ForumPaging, ShareTopic,
     client::{DispatchFeedback, DraftTarget},
 };
 
-use super::AttachmentTarget;
 use crate::data::{IncomingFile, SharedItem, TelegramRepository};
+
+#[derive(Clone, PartialEq, Eq)]
+enum RecipientScope {
+    Chat,
+    ChooseTopic,
+    Topic(ShareTopic),
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Destination {
@@ -16,6 +22,27 @@ pub(crate) struct Destination {
     pub(crate) title: String,
     owner: Option<AccountKey>,
     saved: bool,
+    scope: RecipientScope,
+}
+
+impl Destination {
+    pub(crate) fn choosing_topic(&self) -> bool {
+        self.scope == RecipientScope::ChooseTopic
+    }
+
+    pub(crate) fn topic(&self) -> Option<&ShareTopic> {
+        match &self.scope {
+            RecipientScope::Topic(topic) => Some(topic),
+            _ => None,
+        }
+    }
+
+    fn target(&self) -> DraftTarget {
+        DraftTarget {
+            chat: self.chat,
+            topic_id: self.topic().map(|topic| topic.id),
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -119,23 +146,94 @@ impl IncomingShareViewModel {
             };
             recipient_label(dialog)
         };
+        self.telegram
+            .dispatch(ClientCommand::ReviewShareForum(Some(chat)));
+        let scope = if self
+            .telegram
+            .messages()
+            .value()
+            .share_forum
+            .as_ref()
+            .is_some_and(|f| f.chat == chat)
+        {
+            RecipientScope::ChooseTopic
+        } else {
+            RecipientScope::Chat
+        };
         review.waiting.get_or_insert_with(VecDeque::new);
         review.destination = Some(Destination {
             chat,
             title,
             owner,
             saved,
+            scope,
         });
         self.review.set(review);
     }
 
+    pub(crate) fn on_topic(&self, topic: &ShareTopic) {
+        let mut review = self.review.value();
+        let Some(recipient) = review.destination.as_mut().filter(|d| d.choosing_topic()) else {
+            return;
+        };
+        let Some(forum) = self.telegram.messages().value().share_forum else {
+            return;
+        };
+        if forum.chat != recipient.chat || !forum.topics.contains(topic) {
+            return;
+        }
+        recipient.scope = RecipientScope::Topic(topic.clone());
+        review.error = None;
+        self.review.set(review);
+    }
+
+    pub(crate) fn on_more_topics(&self) {
+        let Some(recipient) = self
+            .review
+            .value()
+            .destination
+            .filter(|d| d.choosing_topic())
+        else {
+            return;
+        };
+        let chat = recipient.chat;
+        if self.telegram.accounts().value().active_account != recipient.owner {
+            return;
+        }
+        let Some(forum) = self
+            .telegram
+            .messages()
+            .value()
+            .share_forum
+            .filter(|f| f.chat == chat)
+        else {
+            return;
+        };
+        match forum.paging {
+            ForumPaging::More { .. } | ForumPaging::Retry => self
+                .telegram
+                .dispatch(ClientCommand::LoadMoreForumTopics(chat)),
+            ForumPaging::Complete => self
+                .telegram
+                .dispatch(ClientCommand::RefreshForumTopics(chat)),
+            ForumPaging::Loading => {}
+        }
+    }
+
     pub(crate) fn on_change(&self) {
         let mut review = self.review.value();
-        if review.can_edit() {
-            review.destination = None;
-            review.error = None;
-            self.review.set(review);
+        if !review.can_edit() {
+            return;
         }
+        if let Some(recipient) = review.destination.as_mut().filter(|d| d.topic().is_some()) {
+            recipient.scope = RecipientScope::ChooseTopic;
+        } else {
+            review.destination = None;
+            self.telegram
+                .dispatch(ClientCommand::ReviewShareForum(None));
+        }
+        review.error = None;
+        self.review.set(review);
     }
 
     pub(crate) fn on_cancel(&self) {
@@ -144,6 +242,8 @@ impl IncomingShareViewModel {
         }
         let mut review = self.review.value();
         review.advance();
+        self.telegram
+            .dispatch(ClientCommand::ReviewShareForum(None));
         self.review.set(review);
     }
 
@@ -151,6 +251,10 @@ impl IncomingShareViewModel {
         let mut review = self.review.value();
         if review.can_edit() && index < review.items.len() {
             review.remove(index);
+            if review.destination.is_none() {
+                self.telegram
+                    .dispatch(ClientCommand::ReviewShareForum(None));
+            }
             self.review.set(review);
         }
     }
@@ -199,7 +303,7 @@ impl IncomingShareViewModel {
                     return;
                 };
                 let prepared = match validate(&telegram, &target) {
-                    Ok(()) => prepare(target.chat, item).await,
+                    Ok(()) => prepare(target.target(), item).await,
                     Err(reason) => Err(reason),
                 };
                 let mut current = state.value();
@@ -216,7 +320,14 @@ impl IncomingShareViewModel {
                 current.remove(0);
                 if current.destination.is_none() {
                     state.set(current);
+                    telegram.dispatch(ClientCommand::ReviewShareForum(None));
                     telegram.dispatch(ClientCommand::OpenChat(Some(target.chat)));
+                    if let Some(topic) = target.topic() {
+                        telegram.dispatch(ClientCommand::SelectForumTopic {
+                            chat: target.chat,
+                            topic_id: Some(topic.id),
+                        });
+                    }
                     return;
                 }
                 state.set(current);
@@ -251,24 +362,20 @@ pub(crate) fn available(dialog: &DialogSummary) -> bool {
     dialog.can_post && !dialog.pending_secret_request
 }
 
-async fn prepare(chat: ChatId, item: SharedItem) -> Result<ClientCommand, &'static str> {
+async fn prepare(target: DraftTarget, item: SharedItem) -> Result<ClientCommand, &'static str> {
     Ok(match item {
         SharedItem::Text(text) => ClientCommand::SendSharedText {
-            chat,
+            target,
             text: text.to_string(),
         },
         SharedItem::File(item) => {
             let file = IncomingFile::read(&item).await?;
-            AttachmentTarget::Chat(DraftTarget {
-                chat,
-                topic_id: None,
-            })
-            .send(
-                AttachmentOptions::default(),
-                file.name,
-                file.mime,
-                file.bytes,
-            )
+            ClientCommand::SendSharedAttachment {
+                target,
+                file_name: file.name,
+                mime_type: file.mime,
+                bytes: file.bytes,
+            }
         }
     })
 }
@@ -289,6 +396,14 @@ fn validate(telegram: &TelegramRepository, destination: &Destination) -> Result<
     else {
         return Err("This chat no longer accepts messages. Choose another chat.");
     };
+    if let Some(topic) = destination.topic() {
+        let current = telegram.messages().value().share_forum;
+        if !current.is_some_and(|f| f.chat == destination.chat && f.topics.contains(topic)) {
+            return Err("The topic changed or closed. Choose a topic again.");
+        }
+    } else if destination.choosing_topic() {
+        return Err("Choose a topic first.");
+    }
     if recipient_label(dialog) != destination.title {
         return Err("The chat name changed. Select the recipient again.");
     }

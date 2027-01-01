@@ -145,10 +145,11 @@ pub(super) fn reject_extra_send(c: &mut TelegramClient, cmd: &crate::ClientComma
         | Cmd::SendInlineGif { chat, .. }
         | Cmd::SendChecklistItemReply { chat, .. }
         | Cmd::SendPopoutText { chat, .. }
-        | Cmd::SendSharedText { chat, .. }
         | Cmd::ReplyToStory { peer: chat, .. }
         | Cmd::SendDice { chat, .. } => *chat,
-        Cmd::SendVoiceRecording { target, .. }
+        Cmd::SendSharedText { target, .. }
+        | Cmd::SendSharedAttachment { target, .. }
+        | Cmd::SendVoiceRecording { target, .. }
         | Cmd::SendRoundVideo { target, .. }
         | Cmd::SendQuotedRoundVideo { target, .. }
         | Cmd::SendEditedMedia { target, .. }

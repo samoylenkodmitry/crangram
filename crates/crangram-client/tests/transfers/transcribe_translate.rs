@@ -919,6 +919,7 @@ fn whole_chat_auto_translate_batches_existing_and_translates_live_incoming_messa
 
 #[test]
 fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
+    use crangram_client::{TopicHistory, client::DraftTarget};
     use crangram_tl::api::functions::messages::{
         GetForumTopics, GetReplies, SaveDraft, SendMessage,
     };
@@ -953,7 +954,14 @@ fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
         }
         if GetForumTopics::from_bytes(query).is_ok() {
             return Reply::Result(
-                super::forum::page(1, vec![super::forum::topic(42, "Topic A", 10, 0)]).to_bytes(),
+                super::forum::page(
+                    2,
+                    vec![
+                        super::forum::topic(TopicHistory::GENERAL, "General", 12, 0),
+                        super::forum::topic(42, "Topic A", 10, 0),
+                    ],
+                )
+                .to_bytes(),
             );
         }
         if GetHistory::from_bytes(query).is_ok() || GetReplies::from_bytes(query).is_ok() {
@@ -991,6 +999,16 @@ fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
 
     assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == forum_chat)));
     app.client
+        .dispatch(ClientCommand::ReviewShareForum(Some(forum_chat)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .share_forum
+            .as_ref()
+            .is_some_and(|f| f.chat == forum_chat && f.topics.len() == 2)
+    }));
+    assert_ne!(app.client.snapshot_ref().active_chat, Some(forum_chat));
+    app.client.dispatch(ClientCommand::ReviewShareForum(None));
+    app.client
         .dispatch(ClientCommand::OpenChat(Some(forum_chat)));
     assert!(app.tick_until(|c| c.snapshot_ref().forum_topics.iter().any(|t| t.id == 42)));
 
@@ -1014,15 +1032,24 @@ fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
     app.client.tick();
 
     app.client.dispatch(ClientCommand::SendSharedText {
-        chat: forum_chat,
+        target: DraftTarget {
+            chat: forum_chat,
+            topic_id: Some(TopicHistory::GENERAL),
+        },
         text: "Shared from OS".into(),
     });
     app.client.dispatch(ClientCommand::SendSharedText {
-        chat: private_chat,
+        target: DraftTarget {
+            chat: private_chat,
+            topic_id: None,
+        },
         text: "Shared to Bob".into(),
     });
     app.client.dispatch(ClientCommand::SendSharedText {
-        chat: ChatId::User(crate::support::ACCOUNT),
+        target: DraftTarget {
+            chat: ChatId::User(crate::support::ACCOUNT),
+            topic_id: None,
+        },
         text: "Shared to myself".into(),
     });
     assert!(app.tick_until(|_| lock(&sent_messages).len() == 3));

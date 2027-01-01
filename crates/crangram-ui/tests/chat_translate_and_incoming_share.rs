@@ -223,8 +223,8 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
     assert!(!robot.find_by_tag("incoming-share-dialog").exists());
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
-        ClientCommand::SendSharedText { chat, text }
-            if *chat == bob && text == "https://cranpose.dev/docs"
+        ClientCommand::SendSharedText { target, text }
+            if target.chat == bob && text == "https://cranpose.dev/docs"
     )));
     assert!(
         !commands
@@ -257,7 +257,7 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
             cmd,
             ClientCommand::SendText { .. }
                 | ClientCommand::SendSharedText { .. }
-                | ClientCommand::SendAttachment { .. }
+                | ClientCommand::SendSharedAttachment { .. }
                 | ClientCommand::OpenChat(_)
         )),
         "cancelling share picker must not send or open a chat: {:?}",
@@ -281,7 +281,7 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
-        ClientCommand::SendAttachment {
+        ClientCommand::SendSharedAttachment {
             target,
             file_name,
             mime_type,
@@ -408,7 +408,7 @@ fn changing_the_recipient_only_moves_the_reviewed_batch_to_saved_messages() {
     let messages: Vec<_> = sent
         .iter()
         .filter_map(|command| match command {
-            ClientCommand::SendSharedText { chat, text } => Some((*chat, text.as_str())),
+            ClientCommand::SendSharedText { target, text } => Some((target.chat, text.as_str())),
             _ => None,
         })
         .collect();
@@ -418,7 +418,7 @@ fn changing_the_recipient_only_moves_the_reviewed_batch_to_saved_messages() {
     assert!(
         !sent
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::SendAttachment { .. }))
+            .any(|cmd| matches!(cmd, ClientCommand::SendSharedAttachment { .. }))
     );
 }
 
@@ -513,7 +513,7 @@ fn delayed_share(cancel: bool) {
         !commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::SendAttachment { .. }))
+            .any(|cmd| matches!(cmd, ClientCommand::SendSharedAttachment { .. }))
     );
 
     // A late provider reply must obey Cancel and cannot approve a subsequent share.
@@ -538,14 +538,14 @@ fn delayed_share(cancel: bool) {
             !commands
                 .borrow()
                 .iter()
-                .any(|cmd| matches!(cmd, ClientCommand::SendAttachment { .. }))
+                .any(|cmd| matches!(cmd, ClientCommand::SendSharedAttachment { .. }))
         );
         return;
     }
 
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
-        ClientCommand::SendAttachment {
+        ClientCommand::SendSharedAttachment {
             target,
             file_name,
             mime_type,
@@ -589,7 +589,7 @@ fn retry_keeps_the_failed_item_without_duplicating_accepted_files() {
             .borrow()
             .iter()
             .filter_map(|cmd| match cmd {
-                ClientCommand::SendAttachment { file_name, .. } => Some(file_name.clone()),
+                ClientCommand::SendSharedAttachment { file_name, .. } => Some(file_name.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -606,4 +606,83 @@ fn retry_keeps_the_failed_item_without_duplicating_accepted_files() {
     assert!(robot.find_by_tag("incoming-share-send").click());
     robot.wait_for_motion();
     assert_eq!(files(), ["first.txt", "last.txt"]);
+}
+
+#[test]
+fn a_mixed_share_requires_one_explicit_forum_topic_before_sending() {
+    use crangram_client::{ForumPaging, ShareForum, ShareTopic};
+    let _guard = IncomingGuard::acquire();
+    let mut snapshot = conversation();
+    let chat = ChatId::Channel(700);
+    let mut forum = snapshot.dialogs[0].clone();
+    forum.id = chat;
+    forum.title = "Forum".into();
+    forum.username = None;
+    snapshot.dialogs.push(forum);
+    snapshot.share_forum = Some(std::sync::Arc::new(ShareForum {
+        chat,
+        paging: ForumPaging::More { after_topic: 42 },
+        topics: vec![
+            ShareTopic {
+                id: 1,
+                title: "General".into(),
+            },
+            ShareTopic {
+                id: 42,
+                title: "Projects".into(),
+            },
+        ],
+    }));
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snapshot, move |cmd| sink.borrow_mut().push(cmd));
+    publish_incoming_content(IncomingContent::from_text("project notes"));
+    publish_incoming_content(IncomingContent::from_bytes(vec![1, 2]).with_name("notes.bin"));
+    robot.wait_for_motion();
+    assert!(
+        robot
+            .find_by_tag(&format!("incoming-share-target-{}", chat.stable_key()))
+            .click()
+    );
+    robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-topics").assert_exists();
+    assert!(!robot.find_by_tag("incoming-share-send").exists());
+    assert!(robot.find_by_tag("incoming-share-more-topics").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadMoreForumTopics(id) if *id == chat))
+    );
+    assert!(robot.find_by_tag("incoming-share-topic-1").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-change").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-topic-search").click());
+    assert!(robot.shell_mut().on_paste("proJ"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("incoming-share-topic-1").exists());
+    assert!(robot.find_by_tag("incoming-share-topic-42").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Send to Projects in Forum?")
+        .assert_exists();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::OpenChat(Some(id)) if *id == chat
+    )));
+    assert!(robot.find_by_tag("incoming-share-send").click());
+    robot.wait_for_motion();
+    let targets = commands
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SendSharedText { target, .. }
+            | ClientCommand::SendSharedAttachment { target, .. } => {
+                Some((target.chat, target.topic_id))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(targets, [(chat, Some(42)), (chat, Some(42))]);
 }

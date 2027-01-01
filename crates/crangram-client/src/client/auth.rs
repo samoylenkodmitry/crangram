@@ -416,6 +416,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     super::folders::clear_state(c);
     super::reactions::reset_memory(c);
     c.star_reaction = Default::default();
+    c.share_forum = None;
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();

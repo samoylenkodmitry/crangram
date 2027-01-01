@@ -424,7 +424,7 @@ pub(super) fn request_forum_page(c: &mut TelegramClient, chat: ChatId, action: F
 pub(super) fn fail_forum_page(c: &mut TelegramClient, chat: ChatId) {
     if let Some(list) = c.forum_topics.get_mut(&chat.stable_key()) {
         list.fail();
-        if c.active_chat == Some(chat) {
+        if c.active_chat == Some(chat) || c.share_forum == Some(chat) {
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
     }
@@ -433,6 +433,9 @@ pub(super) fn fail_forum_page(c: &mut TelegramClient, chat: ChatId) {
 pub(super) fn disconnect_forums(c: &mut TelegramClient) {
     for list in c.forum_topics.values_mut() {
         list.fail();
+    }
+    if c.share_forum.is_some() {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
 
@@ -468,7 +471,7 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
     );
     let synced_rows = list.rows().to_vec();
     super::unread_alerts::sync_forum_topics(c, chat, &synced_rows);
-    if c.active_chat == Some(chat) {
+    if c.active_chat == Some(chat) || c.share_forum == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }

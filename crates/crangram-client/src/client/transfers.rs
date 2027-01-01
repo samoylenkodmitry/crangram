@@ -202,6 +202,7 @@ impl UploadChoice {
                 let (header, excerpt) =
                     super::quoted_reply::prepare(c, target, selection)?.into_parts(c);
                 Ok(UploadReplyOptions {
+                    origin: MessageOrigin::Live,
                     kind,
                     delivery,
                     parent: None,
@@ -215,6 +216,7 @@ impl UploadChoice {
 
 // An upload does not consume the independent text editor. Leave its cloud draft alone.
 pub(crate) struct UploadReplyOptions {
+    origin: MessageOrigin,
     kind: crate::AttachmentKind,
     delivery: crate::SendDeliveryMode,
     pub(super) excerpt: Option<crate::ReplyExcerpt>,
@@ -267,6 +269,7 @@ impl UploadReplyOptions {
             preview
         });
         Self {
+            origin: MessageOrigin::Live,
             kind: options.kind,
             delivery: options.delivery,
             excerpt,
@@ -294,6 +297,28 @@ impl UploadReplyOptions {
             .and_then(|id| super::downloads::cloud_message(c, target.chat, id));
         super::outgoing::PendingOutgoing::uploading(target, self.delivery, cached, original)
     }
+}
+
+pub(super) fn handle_shared_attachment(
+    c: &mut TelegramClient,
+    target: super::DraftTarget,
+    file_name: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+) -> DispatchFeedback {
+    let mut reply = UploadReplyOptions::new(c, crate::AttachmentOptions::default(), |id| {
+        target.upload_reply_ids(id)
+    });
+    reply.origin = MessageOrigin::Direct(target.topic_id);
+    handle_send_attachment_with_reply(
+        c,
+        target.chat,
+        file_name,
+        mime_type,
+        bytes,
+        String::new(),
+        reply,
+    )
 }
 
 pub(super) fn handle_send_attachment(
@@ -704,13 +729,21 @@ pub(super) fn push_optimistic_media(
             c.mark_dirty();
         }
         other => {
-            let pending = reply.pending(c, super::DraftTarget::active(c, other), cached);
+            // A shared file can belong to a different topic than the visible composer.
+            let target = match reply.origin {
+                MessageOrigin::Direct(topic_id) => super::DraftTarget {
+                    chat: other,
+                    topic_id,
+                },
+                _ => super::DraftTarget::active(c, other),
+            };
+            let pending = reply.pending(c, target, cached);
             if reply.delivery.schedule_date().is_some() {
                 c.pending_random_ids
                     .insert(random_id, pending.with_schedule_row(msg));
             } else {
                 c.pending_random_ids.insert(random_id, pending);
-                messaging::append_message(c, other, msg, MessageOrigin::Live);
+                messaging::append_message(c, other, msg, reply.origin);
             }
         }
     }

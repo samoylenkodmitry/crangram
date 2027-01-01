@@ -732,3 +732,59 @@ fn a_deadline_that_passes_during_upload_cannot_turn_into_an_immediate_message() 
     assert_eq!(uploads.len(), 1);
     assert_eq!(uploads[0].file_name, "notes.txt");
 }
+
+#[test]
+fn shared_files_keep_the_confirmed_topic_independently_of_the_visible_composer() {
+    use crangram_client::{ChatId, TopicHistory, client::DispatchFeedback};
+    use crangram_tl::api::enums::InputReplyTo;
+
+    use super::super::{forum::FORUM, topic_actions::forum_with};
+
+    let chat = ChatId::Channel(FORUM);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let sends = Arc::clone(&sent);
+    let mut app = forum_with(move |query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        let Ok(req) = SendMedia::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        let Some(InputReplyTo::Message(reply)) = req.reply_to else {
+            panic!("lost the shared file's topic")
+        };
+        assert_eq!(reply.reply_to_msg_id, 42);
+        assert!(!req.clear_draft);
+        sends.fetch_add(1, Ordering::Relaxed);
+        accepted()
+    });
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: Some(TopicHistory::GENERAL),
+    });
+    app.client
+        .dispatch(ClientCommand::ReviewShareForum(Some(chat)));
+    app.client.tick();
+    let share = |topic_id| ClientCommand::SendSharedAttachment {
+        target: DraftTarget { chat, topic_id },
+        file_name: "notes.bin".into(),
+        mime_type: "application/octet-stream".into(),
+        bytes: vec![1, 2, 3],
+    };
+    assert_eq!(
+        app.client.dispatch_with_feedback(share(None)),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(share(Some(999))),
+        DispatchFeedback::KeepDraft
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(share(Some(42))),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|_| sent.load(Ordering::Relaxed) == 1));
+    let snapshot = app.client.snapshot_ref();
+    assert_eq!(snapshot.active_forum_topic_id, Some(TopicHistory::GENERAL));
+    assert!(snapshot.active_messages.iter().all(|row| !row.outgoing));
+}
