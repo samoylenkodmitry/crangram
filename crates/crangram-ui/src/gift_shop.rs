@@ -1,5 +1,5 @@
 //! Standard gifts use the same explicit review and payment feedback as Stars invoices.
-mod auction;
+pub(crate) mod auction;
 mod wins;
 use std::sync::Arc;
 

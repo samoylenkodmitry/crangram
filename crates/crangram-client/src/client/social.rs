@@ -185,6 +185,7 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
         | TelegramDeepLink::StickerPack { .. }
         | TelegramDeepLink::Story { .. }
         | TelegramDeepLink::BusinessChat { .. }
+        | TelegramDeepLink::GiftAuction { .. }
         | TelegramDeepLink::GiftCode(_)
         | TelegramDeepLink::FolderInvite { .. }
         | TelegramDeepLink::Call { .. } => {

@@ -18,6 +18,15 @@ pub struct FolderInvitePeer {
 /// Preview payload rendered in the Liquid Glass deep-link confirmation sheet (`D09`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLinkPreview {
+    /// A public gift auction. A preview cannot submit a bid.
+    Auction {
+        /// Validated public auction identifier.
+        slug: String,
+        /// Name returned by Telegram, if available.
+        title: Option<String>,
+        /// The account's current standing and the public round.
+        auction: std::sync::Arc<crate::GiftAuction>,
+    },
     /// Private chat/channel invitation preview returned by `messages.checkChatInvite`.
     PrivateInvite {
         /// Invite hash used when confirming join.

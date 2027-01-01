@@ -100,6 +100,7 @@ impl SearchLink {
                 "Review business chat",
                 "Check the recipient and suggested message".to_owned(),
             ),
+            TelegramDeepLink::GiftAuction { slug } => ("View gift auction", slug),
             TelegramDeepLink::GiftCode(_) => {
                 ("Check Premium gift", "Review before redeeming".to_owned())
             }

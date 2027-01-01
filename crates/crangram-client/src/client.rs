@@ -570,6 +570,10 @@ pub(crate) enum PendingRpc {
     ResolveBusinessLink {
         seq: u64,
     },
+    AuctionLink {
+        seq: u64,
+        slug: String,
+    },
     CheckGiftCode {
         seq: u64,
     },
@@ -6278,6 +6282,9 @@ impl TelegramClient {
             PendingRpc::ResolveBusinessLink { seq } => {
                 deep_link_preview::business_link(self, seq, body);
             }
+            PendingRpc::AuctionLink { seq, slug } => {
+                deep_link_preview::auction_link(self, seq, slug, body);
+            }
             PendingRpc::CheckGiftCode { seq } => gift::checked(self, seq, body),
             PendingRpc::ApplyGiftCode { seq } => gift::applied(self, seq, body, now_ms),
             PendingRpc::DeepLinkCheckFolderInvite { seq, slug } => {
@@ -6894,6 +6901,7 @@ impl TelegramClient {
             PendingRpc::CheckChatInvite { seq, .. }
             | PendingRpc::ResolveDeepLink { seq, .. }
             | PendingRpc::CheckStickerPack { seq, .. }
+            | PendingRpc::AuctionLink { seq, .. }
             | PendingRpc::ResolveBusinessLink { seq }
             | PendingRpc::DeepLinkCheckFolderInvite { seq, .. }
             | PendingRpc::CheckStoryLink { seq, .. }

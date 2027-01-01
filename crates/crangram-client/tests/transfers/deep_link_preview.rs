@@ -797,6 +797,27 @@ fn share_intent_protects_existing_draft_via_draft_target_and_late_start_bot_cann
 }
 
 #[test]
+fn auction_links_use_one_public_slug_and_never_resolve_as_a_username() {
+    use crangram_client::parse_telegram_link;
+    for wrong in [
+        "t.me/auction",
+        "t.me/auction/12/post",
+        "tg://stargift_auction?slug=x&slug=y",
+        "tg://stargift_auction?slug=a%2Fb",
+    ] {
+        assert!(parse_telegram_link(wrong).is_none(), "{wrong}");
+    }
+    for slug in ["fair", "101", "Winter_Fair-2"] {
+        let public = parse_telegram_link(&format!("https://t.me/auction/{slug}"));
+        assert!(public.is_some());
+        assert_eq!(
+            public,
+            parse_telegram_link(&format!("tg://stargift_auction?slug={slug}"))
+        );
+    }
+}
+
+#[test]
 fn premium_gift_links_reject_extra_segments_and_hide_the_value_from_diagnostics() {
     use crangram_client::{TelegramDeepLink, parse_telegram_link};
     let link = parse_telegram_link("https://t.me/giftcode/Sample_1-X").expect("gift");
