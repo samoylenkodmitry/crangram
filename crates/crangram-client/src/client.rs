@@ -1758,6 +1758,7 @@ pub struct TelegramClient {
     pub(crate) appearance_prefs: crate::AppearancePrefsState,
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
+    covered_messages: HashMap<(ChatId, i64), crate::ChatMessage>,
     pub(crate) passkeys: crate::PasskeysState,
     pub(crate) passport: crate::PassportState,
     pub(crate) passport_master_secret: Option<[u8; 32]>,
@@ -2243,6 +2244,7 @@ impl TelegramClient {
             appearance_prefs,
             localization,
             mini_apps: crate::MiniAppsState::default(),
+            covered_messages: HashMap::new(),
             passkeys: crate::PasskeysState::default(),
             passport: crate::PassportState::default(),
             passport_master_secret: None,
@@ -2480,6 +2482,7 @@ impl TelegramClient {
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::TrimMemory(level) => data_usage::trim(self, level),
             ClientCommand::Interrupted => {
+                age_check::cover(self);
                 if self.mini_apps.age_check != crate::AgeCheck::Closed {
                     age_check::cancel(self);
                 }
@@ -4562,6 +4565,9 @@ impl TelegramClient {
                 mini_apps::toggle_attach_menu_bot(self, bot_id, action);
             }
             ClientCommand::CheckAgePolicy => age_check::start(self),
+            ClientCommand::RevealRestricted { chat, message_id } => {
+                age_check::content(self, chat, message_id)
+            }
             ClientCommand::AcceptAgeCheck => age_check::accept(self),
             ClientCommand::CancelAgeCheck => age_check::cancel(self),
             ClientCommand::AgeCheckEvent(bot) => age_check::event(self, bot),

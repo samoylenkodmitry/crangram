@@ -1772,6 +1772,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         | MessageAttachment::GeoPoint { .. }
         | MessageAttachment::Venue { .. }
         | MessageAttachment::GeoLive { .. }
+        | MessageAttachment::Restricted
         | MessageAttachment::Unsupported
         | MessageAttachment::SuggestedProfilePhoto { .. }
         | MessageAttachment::NoForwardsRequest { .. }

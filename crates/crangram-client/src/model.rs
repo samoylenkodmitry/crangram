@@ -1079,6 +1079,8 @@ pub enum MessageAttachment {
         /// Active arrival / proximity alert radius in meters, if set.
         proximity_radius: Option<i32>,
     },
+    /// Telegram requires a policy check before showing this message.
+    Restricted,
     /// Message media from a newer Telegram schema requiring a client update (`L323`).
     Unsupported,
     /// Suggested profile photo sent by a contact (`messageActionSuggestProfilePhoto`, `L703`).
@@ -5433,6 +5435,13 @@ pub enum ClientCommand {
     },
     /// Fetch Telegram's regional verification policy.
     CheckAgePolicy,
+    /// Request a fresh policy and message for a user-selected spoiler.
+    RevealRestricted {
+        /// Source conversation.
+        chat: ChatId,
+        /// Source message.
+        message_id: i64,
+    },
     /// Continue from the displayed bot and minimum age.
     AcceptAgeCheck,
     /// Dismiss the verification prompt and retire pending launches.

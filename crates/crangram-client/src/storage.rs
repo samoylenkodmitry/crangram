@@ -811,6 +811,7 @@ fn load_secret_messages_at_key(
                 | MessageAttachment::GeoPoint { .. }
                 | MessageAttachment::Venue { .. }
                 | MessageAttachment::GeoLive { .. }
+                | MessageAttachment::Restricted
                 | MessageAttachment::Unsupported
                 | MessageAttachment::SuggestedProfilePhoto { .. }
                 | MessageAttachment::NoForwardsRequest { .. }
@@ -2398,6 +2399,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::Contact { .. }
             | MessageAttachment::Venue { .. }
             | MessageAttachment::GeoLive { .. }
+            | MessageAttachment::Restricted
             | MessageAttachment::Unsupported
             | MessageAttachment::SuggestedProfilePhoto { .. }
             | MessageAttachment::NoForwardsRequest { .. }

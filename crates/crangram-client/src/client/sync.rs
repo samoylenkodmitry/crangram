@@ -217,6 +217,9 @@ pub(super) fn open_chat(
     chat: Option<ChatId>,
     topic: Option<crate::TopicHistory>,
 ) {
+    if c.active_chat != chat || c.topic_id() != topic.as_ref().map(|topic| topic.topic_id) {
+        super::age_check::cover(c);
+    }
     if c.active_chat != chat {
         super::paid_album::cancel(c);
         super::sponsored::leave(c);
@@ -2268,6 +2271,19 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    c.covered_messages
+        .remove(&(extracted.chat, extracted.message.id));
+    if matches!(
+        extracted.message.attachment,
+        Some(crate::MessageAttachment::Restricted)
+    ) {
+        let chat = extracted.chat;
+        let id = extracted.message.id;
+        invalidate_replaced_media(c, chat, id, None);
+        super::chat_settings::record_own_protection(c, &extracted);
+        messaging::append_message(c, chat, extracted.message, origin);
+        return;
+    }
     if let enums::Message::Message(m) = msg {
         let key = (extracted.chat.stable_key(), extracted.message.id);
         c.paid_recovery.received(key);

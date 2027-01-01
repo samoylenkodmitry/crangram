@@ -12,6 +12,8 @@ use crate::{AgeCheck as State, AuthStage, ChatId, DirtySlices};
 
 pub(crate) enum Request {
     Config,
+    Content(ChatId, i64),
+    Message(ChatId, i64, Vec<types::JsonObjectValue>),
     Resolve(String),
     Open(mini_apps::PendingMiniAppLaunch),
 }
@@ -88,14 +90,17 @@ pub(super) fn event(c: &mut TelegramClient, bot: i64) {
     }
 }
 
-fn policy(body: &[u8]) -> Option<State> {
+fn fields(body: &[u8]) -> Option<Vec<types::JsonObjectValue>> {
     let AppConfig::AppConfig(config) = AppConfig::from_bytes(body).ok()? else {
         return None;
     };
     let JsonValue::JsonObject(object) = config.config else {
         return None;
     };
-    let fields = &object.value;
+    Some(object.value)
+}
+
+fn policy(fields: &[types::JsonObjectValue]) -> Option<State> {
     let field = |key: &str| {
         fields
             .iter()
@@ -174,7 +179,31 @@ pub(super) fn finish(c: &mut TelegramClient, req: Request, body: Option<&[u8]>) 
         return set(c, State::Unavailable);
     };
     match req {
-        Request::Config => set(c, policy(body).unwrap_or(State::Unavailable)),
+        Request::Config => set(
+            c,
+            fields(body)
+                .and_then(|values| policy(&values))
+                .unwrap_or(State::Unavailable),
+        ),
+        Request::Content(chat, id) => {
+            let Some(values) = fields(body) else {
+                return set(c, State::Unavailable);
+            };
+            if !covered(c, chat, id) {
+                return cancel(c);
+            }
+            if super::downloads::restore::send(
+                c,
+                chat,
+                id,
+                PendingRpc::AgeCheck(Request::Message(chat, id, values)),
+            )
+            .is_err()
+            {
+                set(c, State::Unavailable);
+            }
+        }
+        Request::Message(chat, id, config) => reveal(c, chat, id, &config, body),
         Request::Resolve(name) => {
             if resolve(c, name, body).is_none() {
                 set(c, State::Unavailable);
@@ -193,5 +222,141 @@ pub(super) fn finish(c: &mut TelegramClient, req: Request, body: Option<&[u8]>) 
                 set(c, State::Unavailable);
             }
         }
+    }
+}
+
+fn covered(c: &TelegramClient, chat: ChatId, id: i64) -> bool {
+    let visible =
+        c.active_chat == Some(chat) || super::discussion::find_message(c, chat, id).is_some();
+    visible
+        && super::downloads::cloud_message(c, chat, id)
+            .is_some_and(|msg| matches!(msg.attachment, Some(crate::MessageAttachment::Restricted)))
+}
+
+pub(super) fn content(c: &mut TelegramClient, chat: ChatId, id: i64) {
+    if chat.is_secret()
+        || id <= 0
+        || !c.app_lock.visible()
+        || !matches!(c.auth_stage, AuthStage::Authorized)
+        || c.mini_apps.age_check != State::Closed
+        || c.mini_apps.launching
+        || c.mini_apps.permission_prompt.is_some()
+        || c.mini_apps.active_session.is_some()
+        || !covered(c, chat, id)
+    {
+        return;
+    }
+    request(
+        c,
+        &functions::help::GetAppConfig { hash: 0 },
+        Request::Content(chat, id),
+    );
+}
+
+fn contains(fields: &[types::JsonObjectValue], name: &str, expected: &str) -> bool {
+    let Some(JsonValue::JsonArray(items)) = fields
+        .iter()
+        .find(|field| field.key == name)
+        .map(|row| &row.value)
+    else {
+        return false;
+    };
+    items
+        .value
+        .iter()
+        .any(|item| matches!(item,JsonValue::JsonString(s) if s.value==expected))
+}
+
+fn reveal(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    id: i64,
+    config: &[types::JsonObjectValue],
+    body: &[u8],
+) {
+    use enums::messages::Messages;
+    if !covered(c, chat, id) {
+        return cancel(c);
+    }
+    let messages = match Messages::from_bytes(body) {
+        Ok(Messages::Messages(data)) => data.messages,
+        Ok(Messages::Slice(data)) => data.messages,
+        Ok(Messages::ChannelMessages(data)) => data.messages,
+        _ => return set(c, State::Unavailable),
+    };
+    let Some(enums::Message::Message(mut item))=messages.into_iter().find(|raw|
+        matches!(raw,enums::Message::Message(m) if crate::updates::peer_to_chat_id(&m.peer_id)==chat && i64::from(m.id)==id))
+        else{return set(c,State::Unavailable);};
+    let mut sensitive = false;
+    for reason in item.restriction_reason.iter().flatten() {
+        let applies = reason.platform.split('-').any(|platform| {
+            platform == "all"
+                || platform == std::env::consts::OS
+                || contains(config, "restriction_add_platforms", platform)
+        });
+        if !applies || contains(config, "ignore_restriction_reasons", &reason.reason) {
+            continue;
+        }
+        if reason.reason != "sensitive" {
+            c.status_banner = Some(reason.text.clone());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return set(c, State::Closed);
+        }
+        sensitive = true;
+    }
+    if sensitive {
+        match policy(config) {
+            Some(State::NotRequired) => {}
+            other => return set(c, other.unwrap_or(State::Unavailable)),
+        }
+    }
+    // Apply the decision to this single server response. A new edit or history
+    // page always returns through the spoiler and cannot inherit the decision.
+    item.restriction_reason = None;
+    let message = enums::Message::Message(item);
+    let now = cranpose_services::unix_time_secs() as i32;
+    let Some(mut parsed) = crate::updates::extract_chat_message(&message, &c.users, &c.chats, now)
+    else {
+        return set(c, State::Unavailable);
+    };
+    let Some(cover) = super::downloads::cloud_message(c, chat, id).cloned() else {
+        return set(c, State::Closed);
+    };
+    // Never publish the revealed text as a chat-list preview or notification.
+    parsed.message.protected = true;
+    parsed.own_protected = true;
+    c.covered_messages.insert((chat, id), cover);
+    sync::register_extracted_media(c, &mut parsed);
+    replace(c, chat, id, parsed.message);
+    set(c, State::Closed);
+}
+
+fn replace(c: &mut TelegramClient, chat: ChatId, id: i64, message: crate::ChatMessage) {
+    if super::discussion::for_message_mut(c, chat, id, |row| row.clone_from(&message)) {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+    }
+    if let Some(row) = c
+        .messages
+        .get_mut(&chat.stable_key())
+        .and_then(|rows| rows.iter_mut().find(|msg| msg.id == id))
+    {
+        *row = message;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn cover(c: &mut TelegramClient) {
+    if c.pending_rpcs.values().any(|pending| {
+        matches!(
+            pending,
+            PendingRpc::AgeCheck(Request::Content(..) | Request::Message(..))
+        )
+    }) {
+        cancel(c);
+    }
+    for ((chat, id), placeholder) in std::mem::take(&mut c.covered_messages) {
+        c.media.cancel_message_downloads(chat, id);
+        c.pending_doc_downloads.remove(&(chat.stable_key(), id));
+        replace(c, chat, id, placeholder);
     }
 }

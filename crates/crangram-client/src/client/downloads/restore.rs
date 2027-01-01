@@ -103,7 +103,7 @@ pub(in crate::client) fn forget(c: &mut TelegramClient, deleted: impl Fn(ChatId,
     }
 }
 
-fn send(
+pub(in crate::client) fn send(
     c: &mut TelegramClient,
     chat: ChatId,
     message_id: i64,

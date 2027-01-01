@@ -600,6 +600,11 @@ impl ChatViewModel {
         self.composer_mode.set(mode);
     }
 
+    pub(crate) fn on_reveal_restricted(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RevealRestricted { chat, message_id });
+    }
+
     pub(crate) fn on_open_draft_quote(&self) {
         if let ComposerMode::External(selection) = self.composer_mode.value() {
             self.telegram.dispatch(ClientCommand::OpenDraftQuote {

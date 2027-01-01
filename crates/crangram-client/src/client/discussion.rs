@@ -43,6 +43,7 @@ pub(super) struct Session {
 
 pub(super) fn close(c: &mut TelegramClient) {
     if let Some(session) = c.discussion.take() {
+        super::age_check::cover(c);
         search::cancel(c);
         // An old result must never populate a newly opened thread.
         if let Some(id) = session.pending {
