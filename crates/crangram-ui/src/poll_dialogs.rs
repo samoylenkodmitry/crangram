@@ -27,6 +27,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::ChatViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton,
@@ -257,7 +258,7 @@ pub(crate) fn PollComposerDialog(
 
                 Column(
                     dialog_mod
-                        .clickable(|_: Point| {})
+                        .keep_taps()
                         .padding(12.0)
                         .test_tag("poll-composer-dialog"),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
@@ -856,7 +857,7 @@ fn PollVotersDialog(
                         22.0,
                         palette,
                     )
-                    .clickable(|_: Point| {})
+                    .keep_taps()
                     .padding(12.0)
                     .test_tag("poll-voters-dialog"),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),

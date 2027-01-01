@@ -5,11 +5,14 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use crangram_client::{
     ChatId, ChatInfoView, ChatSettingsState, ClientCommand, EditableChatKind, SharedMediaTab,
 };
+use scroll::scroll_to;
 use support::{conversation, render};
 
 fn group_info(chat: ChatId, title: &str, is_channel: bool) -> ChatInfoView {
@@ -336,6 +339,7 @@ fn a_supergroup_profile_has_members_and_keeps_its_leave_action() {
     assert!(robot.find_by_tag("info-more").click());
     robot.wait_for_motion();
     robot.find_by_text("Leave group").assert_exists();
+    scroll_to(&mut robot, "info-membership-btn", 600.0);
     assert!(robot.find_by_tag("info-membership-btn").click());
     robot.wait_for_motion();
     assert!(cmds.borrow().iter().any(|cmd|matches!(cmd,ClientCommand::UpdateChannelMembership{chat,action:ChannelMembershipAction::Leave} if *chat==group)));

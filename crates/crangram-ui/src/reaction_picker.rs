@@ -38,11 +38,8 @@ pub(crate) fn ExpandedReactionPicker(
     }
     let done = Rc::new(on_done);
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(14.0)
-            .padding_symmetric(10.0, 8.0)
+        crate::glass::raised(Modifier::empty().fill_max_width(), 22.0, palette)
+            .padding_symmetric(12.0, 10.0)
             .test_tag("reaction-expanded-picker"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
@@ -304,11 +301,7 @@ pub(crate) fn DefaultQuickReactionCard(vm: Handle<SettingsViewModel>, palette: C
     let choices = catalog.default_choices();
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(14.0)
-            .padding(12.0),
+        crate::row_group::group_part(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let cur_lbl = current_label.clone();
@@ -330,7 +323,7 @@ pub(crate) fn DefaultQuickReactionCard(vm: Handle<SettingsViewModel>, palette: C
                     Text(
                         "Quick reaction",
                         Modifier::empty(),
-                        text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                        text_style(17.0, FontWeight::NORMAL, palette.text_primary),
                     );
                     Text(
                         cur_lbl.clone(),

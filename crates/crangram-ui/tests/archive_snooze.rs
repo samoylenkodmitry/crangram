@@ -50,7 +50,7 @@ fn settings_archive_behavior_guards_unloaded_and_dispatches_load_and_patch() {
         }),
         move |cmd| sink.borrow_mut().push(cmd),
     );
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-archive-loading", 600.0);
     robot
@@ -80,7 +80,7 @@ fn settings_archive_behavior_guards_unloaded_and_dispatches_load_and_patch() {
         }),
         move |cmd| sink.borrow_mut().push(cmd),
     );
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-archive-noncontacts", 600.0);
     assert!(robot.find_by_tag("settings-archive-noncontacts").click());

@@ -63,7 +63,7 @@ fn settings_call_history_filters_missed_and_redials() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-call-history", 700.0);
     assert!(robot.find_by_tag("settings-call-history").click());

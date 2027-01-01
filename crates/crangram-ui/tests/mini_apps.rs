@@ -146,7 +146,7 @@ fn attach_menu_bots_settings_dialog_toggles_and_launches() {
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-mini-apps", 600.0);
     assert!(robot.find_by_tag("settings-mini-apps").click());

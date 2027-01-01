@@ -28,6 +28,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::StoriesViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec,
@@ -291,7 +292,7 @@ fn StoryViewerDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(360.0, 700.0)
                 .padding(16.0)
                 .test_tag("story-viewer-dialog"),
@@ -1036,7 +1037,7 @@ fn StoryComposerDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .vertical_scroll(composer_scroll, false)
                 .padding(16.0)
                 .test_tag("story-composer-dialog"),
@@ -1346,7 +1347,7 @@ fn StoryCollectionDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(320.0, 640.0)
                 .padding(16.0)
                 .test_tag("story-collection-dialog"),

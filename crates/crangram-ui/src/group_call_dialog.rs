@@ -13,8 +13,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
         remember, rememberMutableStateOf,
     },
     text::FontWeight,
@@ -27,6 +27,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::GroupCallViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
@@ -66,7 +67,7 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("group-call-dialog"),
                 BoxSpec::new(),
                 move || {

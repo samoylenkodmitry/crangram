@@ -152,7 +152,7 @@ fn settings_watch_companion_dialog_displays_peers_edits_quick_replies_and_syncs(
     robot.wait_for_motion();
 
     // Open Settings -> Watch Companion.
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     let sheet = robot
         .find_by_tag("settings-sheet")

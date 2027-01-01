@@ -163,7 +163,7 @@ fn settings_request_is_explicit_and_tracks_the_platform_answer() {
     snapshot.active_chat = None;
     snapshot.profile = Some(profile());
     let mut robot = support::render(snapshot, |_| {});
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(!alerts.requested.load(Ordering::Relaxed));
     scroll::scroll_to(&mut robot, "settings-allow-notifications", 600.0);

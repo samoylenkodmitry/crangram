@@ -38,8 +38,8 @@ pub(crate) fn insets() -> [EdgeInsets; 2] {
     ]
 }
 
-/// Rows that slid under the header blur away beside a system bar of `inset`. The glass of `control`
-/// bends sharp rows, and nothing blurs the other end of the screen. No `control` means that no row
+/// Rows that slid under the header blur away beside a system bar of `inset`. The blur fades out
+/// below `control`, and nothing blurs the other end of the screen. No `control` means that no row
 /// slid there, so the background stays sharp.
 pub(crate) fn check_header(robot: &mut Robot, control: Option<&str>, inset: f32) {
     robot.set_viewport(320, 640);
@@ -55,10 +55,13 @@ pub(crate) fn check_header(robot: &mut Robot, control: Option<&str>, inset: f32)
         panic!("one blur at the top of the page: {found:?}");
     };
     assert_eq!((bounds.y, bounds.width), (0.0, 320.0));
-    assert!(start <= inset && end > start, "it covers the system bar");
+    let foot = button.y + button.height;
     assert!(
-        end < button.y + button.height,
-        "{control} ends at {}, the blur at {end}",
-        button.y + button.height
+        (start - button.y).abs() <= 12.0,
+        "it is whole above {control}"
+    );
+    assert!(
+        end > foot && end < foot + 80.0,
+        "{control} ends at {foot}, the blur at {end}"
     );
 }

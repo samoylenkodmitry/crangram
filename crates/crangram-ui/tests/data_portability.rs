@@ -38,7 +38,7 @@ fn data_portability_export_progress_cancel_and_history_import_dispatch_commands(
         .with_snapshots(snapshots.as_state_flow());
     let mut robot = render_commands(snap.clone(), commands, None);
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-data-portability", 600.0);
     assert!(robot.find_by_tag("settings-data-portability").click());
@@ -128,7 +128,7 @@ fn data_portability_import_in_progress_cancel_dispatches_command() {
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-data-portability", 600.0);
     assert!(robot.find_by_tag("settings-data-portability").click());
@@ -213,7 +213,7 @@ fn data_portability_offline_archive_browser_opens_json_switches_chats_and_search
     snap.active_chat = None;
     let mut robot = render(snap, |_| {});
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-data-portability", 600.0);
     assert!(robot.find_by_tag("settings-data-portability").click());

@@ -4,7 +4,7 @@ use crangram_client::{ChatId, ChecklistDraft, ChecklistEditDraft, MAX_CHECKLIST_
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Column, ColumnSpec, LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text,
+        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, Text,
         TextFieldState, TextWithOptions, VerticalAlignment, composable, key, remember,
         rememberMutableStateOf,
     },
@@ -15,6 +15,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::ChatViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -73,7 +74,7 @@ pub(crate) fn ChecklistComposerDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .vertical_scroll(scroll, false)
                 .padding(14.0)
                 .test_tag("checklist-composer-dialog"),
@@ -277,7 +278,7 @@ pub(crate) fn ChecklistEditDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .vertical_scroll(scroll, false)
                 .padding(14.0)
                 .test_tag("checklist-edit-dialog"),
@@ -453,7 +454,7 @@ pub(crate) fn ChecklistAppendDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .vertical_scroll(scroll, false)
                 .padding(14.0)
                 .test_tag("checklist-append-dialog"),

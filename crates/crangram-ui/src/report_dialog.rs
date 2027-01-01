@@ -22,6 +22,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
@@ -79,7 +80,7 @@ fn ReportModal(flow: ReportFlow, services: Handle<AppServices>, palette: Crangra
                         22.0,
                         palette,
                     )
-                    .clickable(|_: Point| {})
+                    .keep_taps()
                     .padding(12.0)
                     .test_tag("report-dialog"),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),

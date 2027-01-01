@@ -241,7 +241,7 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     let mut robot = render(history_snap, move |cmd| {
         sink.borrow_mut().push(cmd);
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-call-history", 700.0);
     assert!(robot.find_by_tag("settings-call-history").click());

@@ -21,6 +21,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::{CallPresentation, CallViewModel},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
@@ -62,7 +63,7 @@ pub(crate) fn CallHistoryDialog(
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("call-history-dialog"),
                 BoxSpec::new(),
                 move || {
@@ -473,7 +474,7 @@ pub(crate) fn CallFeedbackDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(16.0)
                 .test_tag("call-feedback-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),

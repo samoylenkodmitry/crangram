@@ -16,6 +16,7 @@ use cranpose_services::{
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, glass_modal_modifier, single_line_options},
 };
@@ -116,7 +117,7 @@ fn MediaRoutePickerSheet(state: MediaRouteState, palette: CrangramPalette, on_di
                     20.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .clip_to_bounds(),
                 BoxSpec::new(),
                 move || {

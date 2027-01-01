@@ -17,6 +17,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::AdminLogViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButtonEnabled, StyledTextField, glass_modal_modifier,
@@ -52,7 +53,7 @@ pub(crate) fn AdminLogDialog(vm: Handle<AdminLogViewModel>, palette: CrangramPal
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(300.0, 650.0)
                 .padding(16.0)
                 .test_tag("admin-log-dialog"),

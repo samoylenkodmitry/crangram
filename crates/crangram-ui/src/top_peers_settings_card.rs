@@ -29,9 +29,7 @@ pub(crate) fn TopPeersSettingsCard(
     let error = top_peers.error;
 
     Column(
-        crate::glass::card(Modifier::empty().fill_max_width(), 14.0, palette)
-            .padding(14.0)
-            .test_tag("settings-top-peers-section"),
+        crate::row_group::group_part().test_tag("settings-top-peers-section"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Row(

@@ -1,22 +1,18 @@
 // The accent lens under the selected tab of a row.
 
 use cranpose::{
-    liquid::LiquidMotion,
+    liquid::{
+        LiquidMotion, LiquidSegmentedControl, LiquidSegmentedStyle, ProvideLiquidSegmentedStyle,
+    },
     prelude::{
-        Alignment, AnimatedVisibility, Box, BoxSpec, Color, Constraints,
-        LayoutModifierMeasureResult, LazyListState, Modifier, PagerState, Point, Row, RowSpec,
-        Size, Text, composable, fade_in, fade_out, key, scale_in, scale_out,
+        AnimatedVisibility, Box, BoxSpec, Constraints, LayoutModifierMeasureResult, LazyListState,
+        Modifier, PagerState, Size, composable, fade_in, fade_out, key, scale_in, scale_out,
     },
     text::FontWeight,
 };
-use cranpose_animation::{
-    animate_float_as_state_with_initial, animateColorAsState, animateFloatAsState,
-};
+use cranpose_animation::animate_float_as_state_with_initial;
 
-use crate::{
-    motion::{colour_shift, rememberTouch},
-    theme::{CrangramPalette, text_style},
-};
+use crate::theme::{CrangramPalette, text_style};
 
 #[derive(Clone, Copy)]
 struct Edges {
@@ -46,6 +42,21 @@ impl TabRow {
                     })
             })
             .flatten()
+    }
+
+    /// How much of the tab at `index` shows, from zero to one. A tab fades out as it goes under the
+    /// button at either end of the row, which takes the room of `start`.
+    pub(crate) fn clear_of_buttons(&self, index: usize) -> f32 {
+        const FADES_OVER: f32 = 26.0;
+        let Some(edges) = self.edges(index) else {
+            return 1.0;
+        };
+        let width = self
+            .tabs
+            .with_layout_info(|info| info.viewport_size)
+            .unwrap_or(f32::INFINITY);
+        let under = (self.start - edges.left).max(edges.right - (width - self.start));
+        1.0 - (under / FADES_OVER).clamp(0.0, 1.0)
     }
 
     // The edges of a lens that stands `at` tabs from the start of the row. Its left edge and its
@@ -144,28 +155,10 @@ pub(crate) fn TabLens(
     });
 }
 
-// Lies under one of `count` equal segments and slides to the next choice.
-#[composable]
-fn SegmentLens(count: usize, selected: usize, palette: CrangramPalette) {
-    let at = animateFloatAsState(selected as f32, LiquidMotion::snappy(), "segment lens");
-    let place = Modifier::empty()
-        .z_index(-1.0)
-        .layout(move |_, lens, constraints| {
-            let width = constraints.max_width / count as f32;
-            let size = Size::new(width, constraints.max_height);
-            lens.measure(Constraints::tight(size.width, size.height));
-            LayoutModifierMeasureResult::new(size, width * at.get(), 0.0)
-        });
-    Box(
-        crate::glass::accent_capsule(place, palette),
-        BoxSpec::new(),
-        || {},
-    );
-}
+const SEGMENT_HEIGHT: f32 = 40.0;
 
-const SEGMENT_HEIGHT: f32 = 42.0;
-
-/// A row of equal segments with one choice. The lens lies under `selected`.
+/// A row of equal segments with one choice. Its lens follows a finger and turns to clear glass
+/// under it.
 #[composable]
 pub(crate) fn SegmentedChoice(
     labels: Vec<&'static str>,
@@ -173,56 +166,36 @@ pub(crate) fn SegmentedChoice(
     palette: CrangramPalette,
     on_select: impl Fn(usize) + Copy + 'static,
 ) {
-    Box(
-        crate::glass::track(
-            Modifier::empty().fill_max_width().height(SEGMENT_HEIGHT),
-            SEGMENT_HEIGHT * 0.5,
-            palette,
-        ),
-        BoxSpec::new(),
-        move || {
-            if let Some(selected) = selected {
-                SegmentLens(labels.len(), selected, palette);
-            }
-            let labels = labels.clone();
-            Row(
-                Modifier::empty().fill_max_size(),
-                RowSpec::new(),
-                move || {
-                    let size = if labels.len() > 4 { 12.0 } else { 13.0 };
-                    for (at, label) in labels.iter().enumerate() {
-                        let ink = if selected == Some(at) {
-                            palette.text_on_accent
-                        } else {
-                            palette.text_primary
-                        };
-                        Segment(label, size, ink, move || on_select(at));
-                    }
-                },
-            );
+    let has_many = labels.len() > 4;
+    let style = LiquidSegmentedStyle {
+        track: palette.text_primary.with_alpha(0.08),
+        // A choice that is none of the segments leaves the lens without a colour.
+        indicator: palette
+            .accent
+            .with_alpha(if selected.is_some() { 1.0 } else { 0.0 }),
+        label: palette.text_primary,
+        selected_label: if selected.is_some() {
+            palette.text_on_accent
+        } else {
+            palette.text_primary
         },
-    );
-}
-
-#[composable]
-fn Segment(label: &'static str, size: f32, ink: Color, on_click: impl Fn() + 'static) {
-    let touch = rememberTouch();
-    let ink = animateColorAsState(ink, colour_shift(), "segment ink").get();
-    Box(
-        touch.clickable(
-            touch
-                .lift(Modifier::empty(), 0.08)
-                .weight(1.0)
-                .fill_max_height(),
-            move |_: Point| on_click(),
+        text: text_style(
+            if has_many { 12.0 } else { 13.5 },
+            FontWeight::SEMI_BOLD,
+            palette.text_primary,
         ),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            Text(
-                label,
-                Modifier::empty(),
-                text_style(size, FontWeight::SEMI_BOLD, ink),
-            );
-        },
-    );
+        height: SEGMENT_HEIGHT,
+    };
+    ProvideLiquidSegmentedStyle(style, move || {
+        LiquidSegmentedControl(
+            Modifier::empty().fill_max_width(),
+            selected.unwrap_or(0),
+            on_select,
+            |scope| {
+                for label in labels {
+                    scope.segment(label);
+                }
+            },
+        );
+    });
 }

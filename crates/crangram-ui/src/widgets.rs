@@ -984,7 +984,7 @@ pub(crate) fn StyledTextField(
     let glow = rememberFieldGlow();
     let field_mod = wire_key_handlers(
         glow.lit(
-            glass_modal_modifier(modifier.height_in(44.0, f32::INFINITY), radius, palette),
+            crate::glass::input(modifier.height_in(44.0, f32::INFINITY), radius, palette),
             radius,
             palette,
         )

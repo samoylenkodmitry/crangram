@@ -27,6 +27,7 @@ use crate::{
     presentation::{
         MediaEditorSession, MediaEditorViewModel, MotionChoice, media_editor_summary_badge,
     },
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -124,7 +125,7 @@ fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramP
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(320.0, 660.0)
                 .padding(14.0)
                 .test_tag("media-editor-dialog"),

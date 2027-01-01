@@ -65,6 +65,8 @@ fn chat_info_dispatches_similar_channels_and_linked_community_and_similar_modal_
     let info_sink = Rc::clone(&info_cmds);
     let mut robot = render(info_snap, move |cmd| info_sink.borrow_mut().push(cmd));
 
+    assert!(robot.find_by_tag("info-more").click());
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("chat-info-similar-btn").click());
     robot.wait_for_motion();
     assert!(info_cmds.borrow().iter().any(|cmd| matches!(

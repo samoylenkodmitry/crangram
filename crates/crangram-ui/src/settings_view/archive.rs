@@ -34,12 +34,7 @@ pub(super) fn ArchiveBehaviorSection(services: Handle<AppServices>, palette: Cra
     let state = vm.get().state().collectAsStateWithLifecycle().get();
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(14.0)
-            .padding(12.0)
-            .test_tag("settings-archive-section"),
+        crate::row_group::group_part().test_tag("settings-archive-section"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let state = state.clone();

@@ -124,6 +124,8 @@ fn chat_info_opens_statistics_and_broadcast_modal_dispatches_async_graph_and_pos
     let info_cmds = Rc::new(RefCell::new(Vec::new()));
     let info_sink = Rc::clone(&info_cmds);
     let mut robot = render(info_snap, move |cmd| info_sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("chat-info-manage").click());
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("chat-info-stats-btn").click());
     robot.wait_for_motion();
     assert!(info_cmds.borrow().iter().any(|cmd| matches!(

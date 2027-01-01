@@ -19,7 +19,7 @@ use cranpose::{
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
-    glass::floating_bar,
+    glass::FloatingBar,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
     motion::{Entrance, entering},
     presentation::{ChatViewModel, search_queries},
@@ -291,9 +291,10 @@ pub(crate) fn InChatSearchBar(
         }
     });
 
-    Column(
-        floating_bar(Modifier::empty(), palette).test_tag("in-chat-search-bar"),
-        ColumnSpec::new(),
+    FloatingBar(
+        Modifier::empty(),
+        "in-chat-search-bar",
+        palette,
         move || {
             let hits_ctrl = Arc::clone(&hits);
             let jump_ctrl = on_jump.clone();
@@ -617,13 +618,10 @@ pub(crate) fn SelectionActionBar(props: SelectionBarProps, palette: CrangramPale
     } else {
         format!("{} selected", props.selected_count)
     };
-    Column(
-        floating_bar(
-            entering(Modifier::empty(), Entrance::Piece(0)).padding_each(0.0, 3.0, 0.0, bottom_pad),
-            palette,
-        )
-        .test_tag("selection-bar"),
-        ColumnSpec::new(),
+    FloatingBar(
+        entering(Modifier::empty(), Entrance::Piece(0)).padding_each(0.0, 3.0, 0.0, bottom_pad),
+        "selection-bar",
+        palette,
         move || {
             let label = count_label.clone();
             let on_copy = props.on_copy.clone();

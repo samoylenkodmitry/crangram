@@ -28,7 +28,7 @@ fn localization_dialog_switches_language_clock_format_and_triggers_rtl_layout() 
         .with_snapshots(snapshots.as_state_flow());
     let mut robot = render_commands(snap.clone(), commands, None);
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-localization", 600.0);
     assert!(robot.find_by_tag("settings-localization").click());
@@ -116,7 +116,7 @@ fn localization_dialog_supports_russian_slavic_plurals() {
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-localization", 600.0);
     assert!(robot.find_by_tag("settings-localization").click());

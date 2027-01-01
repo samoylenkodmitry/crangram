@@ -12,9 +12,9 @@ use cranpose::{
     WebViewEvent, WebViewWithController,
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
-        key, local_uri_handler, remember, rememberWebViewController,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, key,
+        local_uri_handler, remember, rememberWebViewController,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -25,6 +25,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::{AppEvent, AppMessages, BrowserViewModel},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -110,7 +111,7 @@ fn BrowserChooserDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(16.0)
                 .test_tag("browser-chooser-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -296,7 +297,7 @@ fn InAppBrowserTabDialog(
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("in-app-browser-dialog"),
                 BoxSpec::new(),
                 move || {

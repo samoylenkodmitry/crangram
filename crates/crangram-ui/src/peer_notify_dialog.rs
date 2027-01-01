@@ -4,8 +4,8 @@ use crangram_client::NotifyTarget;
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Column, ColumnSpec, LinearArrangement, Modifier, Point, Row, RowSpec, Text,
-        VerticalAlignment, composable,
+        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, Text, VerticalAlignment,
+        composable,
     },
     text::FontWeight,
 };
@@ -14,6 +14,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::NotifySettingsViewModel,
+    quiet_tap::QuietTap as _,
     settings_view::notifications::{CategoryControls, NotifyEditMode},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, glass_modal_modifier},
@@ -39,7 +40,7 @@ pub(crate) fn PeerNotifyDialog(vm: Handle<NotifySettingsViewModel>, palette: Cra
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(16.0)
                 .test_tag("peer-notify-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),

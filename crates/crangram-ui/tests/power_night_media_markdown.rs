@@ -324,7 +324,7 @@ fn power_saving_mode_observes_battery_threshold_and_separate_autoplay_toggles() 
     snap.active_chat = None;
     let mut robot = render(snap, |_| {});
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-appearance-prefs", 600.0);
     assert!(robot.find_by_tag("settings-appearance-prefs").click());
@@ -408,7 +408,7 @@ fn auto_night_mode_switches_between_day_and_night_by_system_theme_and_schedule()
     snap.active_chat = None;
     let mut robot = render(snap, |_| {});
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-appearance-prefs", 600.0);
     assert!(robot.find_by_tag("settings-appearance-prefs").click());

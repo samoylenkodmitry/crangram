@@ -11,9 +11,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, VerticalAlignment, composable, remember,
-        rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, VerticalAlignment, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -24,6 +23,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::DataUsageViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, ConfirmActionRow, CrangramVerticalScrollbar, GlassHairline, PillButton,
@@ -89,7 +89,7 @@ fn DataUsageDialogBody(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(360.0, 680.0)
                 .padding(16.0)
                 .test_tag("data-usage-dialog"),

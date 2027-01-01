@@ -21,6 +21,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::ChatViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, InputFieldSpec, PillButtonEnabled, StyledTextField,
@@ -123,7 +124,7 @@ pub(crate) fn LocationPickerDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(0.0, 560.0)
                 .padding(if keyboard { 10.0 } else { 16.0 })
                 .test_tag("location-picker-dialog"),
@@ -455,7 +456,7 @@ pub(crate) fn ContactShareDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(280.0, 560.0)
                 .padding(16.0)
                 .test_tag("contact-share-dialog"),

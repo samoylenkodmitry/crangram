@@ -17,7 +17,7 @@ use crate::{
     bubble_avatar::SavedAvatar,
     dialog_rows::DialogRowsContext,
     frequent_row::FrequentRow,
-    header_blur::{HeaderWords, ListGrows, ListVeil},
+    header_blur::ReportCover,
     icons::{IconKind, VectorIcon},
     line_icons::LineIcon,
     presentation::DialogListViewModel,
@@ -107,12 +107,7 @@ pub(crate) fn RecentSearches(
                     );
                 },
             );
-            ListVeil(
-                list,
-                ListGrows::Down,
-                HeaderWords::line(ctx.safe_top),
-                palette,
-            );
+            ReportCover(list, ctx.is_covered);
             CrangramVerticalScrollbar(
                 list,
                 palette,

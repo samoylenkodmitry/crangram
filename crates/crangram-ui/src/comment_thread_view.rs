@@ -1110,12 +1110,7 @@ fn DiscussionPane(
             },
         );
 
-        ListVeil(
-            list_state,
-            ListGrows::Down,
-            HeaderWords::title(safe_top),
-            palette,
-        );
+        ListVeil(list_state, ListGrows::Down, HeaderWords::title(safe_top));
 
         let view_top = Arc::clone(&view_hdr);
         Box(
@@ -1525,12 +1520,10 @@ fn DiscussionReadOnlyBar(
 ) {
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom;
-    Column(
-        crate::glass::floating_bar(
-            Modifier::empty().padding_each(0.0, 3.0, 0.0, bottom_pad + 4.0),
-            palette,
-        ),
-        ColumnSpec::new(),
+    crate::glass::FloatingBar(
+        Modifier::empty().padding_each(0.0, 3.0, 0.0, bottom_pad + 4.0),
+        "discussion-read-only-bar",
+        palette,
         move || {
             Row(
                 Modifier::empty()

@@ -106,9 +106,9 @@ fn quick_reply_owner_can_cancel_then_remove_one_attachment() {
             sink.borrow_mut().push(action);
         }
     });
+    super::support::open_settings(&mut robot);
+    super::tap_setting(&mut robot, "settings-quick-replies");
     for tag in [
-        "open-settings-btn",
-        "settings-quick-replies",
         "quick-part-remove-12",
         "quick-part-cancel-12",
         "quick-part-remove-12",

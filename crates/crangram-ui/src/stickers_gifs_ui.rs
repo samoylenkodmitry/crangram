@@ -9,8 +9,8 @@ use crangram_client::{
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, FileFilter, FilePickerOptions,
-        LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, ScrollState, Text,
-        TextFieldState, TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
+        LinearArrangement, Modifier, MutableState, Row, RowSpec, ScrollState, Text, TextFieldState,
+        TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
         rememberMutableStateOf, rememberOpenFileLauncher,
     },
     text::FontWeight,
@@ -20,6 +20,7 @@ use cranpose_coroflow::{Handle, rememberCoroutineScope};
 use crate::{
     list_actions::ActionDialog,
     presentation::ChatViewModel,
+    quiet_tap::QuietTap as _,
     sticker_cutout_panel::{PickedStickerFile, StickerCutoutControls, StickerCutoutPanel},
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -90,7 +91,7 @@ pub(crate) fn StickerPackManagerDialog(
                 palette,
             )
             .clip_to_bounds()
-            .clickable(|_: Point| {})
+            .keep_taps()
             .padding(14.0),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
             move || {

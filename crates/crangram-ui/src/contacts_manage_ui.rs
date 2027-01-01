@@ -284,9 +284,7 @@ pub(crate) fn ContactsSyncSettingsCard(
     };
 
     Column(
-        crate::glass::card(Modifier::empty().fill_max_width(), 14.0, palette)
-            .padding(14.0)
-            .test_tag("settings-contacts-sync-section"),
+        crate::row_group::group_part().test_tag("settings-contacts-sync-section"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Row(

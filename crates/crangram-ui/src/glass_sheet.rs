@@ -1,5 +1,7 @@
 // A sheet of the app's glass at the bottom of the window.
 
+use std::rc::Rc;
+
 use cranpose::{
     liquid::{LiquidModalBottomSheetWithSurface, LiquidSheetState, rememberLiquidSheetState},
     prelude::*,
@@ -7,7 +9,7 @@ use cranpose::{
 };
 
 use crate::{
-    live_glass::{is_clear, provide_glass_ground},
+    live_glass::{Ground, is_clear, provide_ground},
     theme::{CrangramPalette, text_style},
     widgets::single_line_options,
 };
@@ -25,6 +27,50 @@ pub(crate) fn GlassSheet(
     content: impl Fn() + 'static,
 ) {
     let sheet = rememberLiquidSheetState(false);
+    Sheet(sheet, tag, palette, on_dismiss, move |sheet| {
+        SheetTitle(title, palette, sheet);
+        content();
+    });
+}
+
+/// Slides up with the rows that `content` makes. It gets the sheet, which a row sends away. All rows
+/// show at once. They scroll on a screen that is too low for them.
+#[composable]
+pub(crate) fn MenuSheet(
+    tag: &'static str,
+    palette: CrangramPalette,
+    on_dismiss: impl Fn() + 'static,
+    content: impl Fn(LiquidSheetState) + 'static,
+) {
+    let scroll = remember(|| ScrollState::new(0.0)).with(|scroll| *scroll);
+    let content = Rc::new(content);
+    Sheet(
+        rememberLiquidSheetState(true),
+        tag,
+        palette,
+        on_dismiss,
+        move |sheet| {
+            let content = Rc::clone(&content);
+            Column(
+                Modifier::empty()
+                    .fill_max_width()
+                    .vertical_scroll(scroll, false)
+                    .padding_each(0.0, 4.0, 0.0, 10.0),
+                ColumnSpec::new(),
+                move || content(sheet.clone()),
+            );
+        },
+    );
+}
+
+#[composable]
+fn Sheet(
+    sheet: LiquidSheetState,
+    tag: &'static str,
+    palette: CrangramPalette,
+    on_dismiss: impl Fn() + 'static,
+    content: impl Fn(LiquidSheetState) + 'static,
+) {
     let closing = sheet.clone();
     LiquidModalBottomSheetWithSurface(
         sheet,
@@ -40,8 +86,7 @@ pub(crate) fn GlassSheet(
         },
         on_dismiss,
         move || {
-            SheetTitle(title, palette, closing.clone());
-            provide_glass_ground(|| content());
+            provide_ground(Ground::Glass, || content(closing.clone()));
         },
     );
 }

@@ -47,7 +47,7 @@ fn settings_notifications_guards_unloaded_switches_categories_patches_and_confir
         settings_snapshot(NotifySettingsState::default()),
         move |cmd| sink.borrow_mut().push(cmd),
     );
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-notify-loading", 700.0);
     robot.find_by_tag("settings-notify-loading").assert_exists();
@@ -104,7 +104,7 @@ fn settings_notifications_guards_unloaded_switches_categories_patches_and_confir
     let mut robot = render(settings_snapshot(loaded), move |cmd| {
         sink.borrow_mut().push(cmd);
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-notify-tab-chats", 700.0);
     assert!(robot.find_by_tag("settings-notify-tab-chats").click());
@@ -281,7 +281,7 @@ fn settings_custom_ringtones_sound_selection_and_exception_management() {
     let mut robot = render(settings_snapshot(loaded), move |cmd| {
         sink.borrow_mut().push(cmd);
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
 
     // 1. Assign uploaded ringtone 7771 as the Private Chats default sound.

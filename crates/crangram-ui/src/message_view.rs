@@ -51,7 +51,7 @@ use cranpose_coroflow::{
 
 use crate::{
     arrivals::Arrivals,
-    bubble_avatar::BubbleAvatar,
+    bubble_avatar::ListAvatar,
     bubble_look::BubbleLook,
     chat_bars::{
         InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar, SelectionBarProps,
@@ -67,6 +67,7 @@ use crate::{
     effects_dice_emoji_ui::EffectPickerSource,
     expression_picker::ExpressionPickerPanel,
     forum_topics::{CoveredEdges, ForumTopicsModel, ForumTopicsPage},
+    glass::BubbleColumn,
     header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::{
         AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
@@ -93,6 +94,7 @@ use crate::{
     presentation::{
         AppMessages, AttachmentKind, ChatViewModel, ComposerMode, ForumPage, MediaPlayerViewModel,
     },
+    quiet_tap::QuietTap as _,
     reading_order::ReadingOrder,
     reply_trail::{JumpOrigin, ReplyTrail, rememberReplyTrail},
     theme::{CrangramPalette, text_style},
@@ -1704,12 +1706,7 @@ pub(crate) fn MessagePane(
         crate::message_effect::MessageEffectOverlay(chat_id, vm);
         // The forum scaffold measures its own controls together with the chat header.
         if !topics_open {
-            ListVeil(
-                list_state,
-                ListGrows::Up,
-                HeaderWords::title(safe_top),
-                palette,
-            );
+            ListVeil(list_state, ListGrows::Up, HeaderWords::title(safe_top));
         }
 
         let topics_top = Arc::clone(&topics_col);
@@ -3032,7 +3029,7 @@ fn SenderAvatar(
                 place,
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    BubbleAvatar(
+                    ListAvatar(
                         name.clone(),
                         AvatarSpec {
                             color_index: colour as u8,
@@ -3203,7 +3200,7 @@ fn MessageItemRowContent(
                     };
                     let reactions = look.is_drop.then(|| msg_outer.reactions.clone());
                     let first_strip = Rc::clone(&first_column);
-                    Column(
+                    BubbleColumn(
                         bubble_mod.padding_symmetric(look.side, look.over),
                         ColumnSpec::new()
                             .vertical_arrangement(LinearArrangement::SpacedBy(look.line_gap)),
@@ -3850,7 +3847,7 @@ pub(crate) fn MessageActionsDialog(
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     Box(
-                        Modifier::empty().fill_max_size().clickable(move |_| {
+                        Modifier::empty().fill_max_size().quiet_tap(move |_| {
                             vm.get().on_clear_message_read_by();
                             vm.get().on_clear_message_reactions();
                             selected_msg.set(None);
@@ -3944,12 +3941,15 @@ pub(crate) fn MessageActionsDialog(
                                     },
                                 );
                             }
-                            if show_all_reactions.get() && !allowed_col.is_disabled() {
+                            let is_open = show_all_reactions.get() && !allowed_col.is_disabled();
+                            let (allowed, catalog) = (allowed_col.clone(), catalog_col.clone());
+                            // The menu makes way for the picker instead of jumping.
+                            Unfolding(is_open, move || {
                                 crate::reaction_picker::ExpandedReactionPicker(
                                     chat_id,
                                     msg_id,
-                                    allowed_col.clone(),
-                                    catalog_col.clone(),
+                                    allowed.clone(),
+                                    catalog.clone(),
                                     palette,
                                     vm,
                                     move || {
@@ -3957,7 +3957,7 @@ pub(crate) fn MessageActionsDialog(
                                         selected_msg.set(None);
                                     },
                                 );
-                            }
+                            });
                             ActionPreview(Rc::clone(&preview), palette);
                             let pr_inner = pr.clone();
                             let source = Rc::clone(&preview);

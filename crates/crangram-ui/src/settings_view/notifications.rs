@@ -61,12 +61,7 @@ pub(super) fn NotificationDefaultsSection(
     let slot = state.category(active_cat).clone();
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(14.0)
-            .padding(12.0)
-            .test_tag("settings-notify-section"),
+        crate::row_group::group_part().test_tag("settings-notify-section"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let state = state.clone();
@@ -282,9 +277,6 @@ fn RingtonesSubsection(
     Column(
         Modifier::empty()
             .fill_max_width()
-            .background(palette.surface_elevated)
-            .rounded_corners(10.0)
-            .padding(8.0)
             .test_tag("settings-ringtones-section"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {

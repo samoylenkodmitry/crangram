@@ -7,7 +7,7 @@ use crangram_client::{
 };
 use cranpose::{
     prelude::{
-        Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier, Point, ScrollState, Text,
+        Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier, ScrollState, Text,
         TextFieldState, composable, key, remember,
     },
     text::FontWeight,
@@ -16,6 +16,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     presentation::{ChatViewModel, QuickRepliesViewModel},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, InputFieldSpec, PillButton, StyledTextField, glass_modal_modifier},
 };
@@ -38,7 +39,7 @@ pub(crate) fn QuickRepliesSheet(
                 22.0,
                 palette,
             )
-            .clickable(|_: Point| {})
+            .keep_taps()
             .padding(16.0),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
             move || {

@@ -124,6 +124,8 @@ fn history_cleanup_dialog_supports_date_range_revoke_and_auto_delete_on_narrow_s
     )));
 
     // Auto-delete dialog dispatches SetChatHistoryTtl.
+    assert!(robot.find_by_tag("info-more").click());
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("info-auto-delete-btn").click());
     robot.wait_for_motion();
     robot.find_by_tag("auto-delete-dialog").assert_exists();
@@ -190,7 +192,7 @@ fn settings_auto_delete_defaults_loads_and_saves_global_timer() {
     };
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-auto-delete-toggle", 600.0);
     assert!(robot.find_by_tag("settings-auto-delete-toggle").click());

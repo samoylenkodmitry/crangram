@@ -30,11 +30,11 @@ pub(crate) fn effective_row_swipe_direction(
     let allow_right = matches!(
         available,
         SwipeDismissDirection::StartToEnd | SwipeDismissDirection::Both
-    ) && swipe_right != ChatSwipeAction::Off;
+    ) && swipe_right.moves_row();
     let allow_left = matches!(
         available,
         SwipeDismissDirection::EndToStart | SwipeDismissDirection::Both
-    ) && swipe_left != ChatSwipeAction::Off;
+    ) && swipe_left.moves_row();
     match (allow_right, allow_left) {
         (true, true) => Some(SwipeDismissDirection::Both),
         (true, false) => Some(SwipeDismissDirection::StartToEnd),
@@ -67,7 +67,7 @@ pub(crate) fn run_chat_swipe_action(
         ChatSwipeAction::Archive => vm.on_toggle_archive(dialog.id),
         ChatSwipeAction::Mute => vm.on_toggle_mute(dialog.id),
         ChatSwipeAction::Pin => vm.on_toggle_pin(dialog.id),
-        ChatSwipeAction::Off => {}
+        ChatSwipeAction::Menu | ChatSwipeAction::Off => {}
     }
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn ChatSwipeBackground(
             IconKind::Pin,
             palette.accent,
         ),
-        ChatSwipeAction::Off => return,
+        ChatSwipeAction::Menu | ChatSwipeAction::Off => return,
     };
     let alignment = match side {
         SwipeDismissSide::Start => Alignment::CENTER_START,
@@ -194,6 +194,10 @@ fn SwipeDirectionPicker(
         SwipeAxis::Right => "chat-swipe-right",
         SwipeAxis::Left => "chat-swipe-left",
     };
+    let choices: &'static [ChatSwipeAction] = match axis {
+        SwipeAxis::Right => &ChatSwipeAction::RIGHT,
+        SwipeAxis::Left => &ChatSwipeAction::LEFT,
+    };
     Column(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
@@ -209,7 +213,7 @@ fn SwipeDirectionPicker(
                     .main_axis_spacing(6.0)
                     .cross_axis_spacing(6.0),
                 move || {
-                    for action in ChatSwipeAction::ALL {
+                    for action in choices.iter().copied() {
                         let selected = action == current;
                         let bg = if selected {
                             palette.accent

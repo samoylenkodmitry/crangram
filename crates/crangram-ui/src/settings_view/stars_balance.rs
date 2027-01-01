@@ -1,13 +1,15 @@
 //! Reveal the current balance on demand for the lifetime of this settings page.
 
 use crangram_client::StarsBalance;
-use cranpose::prelude::{Modifier, composable, key, rememberMutableStateOf};
+use cranpose::prelude::{composable, key, rememberMutableStateOf};
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
+    icons::IconKind,
+    line_icons::LineIcon,
     presentation::SettingsViewModel,
+    row_group::{ActionRow, GroupRow, RowKind},
     theme::CrangramPalette,
-    widgets::{PillButton, PillButtonEnabled},
 };
 
 #[composable]
@@ -27,36 +29,33 @@ pub(super) fn StarsBalanceRow(
             StarsBalance::Unavailable => "Stars unavailable · Retry".to_owned(),
             StarsBalance::Available(amount) => format!("{amount} · Refresh"),
         };
-        PillButtonEnabled(
-            title,
-            palette.surface,
-            palette.accent_text,
-            state != StarsBalance::Loading,
-            Modifier::empty()
-                .fill_max_width()
-                .test_tag("settings-stars-balance"),
+        ActionRow(
+            GroupRow::new(
+                IconKind::Line(LineIcon::Star),
+                title,
+                "settings-stars-balance",
+            )
+            .enabled(state != StarsBalance::Loading)
+            .kind(RowKind::Acts),
+            palette,
             move || {
                 revealed.set(true);
                 vm.get().on_load_stars();
             },
         );
         if revealed.get() {
-            PillButton(
-                "Stars history".into(),
-                palette.surface,
-                palette.accent_text,
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("settings-stars-history"),
+            ActionRow(
+                GroupRow::new(IconKind::Clock, "Stars history", "settings-stars-history"),
+                palette,
                 move || vm.get().on_open_stars_history(),
             );
-            PillButton(
-                "Stars subscriptions".into(),
-                palette.surface,
-                palette.accent_text,
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("settings-stars-subscriptions"),
+            ActionRow(
+                GroupRow::new(
+                    IconKind::Refresh,
+                    "Stars subscriptions",
+                    "settings-stars-subscriptions",
+                ),
+                palette,
                 move || vm.get().on_open_stars_subscriptions(),
             );
         }

@@ -5,14 +5,15 @@ use cranpose::{
     MutableState,
     liquid::LiquidTheme,
     prelude::{
-        Column, ColumnSpec, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier, Point, Row,
-        RowSpec, Text, VerticalAlignment, composable,
+        Column, ColumnSpec, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier, Row, RowSpec,
+        Text, VerticalAlignment, composable,
     },
     text::FontWeight,
 };
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, GlassHairline, PillButton, glass_modal_modifier},
 };
@@ -222,7 +223,7 @@ pub(crate) fn KeyboardNavigationSlot(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(16.0)
                 .test_tag("keyboard-shortcuts-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),

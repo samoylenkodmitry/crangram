@@ -1,6 +1,8 @@
 //! The system prompt and lifecycle are shared by this test binary.
 #![cfg(feature = "preview")]
 
+#[path = "support/settings.rs"]
+mod settings_page;
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -35,6 +37,7 @@ use cranpose_services::{
     LifecycleState, dispatch_lifecycle_state, finish_device_auth,
     set_platform_device_authenticator,
 };
+use settings_page::tap_setting;
 use support::{Robot, conversation, render_commands};
 
 #[derive(Default)]
@@ -126,25 +129,25 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     set_platform_device_authenticator(Some(Arc::<Phone>::clone(&phone)));
     dispatch_lifecycle_state(LifecycleState::Resumed);
     let mut robot = launch();
-    tap(&mut robot, "open-settings-btn");
-    tap(&mut robot, "enable-device-lock");
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "enable-device-lock");
     phone.answer(DeviceAuthOutcome::Cancelled, &mut robot);
-    tap(&mut robot, "enable-device-lock");
+    tap_setting(&mut robot, "enable-device-lock");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
-    tap(&mut robot, "lock-now");
+    tap_setting(&mut robot, "lock-now");
     assert!(cranpose_services::is_screen_capture_protected());
     robot.find_by_tag("unlock-device").assert_exists();
     assert!(!robot.find_by_tag("settings-sheet").exists());
-    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    assert!(!robot.find_by_tag("open-menu-btn").exists());
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Failed, &mut robot);
     assert!(cranpose_services::is_screen_capture_protected());
-    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    assert!(!robot.find_by_tag("open-menu-btn").exists());
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
-    robot.find_by_tag("open-settings-btn").assert_exists();
-    tap(&mut robot, "open-settings-btn");
-    tap(&mut robot, "lock-now");
+    robot.find_by_tag("open-menu-btn").assert_exists();
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "lock-now");
     robot.find_by_tag("app-locked").assert_exists();
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
@@ -156,7 +159,7 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     dispatch_lifecycle_state(LifecycleState::Resumed);
     robot.wait_for_motion();
     robot.find_by_tag("unlock-device").assert_exists();
-    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    assert!(!robot.find_by_tag("open-menu-btn").exists());
     drop(robot);
     verify_interrupted_edit_lock(&phone);
     let mut robot = launch();
@@ -174,22 +177,22 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     robot.find_by_tag("app-locked").assert_exists();
     dispatch_lifecycle_state(LifecycleState::Resumed);
     robot.wait_for_motion();
-    tap(&mut robot, "open-settings-btn");
-    tap(&mut robot, "disable-device-lock");
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "disable-device-lock");
     phone.answer(DeviceAuthOutcome::Cancelled, &mut robot);
-    tap(&mut robot, "disable-device-lock");
+    tap_setting(&mut robot, "disable-device-lock");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
     drop(robot);
     let mut robot = launch();
-    robot.find_by_tag("open-settings-btn").assert_exists();
+    robot.find_by_tag("open-menu-btn").assert_exists();
     drop(robot);
     let disabled = prefs.0.lock().expect("storage").replace(vec![0xff]);
     let mut robot = launch();
-    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    assert!(!robot.find_by_tag("open-menu-btn").exists());
     robot.find_by_tag("retry-device-lock").assert_exists();
     *prefs.0.lock().expect("storage") = disabled;
     tap(&mut robot, "retry-device-lock");
-    robot.find_by_tag("open-settings-btn").assert_exists();
+    robot.find_by_tag("open-menu-btn").assert_exists();
     drop(robot);
     set_platform_device_authenticator(None);
     clear_platform_blob_store();

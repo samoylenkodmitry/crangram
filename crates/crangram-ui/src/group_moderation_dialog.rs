@@ -20,6 +20,7 @@ use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::GroupModerationViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -91,7 +92,7 @@ pub(crate) fn GroupModerationDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(300.0, 640.0)
                 .padding(16.0)
                 .test_tag("group-moderation-dialog"),

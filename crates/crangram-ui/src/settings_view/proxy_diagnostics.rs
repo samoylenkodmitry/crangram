@@ -10,9 +10,9 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldBuffer, TextFieldState, TextObfuscationMode,
-        VerticalAlignment, composable, remember, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldBuffer, TextFieldState, TextObfuscationMode, VerticalAlignment,
+        composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -22,6 +22,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::ProxyDiagnosticsViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -83,7 +84,7 @@ fn ProxyDiagnosticsBody(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(380.0, 680.0)
                 .padding(16.0)
                 .test_tag("proxy-diagnostics-dialog"),

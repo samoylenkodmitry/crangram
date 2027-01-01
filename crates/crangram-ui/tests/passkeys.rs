@@ -37,7 +37,7 @@ fn settings_passkeys_dialog_lists_creates_and_confirms_delete() {
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-passkeys", 600.0);
     assert!(robot.find_by_tag("settings-passkeys").click());

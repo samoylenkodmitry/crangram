@@ -15,6 +15,7 @@ use cranpose_animation::animate_float_as_state_with_initial;
 use crate::{
     icons::{IconKind, VectorIcon},
     motion::{colour_shift, rememberTouch},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, GlassHairline, glass_modal_modifier, single_line_options},
 };
@@ -109,7 +110,7 @@ pub(crate) fn ActionDialog(on_dismiss: Callback, content: impl Fn(Modifier) + Cl
                     Box(
                         Modifier::empty()
                             .fill_max_size()
-                            .clickable(move |_| close.call()),
+                            .quiet_tap(move |_| close.call()),
                         BoxSpec::new(),
                         || {},
                     );

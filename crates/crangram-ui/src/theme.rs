@@ -435,11 +435,10 @@ pub(crate) fn active_text_scale() -> f32 {
 /// The background shows between the letters there. Heavier strokes and a soft shade in the colour
 /// of the page keep them readable over a bright spot.
 pub(crate) fn set_type_on_clear_glass(page: Option<Color>) {
-    ACTIVE_SHADE.with(|slot| slot.set(page.map(|page| page.with_alpha(0.85))));
+    ACTIVE_SHADE.with(|slot| slot.set(page.map(|page| page.with_alpha(0.55))));
 }
 
 fn span_style(size: f32, weight: FontWeight, color: Color) -> SpanStyle {
-    const BLUR: f32 = 5.0;
     const TIGHT: f32 = -0.012;
     let plain = SpanStyle {
         color: Some(color),
@@ -460,7 +459,8 @@ fn span_style(size: f32, weight: FontWeight, color: Color) -> SpanStyle {
         shadow: Some(cranpose::text::Shadow {
             color: shade,
             offset: cranpose::prelude::Point::new(0.0, 1.0),
-            blur_radius: BLUR,
+            // A blurred shade takes a picture of its own for every text, and a list has many.
+            blur_radius: 0.0,
         }),
         ..plain
     }

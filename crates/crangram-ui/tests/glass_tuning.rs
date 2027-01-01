@@ -62,6 +62,7 @@ impl Screen {
     }
 
     fn open_panel(&mut self) {
+        self.tap("open-menu-btn");
         self.tap("open-settings-btn");
         scroll_to(&mut self.robot, "settings-tune-glass", 600.0);
         self.tap("settings-tune-glass");
@@ -214,9 +215,10 @@ fn a_value_and_then_a_whole_surface_go_back_to_the_original() {
 #[test]
 fn clear_glass_keeps_the_numbers_of_tinted_glass_and_stays_after_a_restart() {
     let mut screen = app("bubbles.saturation = 2.500\n");
+    screen.tap("open-menu-btn");
     screen.tap("open-settings-btn");
     scroll_to(&mut screen.robot, "settings-tune-glass", 600.0);
-    screen.choose("Clear");
+    screen.choose("Water drops");
     screen.leave();
     assert_eq!(screen.drawn_by_bar(SATURATION), CLEAR_SATURATION);
     let saved = screen.saved.value();
@@ -225,9 +227,10 @@ fn clear_glass_keeps_the_numbers_of_tinted_glass_and_stays_after_a_restart() {
 
     let mut screen = app(&saved);
     assert_eq!(screen.drawn(SENT, SATURATION), CLEAR_SATURATION);
+    screen.tap("open-menu-btn");
     screen.tap("open-settings-btn");
     scroll_to(&mut screen.robot, "settings-tune-glass", 600.0);
-    screen.choose("Tinted");
+    screen.choose("Liquid glass");
     screen.leave();
     assert_eq!(screen.drawn_by_bar(SATURATION), SHIPPED_SATURATION);
     assert_eq!(screen.saved.value(), "bubbles.saturation = 2.500\n");
@@ -272,6 +275,7 @@ fn the_panel_folds_and_escape_closes_it() {
     robot.wait_for_motion();
     assert!(robot.find_by_text(DRAFT).exists());
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-tune-glass",
         "glass-panel-fold",

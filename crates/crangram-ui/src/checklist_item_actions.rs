@@ -6,8 +6,8 @@ use crangram_client::{
 };
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, VerticalAlignment, composable, remember,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldState, VerticalAlignment, composable, remember,
     },
     text::FontWeight,
 };
@@ -16,6 +16,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     list_actions::ActionDialog,
     presentation::ChatViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField,
@@ -88,7 +89,7 @@ pub(crate) fn ChecklistAssignDialog(
                 palette,
             )
             .clip_to_bounds()
-            .clickable(|_: Point| {}),
+            .keep_taps(),
             BoxSpec::new(),
             move || {
                 let target = target.clone();
@@ -267,7 +268,7 @@ pub(crate) fn ChecklistTaskReplyDialog(
                 20.0,
                 palette,
             )
-            .clickable(|_: Point| {})
+            .keep_taps()
             .padding(16.0),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
             move || {

@@ -7,6 +7,8 @@
 
 #[path = "support/scroll.rs"]
 mod scroll;
+#[path = "support/settings.rs"]
+mod settings_page;
 mod support;
 
 use std::{
@@ -83,6 +85,12 @@ fn tap(robot: &mut Robot, tag: &str) {
     robot.wait_for_motion();
 }
 
+fn type_setting(robot: &mut Robot, tag: &str, text: &str) {
+    settings_page::tap_setting(robot, tag);
+    assert!(robot.shell_mut().on_paste(text), "paste into {tag}");
+    robot.wait_for_motion();
+}
+
 fn type_into(robot: &mut Robot, tag: &str, text: &str) {
     tap(robot, tag);
     assert!(robot.shell_mut().on_paste(text), "paste into {tag}");
@@ -102,21 +110,21 @@ fn local_app_passcode_pin_works_without_os_biometrics_and_survives_restart() {
     dispatch_lifecycle_state(LifecycleState::Resumed);
 
     let mut robot = launch_with_lock();
-    tap(&mut robot, "open-settings-btn");
+    support::open_settings(&mut robot);
     robot.find_by_tag("settings-app-lock-card").assert_exists();
     robot.find_by_tag("settings-pin-section").assert_exists();
 
     // 1. Enable a 4-digit local passcode PIN.
-    type_into(&mut robot, "settings-pin-new", "2580");
-    type_into(&mut robot, "settings-pin-confirm", "2580");
-    tap(&mut robot, "settings-pin-save");
+    type_setting(&mut robot, "settings-pin-new", "2580");
+    type_setting(&mut robot, "settings-pin-confirm", "2580");
+    settings_page::tap_setting(&mut robot, "settings-pin-save");
     robot.find_by_tag("lock-now").assert_exists();
 
     // 2. Lock immediately: private content hides and PIN form appears.
-    tap(&mut robot, "lock-now");
+    settings_page::tap_setting(&mut robot, "lock-now");
     robot.find_by_tag("app-locked").assert_exists();
     robot.find_by_tag("unlock-pin-input").assert_exists();
-    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    assert!(!robot.find_by_tag("open-menu-btn").exists());
     assert!(!robot.find_by_tag("unlock-device").exists());
 
     // 3. Wrong PIN stays locked and shows feedback.
@@ -134,16 +142,16 @@ fn local_app_passcode_pin_works_without_os_biometrics_and_survives_restart() {
     // 5. Correct PIN unlocks and restores access.
     type_into(&mut robot, "unlock-pin-input", "2580");
     tap(&mut robot, "unlock-pin-submit");
-    robot.find_by_tag("open-settings-btn").assert_exists();
+    robot.find_by_tag("open-menu-btn").assert_exists();
 
     // 6. Removing the PIN requires the current PIN and disables app lock across restart.
-    tap(&mut robot, "open-settings-btn");
-    type_into(&mut robot, "settings-pin-current", "2580");
-    tap(&mut robot, "settings-pin-remove");
+    support::open_settings(&mut robot);
+    type_setting(&mut robot, "settings-pin-current", "2580");
+    settings_page::tap_setting(&mut robot, "settings-pin-remove");
     drop(robot);
 
     let mut robot = launch_with_lock();
-    robot.find_by_tag("open-settings-btn").assert_exists();
+    robot.find_by_tag("open-menu-btn").assert_exists();
     assert!(!robot.find_by_tag("app-locked").exists());
     drop(robot);
 
@@ -181,7 +189,7 @@ fn settings_hide_read_time_toggle_dispatches_global_privacy_patch() {
     };
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    tap(&mut robot, "open-settings-btn");
+    support::open_settings(&mut robot);
     scroll_to(&mut robot, "settings-privacy-hide-read-time", 600.0);
     tap(&mut robot, "settings-privacy-hide-read-time");
 
@@ -213,7 +221,7 @@ fn data_usage_dialog_selects_cache_retention_and_triggers_prune() {
     };
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    tap(&mut robot, "open-settings-btn");
+    support::open_settings(&mut robot);
     scroll_to(&mut robot, "settings-data-usage", 600.0);
     tap(&mut robot, "settings-data-usage");
     robot.find_by_tag("data-usage-dialog").assert_exists();
@@ -270,7 +278,7 @@ fn chat_cache_exception_search_changes_only_the_selected_chat_and_restores_the_d
     })
     .with_snapshots(source.as_state_flow());
     let mut robot = render_commands(snap, commands, None);
-    tap(&mut robot, "open-settings-btn");
+    support::open_settings(&mut robot);
     scroll_to(&mut robot, "settings-data-usage", 600.0);
     tap(&mut robot, "settings-data-usage");
     scroll_to(&mut robot, "data-retention-groups", 560.0);

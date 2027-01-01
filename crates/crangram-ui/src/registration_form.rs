@@ -15,6 +15,7 @@ use cranpose_coroflow::{Handle, ViewModelStoreOwner};
 
 use crate::{
     presentation::AuthViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CheckOption as Choice, InputFieldSpec, PillButton, PillButtonEnabled,
@@ -162,7 +163,7 @@ fn TermsPrompt(
                         palette,
                     )
                     // Taps on text or a disabled action must stay inside the dialog.
-                    .clickable(|_| {})
+                    .keep_taps()
                     .vertical_scroll(scroll, false)
                     .padding(16.0)
                     .test_tag("registration-terms"),
