@@ -9,10 +9,11 @@ use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, sync, tracked_rpc};
 use crate::{
-    ChatId, ContactShareDraft, DirtySlices, LiveLocationAction, LocationShareDraft,
-    LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, ProximityValidationMode,
-    VenueSearchResult, VenueShareDraft, is_live_location_active, model::MessageAttachment,
-    validate_coordinates, validate_proximity_radius,
+    ChatId, ContactShareDraft, DirtySlices, LIVE_LOCATION_UNTIL_STOPPED, LiveLocationAction,
+    LocationShareDraft, LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS,
+    ProximityValidationMode, VenueSearchResult, VenueShareDraft, can_extend_live_location,
+    is_live_location_active, model::MessageAttachment, validate_coordinates,
+    validate_proximity_radius,
 };
 
 #[derive(Clone, Debug)]
@@ -464,7 +465,9 @@ pub(crate) fn handle_send_location(c: &mut TelegramClient, draft: LocationShareD
             heading,
             proximity_radius,
         } => {
-            if !(MIN_LIVE_LOCATION_SECS..=MAX_LIVE_LOCATION_SECS).contains(&period_secs) {
+            if period_secs != LIVE_LOCATION_UNTIL_STOPPED
+                && !(MIN_LIVE_LOCATION_SECS..=MAX_LIVE_LOCATION_SECS).contains(&period_secs)
+            {
                 c.status_banner =
                     Some("Live location duration must be between 1 minute and 24 hours".into());
                 c.mark_dirty();
@@ -519,7 +522,23 @@ pub(crate) fn handle_update_live_location(
     if chat.is_secret() || message_id <= 0 {
         return;
     }
-    let Some((outgoing, sent_date, active_period)) = find_live_location(c, chat, message_id) else {
+    if matches!(action, LiveLocationAction::Stop) {
+        // End local access immediately. A failed remote edit must not restart GPS.
+        super::device_locations::change(c, chat, message_id, 0);
+        if !c.link.is_ready() {
+            c.status_banner = Some("Updates stopped on this device. Reconnect and tap Stop again to end the share on Telegram.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    }
+    let Some(LiveShare {
+        outgoing,
+        sent_date,
+        period: active_period,
+        lat,
+        lon,
+    }) = find_live_location(c, chat, message_id)
+    else {
         c.status_banner = Some("Live location message not found".into());
         c.mark_dirty();
         return;
@@ -540,7 +559,35 @@ pub(crate) fn handle_update_live_location(
         c.mark_dirty();
         return;
     }
+    if c.pending_rpcs.values().any(|rpc| matches!(rpc,
+        PendingRpc::EditLiveLocation(edit) if edit.chat == chat && edit.message_id == message_id &&
+        (matches!(edit.action, LiveLocationAction::Stop) ||
+            (matches!(edit.action, LiveLocationAction::Extend { .. }) && matches!(action, LiveLocationAction::Extend { .. })))
+    )) {
+        return;
+    }
     let (stopped, geo_point, heading, proximity_notification_radius) = match action {
+        LiveLocationAction::Extend { period_secs } => {
+            if !outgoing
+                || !can_extend_live_location(sent_date, active_period, period_secs, now_secs)
+                || validate_coordinates(lat, lon).is_err()
+            {
+                c.status_banner =
+                    Some("This live location cannot be extended by that amount.".into());
+                c.mark_dirty();
+                return;
+            }
+            (
+                false,
+                enums::InputGeoPoint::InputGeoPoint(types::InputGeoPoint {
+                    lat,
+                    long: lon,
+                    accuracy_radius: None,
+                }),
+                None,
+                None,
+            )
+        }
         LiveLocationAction::Stop => (
             true,
             enums::InputGeoPoint::Empty(types::InputGeoPointEmpty),
@@ -604,7 +651,10 @@ pub(crate) fn handle_update_live_location(
                 stopped,
                 geo_point,
                 heading,
-                period: None,
+                period: match action {
+                    LiveLocationAction::Extend { period_secs } => Some(period_secs),
+                    _ => None,
+                },
                 proximity_notification_radius,
             },
         ))),
@@ -631,12 +681,24 @@ pub(crate) fn on_edit_live_location_result(
     body: &[u8],
     now_ms: u64,
 ) {
-    if enums::Updates::from_bytes(body).is_ok() {
-        sync::handle_updates_bytes(c, body, now_ms);
-    }
+    let Ok(updates) = enums::Updates::from_bytes(body) else {
+        c.status_banner = Some("Telegram did not confirm the live location change.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    };
+    sync::process_updates(c, updates, now_ms);
     apply_confirmed_live_location(c, &pending);
     match pending.action {
+        LiveLocationAction::Extend { period_secs } => {
+            super::device_locations::change(c, pending.chat, pending.message_id, period_secs);
+            c.status_banner = Some(if period_secs == LIVE_LOCATION_UNTIL_STOPPED {
+                "Sharing live location until you stop it.".into()
+            } else {
+                "Live location extended.".into()
+            });
+        }
         LiveLocationAction::Stop => {
+            super::device_locations::change(c, pending.chat, pending.message_id, 0);
             c.status_banner = Some("Live location stopped".into());
         }
         LiveLocationAction::Update {
@@ -697,7 +759,18 @@ fn send_media_request(
         allow_paid_stars: None,
         suggested_post: None,
     };
-    c.send_rpc_tracked(&req, PendingRpc::SendMedia { chat, random_id });
+    let pending = if let enums::InputMedia::GeoLive(live) = &req.media
+        && let Some(period) = live.period
+    {
+        PendingRpc::SendLiveLocation {
+            chat,
+            random_id,
+            period,
+        }
+    } else {
+        PendingRpc::SendMedia { chat, random_id }
+    };
+    c.send_rpc_tracked(&req, pending);
 }
 
 fn build_reply_to(reply_to_id: Option<i64>, topic_id: Option<i32>) -> Option<enums::InputReplyTo> {
@@ -722,26 +795,40 @@ fn build_reply_to(reply_to_id: Option<i64>, topic_id: Option<i32>) -> Option<enu
     )))
 }
 
-fn find_live_location(
-    c: &TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-) -> Option<(bool, i64, i32)> {
-    let key = chat.stable_key();
-    if let Some(list) = c.messages.get(&key)
-        && let Some(msg) = list.iter().find(|m| m.id == message_id)
-        && let Some(MessageAttachment::GeoLive { period_secs, .. }) = msg.attachment
-    {
-        return Some((msg.outgoing, i64::from(msg.date), period_secs));
-    }
-    if let Some(disc) = &c.discussion
-        && disc.view.group_chat == Some(chat)
-        && let Some(msg) = disc.view.messages.iter().find(|m| m.id == message_id)
-        && let Some(MessageAttachment::GeoLive { period_secs, .. }) = msg.attachment
-    {
-        return Some((msg.outgoing, i64::from(msg.date), period_secs));
-    }
-    None
+struct LiveShare {
+    outgoing: bool,
+    sent_date: i64,
+    period: i32,
+    lat: f64,
+    lon: f64,
+}
+
+fn find_live_location(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<LiveShare> {
+    let msg = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|rows| rows.iter().find(|row| row.id == message_id))
+        .or_else(|| {
+            let view = &c.discussion.as_ref()?.view;
+            (view.group_chat == Some(chat)).then_some(())?;
+            view.messages.iter().find(|row| row.id == message_id)
+        })?;
+    let Some(MessageAttachment::GeoLive {
+        lat,
+        lon,
+        period_secs,
+        ..
+    }) = msg.attachment
+    else {
+        return None;
+    };
+    Some(LiveShare {
+        outgoing: msg.outgoing,
+        sent_date: i64::from(msg.date),
+        period: period_secs,
+        lat,
+        lon,
+    })
 }
 
 fn apply_confirmed_live_location(c: &mut TelegramClient, pending: &EditLiveLocationPending) {
@@ -778,6 +865,14 @@ fn update_attachment(attachment: &mut Option<MessageAttachment>, action: LiveLoc
         return;
     };
     match action {
+        LiveLocationAction::Extend {
+            period_secs: requested,
+        } => {
+            // A late reply cannot revive a stopped share or shorten a newer extension.
+            if *period_secs > 0 {
+                *period_secs = (*period_secs).max(requested);
+            }
+        }
         LiveLocationAction::Stop => {
             *period_secs = 0;
             *proximity_radius = None;

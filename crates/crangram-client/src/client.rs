@@ -82,6 +82,7 @@ mod signals;
 pub use signals::ClientWake;
 mod room_audio;
 pub use room_audio::GroupAudioWake;
+mod device_locations;
 mod group_ephemeral;
 mod group_moderation;
 mod history_cleanup;
@@ -92,11 +93,13 @@ mod invite_links;
 mod invite_payment;
 mod jump_date;
 mod localization;
+pub use device_locations::DeviceLocations;
 mod location_contact;
 mod media_editor;
 mod media_export;
 mod member_actions;
 mod mentions;
+mod message_lookup;
 mod messaging;
 mod mini_apps;
 mod mutes;
@@ -1244,6 +1247,11 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         random_id: i64,
     },
+    SendLiveLocation {
+        chat: ChatId,
+        random_id: i64,
+        period: i32,
+    },
     EditLiveLocation(Box<location_contact::EditLiveLocationPending>),
     ResolveVenueBot {
         seq: u64,
@@ -1256,6 +1264,10 @@ pub(crate) enum PendingRpc {
     },
     ResumeDownload,
     QueueTrack(downloads::restore::Track),
+    ConfirmLocation {
+        chat: ChatId,
+        id: i64,
+    },
     RenewFileReference {
         job_id: u64,
         message_id: i64,
@@ -1744,6 +1756,7 @@ pub struct TelegramClient {
     pub(crate) peek_loading: bool,
     pub(crate) peek_error: Option<String>,
     pub(crate) search_results: Vec<DialogSummary>,
+    device_locations: DeviceLocations,
     recent_searches: search_history::RecentSearches,
     pub(crate) dialog_search: crate::GlobalSearch,
     pub(crate) contact_search: crate::DirectorySearch,
@@ -2074,6 +2087,7 @@ impl TelegramClient {
             unread_count: 0,
         }];
         let mut client = Self {
+            device_locations: DeviceLocations::restore(&session),
             recent_searches: search_history::RecentSearches::restore(&session),
             session,
             link,
@@ -5174,6 +5188,7 @@ impl TelegramClient {
                 forum_manage::on_disconnect(self);
                 deep_link_preview::on_disconnect(self);
                 extended_profile::on_disconnect(self);
+                device_locations::suspend(self);
                 contacts_manage::on_disconnect(self);
                 privacy::on_disconnect(self);
                 chat_settings::on_disconnect(self);
@@ -5830,8 +5845,18 @@ impl TelegramClient {
             } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms, preview);
             }
-            PendingRpc::SendMedia { chat, random_id } => {
+            PendingRpc::SendMedia { chat, random_id }
+            | PendingRpc::SendLiveLocation {
+                chat, random_id, ..
+            } => {
+                let live = matches!(pending, PendingRpc::SendLiveLocation { .. });
+                if let PendingRpc::SendLiveLocation { period, .. } = pending {
+                    device_locations::confirmed(self, chat, random_id, period, body);
+                }
                 messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
+                if live {
+                    device_locations::resume(self);
+                }
                 if !self.pending_random_ids.contains_key(&random_id) {
                     discussion::on_media_sent(self, chat);
                 }
@@ -6310,6 +6335,9 @@ impl TelegramClient {
                     self.media.fail_download(job_id);
                 }
             },
+            PendingRpc::ConfirmLocation { chat, id } => {
+                device_locations::receive(self, chat, id, body)
+            }
             PendingRpc::QueueTrack(track) => downloads::restore::track(self, track, body),
             PendingRpc::ResumeDownload => downloads::restore::received(self, req_msg_id, body),
             PendingRpc::RenewFileReference {
@@ -6804,7 +6832,7 @@ impl TelegramClient {
                 }
                 return;
             }
-            PendingRpc::QueueTrack(_) => return,
+            PendingRpc::QueueTrack(_) | PendingRpc::ConfirmLocation { .. } => return,
             PendingRpc::ResumeDownload => {
                 downloads::restore::failed(self, req_msg_id);
                 return;
@@ -8189,6 +8217,9 @@ impl TelegramClient {
                 chat, random_id, ..
             }
             | PendingRpc::RestoreUploadPart { chat, random_id }
+            | PendingRpc::SendLiveLocation {
+                chat, random_id, ..
+            }
             | PendingRpc::SendMedia { chat, random_id } => {
                 outgoing::discard(self, random_id);
                 if let Some(list) = self.messages.get_mut(&chat.stable_key())

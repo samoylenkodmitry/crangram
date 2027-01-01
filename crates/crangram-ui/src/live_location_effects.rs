@@ -3,13 +3,14 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use crangram_client::{ChatId, ClientCommand, LiveLocationAction, MessageAttachment};
+use crangram_client::{AccountKey, ChatId, ClientCommand, LiveLocationAction};
 use cranpose::prelude::{
     DisposableEffect, LaunchedEffect, composable, key, rememberMutableStateOf,
 };
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
 use cranpose_services::{
-    LocationAccuracy, LocationStatus, acquire_background_work, rememberLocation, unix_time_ms,
+    LocationAccuracy, LocationPermission, LocationStatus, acquire_background_work,
+    location_permission, rememberLocation, unix_time_ms,
 };
 
 use crate::data::AppServices;
@@ -22,11 +23,9 @@ const EARTH_RADIUS_METERS: f64 = 6_371_000.0;
 struct TrackedLiveShare {
     chat: ChatId,
     message_id: i64,
-    expires_at_secs: i64,
-    last_lat: f64,
-    last_lon: f64,
+    expires_at_secs: Option<i64>,
     earliest_fix_ms: u64,
-    last_sent_ms: Option<u64>,
+    last_sent: Option<(u64, f64, f64)>,
 }
 
 #[composable]
@@ -38,11 +37,13 @@ pub(crate) fn LiveLocationEffects(services: Handle<AppServices>) {
         .collectAsStateWithLifecycle()
         .get()
         .active_account;
-    key(account, move || AccountShares(services));
+    if let Some(account) = account {
+        key(account, move || AccountShares(services, account));
+    }
 }
 
 #[composable]
-fn AccountShares(services: Handle<AppServices>) {
+fn AccountShares(services: Handle<AppServices>, account: AccountKey) {
     let tracked = rememberMutableStateOf(HashMap::<(ChatId, i64), TrackedLiveShare>::new);
     let messages_slice = services
         .get()
@@ -52,76 +53,40 @@ fn AccountShares(services: Handle<AppServices>) {
         .get();
 
     let now_secs = i64::try_from(unix_time_ms() / 1_000).unwrap_or(i64::MAX);
-    if let Some(chat) = messages_slice.source {
-        let mut current = tracked.get_non_reactive();
-        let mut changed = false;
-        let mut active_ids_in_chat = Vec::new();
-        for msg in messages_slice.active_messages.iter() {
-            if !msg.outgoing || msg.id <= 0 {
-                continue;
+    let local = &messages_slice.device_locations;
+    let mut current = tracked.get_non_reactive();
+    let before = current.len();
+    current.retain(|&(chat, id), _| local.allows(account, chat, id, now_secs));
+    let mut changed = current.len() != before;
+    for (chat, message_id, sent, expires_at_secs) in local.active(account, now_secs) {
+        let share = current.entry((chat, message_id)).or_insert_with(|| {
+            changed = true;
+            TrackedLiveShare {
+                chat,
+                message_id,
+                expires_at_secs,
+                earliest_fix_ms: sent.unsigned_abs().saturating_mul(1_000),
+                last_sent: None,
             }
-            if let Some(MessageAttachment::GeoLive {
-                lat,
-                lon,
-                period_secs,
-                ..
-            }) = msg.attachment
-            {
-                let expires_at = i64::from(msg.date).saturating_add(i64::from(period_secs));
-                if period_secs > 0 && expires_at > now_secs {
-                    active_ids_in_chat.push(msg.id);
-                    let key = (chat, msg.id);
-                    match current.get_mut(&key) {
-                        Some(entry) => {
-                            if entry.expires_at_secs != expires_at {
-                                entry.expires_at_secs = expires_at;
-                                changed = true;
-                            }
-                        }
-                        None => {
-                            current.insert(
-                                key,
-                                TrackedLiveShare {
-                                    chat,
-                                    message_id: msg.id,
-                                    expires_at_secs: expires_at,
-                                    last_lat: lat,
-                                    last_lon: lon,
-                                    earliest_fix_ms: u64::try_from(msg.date).unwrap_or_default()
-                                        * 1_000,
-                                    last_sent_ms: None,
-                                },
-                            );
-                            changed = true;
-                        }
-                    }
-                } else if current.remove(&(chat, msg.id)).is_some() {
-                    // A confirmed stop is authoritative even within a filtered topic.
-                    changed = true;
-                }
-            }
-        }
-        let before = current.len();
-        current.retain(|&(entry_chat, msg_id), entry| {
-            if entry.expires_at_secs <= now_secs {
-                return false;
-            }
-            entry_chat != chat
-                || messages_slice.history_loading
-                || messages_slice.history_error.is_some()
-                || messages_slice.active_forum_topic_id.is_some()
-                || messages_slice.has_discussion
-                || active_ids_in_chat.contains(&msg_id)
         });
-        if current.len() != before {
+        if share.expires_at_secs != expires_at_secs {
+            share.expires_at_secs = expires_at_secs;
             changed = true;
         }
-        if changed {
-            tracked.set(current);
-        }
+    }
+    if changed {
+        tracked.set(current);
     }
 
-    let next = tracked.read(|shares| shares.values().map(|share| share.expires_at_secs).min());
+    let (active, next) = tracked.read(|shares| {
+        (
+            !shares.is_empty(),
+            shares
+                .values()
+                .filter_map(|share| share.expires_at_secs)
+                .min(),
+        )
+    });
     if let Some(expiry) = next {
         // A stationary device may never emit another position. Schedule only the nearest deadline.
         CollectFlow(
@@ -135,23 +100,29 @@ fn AccountShares(services: Handle<AppServices>) {
                 emitter.emit(expiry).await;
             }),
             move |elapsed| {
-                tracked.update(|shares| shares.retain(|_, share| share.expires_at_secs > elapsed));
+                tracked.update(|shares| {
+                    shares.retain(|_, share| share.expires_at_secs.is_none_or(|end| end > elapsed))
+                });
             },
         );
-        ActiveLiveLocationTracker(services, tracked);
+    }
+    if active {
+        ActiveLiveLocationTracker(services, account, tracked);
     }
 }
 
 #[composable]
 fn ActiveLiveLocationTracker(
     services: Handle<AppServices>,
+    account: AccountKey,
     tracked: cranpose::prelude::MutableState<HashMap<(ChatId, i64), TrackedLiveShare>>,
 ) {
     let reading = rememberLocation(Some(LocationAccuracy::Fine)).value();
-    if !matches!(
+    if matches!(
         reading.status,
-        LocationStatus::Denied | LocationStatus::NeedsPermission
-    ) {
+        LocationStatus::Acquiring | LocationStatus::Live
+    ) && location_permission() == LocationPermission::Granted
+    {
         DisposableEffect((), |scope| {
             let lease = acquire_background_work("CranGram live location");
             scope.on_dispose(move || drop(lease))
@@ -164,8 +135,9 @@ fn ActiveLiveLocationTracker(
         let now_ms = unix_time_ms();
         if matches!(
             reading.status,
-            LocationStatus::Denied | LocationStatus::NeedsPermission
-        ) {
+            LocationStatus::Denied | LocationStatus::NeedsPermission | LocationStatus::Unavailable
+        ) || location_permission() != LocationPermission::Granted
+        {
             // Providers can replay a cached position when access returns.
             tracked.update(|shares| {
                 for entry in shares.values_mut() {
@@ -193,24 +165,26 @@ fn ActiveLiveLocationTracker(
         let mut updates = Vec::new();
         let mut mutated = false;
         map.retain(|_, entry| {
-            if entry.expires_at_secs <= now_secs {
+            if entry.expires_at_secs.is_some_and(|end| end <= now_secs) {
                 mutated = true;
                 return false;
             }
-            if fix.timestamp_ms < entry.earliest_fix_ms || captured_secs >= entry.expires_at_secs {
+            if fix.timestamp_ms < entry.earliest_fix_ms
+                || entry
+                    .expires_at_secs
+                    .is_some_and(|end| captured_secs >= end)
+            {
                 return true;
             }
             // A newer sample supersedes older readings even when movement is too small to send.
             entry.earliest_fix_ms = fix.timestamp_ms.saturating_add(1);
             mutated = true;
-            if entry.last_sent_ms.is_none_or(|sent| {
+            if entry.last_sent.is_none_or(|(sent, lat, lon)| {
                 fix.timestamp_ms.saturating_sub(sent) >= MIN_DISPATCH_INTERVAL_MS
-                    || haversine_meters(entry.last_lat, entry.last_lon, fix.latitude, fix.longitude)
+                    || haversine_meters(lat, lon, fix.latitude, fix.longitude)
                         >= MIN_DISPATCH_DISTANCE_METERS
             }) {
-                entry.last_lat = fix.latitude;
-                entry.last_lon = fix.longitude;
-                entry.last_sent_ms = Some(fix.timestamp_ms);
+                entry.last_sent = Some((fix.timestamp_ms, fix.latitude, fix.longitude));
                 updates.push((entry.chat, entry.message_id));
             }
             true
@@ -219,6 +193,21 @@ fn ActiveLiveLocationTracker(
             tracked.set(map);
         }
         for (chat, message_id) in updates {
+            if services.get().telegram.accounts().value().active_account != Some(account)
+                || location_permission() != LocationPermission::Granted
+            {
+                break;
+            }
+            if !services
+                .get()
+                .telegram
+                .messages()
+                .value()
+                .device_locations
+                .allows(account, chat, message_id, now_secs)
+            {
+                continue;
+            }
             services
                 .get()
                 .telegram
