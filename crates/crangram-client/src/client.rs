@@ -366,7 +366,7 @@ pub(crate) enum PendingRpc {
     ImportContacts {
         origin: contacts_manage::ImportOrigin,
     },
-    GetSavedContacts,
+    SavedContacts(contacts_manage::saved::Request),
     ResetSavedContacts,
     GetExportedChatInvites {
         chat: ChatId,
@@ -1721,6 +1721,7 @@ pub struct TelegramClient {
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) contacts_sync: crate::ContactsSyncState,
+    contact_import: Option<contacts_manage::Batch>,
     pub(crate) folders: Vec<FolderTab>,
     pub(crate) shared_folders: crate::SharedFoldersState,
     pub(crate) shared_folder_seq: u64,
@@ -2218,6 +2219,7 @@ impl TelegramClient {
             draft_versions: HashMap::new(),
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
+            contact_import: None,
             contacts_sync: crate::ContactsSyncState {
                 sync_enabled: contacts_sync_enabled,
                 ..crate::ContactsSyncState::default()
@@ -3568,9 +3570,22 @@ impl TelegramClient {
                 );
             }
             ClientCommand::ImportAddressBook(contacts) => {
-                contacts_manage::handle_import_address_book(self, contacts);
+                contacts_manage::handle_import_address_book(
+                    self,
+                    contacts,
+                    contacts_manage::Book::Device,
+                );
             }
-            ClientCommand::LoadSavedContacts => contacts_manage::handle_load_saved_contacts(self),
+            ClientCommand::ImportContactFile { account, contacts } => {
+                if self.session.account_key() == Some(account) {
+                    contacts_manage::handle_import_address_book(
+                        self,
+                        contacts,
+                        contacts_manage::Book::File,
+                    );
+                }
+            }
+            ClientCommand::LoadSavedContacts => contacts_manage::saved::check(self),
             ClientCommand::DeleteSyncedContacts => {
                 contacts_manage::handle_delete_synced_contacts(self);
             }
@@ -5352,8 +5367,8 @@ impl TelegramClient {
             PendingRpc::ImportContacts { origin } => {
                 contacts_manage::on_import_contacts_result(self, origin, body);
             }
-            PendingRpc::GetSavedContacts => {
-                contacts_manage::on_saved_contacts_result(self, body);
+            PendingRpc::SavedContacts(request) => {
+                contacts_manage::saved::receive(self, request, body);
             }
             PendingRpc::ResetSavedContacts => {
                 contacts_manage::on_reset_saved_result(self, body);
@@ -7260,8 +7275,8 @@ impl TelegramClient {
                 contacts_manage::on_import_contacts_error(self, &error);
                 return;
             }
-            PendingRpc::GetSavedContacts => {
-                contacts_manage::on_saved_contacts_error(self, &error);
+            PendingRpc::SavedContacts(request) => {
+                contacts_manage::saved::failed(self, request, &error);
                 return;
             }
             PendingRpc::ResetSavedContacts => {

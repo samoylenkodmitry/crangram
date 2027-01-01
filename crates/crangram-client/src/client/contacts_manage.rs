@@ -2,6 +2,9 @@
 //! syncing (`contacts.addContact`, `contacts.deleteContacts`, `contacts.importContacts`,
 //! `contacts.getSaved`, `contacts.resetSaved`) (`D05`).
 
+mod receipts;
+pub(super) mod saved;
+
 use std::collections::HashSet;
 
 use crangram_mtproto::RpcErrorInfo;
@@ -10,6 +13,7 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 use cranpose_services::blob_store;
+pub(super) use receipts::Batch;
 
 use super::{PendingRpc, TelegramClient, format_rpc_error, sync, tracked_rpc};
 use crate::{
@@ -57,19 +61,41 @@ pub(crate) fn load_persisted_sync_opt_in_for_session(
         .is_some_and(|bytes| bytes == b"1")
 }
 
+fn persist_sync(c: &mut TelegramClient, enabled: bool) -> bool {
+    let Some(owner) = c.session.account_key() else {
+        return false;
+    };
+    let key = crate::storage::account_blob_key(owner, SYNC_OPT_IN_BLOB_KEY);
+    let store = blob_store();
+    let saved = store
+        .write(STORE_NAMESPACE, &key, if enabled { b"1" } else { b"0" })
+        .and_then(|()| store.flush());
+    if !enabled {
+        c.contacts_sync.sync_enabled = false;
+        c.contact_import = None;
+        receipts::clear(owner);
+    }
+    if saved.is_err() {
+        c.contacts_sync.status_message = None;
+        c.contacts_sync.error = Some("Could not save the sync preference. Check local storage and try again before restarting.".into());
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return false;
+    }
+    c.contacts_sync.sync_enabled = enabled;
+    true
+}
+
 pub(crate) fn handle_set_sync_enabled(c: &mut TelegramClient, opt_in: SyncOptIn) {
     let enabled = opt_in == SyncOptIn::Enabled;
-    c.contacts_sync.sync_enabled = enabled;
+    if (enabled && has_pending_mutations(c)) || !persist_sync(c, enabled) {
+        return;
+    }
     c.contacts_sync.error = None;
     c.contacts_sync.status_message = Some(if enabled {
-        "Address-book sync enabled. Import a contacts file to sync.".into()
+        "Address-book sync enabled. Device contacts sync when access is granted.".into()
     } else {
         "Address-book sync disabled. Existing synced contacts stay until deleted.".into()
     });
-    let key = crate::storage::scoped_key_for_session(&c.session, SYNC_OPT_IN_BLOB_KEY);
-    if let Err(err) = blob_store().write(STORE_NAMESPACE, &key, if enabled { b"1" } else { b"0" }) {
-        log::warn!("failed to persist address-book sync preference: {err}");
-    }
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
@@ -103,9 +129,16 @@ pub(crate) fn handle_create_contact_by_phone(
     );
 }
 
-pub(crate) fn handle_import_address_book(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Book {
+    Device,
+    File,
+}
+
+pub(super) fn handle_import_address_book(
     c: &mut TelegramClient,
     contacts: Vec<AddressBookContact>,
+    book: Book,
 ) {
     if !c.contacts_sync.sync_enabled {
         c.contacts_sync.error =
@@ -113,6 +146,15 @@ pub(crate) fn handle_import_address_book(
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
     }
+    let Some(owner) = c.session.account_key() else {
+        return;
+    };
+    if has_pending_mutations(c) || c.contacts_sync.loading_saved {
+        c.contacts_sync.error = Some("Finish the current contact update before importing.".into());
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return;
+    }
+    let empty = contacts.is_empty();
     let mut seen_phones = HashSet::new();
     let mut clean = Vec::new();
     for entry in contacts {
@@ -121,7 +163,7 @@ pub(crate) fn handle_import_address_book(
         let phone = normalize_phone(&entry.phone);
         if first_name.is_empty()
             || phone.chars().filter(char::is_ascii_digit).count() < 5
-            || !seen_phones.insert(phone.clone())
+            || !seen_phones.insert(phone.trim_start_matches('+').to_owned())
         {
             continue;
         }
@@ -131,11 +173,22 @@ pub(crate) fn handle_import_address_book(
             last_name,
         });
     }
-    if clean.is_empty() {
+    if clean.is_empty() && (!empty || book == Book::File) {
         c.contacts_sync.error =
             Some("No valid contacts with a name and phone number to import".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
+    }
+    if book == Book::Device {
+        let batch = Batch::prepare(owner, &mut clean);
+        if clean.is_empty() {
+            batch.finish(Some(owner));
+            c.contacts_sync.status_message = Some("Device contacts are up to date.".into());
+            c.contacts_sync.error = None;
+            c.mark_dirty_slices(DirtySlices::DIALOGS);
+            return;
+        }
+        c.contact_import = Some(batch);
     }
     dispatch_import(c, clean, ImportOrigin::AddressBookSync);
 }
@@ -145,7 +198,16 @@ fn dispatch_import(
     contacts: Vec<AddressBookContact>,
     origin: ImportOrigin,
 ) {
+    if c.pending_rpcs.values().any(|rpc| {
+        matches!(
+            rpc,
+            PendingRpc::ImportContacts { .. } | PendingRpc::ResetSavedContacts
+        )
+    }) {
+        return;
+    }
     if !c.link.is_ready() {
+        c.contact_import = None;
         c.contacts_sync.error = Some("Reconnect to import contacts".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
@@ -185,9 +247,12 @@ fn dispatch_import(
             }
         }
     }
+    if let Some(error) = first_error {
+        c.contact_import = None;
+        c.contacts_sync.error = Some(error);
+    }
     if sent == 0 {
         c.contacts_sync.busy = has_pending_mutations(c);
-        c.contacts_sync.error = first_error;
     }
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
@@ -195,6 +260,7 @@ fn dispatch_import(
 pub(crate) fn on_import_contacts_result(c: &mut TelegramClient, origin: ImportOrigin, body: &[u8]) {
     let Ok(data) = types::contacts::ImportedContacts::from_bytes(body) else {
         c.contacts_sync.busy = has_pending_mutations(c);
+        c.contact_import = None;
         c.contacts_sync.error = Some("Unexpected contact import reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
@@ -207,11 +273,21 @@ pub(crate) fn on_import_contacts_result(c: &mut TelegramClient, origin: ImportOr
         }
     }
 
+    if let Some(batch) = &mut c.contact_import {
+        batch.retry(&data.retry_contacts);
+    }
     c.contacts_sync.last_imported_count += data.imported.len();
     c.contacts_sync.last_retry_count += data.retry_contacts.len();
     let still_pending = has_pending_mutations(c);
     c.contacts_sync.busy = still_pending;
-    if !still_pending {
+    let more_batches = c
+        .pending_rpcs
+        .values()
+        .any(|rpc| matches!(rpc, PendingRpc::ImportContacts { .. }));
+    if !more_batches && let Some(batch) = c.contact_import.take() {
+        batch.finish(c.session.account_key());
+    }
+    if !still_pending && c.contacts_sync.error.is_none() {
         let imported = c.contacts_sync.last_imported_count;
         let retries = c.contacts_sync.last_retry_count;
         match (origin, imported, retries) {
@@ -262,6 +338,7 @@ pub(crate) fn on_import_contacts_result(c: &mut TelegramClient, origin: ImportOr
 }
 
 pub(crate) fn on_import_contacts_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+    c.contact_import = None;
     c.contacts_sync.busy = has_pending_mutations(c);
     c.contacts_sync.error = Some(format_rpc_error(err));
     c.mark_dirty_slices(DirtySlices::DIALOGS);
@@ -443,60 +520,17 @@ pub(crate) fn on_delete_contact_error(c: &mut TelegramClient, err: &RpcErrorInfo
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
-pub(crate) fn handle_load_saved_contacts(c: &mut TelegramClient) {
-    if !c.link.is_ready() {
-        c.contacts_sync.loading_saved = false;
-        c.contacts_sync.error = Some("Reconnect to check synced contacts".into());
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
-        return;
-    }
-    if c.contacts_sync.loading_saved {
-        return;
-    }
-    c.contacts_sync.loading_saved = true;
-    c.contacts_sync.error = None;
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &functions::contacts::GetSaved,
-        PendingRpc::GetSavedContacts,
-    ) {
-        c.contacts_sync.loading_saved = false;
-        c.contacts_sync.error = Some(reason);
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
-    }
-}
-
-pub(crate) fn on_saved_contacts_result(c: &mut TelegramClient, body: &[u8]) {
-    c.contacts_sync.loading_saved = false;
-    let Ok(items) = Vec::<types::SavedPhoneContact>::from_bytes(body) else {
-        c.contacts_sync.error = Some("Unexpected synced contacts reply from Telegram".into());
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
-        return;
-    };
-    c.contacts_sync.saved_contacts = items
-        .into_iter()
-        .map(|saved| SavedPhoneContact {
-            phone: saved.phone,
-            first_name: saved.first_name,
-            last_name: saved.last_name,
-            date: saved.date,
-        })
-        .collect();
-    c.contacts_sync.error = None;
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
-}
-
-pub(crate) fn on_saved_contacts_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
-    c.contacts_sync.loading_saved = false;
-    c.contacts_sync.error = Some(format_rpc_error(err));
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
-}
-
 pub(crate) fn handle_delete_synced_contacts(c: &mut TelegramClient) {
+    if has_pending_mutations(c) || c.contacts_sync.loading_saved {
+        return;
+    }
+    // Stop the observer before clearing the remote copy.
+    if !persist_sync(c, false) {
+        return;
+    }
+    c.contacts_sync.status_message = None;
     if !c.link.is_ready() {
-        c.contacts_sync.error = Some("Reconnect to delete synced contacts".into());
+        c.contacts_sync.error = Some("Sync is off. Reconnect to remove saved numbers.".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
     }
@@ -523,11 +557,13 @@ pub(crate) fn on_reset_saved_result(c: &mut TelegramClient, body: &[u8]) {
         return;
     }
     c.contacts_sync.saved_contacts.clear();
+    c.contacts_sync.saved_checked = false;
     c.contacts_sync.last_imported_count = 0;
     c.contacts_sync.last_retry_count = 0;
     c.contacts_sync.error = None;
-    c.contacts_sync.status_message = Some("Deleted previously synced contacts".into());
-    c.status_banner = Some("Deleted previously synced contacts".into());
+    c.contacts_sync.status_message =
+        Some("Sync is off. Telegram removed saved numbers without Telegram accounts.".into());
+    c.status_banner = c.contacts_sync.status_message.clone();
     c.send_rpc_tracked(
         &functions::contacts::GetContacts { hash: 0 },
         PendingRpc::GetContacts,
@@ -542,6 +578,7 @@ pub(crate) fn on_reset_saved_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    c.contact_import = None;
     let mut dirty = false;
     if c.contacts_sync.loading_saved {
         c.contacts_sync.loading_saved = false;
@@ -558,11 +595,8 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
-    let sync_enabled = c.contacts_sync.sync_enabled;
-    c.contacts_sync = ContactsSyncState {
-        sync_enabled,
-        ..ContactsSyncState::default()
-    };
+    c.contact_import = None;
+    c.contacts_sync = ContactsSyncState::default();
 }
 
 fn has_pending_mutations(c: &TelegramClient) -> bool {
@@ -622,7 +656,7 @@ fn refresh_contacts_and_saved(c: &mut TelegramClient) {
         &functions::contacts::GetContacts { hash: 0 },
         PendingRpc::GetContacts,
     );
-    if !c.contacts_sync.loading_saved {
-        handle_load_saved_contacts(c);
-    }
+    c.contacts_sync.saved_checked = false;
+    c.contacts_sync.saved_contacts.clear();
+    saved::refresh(c);
 }

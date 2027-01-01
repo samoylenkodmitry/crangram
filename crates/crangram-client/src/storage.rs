@@ -26,6 +26,7 @@ use crate::{
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
+pub(crate) const CONTACT_RECEIPTS: &str = "contacts_imported_v1";
 
 pub(crate) fn account_blob_key(key: AccountKey, prefix: &str) -> String {
     format!("{prefix}_{}", key.storage_suffix())
@@ -648,6 +649,7 @@ pub fn clear_account_blobs(
         CACHE_RETENTION_KEY,
         MEDIA_TIMES_KEY,
         "contacts_sync_opt_in",
+        CONTACT_RECEIPTS,
     ];
     let secret_ids: Vec<i32> = load_secrets_at_key(&account_blob_key(key, SECRETS_KEY))
         .unwrap_or_default()
