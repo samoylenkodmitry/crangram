@@ -13,9 +13,8 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, format_rpc_error, random_i32, sync, tracked_rpc};
 use crate::{
     ActiveGroupCall, ChatId, DirtySlices, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRef, GroupCallScreenShareAction,
-    GroupCallSettingsAction, GroupCallState, JoinMutedPolicy, RoomMessagesPolicy,
-    ScheduledReminderAction,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRef, GroupCallSettingsAction,
+    GroupCallState, JoinMutedPolicy, RoomMessagesPolicy, ScheduledReminderAction,
     updates::{UserRecord, peer_to_chat_id},
 };
 
@@ -445,6 +444,7 @@ pub(crate) fn on_load_room_result(
 }
 
 pub(crate) fn handle_leave_room(c: &mut TelegramClient) {
+    super::room_audio::screen_share::stop(c);
     super::room_audio::camera::stop(c);
     super::room_audio::viewer::stop(c);
     super::room_audio::mute(c);
@@ -497,7 +497,6 @@ pub(crate) fn on_leave_room_result(c: &mut TelegramClient, call_id: i64, body: &
         room.media_mode = None;
         room.self_muted = true;
         room.self_hand_raised = false;
-        room.screen_sharing_active = false;
         super::broadcast::cancel(c);
         c.group_call.status_message = Some("Left room".into());
     }
@@ -746,96 +745,6 @@ pub(crate) fn on_edit_participant_result(
                 }
             }
         }
-    }
-    c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn handle_toggle_screen_share(
-    c: &mut TelegramClient,
-    action: GroupCallScreenShareAction,
-) {
-    if c.group_call.busy {
-        return;
-    }
-    let Some(room) = c.group_call.room.clone() else {
-        return;
-    };
-    if room.kind == GroupCallKind::Conference {
-        set_error(
-            c,
-            "Media controls are unavailable in a text-only conference",
-        );
-        return;
-    }
-    if !room.joined {
-        set_error(c, "Join the room before sharing your screen");
-        return;
-    }
-    if !c.link.is_ready() {
-        set_error(c, "Reconnect to toggle screen sharing");
-        return;
-    }
-    c.group_call.busy = true;
-    c.group_call.error = None;
-    let res = match action {
-        GroupCallScreenShareAction::Start => {
-            let ssrc = random_i32().abs().max(2);
-            let req = functions::phone::JoinGroupCallPresentation {
-                call: input_group_call(room.call_ref),
-                params: types::DataJson {
-                    data: format!("{{\"ssrc\":{ssrc},\"presentation\":true}}"),
-                },
-            };
-            tracked_rpc(
-                &mut c.link,
-                &mut c.pending_rpcs,
-                &req,
-                PendingRpc::ToggleGroupCallScreenShare {
-                    call_id: room.call_ref.id,
-                    action,
-                },
-            )
-        }
-        GroupCallScreenShareAction::Stop => {
-            let req = functions::phone::LeaveGroupCallPresentation {
-                call: input_group_call(room.call_ref),
-            };
-            tracked_rpc(
-                &mut c.link,
-                &mut c.pending_rpcs,
-                &req,
-                PendingRpc::ToggleGroupCallScreenShare {
-                    call_id: room.call_ref.id,
-                    action,
-                },
-            )
-        }
-    };
-    if let Err(reason) = res {
-        c.group_call.busy = false;
-        c.group_call.error = Some(reason);
-    }
-    c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn on_toggle_screen_share_result(
-    c: &mut TelegramClient,
-    call_id: i64,
-    action: GroupCallScreenShareAction,
-    body: &[u8],
-    now_ms: u64,
-) {
-    c.group_call.busy = false;
-    sync::handle_updates_bytes(c, body, now_ms);
-    if let Some(ref mut room) = c.group_call.room
-        && room.call_ref.id == call_id
-    {
-        room.screen_sharing_active = action == GroupCallScreenShareAction::Start;
-        c.group_call.status_message = Some(if room.screen_sharing_active {
-            "Screen sharing started".into()
-        } else {
-            "Screen sharing stopped".into()
-        });
     }
     c.mark_dirty_slices(DirtySlices::CALL);
 }
@@ -1169,6 +1078,7 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
             c.mark_dirty_slices(DirtySlices::CALL);
         }
     }
+    super::room_audio::screen_share::room_changed(c);
 }
 
 pub(crate) fn on_live_participants_update(
@@ -1203,7 +1113,6 @@ pub(crate) fn on_live_participants_update(
                 if view.is_self {
                     room.self_muted = view.muted;
                     room.self_hand_raised = view.raise_hand_rating.is_some();
-                    room.screen_sharing_active = view.is_screen_sharing;
                 }
                 upsert_participant(&mut room.participants, view);
             }
@@ -1282,7 +1191,6 @@ fn build_room_from_tl(
     let mut participants = Vec::with_capacity(raw_participants.len());
     let mut self_muted = gc.join_muted;
     let mut self_hand_raised = false;
-    let mut screen_sharing_active = false;
     let mut self_source = 0;
     for raw in raw_participants {
         if raw.left {
@@ -1292,7 +1200,6 @@ fn build_room_from_tl(
         if view.is_self {
             self_muted = view.muted;
             self_hand_raised = view.raise_hand_rating.is_some();
-            screen_sharing_active = view.is_screen_sharing;
             self_source = view.source;
         }
         participants.push(view);
@@ -1327,7 +1234,6 @@ fn build_room_from_tl(
         },
         self_muted,
         self_hand_raised,
-        screen_sharing_active,
         join_muted: gc.join_muted,
         can_manage: gc.can_change_join_muted || gc.creator,
         messages_enabled: gc.messages_enabled,

@@ -157,8 +157,8 @@ pub use group_calls::{
     GroupCallJoinMode, GroupCallKind, GroupCallMediaMode, GroupCallParticipantAction,
     GroupCallParticipantView, GroupCallRecordAction, GroupCallRef, GroupCallRtmpConfig,
     GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
-    GroupCallStreamChannelView, JoinMutedPolicy, RoomMessagesPolicy, RtmpKeyVisibility,
-    RtmpUrlAction, ScheduledReminderAction, VideoOrientation,
+    GroupCallStreamChannelView, GroupScreenShare, JoinMutedPolicy, RoomMessagesPolicy,
+    RtmpKeyVisibility, RtmpUrlAction, ScheduledReminderAction, VideoOrientation,
 };
 mod cdn;
 mod channel_direct_messages;

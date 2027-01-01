@@ -8,6 +8,10 @@ use crangram_voip::tgcalls::{
 use serde_json::Value;
 
 pub(in crate::client) fn parameters(updates: &enums::Updates) -> Option<&str> {
+    connection(updates, false)
+}
+
+fn connection(updates: &enums::Updates, presentation: bool) -> Option<&str> {
     let items = match updates {
         enums::Updates::Updates(u) => u.updates.as_slice(),
         enums::Updates::Combined(u) => u.updates.as_slice(),
@@ -15,7 +19,9 @@ pub(in crate::client) fn parameters(updates: &enums::Updates) -> Option<&str> {
         _ => return None,
     };
     items.iter().rev().find_map(|item| match item {
-        enums::Update::GroupCallConnection(connection) if !connection.presentation => {
+        enums::Update::GroupCallConnection(connection)
+            if connection.presentation == presentation =>
+        {
             Some(connection.params.data.as_str())
         }
         _ => None,
@@ -125,7 +131,18 @@ fn video_formats(video: &Value) -> GroupVideoFormats {
 }
 
 pub(in crate::client) fn parse(updates: &enums::Updates) -> Option<GroupAnswer> {
-    let mut value: Value = serde_json::from_str(parameters(updates)?).ok()?;
+    decode(parameters(updates)?)
+}
+
+pub(super) fn presentation(updates: &enums::Updates) -> Option<GroupAnswer> {
+    decode(connection(updates, true)?)
+}
+
+fn decode(params: &str) -> Option<GroupAnswer> {
+    let mut value: Value = serde_json::from_str(params).ok()?;
+    if value["stream"].as_bool() == Some(true) || value["rtmp"].as_bool() == Some(true) {
+        return None;
+    }
     let video_formats = video_formats(&value["video"]);
     let transport = value.get_mut("transport")?;
     let fingerprints = transport["fingerprints"]

@@ -8,7 +8,7 @@ use crangram_tl::{
 };
 use crangram_voip::{
     conference::Conference,
-    tgcalls::{GroupTransport, H264_CLOCK_RATE},
+    tgcalls::{GroupPrivacy, GroupTransport},
 };
 use cranpose_services::{
     CameraFrame, CameraObserver, CameraState, camera_state, observe_camera_frames,
@@ -18,10 +18,8 @@ use cranpose_services::{
 use crate::{
     ConferenceCamera as State, DirtySlices,
     client::{
-        PendingRpc, TelegramClient, conference, format_rpc_error,
-        group_calls::input_group_call,
-        random_i64, sync, tracked_rpc,
-        voip::{CallVideoPipeline, format_camera_error},
+        PendingRpc, TelegramClient, conference, format_rpc_error, group_calls::input_group_call,
+        random_i64, sync, tracked_rpc, voip::format_camera_error,
     },
 };
 
@@ -37,8 +35,7 @@ struct Capture {
     states: Receiver<CameraState>,
     _frames: CameraObserver,
     _states: CameraObserver,
-    encoder: CallVideoPipeline,
-    origin: Option<u32>,
+    video: super::video::Sender,
     running: bool,
 }
 
@@ -67,8 +64,7 @@ impl Capture {
             states,
             _frames: pictures,
             _states: changes,
-            encoder: CallVideoPipeline::new(),
-            origin: None,
+            video: super::video::Sender::new(),
             running: false,
         })
     }
@@ -96,27 +92,9 @@ impl Capture {
         let Ok(frame) = self.frames.try_recv() else {
             return Ok(());
         };
-        let (force, bitrate) = transport.camera_feedback();
-        let keyframe = if force || self.origin.is_none() {
-            cranpose_services::KeyframeRequest::Force
-        } else {
-            cranpose_services::KeyframeRequest::Auto
-        };
-        let origin = *self
-            .origin
-            .get_or_insert_with(|| (now_ms.wrapping_mul(u64::from(H264_CLOCK_RATE) / 1000)) as u32);
-        let mut result = Ok(());
-        self.encoder
-            .encode_tx(&frame, now_ms, keyframe, bitrate, |bytes, stamp| {
-                if result.is_ok() {
-                    result = transport
-                        .send_camera(crypto, bytes, origin.wrapping_add(stamp), now_ms)
-                        .map_err(|_| {
-                            "Camera publishing stopped. Check the conference connection.".to_owned()
-                        });
-                }
-            });
-        result
+        self.video
+            .encode(transport, GroupPrivacy::Conference(crypto), &frame, now_ms)
+            .map(|_| ())
     }
 }
 

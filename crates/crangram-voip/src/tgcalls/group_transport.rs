@@ -11,8 +11,8 @@ use is::{
 use zeroize::Zeroize;
 
 use super::{
-    GroupCallOffer, OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, RtpMarker, RtpPacket, SrtpContext,
-    SrtpRole, TgCallsError, UnprotectOutcome, group_control::Control, is_rtcp_packet,
+    GroupCallOffer, GroupPrivacy, OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, RtpMarker, RtpPacket,
+    SrtpContext, SrtpRole, TgCallsError, UnprotectOutcome, group_control::Control, is_rtcp_packet,
     verify_cert_fingerprint,
 };
 
@@ -395,16 +395,38 @@ impl GroupTransport {
         timestamp: u32,
         now_ms: u64,
     ) -> Result<(), TgCallsError> {
+        self.send_video(GroupPrivacy::Conference(crypto), annex_b, timestamp, now_ms)
+            .map(|_| ())
+    }
+
+    /// Queue a camera or screen frame on this negotiated SRTP link.
+    /// Return true only if the frame produced outbound packets.
+    pub fn send_video(
+        &mut self,
+        privacy: GroupPrivacy<'_>,
+        annex_b: &[u8],
+        timestamp: u32,
+        now_ms: u64,
+    ) -> Result<bool, TgCallsError> {
         let (Some((source, pt)), Some(remote), Some(keys)) =
             (self.camera, self.remote, &mut self.srtp)
         else {
             return Err(TgCallsError::Closed);
         };
-        let Some(frame) = super::group_video::seal(crypto, annex_b, now_ms)? else {
-            self.keyframe = true;
-            return Ok(());
+        let sealed;
+        let frame = match privacy {
+            GroupPrivacy::Conference(crypto) => {
+                let Some(bytes) = super::group_video::seal(crypto, annex_b, now_ms)? else {
+                    self.keyframe = true;
+                    return Ok(false);
+                };
+                sealed = bytes;
+                sealed.as_slice()
+            }
+            GroupPrivacy::Room => annex_b,
         };
-        for (payload, last) in super::packetize_h264_annex_b(&frame) {
+        let queued = self.out.len();
+        for (payload, last) in super::packetize_h264_annex_b(frame) {
             let marker = if last {
                 RtpMarker::Set
             } else {
@@ -416,7 +438,7 @@ impl GroupTransport {
             }
             self.out.push((remote, packet));
         }
-        Ok(())
+        Ok(self.out.len() > queued)
     }
 
     /// Clear retained packets whenever consent or the current membership ends.

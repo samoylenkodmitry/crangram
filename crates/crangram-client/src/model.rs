@@ -3420,7 +3420,17 @@ pub enum ClientCommand {
         action: crate::GroupCallRecordAction,
     },
     /// Starts or stops screen sharing (`phone.joinGroupCallPresentation` / `leaveGroupCallPresentation`, `C02`).
-    ToggleGroupCallScreenShare(crate::GroupCallScreenShareAction),
+    ToggleGroupCallScreenShare {
+        /// Join generation that displayed the control.
+        visit: u64,
+        /// Start after explicit consent or revoke local access immediately.
+        action: crate::GroupCallScreenShareAction,
+    },
+    /// The operating system stopped the active presentation or refused access.
+    ScreenCaptureEnded {
+        /// Error reported by the platform, if any.
+        reason: Option<String>,
+    },
     /// Exports a listener or speaker invitation link (`phone.exportGroupCallInvite`, `C01`).
     ExportGroupCallInvite(crate::GroupCallInviteScope),
     /// Updates host room policies (`phone.toggleGroupCallSettings`, free settings only).

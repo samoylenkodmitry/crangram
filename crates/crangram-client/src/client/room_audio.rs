@@ -2,7 +2,10 @@
 pub(super) mod answer;
 pub(super) mod camera;
 mod microphone;
+mod route;
+pub(super) mod screen_share;
 pub(super) mod sources;
+mod video;
 pub(super) mod viewer;
 use std::time::Duration;
 
@@ -12,7 +15,7 @@ use crangram_voip::{
     conference::Conference,
     tgcalls::{GroupAnswer, GroupCallOffer, GroupPrivacy, GroupTransport, GroupVoice, Speaker},
 };
-use cranpose_services::{SocketError, UdpSocketHandle, monotonic_nanos, sockets};
+use cranpose_services::monotonic_nanos;
 pub(super) use microphone::{change as microphone, confirmed, mute, rejected};
 
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +38,8 @@ pub(super) struct Session {
     call: GroupCallRef,
     source: i32,
     encrypted: bool,
-    socket: UdpSocketHandle,
+    route: route::Route,
+    presentation: screen_share::Publisher,
     wake: Sender<()>,
     events: Receiver<()>,
     transport: GroupTransport,
@@ -45,7 +49,6 @@ pub(super) struct Session {
     sources: sources::Sources,
     device: CallAudioBridge,
     pending_unmute: bool,
-    buffer: Vec<u8>,
 }
 
 impl Drop for Session {
@@ -87,6 +90,7 @@ pub(super) fn start(
                 ready: false,
                 microphone: false,
                 camera,
+                screen: screen_share::available(room).then_some(crate::GroupScreenShare::Off),
                 can_watch,
                 changing: false,
             });
@@ -97,6 +101,7 @@ pub(super) fn start(
 }
 
 pub(super) fn stop(c: &mut TelegramClient) {
+    screen_share::stop(c);
     c.room_audio = None;
     let watching = !c.group_call.conference_videos.is_empty();
     c.group_call.conference_videos.clear();
@@ -112,6 +117,7 @@ pub(super) fn membership_changed(c: &mut TelegramClient) {
         .is_some_and(|chat| chat.emojis.is_none())
     {
         mute(c);
+        screen_share::stop(c);
         camera::stop(c);
         viewer::stop(c);
         if let Some(audio) = &mut c.group_call.audio {
@@ -137,6 +143,14 @@ impl TelegramClient {
     }
 
     fn advance_group_audio(&mut self, visit: u64) -> Option<GroupAudioWake> {
+        if self
+            .room_audio
+            .as_ref()
+            .is_none_or(|session| session.visit != visit)
+        {
+            return None;
+        }
+        screen_share::reconcile(self);
         if !self.app_lock.visible() || !self.group_call.open {
             camera::stop(self);
         }
@@ -167,9 +181,11 @@ impl TelegramClient {
         match session.drive(room, crypto) {
             Ok((ready, wait)) => {
                 if ready {
+                    screen_share::update(self);
                     camera::update(self);
                     viewer::update(self);
                 } else {
+                    screen_share::stop(self);
                     camera::stop(self);
                     viewer::stop(self);
                 }
@@ -199,26 +215,8 @@ impl Session {
         offer: GroupCallOffer,
         answer: GroupAnswer,
     ) -> Result<Self, String> {
-        let provider = sockets();
-        let mut socket = answer
-            .candidates
-            .iter()
-            .find_map(|candidate| provider.bind_routed_udp(candidate.address).ok())
-            .ok_or("This network or device has no route to the room audio server")?;
-        let local = socket.local_addr().ok_or("No local audio address")?;
         let (wake, events) = channel(Capacity::Conflated);
-        let incoming = wake.clone();
-        socket
-            .on_readable(move |result| {
-                if result.is_err() {
-                    incoming.close();
-                } else {
-                    let _ = incoming.try_send(());
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        let transport = GroupTransport::new(offer, answer, local, monotonic_nanos())
-            .map_err(|e| e.to_string())?;
+        let (route, transport) = route::Route::open(offer, answer, &wake)?;
         let voice = GroupVoice::new().map_err(|e| e.to_string())?;
         let mut device = CallAudioBridge::new();
         device.set_playback_demand(wake.clone());
@@ -227,7 +225,8 @@ impl Session {
             call: room.call_ref,
             source: room.self_source,
             encrypted: room.kind == GroupCallKind::Conference,
-            socket,
+            route,
+            presentation: screen_share::Publisher::default(),
             wake,
             events,
             transport,
@@ -237,7 +236,6 @@ impl Session {
             device,
             sources: sources::Sources::default(),
             pending_unmute: false,
-            buffer: vec![0; u16::MAX as usize],
         })
     }
 
@@ -259,15 +257,10 @@ impl Session {
         let now = monotonic_nanos();
         let ms = now / 1_000_000;
         self.transport.advance(now).map_err(|e| e.to_string())?;
-        loop {
-            let (size, address) = match self.socket.try_recv_from(&mut self.buffer) {
-                Ok(packet) => packet,
-                Err(SocketError::WouldBlock) => break,
-                Err(error) => return Err(error.to_string()),
-            };
+        while let Some((address, bytes)) = self.route.read()? {
             if let Some(packet) = self
                 .transport
-                .receive(address, &self.buffer[..size], now)
+                .receive(address, bytes, now)
                 .map_err(|e| e.to_string())?
                 && let Some(privacy) = privacy(self.encrypted, keys.as_deref_mut())
             {
@@ -290,17 +283,15 @@ impl Session {
         let ready = self.transport.ready() && (!self.encrypted || keys.is_some());
         if ready {
             self.render(room, keys.as_deref_mut(), ms)?;
-            if let Some(crypto) = keys {
+            if let Some(crypto) = keys.as_deref_mut() {
                 self.viewer.advance(&mut self.transport, crypto, ms);
                 self.camera.publish(&mut self.transport, crypto, ms);
             }
-        }
-        for (remote, packet) in self.transport.outgoing() {
-            match self.socket.try_send_to(&packet, remote) {
-                Ok(_) | Err(SocketError::WouldBlock) => {}
-                Err(error) => return Err(error.to_string()),
+            if let Some(mode) = privacy(self.encrypted, keys) {
+                self.presentation.advance(&self.wake, mode, now);
             }
         }
+        self.route.flush(&mut self.transport)?;
         let now = monotonic_nanos();
         let gap = self
             .viewer
@@ -308,7 +299,13 @@ impl Session {
             .map(|at| Duration::from_nanos(at.saturating_mul(1_000_000).saturating_sub(now)));
         let wait = GroupAudioWake {
             events: self.events.clone(),
-            deadline: self.transport.remaining(now).into_iter().chain(gap).min(),
+            deadline: self
+                .transport
+                .remaining(now)
+                .into_iter()
+                .chain(gap)
+                .chain(self.presentation.remaining(now))
+                .min(),
         };
         Ok((ready, wait))
     }

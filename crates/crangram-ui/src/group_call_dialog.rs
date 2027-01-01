@@ -7,11 +7,12 @@ mod conference;
 #[cfg(feature = "video")]
 mod receiver;
 mod recording;
+mod screen;
 
 use crangram_client::{
     ActiveGroupCall, ChatId, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallParticipantView, GroupCallScreenShareAction,
-    GroupCallSettingsAction, JoinMutedPolicy, ScheduledReminderAction,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallSettingsAction, JoinMutedPolicy,
+    ScheduledReminderAction,
 };
 use cranpose::{
     liquid::LiquidTheme,
@@ -477,7 +478,6 @@ fn ActiveRoomBody(
     // Join / Live participation actions.
     let joined = room.joined;
     let hand_raised = room.self_hand_raised;
-    let screen_sharing = room.screen_sharing_active;
     let is_conference = room.kind == GroupCallKind::Conference;
     let state = vm.get().state().collectAsStateWithLifecycle().get();
     if let Some(audio) = state.audio {
@@ -528,6 +528,11 @@ fn ActiveRoomBody(
                 vm,
                 palette,
             );
+        }
+        if let Some(screen) = audio.screen {
+            cranpose::prelude::key(audio.visit, || {
+                screen::Controls(audio, screen, busy, vm, palette);
+            });
         }
         if is_conference && let Some(camera) = audio.camera {
             use crangram_client::{ConferenceCamera, ConferenceCameraAction};
@@ -631,33 +636,6 @@ fn ActiveRoomBody(
                             },
                         );
                     }
-                    PillButtonEnabled(
-                        if screen_sharing {
-                            "Stop Screen Share"
-                        } else {
-                            "Share Screen"
-                        }
-                        .to_owned(),
-                        if screen_sharing {
-                            palette.accent
-                        } else {
-                            palette.surface_elevated
-                        },
-                        if screen_sharing {
-                            palette.text_on_accent
-                        } else {
-                            palette.text_primary
-                        },
-                        !busy,
-                        Modifier::empty().test_tag("group-call-screen-share"),
-                        move || {
-                            vm.get().on_toggle_screen_share(if screen_sharing {
-                                GroupCallScreenShareAction::Stop
-                            } else {
-                                GroupCallScreenShareAction::Start
-                            });
-                        },
-                    );
                     PillButtonEnabled(
                         "Leave".to_owned(),
                         palette.danger_red,

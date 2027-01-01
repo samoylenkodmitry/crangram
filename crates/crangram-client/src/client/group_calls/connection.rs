@@ -112,6 +112,23 @@ pub(in crate::client) fn offer_request(
     invite: Option<String>,
     media: MediaOffer,
 ) -> Result<(GroupCallOffer, functions::phone::JoinGroupCall), String> {
+    let (offer, params) = prepare_offer(media)?;
+    let request = functions::phone::JoinGroupCall {
+        muted: true,
+        video_stopped: true,
+        call: input_group_call(call),
+        join_as: enums::InputPeer::Self_(types::InputPeerSelf),
+        invite_hash: invite.filter(|h| !h.trim().is_empty()),
+        public_key: None,
+        block: None,
+        params,
+    };
+    Ok((offer, request))
+}
+
+pub(in crate::client) fn prepare_offer(
+    media: MediaOffer,
+) -> Result<(GroupCallOffer, types::DataJson), String> {
     let mut entropy = Zeroizing::new([0; 32]);
     fill_random(&mut entropy[..]).map_err(|_| "Could not prepare a new call identity")?;
     let offer = GroupCallOffer::new(&entropy, unix_time_secs() as u64)
@@ -131,17 +148,8 @@ pub(in crate::client) fn offer_request(
     {
         params["ssrc-groups"] = json!([{"semantics":"FID","sources":sources}]);
     }
-    let request = functions::phone::JoinGroupCall {
-        muted: true,
-        video_stopped: true,
-        call: input_group_call(call),
-        join_as: enums::InputPeer::Self_(types::InputPeerSelf),
-        invite_hash: invite.filter(|h| !h.trim().is_empty()),
-        public_key: None,
-        block: None,
-        params: types::DataJson {
-            data: params.to_string(),
-        },
+    let request = types::DataJson {
+        data: params.to_string(),
     };
     if let Some(Value::String(password)) = params.get_mut("pwd") {
         password.zeroize();

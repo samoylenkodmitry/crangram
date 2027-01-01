@@ -1380,10 +1380,7 @@ pub(crate) enum PendingRpc {
     },
     ToggleGroupCallRecord(group_calls::recording::Request),
     ConfirmGroupCallRecord(group_calls::recording::Request),
-    ToggleGroupCallScreenShare {
-        call_id: i64,
-        action: crate::GroupCallScreenShareAction,
-    },
+    RoomPresentation(room_audio::screen_share::Request),
     ExportGroupCallInvite {
         call_id: i64,
     },
@@ -2566,6 +2563,7 @@ impl TelegramClient {
             }
             ClientCommand::Interrupted => {
                 room_audio::mute(self);
+                room_audio::screen_share::stop(self);
                 room_audio::camera::stop(self);
                 room_audio::viewer::stop(self);
                 age_check::cover(self);
@@ -3338,8 +3336,11 @@ impl TelegramClient {
             } => {
                 group_calls::recording::change(self, call, expected_start, action);
             }
-            ClientCommand::ToggleGroupCallScreenShare(action) => {
-                group_calls::handle_toggle_screen_share(self, action);
+            ClientCommand::ToggleGroupCallScreenShare { visit, action } => {
+                room_audio::screen_share::change(self, visit, action);
+            }
+            ClientCommand::ScreenCaptureEnded { reason } => {
+                room_audio::screen_share::ended(self, reason);
             }
             ClientCommand::ExportGroupCallInvite(scope) => {
                 group_calls::handle_export_invite(self, scope);
@@ -6605,8 +6606,8 @@ impl TelegramClient {
             PendingRpc::ConfirmGroupCallRecord(request) => {
                 group_calls::recording::confirmed(self, request, body);
             }
-            PendingRpc::ToggleGroupCallScreenShare { call_id, action } => {
-                group_calls::on_toggle_screen_share_result(self, call_id, action, body, now_ms);
+            PendingRpc::RoomPresentation(request) => {
+                room_audio::screen_share::response(self, request, body, now_ms);
             }
             PendingRpc::ExportGroupCallInvite { call_id } => {
                 group_calls::on_export_invite_result(self, call_id, body);
@@ -7587,6 +7588,10 @@ impl TelegramClient {
                 room_audio::camera::rejected(self, request, &error);
                 return;
             }
+            PendingRpc::RoomPresentation(request) => {
+                room_audio::screen_share::rejected(self, request, &error);
+                return;
+            }
             PendingRpc::ConferenceVideo(request) => {
                 room_audio::viewer::response(self, request, None);
                 return;
@@ -7613,7 +7618,6 @@ impl TelegramClient {
             | PendingRpc::DiscardGroupCall { .. }
             | PendingRpc::GetGroupCallParticipants { .. }
             | PendingRpc::EditGroupCallParticipant { .. }
-            | PendingRpc::ToggleGroupCallScreenShare { .. }
             | PendingRpc::ExportGroupCallInvite { .. }
             | PendingRpc::ToggleGroupCallSettings { .. }
             | PendingRpc::StartScheduledGroupCall { .. }

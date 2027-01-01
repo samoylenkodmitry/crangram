@@ -701,7 +701,19 @@ pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
     c.mark_dirty();
 }
 
-fn format_screen_capture_error(err: &ScreenCaptureError) -> String {
+pub(super) fn screen_input(frame: std::sync::Arc<cranpose_services::ScreenFrame>) -> CameraFrame {
+    let frame = std::sync::Arc::unwrap_or_clone(frame);
+    CameraFrame {
+        sequence: frame.sequence,
+        width: frame.width,
+        height: frame.height,
+        format: frame.format,
+        rotation_degrees: 0,
+        bytes: frame.bytes,
+    }
+}
+
+pub(super) fn format_screen_capture_error(err: &ScreenCaptureError) -> String {
     match err {
         ScreenCaptureError::Unsupported => {
             "Live screen sharing is not available on this device.".to_owned()
@@ -1638,14 +1650,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                     {
                         call.last_screen_seq = screen.sequence;
                         call.last_video_tx_ms = now_ms;
-                        let screen_as_cam = CameraFrame {
-                            sequence: screen.sequence,
-                            width: screen.width,
-                            height: screen.height,
-                            format: screen.format,
-                            rotation_degrees: 0,
-                            bytes: screen.bytes.clone(),
-                        };
+                        let screen_as_cam = screen_input(screen);
                         call.video.send_tx(tg, &screen_as_cam, now_ms);
                     }
                 } else if let Some(cam_frame) = latest_camera_frame()
