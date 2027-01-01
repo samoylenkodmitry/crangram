@@ -596,6 +596,7 @@ pub(crate) fn MessagePane(
         field
     });
     let contact_policy = state.contact_policy(chat_id);
+    let replies_inbox = contact_policy == crangram_client::ContactPolicy::Replies;
     let private_text = state.messages.private_text;
     let dialog = state.dialog;
     // Editing must never change the draft, its selection or its undo history.
@@ -792,7 +793,7 @@ pub(crate) fn MessagePane(
     let saved_browser = msgs_slice.saved_browser;
     let messages_arc = msgs_slice.active_messages;
     let edits_for_list = msgs_slice.interrupted_edits;
-    let is_group = matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_));
+    let is_group = replies_inbox || matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_));
     let is_broadcast_channel = dialog.as_ref().is_some_and(|d| d.is_channel);
     let show_group_avatars = is_group && !is_broadcast_channel;
     let is_secret = chat_id.is_secret();
@@ -805,7 +806,7 @@ pub(crate) fn MessagePane(
     let voice_speed = msgs_slice.voice_playback_speed;
     let pinned_messages = msgs_slice.pinned_messages;
     let pinned_list = msgs_slice.pinned_list;
-    let can_pin = pinned_list.can_pin && !is_secret;
+    let can_pin = pinned_list.can_pin && !is_secret && !replies_inbox;
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
     let jump_media_time = msgs_slice.jump_media_time;
@@ -1583,6 +1584,7 @@ pub(crate) fn MessagePane(
                                                 })
                                             });
                                             let on_quick_react = (!is_secret
+                                                && !replies_inbox
                                                 && !msg.is_service
                                                 && !msg.delivery.can_recover()
                                                 && msg.id > 0
@@ -1616,8 +1618,14 @@ pub(crate) fn MessagePane(
                                                             msg: msg.clone(),
                                                             is_group,
                                                             show_sender_avatar: show_group_avatars,
-                                                            grouped_with_prev,
-                                                            grouped_with_next,
+                                                            inbox_reply: replies_inbox
+                                                                && !msg.outgoing
+                                                                && !msg.is_service
+                                                                && msg.sender_id != Some(chat_id),
+                                                            grouped_with_prev: !replies_inbox
+                                                                && grouped_with_prev,
+                                                            grouped_with_next: !replies_inbox
+                                                                && grouped_with_next,
                                                             highlighted: is_highlighted
                                                                 || is_checked,
                                                             checked: is_checked,
@@ -2292,7 +2300,7 @@ fn ContactBar(
                 Modifier::empty().weight(1.0),
                 text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
-            if policy != ContactPolicy::Checking {
+            if !matches!(policy, ContactPolicy::Checking | ContactPolicy::Replies) {
                 let label = if policy == ContactPolicy::Unavailable {
                     "Retry"
                 } else {
@@ -2902,6 +2910,7 @@ pub(crate) struct MessageRowData {
     pub(crate) msg: ChatMessage,
     pub(crate) is_group: bool,
     pub(crate) show_sender_avatar: bool,
+    pub(crate) inbox_reply: bool,
     pub(crate) grouped_with_prev: bool,
     pub(crate) grouped_with_next: bool,
     pub(crate) highlighted: bool,
@@ -3100,6 +3109,7 @@ fn MessageItemRowContent(
     let bubble_max_w = data.bubble_max_w;
     let chat_id = data.chat_id;
     let is_group = data.is_group;
+    let inbox_reply = data.inbox_reply;
     let grouped_with_prev = data.grouped_with_prev;
     let highlighted = data.highlighted;
     let checked = data.checked;
@@ -3647,6 +3657,17 @@ fn MessageItemRowContent(
                                         vm,
                                     );
                                 });
+                            }
+                            if inbox_reply {
+                                PillButton(
+                                    "View in chat".into(),
+                                    palette.accent_soft,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag(format!("view-in-chat-{msg_id}")),
+                                    move || vm.get().on_view_in_chat(chat_id, msg_id),
+                                );
                             }
                             let wide_bubble = unconfirmed
                                 || edit_body.is_some()

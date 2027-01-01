@@ -992,6 +992,11 @@ impl ChatViewModel {
         true
     }
 
+    pub(crate) fn on_view_in_chat(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenInboxReply { chat, message_id });
+    }
+
     pub(crate) fn on_open_discussion(&self, channel_id: i64, post_id: Option<i32>) {
         self.telegram.dispatch(ClientCommand::Discussion(
             DiscussionTarget {

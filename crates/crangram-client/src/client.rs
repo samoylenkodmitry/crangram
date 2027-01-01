@@ -301,6 +301,7 @@ pub(crate) enum PendingRpc {
     },
     GetPeerDialogs,
     NotificationPeer(crate::NotificationLink),
+    InboxReply(crate::NotificationLink),
     NotificationThread(crate::NotificationLink),
     DialogMark(dialog_mark::Request),
     SaveDraft(draft_target::Write),
@@ -2529,6 +2530,9 @@ impl TelegramClient {
             ClientCommand::DeleteFolder(id) => folders::handle_delete_folder(self, id),
             ClientCommand::ReorderFolders(order) => folders::handle_reorder_folders(self, order),
             ClientCommand::Scheduled(chat, action) => scheduled::dispatch(self, chat, action),
+            ClientCommand::OpenInboxReply { chat, message_id } => {
+                notifications::inbox::open(self, chat, message_id)
+            }
             ClientCommand::Discussion(target, action) => discussion::dispatch(self, target, action),
             ClientCommand::OpenChat(chat) => {
                 self.pending_notification = None;
@@ -5319,6 +5323,7 @@ impl TelegramClient {
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::DialogMark(request) => request.on_result(self, body),
             PendingRpc::SaveDraft(write) => write.on_result(self, body),
+            PendingRpc::InboxReply(link) => notifications::inbox::receive(self, link, Some(body)),
             PendingRpc::NotificationPeer(link) => notifications::peer(self, link, Some(body)),
             PendingRpc::NotificationThread(link) => {
                 notifications::thread::receive(self, link, Some(body))
@@ -6890,6 +6895,10 @@ impl TelegramClient {
             }
             PendingRpc::DialogMark(request) => {
                 request.fail(self);
+                return;
+            }
+            PendingRpc::InboxReply(link) => {
+                notifications::inbox::receive(self, link, None);
                 return;
             }
             PendingRpc::NotificationThread(link) => {

@@ -31,6 +31,14 @@ pub(in crate::client) fn root(raw: &enums::Message) -> Option<i32> {
 }
 
 pub(super) fn request(c: &mut TelegramClient, link: NotificationLink) -> bool {
+    request_from(c, link, None)
+}
+
+pub(super) fn request_from(
+    c: &mut TelegramClient,
+    link: NotificationLink,
+    context: Option<enums::InputChannel>,
+) -> bool {
     let Target::Message {
         chat: ChatId::Channel(group),
         id,
@@ -47,7 +55,7 @@ pub(super) fn request(c: &mut TelegramClient, link: NotificationLink) -> bool {
         c.pending_notification = Some(link);
         return true;
     }
-    let Some(channel) = c.input_channel_for(group) else {
+    let Some(channel) = c.input_channel_for(group).or(context) else {
         return false;
     };
     let query = functions::channels::GetMessages {

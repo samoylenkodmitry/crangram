@@ -619,7 +619,7 @@ fn ingest_dialog_entries(
     let now_secs = unix_time_secs() as i32;
     let mut top_dates = std::collections::HashMap::with_capacity(messages.len());
     for msg in messages {
-        if let Some((chat, id, date)) = message_date(msg) {
+        if let Some((chat, id, date)) = dialog_message_date(c, msg) {
             top_dates.insert((chat.stable_key(), id), date);
         }
         ingest_message(c, msg, now_secs, MessageOrigin::History);
@@ -1298,9 +1298,11 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             ingest_message(c, &u.message, now_secs, MessageOrigin::Live);
             c.sync.apply_pts(u.pts);
             if let enums::Message::Message(ref m) = u.message {
+                let chat = crate::updates::replies::inbox(m, &c.users)
+                    .unwrap_or_else(|| peer_to_chat_id(&m.peer_id));
                 super::transcribe_translate::maybe_auto_translate_incoming(
                     c,
-                    peer_to_chat_id(&m.peer_id),
+                    chat,
                     i64::from(m.id),
                 );
             }
@@ -1322,7 +1324,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::EditMessage(u) => {
             if let enums::Message::Message(ref m) = u.message {
-                let chat = peer_to_chat_id(&m.peer_id);
+                let chat = crate::updates::replies::inbox(m, &c.users)
+                    .unwrap_or_else(|| peer_to_chat_id(&m.peer_id));
                 let msg_id = i64::from(m.id);
                 invalidate_replaced_media(c, chat, msg_id, m.media.as_ref());
                 if c.transcribe_translate.evict_translation(chat, msg_id) {
@@ -1924,9 +1927,14 @@ fn ingest_profiles(
                     rec.is_contact = prev.is_contact;
                     rec.contact_hint = prev.contact_hint;
                     rec.access_hash = prev.access_hash;
+                    if prev.is_replies() && !rec.is_replies() {
+                        rec.username.clone_from(&prev.username);
+                        rec.usernames.clone_from(&prev.usernames);
+                    }
                 }
-                changed =
-                    rec.contact_hint != prev.contact_hint || rec.is_contact != prev.is_contact;
+                changed = rec.is_replies() != prev.is_replies()
+                    || rec.contact_hint != prev.contact_hint
+                    || rec.is_contact != prev.is_contact;
                 if !changed {
                     rec.contact_policy = prev.contact_policy;
                 }
@@ -1939,8 +1947,15 @@ fn ingest_profiles(
                 super::peer_refresh::invalidate_photo(c, ChatId::User(uid));
             }
             super::bot_management::record_special_bot_user(c, &rec);
-            c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
+            if rec.is_replies()
+                && let Some(dialog) = c.dialogs.get_mut(&chat.stable_key())
+            {
+                dialog.can_post = false;
+                dialog.supports_calls = false;
+                dialog.status_subtitle = rec.chat_subtitle();
+            }
+            c.users.insert(uid, rec);
             if changed && resolving != Some(chat) && c.active_chat == Some(chat) {
                 super::private_text::update(c);
                 super::contact_policy::ensure(c, chat);
@@ -2216,12 +2231,21 @@ pub(super) fn invalidate_replaced_media(
     c.cached_media_keys.remove(&media_blob_key(&thumb_key));
 }
 
+fn dialog_message_date(c: &TelegramClient, msg: &enums::Message) -> Option<(ChatId, i32, i32)> {
+    let (chat, id, date) = message_date(msg)?;
+    let peer = match msg {
+        enums::Message::Message(m) => crate::updates::replies::inbox(m, &c.users).unwrap_or(chat),
+        _ => chat,
+    };
+    Some((peer, id, date))
+}
+
 pub(super) fn visible_message(
     c: &TelegramClient,
     msg: &enums::Message,
     now_secs: i32,
 ) -> Option<crate::updates::ExtractedMessage> {
-    let (chat, id, _) = message_date(msg)?;
+    let (chat, id, _) = dialog_message_date(c, msg)?;
     let restrictions = c
         .restricted_peers
         .get(&chat)
@@ -2337,6 +2361,19 @@ pub(crate) fn ingest_message(
     }
     register_extracted_media(c, &mut extracted);
     super::discussion::on_message(c, msg, &extracted.message, origin);
+    // Nonmembers get the same comment twice. The discussion view consumes the group copy.
+    // The service inbox owns the dialog unread count and notification.
+    if origin == MessageOrigin::Live
+        && let ChatId::Channel(id) = extracted.chat
+        && c.chats
+            .get(&id)
+            .is_some_and(|r| r.left && r.is_megagroup && r.has_discussion)
+        && !c.dialogs.contains_key(&extracted.chat.stable_key())
+        && c.active_chat != Some(extracted.chat)
+        && super::notifications::thread::root(msg).is_some()
+    {
+        return;
+    }
     let mentioned_incoming = matches!(
         msg,
         enums::Message::Message(m) if m.mentioned && !m.out

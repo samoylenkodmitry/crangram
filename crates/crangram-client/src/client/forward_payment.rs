@@ -30,7 +30,7 @@ pub(super) fn start(c: &mut TelegramClient, batch: ForwardBatch) {
     for &chat in &batch.destinations {
         match contact_policy::policy(c, chat) {
             ContactPolicy::Checking if !unresolved.contains(&chat) => unresolved.push(chat),
-            ContactPolicy::Premium | ContactPolicy::Unavailable => {
+            ContactPolicy::Premium | ContactPolicy::Unavailable | ContactPolicy::Replies => {
                 contact_policy::reject(c, chat);
                 return;
             }

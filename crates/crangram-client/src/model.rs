@@ -2782,6 +2782,13 @@ pub enum ClientCommand {
     MoreCalendar(crate::CalendarWindow),
     /// Drops the current window when its owner leaves.
     CloseCalendar(crate::CalendarSource),
+    /// Opens the original comment for a server-delivered copy in the Replies inbox.
+    OpenInboxReply {
+        /// Replies conversation on the active account.
+        chat: ChatId,
+        /// Private inbox message ID, distinct from the group comment ID.
+        message_id: i64,
+    },
     /// Perform an action in a specific channel discussion.
     Discussion(DiscussionTarget, DiscussionAction),
     /// Act on a cloud chat's scheduled messages.

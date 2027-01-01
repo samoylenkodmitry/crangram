@@ -28,6 +28,9 @@ pub(super) fn policy(c: &TelegramClient, chat: ChatId) -> ContactPolicy {
     let Some(user) = c.users.get(&uid) else {
         return ContactPolicy::Free;
     };
+    if user.is_replies() {
+        return ContactPolicy::Replies;
+    }
     if user.is_self || user.is_bot || c.session.user_id == Some(uid) {
         return ContactPolicy::Free;
     }
