@@ -14,6 +14,8 @@ use crate::{ChatId, DirtySlices, notify_settings::TopicAlerts, updates::peer_to_
 pub(super) struct Mutes {
     deadlines: HashMap<(ChatId, Option<i32>), i32>,
     next_expiry: Option<i32>,
+    // A default can mute thousands of dialogs without a per-dialog deadline.
+    category_expiry: Option<i32>,
     // Inherited settings carry no override. Remember the completed read separately.
     known_topics: HashSet<(ChatId, i32)>,
 }
@@ -69,16 +71,25 @@ impl Mutes {
         list
     }
 
+    pub(super) fn schedule_categories(&mut self, deadlines: impl Iterator<Item = i32>, now: i32) {
+        self.category_expiry = deadlines.filter(|&at| at > now && at < i32::MAX).min();
+    }
+
     pub(super) fn next_expiry(&self) -> Option<u64> {
-        self.next_expiry.map(|at| at.max(0) as u64)
+        self.next_expiry
+            .into_iter()
+            .chain(self.category_expiry)
+            .min()
+            .map(|at| at.max(0) as u64)
     }
 
     pub(super) fn has_due_expiry(&self, now: i32) -> bool {
-        self.next_expiry.is_some_and(|deadline| deadline <= now)
+        self.next_expiry()
+            .is_some_and(|deadline| deadline <= now.max(0) as u64)
     }
 
     pub(super) fn prune_expired(&mut self, now: i32) -> (bool, bool) {
-        let mut dialog_expired = false;
+        let mut dialog_expired = self.category_expiry.take_if(|time| *time <= now).is_some();
         let mut topic_expired = false;
         self.deadlines.retain(|&(_, topic), until| {
             if topic.is_none() {

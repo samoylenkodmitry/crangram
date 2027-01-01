@@ -282,7 +282,9 @@ fn category_defaults_guard_unloaded_preserve_untouched_fields_and_support_except
 
     assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
 
-    // 1. Pre-load update must fail locally with zero RPCs.
+    // Startup can load the category before the dialogs. A refresh must also guard writes.
+    app.client
+        .dispatch(ClientCommand::LoadNotifyCategory(NotifyCategory::Users));
     app.client.dispatch(ClientCommand::UpdateNotifySettings {
         target: NotifyTarget::Category(NotifyCategory::Users),
         patch: NotifySettingsPatch {
@@ -291,7 +293,6 @@ fn category_defaults_guard_unloaded_preserve_untouched_fields_and_support_except
         },
     });
     app.client.tick();
-    assert!(app.client.snapshot_ref().notify_settings.error.is_some());
     assert!(lock(&sent_updates).is_empty());
 
     // 2. Load all three category defaults.
@@ -299,7 +300,10 @@ fn category_defaults_guard_unloaded_preserve_untouched_fields_and_support_except
     app.client.tick();
     assert!(app.tick_until(|c| {
         let s = &c.snapshot_ref().notify_settings;
-        s.users.loaded && s.chats.loaded && s.broadcasts.loaded
+        NotifyCategory::ALL.into_iter().all(|category| {
+            let slot = s.category(category);
+            slot.loaded && !slot.loading
+        })
     }));
     {
         let s = &app.client.snapshot_ref().notify_settings;
@@ -455,6 +459,35 @@ fn category_defaults_guard_unloaded_preserve_untouched_fields_and_support_except
         alice
     );
 
+    app.client
+        .dispatch(ClientCommand::ResetPeerNotifyException(alice));
+    app.client.tick();
+    let cleared = &app.client.snapshot_ref().notify_settings;
+    assert_eq!(cleared.exception_reset_busy, None);
+    assert_eq!(cleared.peer.config, cleared.users.config);
+    assert!(cleared.exceptions.is_empty());
+    let change_mute = ClientCommand::UpdateNotifySettings {
+        target: NotifyTarget::Peer(alice),
+        patch: NotifySettingsPatch {
+            mute_preset: Some(NotifyMutePreset::OneHour),
+            ..NotifySettingsPatch::default()
+        },
+    };
+    app.client.dispatch(change_mute);
+    app.client.tick();
+    let changed = &app.client.snapshot_ref().notify_settings;
+    assert!(changed.error.is_none());
+    assert!(changed.peer.config.mute_until > unix_time_secs() as i32);
+    assert_eq!(changed.peer.config.sound, changed.users.config.sound);
+    {
+        let sent = lock(&sent_updates);
+        let (_, wire) = sent.last().expect("mute after clearing the exception");
+        assert!(wire.mute_until.is_some_and(|value| value > 0));
+        assert_eq!(wire.sound, None);
+        assert_eq!(wire.show_previews, None);
+        assert_eq!(wire.stories_muted, None);
+    }
+
     // 7. Reset all notifications clears exceptions and unmutes dialogs.
     app.client.dispatch(ClientCommand::ResetAllNotifySettings);
     app.client.tick();
@@ -476,6 +509,57 @@ fn category_defaults_guard_unloaded_preserve_untouched_fields_and_support_except
             .expect("dialog in the loaded list")
             .muted
     );
+    // The current editor must accept a new patch without reopening it.
+    app.client.dispatch(ClientCommand::UpdateNotifySettings {
+        target: NotifyTarget::Peer(alice),
+        patch: NotifySettingsPatch {
+            show_previews: Some(false),
+            ..NotifySettingsPatch::default()
+        },
+    });
+    app.client.tick();
+    let prefs = &app.client.snapshot_ref().notify_settings;
+    assert!(prefs.error.is_none());
+    assert!(!prefs.peer.config.show_previews);
+    assert_eq!(prefs.peer.config.mute_until, prefs.users.config.mute_until);
+    let sent = lock(&sent_updates);
+    let (_, wire) = sent.last().expect("preview after global reset");
+    assert_eq!(wire.show_previews, Some(false));
+    assert_eq!(wire.mute_until, None);
+}
+
+#[test]
+fn live_settings_win_over_the_boolean_reply_to_an_older_edit() {
+    let mut app = SignedIn::new(|data| {
+        if GetNotifySettings::from_bytes(data).is_ok() {
+            return Reply::Result(super::dialogs::settings(0).to_bytes());
+        }
+        if UpdateNotifySettings::from_bytes(data).is_ok() {
+            let live = types::UpdateShort {
+                update: enums::Update::NotifySettings(types::UpdateNotifySettings {
+                    peer: enums::NotifyPeer::NotifyUsers(types::NotifyUsers),
+                    notify_settings: super::dialogs::settings(i32::MAX),
+                }),
+                date: unix_time_secs() as i32,
+            };
+            return Reply::UpdateAndResult(live.to_bytes(), true.to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client
+        .dispatch(ClientCommand::LoadNotifyCategory(NotifyCategory::Users));
+    app.client.tick();
+    app.client.dispatch(ClientCommand::UpdateNotifySettings {
+        target: NotifyTarget::Category(NotifyCategory::Users),
+        patch: NotifySettingsPatch {
+            mute_preset: Some(NotifyMutePreset::OneHour),
+            ..NotifySettingsPatch::default()
+        },
+    });
+    app.client.tick();
+    let slot = &app.client.snapshot_ref().notify_settings.users;
+    assert_eq!(slot.config.mute_until, i32::MAX);
+    assert!(!slot.busy);
 }
 
 #[test]
@@ -747,7 +831,10 @@ fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction
     // Load Users category default (muted forever: mute_until = i32::MAX).
     app.client
         .dispatch(ClientCommand::LoadNotifyCategory(NotifyCategory::Users));
-    assert!(app.tick_until(|c| c.snapshot_ref().notify_settings.users.loaded));
+    assert!(app.tick_until(|c| {
+        let slot = &c.snapshot_ref().notify_settings.users;
+        slot.loaded && !slot.loading
+    }));
     // Alice inherits muted category default; Bob's explicit unmute override keeps Bob unmuted!
     assert!(
         app.client
@@ -859,6 +946,28 @@ fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction
         );
         q.clear();
     }
+
+    // A preview-only exception inherits the category timer. An explicit unmute does not.
+    let clock = super::offline_composer::AfterReconnect;
+    clock.elapse(std::time::Duration::ZERO);
+    let now = unix_time_secs() as i32;
+    app.client.dispatch(ClientCommand::UpdateNotifySettings {
+        target: NotifyTarget::Category(NotifyCategory::Users),
+        patch: NotifySettingsPatch {
+            mute_preset: Some(NotifyMutePreset::OneHour),
+            ..NotifySettingsPatch::default()
+        },
+    });
+    app.client.tick();
+    let state = app.client.snapshot_ref();
+    assert_eq!(state.notify_settings.peer.config.mute_until, now + 3600);
+    assert!(!state.notify_settings.peer.config.show_previews);
+    assert!(state.dialogs.iter().any(|d| d.id == alice && d.muted));
+    assert!(state.dialogs.iter().any(|d| d.id == bob && !d.muted));
+    assert!(state.dialog_snooze_deadlines.is_empty());
+    clock.elapse(std::time::Duration::from_secs(3600));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().dialogs.iter().all(|d| !d.muted));
 
     // 6. Reset all notifications clears Alice's per-chat preview override -> body restored!
     app.client.dispatch(ClientCommand::ResetAllNotifySettings);
