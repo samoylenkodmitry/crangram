@@ -1091,6 +1091,63 @@ fn effect_draft(date: i32, effect: Option<i64>) -> enums::DraftMessage {
 }
 
 #[test]
+fn rejected_schedule_keeps_the_selected_effect_for_the_next_attempt() {
+    use crangram_client::{ScheduledSend, SendDeliveryMode, schedule_now};
+    let mut app = SignedIn::new(|query| {
+        if let Ok(req) = GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            return dialogs_reply();
+        }
+        if GetAvailableEffects::from_bytes(query).is_ok() {
+            return playback_catalog(32);
+        }
+        if let Ok(req) = SendMessage::from_bytes(query) {
+            assert_eq!(req.effect, Some(FREE_EFFECT_ID));
+            assert!(req.schedule_date.is_some());
+            return Reply::Error(400, "SCHEDULE_TOO_MUCH".into());
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    app.client.dispatch(ClientCommand::LoadMessageEffects);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .available_effects
+            .iter()
+            .any(|e| e.id == FREE_EFFECT_ID)
+    }));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat,
+        text: "Later".into(),
+    });
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(Some(FREE_EFFECT_ID)));
+    app.client.dispatch(ClientCommand::SendText {
+        chat,
+        text: "Later".into(),
+        entities: vec![],
+        reply_to_id: None,
+        quote: None,
+        preview: Default::default(),
+        delivery_mode: SendDeliveryMode::Scheduled(
+            i32::try_from(schedule_now() + 3600).expect("date"),
+        ),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().scheduled_send == ScheduledSend::Failed));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(FREE_EFFECT_ID)
+    );
+}
+
+#[test]
 fn private_drafts_restore_effects_and_sync_a_change_without_echoing_server_updates() {
     use crangram_tl::api::functions::messages::SaveDraft;
     let writes = Arc::new(Mutex::new(Vec::new()));

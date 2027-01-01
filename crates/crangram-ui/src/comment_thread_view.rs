@@ -725,7 +725,7 @@ fn DiscussionPane(
                 vm.get().delivery_mode().value(),
             )));
         }
-        if vm.get().on_submit_composer(group_chat, &text) {
+        if vm.get().on_submit_composer(group_chat, &text, None) {
             composer_state.edit(TextFieldBuffer::clear);
         }
     });

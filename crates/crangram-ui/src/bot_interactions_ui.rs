@@ -405,7 +405,7 @@ pub(crate) fn BotComposerPanel(
                                 palette.accent_text,
                                 Modifier::empty().test_tag(tag.clone()),
                                 move || {
-                                    let _ = vm.get().on_submit_composer(chat, &send_cmd);
+                                    let _ = vm.get().on_submit_composer(chat, &send_cmd, None);
                                     show_commands.set(false);
                                 },
                             );
@@ -762,7 +762,7 @@ fn BotReplyKeyboardPanel(
                                 move || match &kind {
                                     ReplyKeyboardButtonKind::Text => {
                                         notice.set(None);
-                                        let _ = vm.get().on_submit_composer(chat, &label);
+                                        let _ = vm.get().on_submit_composer(chat, &label, None);
                                         if single_use {
                                             vm.get().on_dismiss_reply_keyboard(chat);
                                         }

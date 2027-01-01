@@ -219,21 +219,16 @@ fn consume_draft_effect(c: &mut TelegramClient, chat: ChatId, id: i64) {
 pub(crate) fn consume_selected_effect(
     c: &mut TelegramClient,
     chat: ChatId,
-    message_id: Option<i64>,
+    message_id: i64,
     effect_id: Option<i64>,
     now_ms: u64,
 ) {
     let Some(id) = effect_id else {
         return;
     };
-    if let Some(message_id) = message_id {
-        // Immediate sends clear the composer and persist its entire state once.
-        record_message_effect(c, chat, message_id, id);
-        if c.active_chat == Some(chat) {
-            trigger_effect_burst(c, chat, message_id, id, now_ms);
-        }
-    } else {
-        consume_draft_effect(c, chat, id);
+    record_message_effect(c, chat, message_id, id);
+    if c.active_chat == Some(chat) {
+        trigger_effect_burst(c, chat, message_id, id, now_ms);
     }
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }

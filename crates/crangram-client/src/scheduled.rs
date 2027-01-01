@@ -479,6 +479,8 @@ pub enum ScheduledSend {
     Pending,
     /// Telegram accepted the text.
     Confirmed,
+    /// Telegram accepted the text after a newer draft or conflict arrived.
+    ConfirmedWithNewDraft,
     /// The composer must retain the text.
     Failed,
 }

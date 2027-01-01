@@ -470,7 +470,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Stage a delivery time | Tested | The calendar waits for Send before submission. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Stage a delivery time | Tested | The calendar waits for Send before submission. The composer saves the draft before dispatch. A late receipt keeps [retyped or reformatted text](crates/crangram-client/tests/transfers/topic_actions.rs). A rejected schedule keeps the [selected effect](crates/crangram-client/tests/transfers/effects_dice_emoji.rs). | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Send when a contact returns online | Tested | The option requires a private human chat with visible presence. | [Client](crates/crangram-client/tests/scheduled.rs) |
 | Wait for server confirmation | Tested | A matching queue update confirms scheduled text. A response for another chat or an ordinary send cannot confirm queuing. | [Client](crates/crangram-client/tests/scheduled.rs) |
 | Keep scheduled messages out of live history | Tested | The client separates scheduled link previews from live posts. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |

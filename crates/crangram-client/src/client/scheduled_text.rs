@@ -22,12 +22,17 @@ pub(super) fn send(
     }
     match req.submit(&mut c.link) {
         Ok((id, text)) => {
+            let target = DraftTarget::active(c, chat);
+            let owns_draft = target.conflict(c).is_none()
+                && target.text(c).is_none_or(|draft| {
+                    draft.trim() == text || crate::parse_markdown(draft.trim()).text == text
+                });
             c.pending_rpcs.insert(
                 id,
                 PendingRpc::ScheduleText {
-                    target: DraftTarget::active(c, chat),
+                    target,
                     delivery,
-                    text,
+                    revision: owns_draft.then(|| target.revision(c)),
                 },
             );
             c.scheduled_send = ScheduledSend::Pending;
@@ -54,7 +59,7 @@ pub(super) fn on_result(
     c: &mut TelegramClient,
     target: DraftTarget,
     delivery: crate::SendDeliveryMode,
-    text: &str,
+    revision: Option<u64>,
     body: &[u8],
     now_ms: u64,
 ) {
@@ -67,14 +72,16 @@ pub(super) fn on_result(
         );
         return;
     };
-    // Switching chats can persist newer edits before Telegram replies.
-    if target.text(c).is_some_and(|draft| {
-        draft.trim() == text || crate::parse_markdown(draft.trim()).text == text
-    }) {
+    let unchanged = revision == Some(target.revision(c)) && target.conflict(c).is_none();
+    if unchanged {
         target.clear(c);
     }
     if target.is_active(c) {
-        c.scheduled_send = ScheduledSend::Confirmed;
+        c.scheduled_send = if unchanged {
+            ScheduledSend::Confirmed
+        } else {
+            ScheduledSend::ConfirmedWithNewDraft
+        };
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     }
     c.status_banner = Some(
