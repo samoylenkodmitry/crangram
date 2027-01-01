@@ -17,6 +17,7 @@ pub struct RoundVideoCapture {
     elapsed: Duration,
     last_event: Option<Duration>,
     interval: Duration,
+    audio: super::round_audio::MicrophoneTrack,
 }
 
 impl Default for RoundVideoCapture {
@@ -27,6 +28,7 @@ impl Default for RoundVideoCapture {
             elapsed: Duration::ZERO,
             last_event: None,
             interval: Self::LIMIT / SLOTS / 2,
+            audio: Default::default(),
         }
     }
 }
@@ -38,6 +40,23 @@ impl RoundVideoCapture {
     /// Starts a fresh camera segment after a pause or interruption.
     pub fn resume(&mut self) {
         self.last_event = None;
+    }
+
+    /// Starts a microphone segment at the current camera time. The caller owns
+    /// the foreground permission and must stop on pause or loss of access.
+    pub fn start_microphone(&mut self) -> Result<(), crate::ClientError> {
+        self.audio.start(self.elapsed)
+    }
+
+    /// Finishes the microphone segment without discarding earlier sound.
+    pub fn stop_microphone(&mut self) {
+        self.audio.stop();
+    }
+
+    /// Shares the captured mono 48 kHz samples with the video encoder.
+    #[must_use]
+    pub fn audio_snapshot(&self) -> Arc<Vec<f32>> {
+        self.audio.snapshot()
     }
 
     /// Accepts a camera publication and its monotonic arrival time. The camera
@@ -52,6 +71,7 @@ impl RoundVideoCapture {
                 .saturating_add(now.saturating_sub(last))
                 .min(Self::LIMIT);
         }
+        self.audio.drain();
         if self.elapsed == Self::LIMIT {
             return Ok(());
         }

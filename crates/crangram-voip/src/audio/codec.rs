@@ -37,6 +37,12 @@ impl VoiceEncoder {
         Ok(Self { inner })
     }
 
+    /// Number of leading samples to trim at 48 kHz when muxing a recording.
+    #[must_use]
+    pub fn lookahead(&self) -> usize {
+        self.inner.lookahead()
+    }
+
     /// Sets the target bitrate in bits per second, clamped to Opus's valid mono range.
     pub fn set_bitrate_bps(&mut self, bps: i32) {
         self.inner.bitrate_bps = bps.clamp(MIN_BITRATE_BPS, MAX_BITRATE_BPS);

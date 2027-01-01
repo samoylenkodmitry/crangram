@@ -1,12 +1,14 @@
 // In-chat circular round video note recorder backed by Cranpose's cross-platform
 // camera service (`rememberCameraFrames`, `rememberCameraLenses`, `start_camera`)
-// and pure-Rust H.264 MP4 muxing (`encode_round_video_mp4`) (`README.md:642`).
+// and pure-Rust H.264 and Opus muxing.
 
 use std::{cell::RefCell, time::Duration};
 
 use coroflow::{Dispatchers, with_context};
 use crangram_client::{
-    ROUND_VIDEO_EDGE_PX, camera_capture::RoundVideoCapture, encode_round_video_mp4, model::ChatId,
+    ROUND_VIDEO_EDGE_PX,
+    camera_capture::{RoundVideoCapture, encode_round_video_with_audio},
+    model::ChatId,
 };
 use cranpose::{
     prelude::{
@@ -19,13 +21,15 @@ use cranpose::{
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, rememberHandle};
 use cranpose_services::{
-    CameraState, LensFacing, camera, camera_state, monotonic_nanos, rememberCameraFrames,
-    rememberCameraLenses, rememberCameraState, start_camera, stop_camera,
+    LensFacing, MicrophonePermission, camera, camera_state, monotonic_nanos, rememberCameraFrames,
+    rememberCameraLenses, rememberCameraState, rememberMicrophonePermission, start_camera,
+    stop_camera,
 };
 
 use crate::{
     call_view::{PreviewMirror, crop_src_rect, downscale_camera_frame},
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    microphone_control::{OnMicrophoneRevoked, rememberMicrophoneControl},
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButtonEnabled, format_duration},
@@ -116,6 +120,44 @@ pub(crate) fn RoundVideoRecorderBar(
         })
     });
 
+    let permission = rememberMicrophonePermission().get();
+    let mic_enabled = rememberMutableStateOf(|| permission == MicrophonePermission::Granted);
+    let mic_live = rememberMutableStateOf(|| false);
+    let mic = rememberMicrophoneControl((chat_id, generation, capturing), move || {
+        if capturing && !cancelled.get_non_reactive() && !paused.get_non_reactive() {
+            mic_enabled.set(true);
+            error_msg.set(None);
+        }
+    });
+    OnMicrophoneRevoked(move || {
+        mic_enabled.set(false);
+        captured.get().borrow_mut().stop_microphone();
+    });
+    // Open audio only after the first image. A busy camera must never start
+    // the microphone. Disposing this effect also covers navigation and lock.
+    let recording_sound = capturing
+        && owns_camera.get()
+        && has_frames.get()
+        && cam_state.is_running()
+        && mic_enabled.get()
+        && permission == MicrophonePermission::Granted;
+    DisposableEffect(recording_sound, move |_| {
+        let recording = captured.get();
+        if recording_sound {
+            let result = recording.borrow_mut().start_microphone();
+            match result {
+                Ok(()) => mic_live.set(true),
+                Err(err) => {
+                    mic_enabled.set(false);
+                    error_msg.set(Some(format!("Microphone off. {err}")));
+                }
+            }
+        }
+        DisposableEffectResult::new(move || {
+            recording.borrow_mut().stop_microphone();
+            mic_live.set(false);
+        })
+    });
     CollectEvents(
         rememberCameraFrames(),
         (capturing, generation, active_facing),
@@ -157,9 +199,14 @@ pub(crate) fn RoundVideoRecorderBar(
         let Some((visit, destination)) = request else {
             return;
         };
-        let frames = captured.get().borrow().snapshot();
+        let (frames, sound) = {
+            let recording = captured.get();
+            let mut note = recording.borrow_mut();
+            note.stop_microphone();
+            (note.snapshot(), note.audio_snapshot())
+        };
         let outcome = with_context(&Dispatchers::default_pool(), async move {
-            encode_round_video_mp4(&frames, ROUND_VIDEO_EDGE_PX)
+            encode_round_video_with_audio(&frames, ROUND_VIDEO_EDGE_PX, &sound)
         })
         .await;
         if cancelled.get_non_reactive() {
@@ -194,6 +241,16 @@ pub(crate) fn RoundVideoRecorderBar(
         }
     });
 
+    let sound_on = mic_live.get() && recording_sound;
+    let sound_status = if is_encoding {
+        "Saving note"
+    } else if paused.get() || interrupted {
+        "Mic paused"
+    } else if sound_on {
+        "Mic on"
+    } else {
+        "Mic off"
+    };
     let has_multiple_lenses = lenses_state.lenses.len() >= 2;
     let lens_label = match active_facing {
         LensFacing::Front => "Front",
@@ -204,8 +261,7 @@ pub(crate) fn RoundVideoRecorderBar(
     let progress = (elapsed_secs.get() as f32 / MAX_ROUND_SECS as f32).clamp(0.0, 1.0);
     let is_paused = paused.get() || interrupted;
     let can_flip = has_multiple_lenses && capturing && owns_camera.get();
-    let cam_unavailable =
-        capturing && (!owns_camera.get() || matches!(cam_state, CameraState::Failed(_)));
+    let cam_unavailable = capturing && (!owns_camera.get() || !cam_state.is_active());
 
     Column(
         Modifier::empty()
@@ -251,7 +307,7 @@ pub(crate) fn RoundVideoRecorderBar(
                                 text_style(13.0, FontWeight::BOLD, palette.text_primary),
                             );
                             Text(
-                                format!("{lens_label} camera · Video only"),
+                                format!("{lens_label} camera · {sound_status}"),
                                 Modifier::empty().test_tag("round-video-lens-status"),
                                 text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
                             );
@@ -271,6 +327,30 @@ pub(crate) fn RoundVideoRecorderBar(
                             }
                         },
                     );
+                    if capturing && !cam_unavailable {
+                        let (icon, label) = if sound_on {
+                            (IconKind::Mic, "Mute video note")
+                        } else if permission == MicrophonePermission::Granted {
+                            (IconKind::MicOff, "Unmute video note")
+                        } else {
+                            (mic.icon(), mic.label("Enable video note microphone"))
+                        };
+                        VectorIconButtonWithModifier(
+                            icon,
+                            IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
+                            Modifier::empty()
+                                .test_tag("round-video-microphone")
+                                .content_description(label),
+                            move || {
+                                if sound_on {
+                                    captured.get().borrow_mut().stop_microphone();
+                                    mic_enabled.set(false);
+                                } else {
+                                    mic.press();
+                                }
+                            },
+                        );
+                    }
                     let close_btn = close_row.clone();
                     VectorIconButtonWithModifier(
                         IconKind::Close,

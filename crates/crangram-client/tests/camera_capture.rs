@@ -50,6 +50,57 @@ fn round_video_encodes_playable_square_h264_mp4_with_avcc_config() {
 }
 
 #[test]
+fn round_video_keeps_a_decodable_microphone_track_for_exactly_the_picture_duration() {
+    use crangram_client::camera_capture::encode_round_video_with_audio;
+    use crangram_voip::audio::{FRAME_SAMPLES_20MS, OPUS_SAMPLE_RATE, VoiceDecoder};
+
+    let frames = [
+        solid_frame(64, 64, [127, 128, 130, 255], 0),
+        solid_frame(64, 64, [128, 128, 130, 255], 100),
+    ];
+    let samples: Vec<f32> = (0..OPUS_SAMPLE_RATE / 10)
+        .map(|i| (i as f32 * 0.05).sin() * 0.4)
+        .collect();
+    let encoded = encode_round_video_with_audio(&frames, 64, &samples).expect("camera and mic");
+    let mut reader = Mp4Reader::open(Cursor::new(encoded.bytes)).expect("note container");
+    let audio = reader
+        .tracks()
+        .iter()
+        .find(|track| track.kind == TrackKind::Audio)
+        .expect("round notes with sound need a second track");
+    assert_eq!(audio.timescale, OPUS_SAMPLE_RATE);
+    let Codec::Opus { config } = &audio.codec else {
+        panic!("missing Opus configuration");
+    };
+    assert_eq!(config.channels, 1);
+    assert_eq!(
+        audio.edit_list[0].media_time,
+        Some(u64::from(config.pre_skip))
+    );
+    let video = reader
+        .tracks()
+        .iter()
+        .find(|track| track.kind == TrackKind::Video)
+        .expect("picture track");
+    assert_eq!(
+        audio.edit_list[0].segment_duration,
+        u64::from(video.timescale) / 5
+    );
+    let (id, count) = (audio.id, audio.sample_count);
+    let mut decoder = VoiceDecoder::new().expect("decoder");
+    let mut pcm = [0.0; FRAME_SAMPLES_20MS];
+    let mut audible = false;
+    for index in 0..count {
+        let packet = reader.read_sample(id, index).expect("audio sample");
+        let n = decoder
+            .decode_frame(&packet.data, &mut pcm)
+            .expect("voice packet");
+        audible |= pcm[..n].iter().any(|sample| sample.abs() > 0.01);
+    }
+    assert!(audible, "a microphone recording must not decode to silence");
+}
+
+#[test]
 fn one_minute_video_survives_the_old_thirty_second_cutoff_and_a_long_pause() {
     use std::time::Duration;
 

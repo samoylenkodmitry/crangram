@@ -4,6 +4,7 @@
 //! Cranpose supplies upright frames. The pure-Rust baseline encoder writes
 //! the H.264 track through the ISO-BMFF muxer.
 
+mod round_audio;
 mod round_video;
 use std::io::Cursor;
 
@@ -130,12 +131,23 @@ pub fn encode_round_video_mp4(
     frames: &[CapturedRgbaFrame],
     edge_px: u32,
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
+    encode_round_video_with_audio(frames, edge_px, &[])
+}
+
+/// Encodes a circular video note with synchronized mono 48 kHz microphone PCM.
+/// An empty slice produces a video-only file for a muted recording.
+pub fn encode_round_video_with_audio(
+    frames: &[CapturedRgbaFrame],
+    edge_px: u32,
+    microphone: &[f32],
+) -> Result<EncodedCameraVideo, CameraCaptureError> {
     let aligned_edge = (edge_px.clamp(64, 384) / 16) * 16;
     encode_h264_mp4(
         frames,
         aligned_edge,
         aligned_edge,
         Some(RoundVideoCapture::LIMIT),
+        microphone,
     )
 }
 
@@ -148,7 +160,7 @@ pub fn encode_story_video_mp4(
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
     let aligned_w = (target_w.clamp(64, 384) / 16) * 16;
     let aligned_h = (target_h.clamp(64, 384) / 16) * 16;
-    encode_h264_mp4(frames, aligned_w, aligned_h, None)
+    encode_h264_mp4(frames, aligned_w, aligned_h, None, &[])
 }
 
 /// Composites a primary camera frame with an optional secondary (front/back) PiP
@@ -268,6 +280,7 @@ fn encode_h264_mp4(
     target_w: u32,
     target_h: u32,
     limit: Option<std::time::Duration>,
+    microphone: &[f32],
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
     if frames.is_empty() {
         return Err(CameraCaptureError::NoFrames);
@@ -378,6 +391,10 @@ fn encode_h264_mp4(
             edit_list: Vec::new(),
         })
         .map_err(|err| CameraCaptureError::EncodeFailed(err.to_string()))?;
+
+    if !microphone.is_empty() {
+        round_audio::write_track(&mut writer, microphone, total_ms)?;
+    }
 
     for (data, duration, is_sync) in &samples {
         writer
