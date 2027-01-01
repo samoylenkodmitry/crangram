@@ -46,6 +46,7 @@ pub(super) fn mixed(bytes: Vec<u8>, id: u64, at_ms: i64) -> Option<BroadcastPart
         rotation: 0,
         media: bytes.into(),
         channels: Some(channels),
+        companion: None,
         video: None,
     })
 }
@@ -93,5 +94,6 @@ pub(super) fn decode(
         media: SharedBytes::new(&body[start..]),
         video: None,
         channels: None,
+        companion: None,
     })
 }

@@ -417,6 +417,8 @@ pub enum BroadcastSource {
     /// Follow the active presentation or the most recently active camera.
     #[default]
     Auto,
+    /// Show the active presentation or speaker next to a second participant.
+    Pair,
     /// Only fetch the mixed room audio.
     AudioOnly,
     /// Follow this participant's camera.
@@ -457,6 +459,8 @@ pub struct BroadcastPart {
     pub media: crate::SharedBytes,
     /// Publisher video for this timestamp, if available.
     pub video: Option<BroadcastVideo>,
+    /// Second publisher for the split view, on the same audio clock.
+    pub companion: Option<BroadcastVideo>,
     /// Room-specific channel assignment for this second only.
     pub(crate) channels: Option<crangram_voip::audio::BroadcastChannels>,
 }

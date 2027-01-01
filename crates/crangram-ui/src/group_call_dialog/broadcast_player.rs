@@ -70,6 +70,7 @@ fn Sources(
 ) {
     let mut choices = vec![
         (BroadcastSource::Auto, "Auto".to_owned()),
+        (BroadcastSource::Pair, "Two speakers".to_owned()),
         (BroadcastSource::AudioOnly, "Audio only".to_owned()),
     ];
     for p in &room.participants {
@@ -222,7 +223,36 @@ fn StreamFrame(
         vm.get().on_part_ended(id);
     });
     let failed = rememberPlayerError(&player).read(Option::is_some);
-    cranpose::KeepScreenOn(!failed && playback.current.is_some());
+    let playing = rememberIsPlaying(&player).value();
+    let paused = rememberMutableStateOf(|| false);
+    cranpose::KeepScreenOn(playing && !failed);
+    if playback.current.is_some() {
+        let control = player.clone();
+        PillButton(
+            if failed {
+                "Retry playback"
+            } else if playing {
+                "Pause"
+            } else {
+                "Play"
+            }
+            .into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            Modifier::empty().test_tag("group-call-playback-toggle"),
+            move || {
+                paused.set(playing);
+                if playing {
+                    control.pause();
+                } else {
+                    if failed {
+                        control.prepare();
+                    }
+                    control.play();
+                }
+            },
+        );
+    }
     if failed || playback.current.is_none() {
         Text(
             if failed {
@@ -235,7 +265,33 @@ fn StreamFrame(
         );
     }
     if let Some(mut current) = playback.current {
-        if let Some(video) = current.video.take() {
+        if let Some(companion) = current.companion.take() {
+            let primary = current.video.take();
+            let clock = player.clone();
+            cranpose::prelude::Row(
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("group-call-pair"),
+                cranpose::prelude::RowSpec::new(),
+                move || {
+                    for track in primary.iter().chain(std::iter::once(&companion)) {
+                        let track = track.clone();
+                        let master = clock.clone();
+                        key(track.id, move || {
+                            let media = track.clone();
+                            let audio = master.clone();
+                            cranpose::prelude::Box(
+                                Modifier::empty().weight(1.0),
+                                cranpose::prelude::BoxSpec::new(),
+                                move || {
+                                    PublisherFrame(audio.clone(), media.clone(), palette);
+                                },
+                            );
+                        });
+                    }
+                },
+            );
+        } else if let Some(video) = current.video.take() {
             let clock = player.clone();
             key(video.id, move || {
                 PublisherFrame(clock.clone(), video.clone(), palette)
@@ -266,7 +322,9 @@ fn StreamFrame(
                 }
                 if start {
                     player.prepare();
-                    player.play();
+                    if !paused.get_non_reactive() {
+                        player.play();
+                    }
                 }
             },
         );
