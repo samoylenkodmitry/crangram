@@ -68,6 +68,15 @@ pub(crate) fn active_delivery_label(timestamp: i32) -> String {
     })
 }
 
+pub(crate) fn previous_label(at: i32, offset: i32) -> Option<String> {
+    let lifecycle = cranpose::prelude::local_lifecycle_state().current();
+    rememberKeyed((at, offset, lifecycle), |_| {
+        let at = i64::from(at);
+        (local_utc_offset_secs(at) != offset)
+            .then(|| format!("Originally {}", wall_label(at + i64::from(offset), offset)))
+    })
+}
+
 pub(crate) fn delivery_label(timestamp: i32) -> String {
     label(i64::from(timestamp))
 }
@@ -95,8 +104,19 @@ pub(crate) fn SchedulePicker(
     on_cancel: impl Fn() + Copy + 'static,
     on_pick: impl Fn(i32) + Copy + 'static,
 ) {
+    SchedulePickerAtOffset(initial, None, palette, on_cancel, on_pick);
+}
+
+#[composable]
+pub(crate) fn SchedulePickerAtOffset(
+    initial: Option<i32>,
+    original_offset: Option<i32>,
+    palette: CrangramPalette,
+    on_cancel: impl Fn() + Copy + 'static,
+    on_pick: impl Fn(i32) + Copy + 'static,
+) {
     PickerDialog(palette, on_cancel, move |panel| {
-        PickerBody(panel, initial, palette, on_cancel, on_pick);
+        PickerBody(panel, initial, original_offset, palette, on_cancel, on_pick);
     });
 }
 
@@ -217,6 +237,7 @@ pub(crate) fn PickerDialog(
 fn PickerBody(
     panel: Modifier,
     initial: Option<i32>,
+    original_offset: Option<i32>,
     palette: CrangramPalette,
     on_cancel: impl Fn() + Copy + 'static,
     on_pick: impl Fn(i32) + Copy + 'static,
@@ -229,7 +250,13 @@ fn PickerBody(
         || (now.div_euclid(MINUTE) + 2) * MINUTE,
         i64::from,
     );
-    let original_wall = remember(|| utc_to_local_secs(start)).with(|local| *local);
+    let original_wall = remember(|| {
+        let offset = original_offset.unwrap_or_else(|| local_utc_offset_secs(start));
+        start + i64::from(offset)
+    })
+    .with(|local| *local);
+    let seconds = original_wall.rem_euclid(MINUTE);
+    let original_minute = original_wall - seconds;
     let (day, hour, minute) = parts(original_wall);
     let calendar = rememberLiquidDatePickerState(Some(day), today);
     let time = rememberLiquidTimePickerState(hour, minute, None);
@@ -255,8 +282,23 @@ fn PickerBody(
             let choice =
                 |rules: Option<LocalTimeResolution>| occurrence(rules?, wall?, preferred.get());
             let at = choice(resolution);
-            let previous = choice(first);
-            let changed = first != resolution;
+            // A confirmed row may first reopen after the process and time zone both changed.
+            let original = start - seconds;
+            let original_moved = wall == Some(original_minute)
+                && match resolution {
+                    Some(LocalTimeResolution::Exact(at)) => at != original,
+                    Some(LocalTimeResolution::Ambiguous { earlier, later }) => {
+                        earlier != original && later != original
+                    }
+                    Some(LocalTimeResolution::Skipped { .. }) => true,
+                    None => false,
+                };
+            let previous = if original_moved {
+                Some(original)
+            } else {
+                choice(first)
+            };
+            let changed = original_moved || first != resolution;
             let skipped = matches!(resolution, Some(LocalTimeResolution::Skipped { .. }));
             let title = wall.zip(at).map_or_else(
                 || {
@@ -315,7 +357,14 @@ fn PickerBody(
             }
             if changed {
                 Text(
-                    "Time zone changed. Check the new time.",
+                    if original_moved {
+                        format!(
+                            "Time zone changed. Originally {}",
+                            wall_label(original_wall, (original_wall - start) as i32)
+                        )
+                    } else {
+                        "Time zone changed. Check the new time.".to_owned()
+                    },
                     Modifier::empty().test_tag("schedule-zone-change"),
                     text_style(13.0, FontWeight::MEDIUM, palette.danger_red),
                 );
@@ -380,10 +429,9 @@ fn PickerBody(
                                         displayed.set(Some(current));
                                         return;
                                     }
-                                    // Preserve seconds on an unchanged server timestamp.
-                                    let send_at = if utc == start - original_wall.rem_euclid(MINUTE)
-                                    {
-                                        start
+                                    // The wheels edit minutes. Keep the original precision for both zone choices.
+                                    let send_at = if utc == original || local == original_minute {
+                                        utc + seconds
                                     } else {
                                         utc
                                     };

@@ -455,6 +455,7 @@ pub(super) fn on_history(c: &mut TelegramClient, id: i64, body: &[u8]) {
                 "Telegram did not confirm the new schedule. Refresh before retrying.".into(),
             );
         }
+        super::schedule_offsets::reconcile(c, &coverage);
         scheduled_edits::reconcile(c, coverage);
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     } else {
@@ -480,11 +481,13 @@ pub(super) fn on_change(c: &mut TelegramClient, id: i64, body: &[u8], now_ms: u6
 }
 
 pub(super) fn on_update(c: &mut TelegramClient, update: &enums::Update) {
+    super::schedule_offsets::on_update(c, update);
     scheduled_edits::on_update(c, update);
     if let Some(session) = &mut c.outbox
         && Arc::make_mut(&mut session.view).apply_update(update)
     {
         session.changed_during_load |= session.view.status == OutboxStatus::Loading;
+        super::schedule_offsets::reconcile(c, &scheduled_edits::Coverage::Partial);
         scheduled_edits::reconcile(c, scheduled_edits::Coverage::Partial);
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     }

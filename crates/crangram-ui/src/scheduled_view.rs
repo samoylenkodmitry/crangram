@@ -117,8 +117,9 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                     ScheduleDate::WhenOnline => None,
                 };
                 key(row.id, || {
-                    SchedulePicker(
+                    crate::schedule_picker::SchedulePickerAtOffset(
                         initial,
+                        row.original_offset,
                         palette,
                         move || vm.get().on_select(None),
                         move |at| vm.get().on_confirm(Some(at)),
@@ -418,6 +419,10 @@ fn ScheduledRow(
     vm: Handle<OutboxViewModel>,
 ) {
     let date = schedule_label(row.date, row.repeat_period);
+    let original = match (row.date, row.original_offset) {
+        (ScheduleDate::At(at), Some(offset)) => crate::schedule_picker::previous_label(at, offset),
+        _ => None,
+    };
     Column(
         crate::glass::row(
             Modifier::empty()
@@ -434,6 +439,13 @@ fn ScheduledRow(
                 Modifier::empty(),
                 text_style(13.0, FontWeight::SEMI_BOLD, palette.accent_text),
             );
+            if let Some(label) = &original {
+                Text(
+                    label.clone(),
+                    Modifier::empty().test_tag(format!("scheduled-original-{}", row.id.0)),
+                    text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                );
+            }
             Text(
                 row.text.to_string(),
                 Modifier::empty(),

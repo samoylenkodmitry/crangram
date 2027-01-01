@@ -102,6 +102,52 @@ impl TelegramClient {
     }
 }
 
+// A queued provider event can outlive its receipt, permission or account.
+pub(super) fn upload(
+    c: &mut TelegramClient,
+    account: AccountKey,
+    chat: ChatId,
+    id: i64,
+    captured_ms: u64,
+) {
+    use cranpose_services::{LocationPermission, location, location_permission, unix_time_ms};
+    let now = unix_time_ms();
+    if !c.link.is_ready()
+        || c.session.account_key() != Some(account)
+        || captured_ms > now
+        || !c
+            .device_locations
+            .active(account, (now / 1_000) as i64)
+            .any(|(target, msg, sent, _)| {
+                target == chat && msg == id && captured_ms / 1_000 >= sent.unsigned_abs()
+            })
+        || location_permission() != LocationPermission::Granted
+    {
+        return;
+    }
+    let Some(fix) = location()
+        .live_fix()
+        .filter(|f| f.timestamp_ms == captured_ms)
+    else {
+        return;
+    };
+    let heading = fix.heading_deg.filter(|deg| deg.is_finite()).map(|deg| {
+        let angle = (deg.round() as i32).rem_euclid(360);
+        if angle == 0 { 360 } else { angle }
+    });
+    super::location_contact::handle_update_live_location(
+        c,
+        chat,
+        id,
+        crate::LiveLocationAction::Update {
+            lat: fix.latitude,
+            lon: fix.longitude,
+            heading,
+            proximity_radius: None,
+        },
+    );
+}
+
 fn persist(c: &mut TelegramClient) {
     let Some(owner) = c.device_locations.owner else {
         return;

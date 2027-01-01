@@ -26,6 +26,19 @@ pub fn CrangramPreview(snapshot: AppSnapshot, overlays: PreviewOverlays) {
     crate::app::render_snapshot_preview(snapshot, overlays);
 }
 
+/// A local send receipt for an offline preview of live location sharing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PreviewLocation {
+    /// Recipient of the confirmed share.
+    pub chat: crangram_client::ChatId,
+    /// Message ID from Telegram.
+    pub message_id: i64,
+    /// Original server date in Unix seconds.
+    pub sent: i64,
+    /// End of the share in Unix seconds, or no deadline.
+    pub expires: Option<i64>,
+}
+
 type CommandFeedback = Rc<dyn Fn(&ClientCommand) -> DispatchFeedback>;
 
 /// Optional observer for commands emitted by the offline preview.
@@ -35,6 +48,7 @@ pub struct PreviewCommands {
     observer: Option<Rc<dyn Fn(ClientCommand)>>,
     feedback: Option<CommandFeedback>,
     pub(crate) app_lock: Option<crangram_client::AppLock>,
+    pub(crate) locations: Option<StateFlow<Vec<PreviewLocation>>>,
     pub(crate) snapshots: Option<StateFlow<AppSnapshot>>,
     pub(crate) storage: Option<StateFlow<Arc<StorageUsage>>>,
     pub(crate) glass: MutableStateFlow<String>,
@@ -48,6 +62,7 @@ impl Default for PreviewCommands {
             feedback: None,
             app_lock: None,
             snapshots: None,
+            locations: None,
             storage: None,
             glass: MutableStateFlow::new(String::new()),
             appearance: MutableStateFlow::new(String::new()),
@@ -75,6 +90,13 @@ impl PreviewCommands {
     #[must_use]
     pub fn with_storage_usage(mut self, usage: StateFlow<Arc<StorageUsage>>) -> Self {
         self.storage = Some(usage);
+        self
+    }
+
+    /// Supplies confirmed shares independent of the visible conversation.
+    #[must_use]
+    pub fn with_live_shares(mut self, locations: StateFlow<Vec<PreviewLocation>>) -> Self {
+        self.locations = Some(locations);
         self
     }
 

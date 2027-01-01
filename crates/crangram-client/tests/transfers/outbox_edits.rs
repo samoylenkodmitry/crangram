@@ -429,3 +429,57 @@ fn received_edits_and_protected_items_do_not_offer_retry_after_restart() {
         assert!(restored.body.expect("body").recovery.is_none());
     }
 }
+
+#[test]
+fn restart_retains_the_first_zone_only_for_the_same_delivery() {
+    use cranpose_services::{
+        ClockProvider, clear_platform_clock, set_platform_clock, unix_time_ms,
+    };
+    struct Zone(u64, i32);
+    impl ClockProvider for Zone {
+        fn unix_time_ms(&self) -> u64 {
+            self.0
+        }
+        fn monotonic_nanos(&self) -> u64 {
+            self.0 * 1_000_000
+        }
+        fn local_utc_offset_secs(&self, _: i64) -> Option<i32> {
+            Some(self.1)
+        }
+    }
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            clear_platform_clock();
+        }
+    }
+    for retimed in [false, true] {
+        let at = i32::try_from(schedule_now() + 3600).expect("later");
+        let mut original = message(12, at, "Original", TOPIC);
+        content(&mut original).out = true;
+        let mut app = forum_with(move |query| {
+            if messages::GetScheduledHistory::from_bytes(query).is_ok() {
+                return history(&original);
+            }
+            if messages::EditMessage::from_bytes(query).is_ok() {
+                if retimed {
+                    content(&mut original).date += DAY;
+                }
+                return Reply::Disconnect;
+            }
+            Reply::Silence
+        });
+        let now = unix_time_ms();
+        let _restore = Restore;
+        set_platform_clock(Arc::new(Zone(now, 3600)));
+        let first = open(&mut app);
+        assert_eq!(first.original_offset, Some(3600));
+        edit(&mut app, &first, "Local change");
+        set_platform_clock(Arc::new(Zone(now, -7200)));
+        let reopened = restart_and_open(&mut app);
+        assert_eq!(
+            reopened.original_offset,
+            Some(if retimed { -7200 } else { 3600 })
+        );
+    }
+}

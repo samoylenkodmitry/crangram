@@ -483,6 +483,7 @@ fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
         queue.status = OutboxStatus::Ready;
         queue.messages.push(ScheduledMessage {
             id: ScheduledId(6),
+            original_offset: None,
             date: ScheduleDate::At(100),
             text: "Reminder".into(),
             body: None,

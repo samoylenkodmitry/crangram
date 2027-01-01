@@ -28,6 +28,7 @@ use crate::{
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
+pub(crate) const SCHEDULE_OFFSETS: &str = "schedule_offsets_v1";
 pub(crate) const DEVICE_LOCATIONS: &str = "device_locations_v1";
 pub(crate) const CONTACT_RECEIPTS: &str = "contacts_imported_v1";
 
@@ -684,6 +685,7 @@ pub fn clear_account_blobs(
         "contacts_sync_opt_in",
         CONTACT_RECEIPTS,
         DEVICE_LOCATIONS,
+        SCHEDULE_OFFSETS,
     ];
     let secret_ids: Vec<i32> = load_secrets_at_key(&account_blob_key(key, SECRETS_KEY))
         .unwrap_or_default()

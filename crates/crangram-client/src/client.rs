@@ -131,6 +131,7 @@ mod revocation;
 mod rich_documents;
 mod ringtone_files;
 mod ringtones;
+mod schedule_offsets;
 mod scheduled;
 mod scheduled_edits;
 mod sponsored;
@@ -1724,6 +1725,7 @@ pub struct TelegramClient {
     pub(crate) channel_pts: HashMap<i64, i32>,
     hidden_through: HashMap<i64, i32>,
     interrupted_edits: crate::storage::outbox::edits::Edits,
+    schedule_offsets: schedule_offsets::ScheduleOffsets,
     scheduled_edits: crate::storage::outbox::edits::Edits,
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
@@ -2226,6 +2228,7 @@ impl TelegramClient {
             channel_pts: HashMap::new(),
             hidden_through: HashMap::new(),
             interrupted_edits: Default::default(),
+            schedule_offsets: Default::default(),
             scheduled_edits: Default::default(),
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
@@ -3457,6 +3460,12 @@ impl TelegramClient {
             ClientCommand::ClearVenueSearch => {
                 location_contact::handle_clear_venue_search(self);
             }
+            ClientCommand::UploadDeviceLocation {
+                account,
+                chat,
+                message_id,
+                captured_ms,
+            } => device_locations::upload(self, account, chat, message_id, captured_ms),
             ClientCommand::UpdateLiveLocation {
                 chat,
                 message_id,
