@@ -558,10 +558,12 @@ fn ProfileEditorCard(
 #[composable]
 fn NotificationAccess(delivery: String, palette: CrangramPalette) {
     let notifier = cranpose_services::local_notifier().current();
-    let requested = rememberMutableStateOf(|| false);
     if cranpose_services::rememberNotificationsAllowed().get() {
         StatRow("Notifications", delivery, palette);
     } else if notifier.supported() {
+        let show_instructions = rememberMutableStateOf(|| false);
+        let has_settings = notifier.supports_settings();
+        let prompt = Arc::clone(&notifier);
         PillButton(
             "Allow notifications".to_string(),
             palette.accent_soft,
@@ -570,11 +572,22 @@ fn NotificationAccess(delivery: String, palette: CrangramPalette) {
                 .fill_max_width()
                 .test_tag("settings-allow-notifications"),
             move || {
-                requested.set(true);
-                notifier.request_permission();
+                show_instructions.set(!has_settings);
+                prompt.request_permission();
             },
         );
-        if requested.get() {
+        if has_settings {
+            PillButton(
+                "Open notification settings".to_string(),
+                palette.surface_elevated,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-open-notifications"),
+                move || show_instructions.set(!notifier.open_settings()),
+            );
+        }
+        if show_instructions.get() {
             Text(
                 "You can also enable notifications in system settings.",
                 Modifier::empty(),
