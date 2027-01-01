@@ -532,7 +532,7 @@ pub use instant_view::{
 };
 pub use invite_links::{
     ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
-    JoinRequestDecision, PendingJoinRequestView,
+    JoinRequestDecision, JoinRequestReview, PendingJoinRequestView,
 };
 pub use location_contact::{
     ContactShareDraft, LIVE_LOCATION_UNTIL_STOPPED, LiveLocationAction, LocationShareDraft,

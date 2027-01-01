@@ -89,6 +89,17 @@ pub enum JoinRequestDecision {
     Decline,
 }
 
+/// Identifies the request list presented for a bulk decision. A fresh page
+/// invalidates a confirmation even when it has the same number of requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JoinRequestReview {
+    page: Option<i64>,
+    /// Number of people listed on the loaded pages.
+    pub loaded: usize,
+    /// Number of requests across the scope reported by Telegram.
+    pub total: usize,
+}
+
 /// Snapshot of invite links and pending join requests for one open group/channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatInvitesState {
@@ -102,6 +113,8 @@ pub struct ChatInvitesState {
     pub request_link: Option<String>,
     /// Name or username filter for the group-wide queue.
     pub request_query: String,
+    /// Originating request of the latest accepted page. A refresh retires it.
+    pub request_page: Option<i64>,
     /// Pending join requests awaiting administrator review.
     pub pending_requests: Vec<PendingJoinRequestView>,
     /// Number of pending requests matching the current search.
@@ -125,12 +138,26 @@ pub struct ChatInvitesState {
 }
 
 impl ChatInvitesState {
+    /// Snapshot for a decision on all pages of the displayed queue.
+    #[must_use]
+    pub fn request_review(&self) -> JoinRequestReview {
+        let loaded = self.pending_requests.len();
+        JoinRequestReview {
+            page: self.request_page,
+            loaded,
+            total: usize::try_from(self.pending_requests_total)
+                .unwrap_or_default()
+                .max(loaded),
+        }
+    }
+
     /// A decision must belong to the current, loaded queue and an active invite.
     #[must_use]
     pub fn can_review_requests(&self) -> bool {
         !self.busy
             && !self.loading
             && !self.loading_more
+            && self.request_page.is_some()
             && !self.pending_requests.is_empty()
             && self.request_link.as_ref().is_none_or(|link| {
                 self.active_links
@@ -148,6 +175,7 @@ impl ChatInvitesState {
             revoked_links: Vec::new(),
             request_link: None,
             request_query: String::new(),
+            request_page: None,
             pending_requests: Vec::new(),
             pending_requests_total: 0,
             has_more_active: false,

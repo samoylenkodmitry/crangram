@@ -401,7 +401,15 @@ fn invite_links_crud_validation_replacement_and_join_request_approval() {
     }));
 
     // 7. Decline all remaining requests via hideAllChatJoinRequests.
+    let review = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("remaining")
+        .request_review();
     app.client.dispatch(ClientCommand::DecideAllJoinRequests {
+        review,
         chat: group,
         link: None,
         decision: JoinRequestDecision::Decline,
@@ -655,7 +663,9 @@ fn request_search_paginates_with_the_server_query_and_discards_superseded_replie
         [911, 912]
     );
     assert!(!state.has_more_requests && !state.loading && !state.loading_more);
+    let review = state.request_review();
     app.client.dispatch(ClientCommand::DecideAllJoinRequests {
+        review,
         chat,
         link: None,
         decision: JoinRequestDecision::Approve,
@@ -986,13 +996,41 @@ fn invite_decisions_never_expand_to_the_group_or_clear_a_reopened_queue() {
     assert_eq!(rows.pending_requests.len(), 2);
     assert_eq!(rows.pending_requests[1].user_id, 922);
     assert!(!rows.has_more_requests);
-    let decide = |link| ClientCommand::DecideAllJoinRequests {
+    let old = rows.request_review();
+    let decide = |link, review| ClientCommand::DecideAllJoinRequests {
         chat,
         link,
+        review,
         decision: JoinRequestDecision::Decline,
     };
-    app.client.dispatch(decide(None));
-    app.client.dispatch(decide(Some(LINK.into())));
+    app.client.dispatch(decide(None, old));
+    app.client.dispatch(ClientCommand::ReviewInviteRequests {
+        chat,
+        link: Some(LINK.into()),
+    });
+    app.client.tick();
+    app.client
+        .dispatch(ClientCommand::LoadMoreJoinRequests { chat });
+    app.client.tick();
+    let current = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("refresh")
+        .request_review();
+    assert_eq!((old.loaded, old.total), (current.loaded, current.total));
+    assert_ne!(old, current);
+    app.client.dispatch(decide(Some(LINK.into()), old));
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .expect("stale")
+            .busy
+    );
+    app.client.dispatch(decide(Some(LINK.into()), current));
     app.client.tick();
     assert!(
         app.client

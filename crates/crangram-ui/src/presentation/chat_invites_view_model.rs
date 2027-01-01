@@ -65,9 +65,11 @@ impl ChatInvitesViewModel {
         chat: ChatId,
         link: Option<String>,
         decision: JoinRequestDecision,
+        review: crangram_client::JoinRequestReview,
     ) {
         self.telegram
             .dispatch(ClientCommand::DecideAllJoinRequests {
+                review,
                 chat,
                 link,
                 decision,

@@ -12,7 +12,7 @@ use cranpose::{
         remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::DialogSpec,
+    widgets::{DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 use cranpose_services::unix_time_secs;
@@ -778,7 +778,13 @@ fn JoinRequestsSection(
     }
 
     if !filtered && !busy {
-        BulkJoinActions(chat, state.request_link.clone(), vm, palette);
+        BulkJoinActions(
+            chat,
+            state.request_link.clone(),
+            state.request_review(),
+            vm,
+            palette,
+        );
     }
 
     for req in state.pending_requests.iter().cloned() {
@@ -811,37 +817,81 @@ fn JoinRequestsSection(
 fn BulkJoinActions(
     chat: ChatId,
     link: Option<String>,
+    review: crangram_client::JoinRequestReview,
     vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
-    let confirm_bulk = rememberKeyed((chat, link.clone()), |_| {
+    let confirm_bulk = rememberKeyed((chat, link.clone(), review), |_| {
         cranpose::prelude::mutableStateOf(None::<JoinRequestDecision>)
     });
     if let Some(decision) = confirm_bulk.get() {
-        let (prompt, button) = match (decision, link.is_some()) {
-            (JoinRequestDecision::Approve, true) => {
-                ("Approve all requests for this link?", "Confirm Approve All")
-            }
-            (JoinRequestDecision::Decline, true) => {
-                ("Decline all requests for this link?", "Confirm Decline All")
-            }
-            (JoinRequestDecision::Approve, false) => {
-                ("Approve all pending join requests?", "Confirm Approve All")
-            }
-            (JoinRequestDecision::Decline, false) => {
-                ("Decline all pending join requests?", "Confirm Decline All")
-            }
+        let (action, button, fill, foreground) = match decision {
+            JoinRequestDecision::Approve => (
+                "Approve",
+                "Confirm Approve All",
+                palette.accent,
+                palette.text_on_accent,
+            ),
+            JoinRequestDecision::Decline => (
+                "Decline",
+                "Confirm Decline All",
+                palette.danger_red,
+                palette.text_on_accent,
+            ),
         };
-        ConfirmActionRow(
+        let scope = if link.is_some() {
+            "for this link"
+        } else {
+            "for this chat"
+        };
+        let total = review.total;
+        let mut prompt = if total == 1 {
+            format!("{action} the pending request {scope}?")
+        } else {
+            format!("{action} all {total} pending requests {scope}?")
+        };
+        if review.loaded < total {
+            use std::fmt::Write;
+            let _ = write!(
+                prompt,
+                " You loaded {} of {total}. This includes all pages.",
+                review.loaded
+            );
+        }
+        Text(
             prompt,
-            button,
-            palette,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("join-requests-review-scope")
+                .live_region(cranpose::LiveRegionMode::Polite),
+            text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+        );
+        FlowRow(
+            Modifier::empty().fill_max_width(),
+            FlowSpec::new()
+                .main_axis_spacing(8.0)
+                .cross_axis_spacing(6.0),
             move || {
-                vm.get()
-                    .on_decide_all_requests(chat, link.clone(), decision);
-                confirm_bulk.set(None);
+                PillButton(
+                    "Cancel".to_owned(),
+                    palette.surface,
+                    palette.text_secondary,
+                    Modifier::empty().test_tag("join-requests-cancel"),
+                    move || confirm_bulk.set(None),
+                );
+                let link = link.clone();
+                PillButton(
+                    button.to_owned(),
+                    fill,
+                    foreground,
+                    Modifier::empty().test_tag("join-requests-confirm"),
+                    move || {
+                        vm.get()
+                            .on_decide_all_requests(chat, link.clone(), decision, review);
+                        confirm_bulk.set(None);
+                    },
+                );
             },
-            move || confirm_bulk.set(None),
         );
     } else {
         Row(

@@ -3894,10 +3894,11 @@ impl TelegramClient {
                 decision,
             } => invite_links::handle_decide_join_request(self, chat, user_id, decision),
             ClientCommand::DecideAllJoinRequests {
+                review,
                 chat,
                 link,
                 decision,
-            } => invite_links::handle_decide_all_join_requests(self, chat, link, decision),
+            } => invite_links::handle_decide_all_join_requests(self, chat, link, decision, review),
             ClientCommand::RefreshTopPeers => top_peers::fetch(self),
             ClientCommand::LoadTopPeerAvatar(chat) => top_peers::load_avatar(self, chat),
             ClientCommand::RemoveTopPeer { chat, category } => {
@@ -5608,7 +5609,7 @@ impl TelegramClient {
                 invite_links::on_exported_invites_result(self, chat, kind, mode, body);
             }
             PendingRpc::GetChatInviteImporters { chat, mode } => {
-                invite_links::on_invite_importers_result(self, chat, mode, body);
+                invite_links::on_invite_importers_result(self, chat, mode, req_msg_id, body);
             }
             PendingRpc::ExportChatInvite { chat } => {
                 invite_links::on_export_invite_result(self, chat, body);
