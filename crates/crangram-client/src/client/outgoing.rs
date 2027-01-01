@@ -248,7 +248,7 @@ pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> O
             if let Some(flag) = attachment.local_upload_downloaded_mut() {
                 *flag = downloaded;
             }
-            document::confirmed(attachment, &row.text, pending.retry(), bytes, downloaded);
+            document::confirmed(attachment, &row.text, pending.retry(), bytes);
         }
         if let Some(Submission::Upload(request, _)) = pending.retry()
             && let Some(id) = request.effect

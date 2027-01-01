@@ -100,12 +100,12 @@ pub(super) fn confirmed(
     caption: &str,
     submission: Option<&super::Submission>,
     bytes: Option<Vec<u8>>,
-    downloaded: bool,
 ) {
     let MessageAttachment::Document {
         file_name,
         mime_type,
         size_bytes,
+        downloaded,
         ..
     } = attachment
     else {
@@ -134,7 +134,12 @@ pub(super) fn confirmed(
             };
         }
         Kind::Document(AttachmentKind::Media) if mime_type.starts_with("audio/") => {
-            *attachment = transfers::local_track(file_name, mime_type, *size_bytes, downloaded);
+            let state = if *downloaded {
+                downloads::FileState::Here
+            } else {
+                downloads::FileState::Remote
+            };
+            *attachment = transfers::local_track(file_name, mime_type, *size_bytes, state);
         }
         Kind::Document(_) => {}
     }

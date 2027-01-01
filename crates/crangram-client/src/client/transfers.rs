@@ -346,7 +346,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         MessageAttachment::local_video(file_name.clone(), mime_type.clone(), bytes.len() as i64)
             .into()
     } else if is_audio {
-        local_track(&file_name, &mime_type, bytes.len() as i64, true).into()
+        local_track(&file_name, &mime_type, bytes.len() as i64, FileState::Here).into()
     } else {
         MessageAttachment::Document {
             file_name: file_name.clone(),
@@ -431,7 +431,7 @@ pub(super) fn local_track(
     file_name: &str,
     mime_type: &str,
     size: i64,
-    downloaded: bool,
+    state: FileState,
 ) -> MessageAttachment {
     let track = crate::track_metadata::TrackMetadata::new(None, file_name, mime_type);
     MessageAttachment::Audio {
@@ -440,8 +440,8 @@ pub(super) fn local_track(
         mime_type: track.mime_type,
         duration_secs: 0,
         size_bytes: size,
-        downloaded,
-        downloading: false,
+        downloaded: state == FileState::Here,
+        downloading: state == FileState::Loading,
     }
 }
 
