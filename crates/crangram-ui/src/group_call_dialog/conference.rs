@@ -71,7 +71,9 @@ pub(super) fn ConferencePanel(
         );
         Text(
             status,
-            Modifier::empty().test_tag("conference-fingerprint"),
+            Modifier::empty()
+                .test_tag("conference-fingerprint")
+                .live_region(cranpose::LiveRegionMode::Polite),
             text_style(15.0, FontWeight::NORMAL, palette.text_primary),
         );
         PillButtonEnabled(
@@ -158,13 +160,14 @@ fn Composer(
     palette: CrangramPalette,
 ) {
     let field = remember(|| TextFieldState::new("")).with(|state| *state);
-    let pending = rememberMutableStateOf(|| None::<(Option<i64>, String)>);
+    // A replacement draft can have the same text as the sent one.
+    let pending = rememberMutableStateOf(|| None::<(Option<i64>, u64)>);
     let sent = chat.sent;
     LaunchedEffect(sent, async move |_| {
-        if let Some((before, submitted)) = pending.get_non_reactive()
+        if let Some((before, revision)) = pending.get_non_reactive()
             && before != sent
         {
-            if field.text() == submitted {
+            if field.text_revision() == revision {
                 field.edit(TextFieldBuffer::clear);
             }
             pending.set(None);
@@ -179,7 +182,7 @@ fn Composer(
         if !ready || draft.trim().is_empty() {
             return;
         }
-        pending.set(Some((sent, draft.clone())));
+        pending.set(Some((sent, field.text_revision())));
         vm.get().on_send_conference_text(visit, draft);
     });
     ComposerFormatStrip(
