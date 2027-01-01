@@ -54,6 +54,8 @@ fn voice_recording_bar_exposes_lock_pause_resume_preview_seek_and_discard() {
     recording_snap.voice_recorder = VoiceRecorderSnapshot {
         phase: VoiceRecordingPhase::Recording,
         locked: false,
+        has_cuts: false,
+        audio_duration: std::time::Duration::from_secs(4),
         duration_secs: 4,
         trimmed_duration_secs: 4,
         trim_start: 0.0,
@@ -98,6 +100,8 @@ fn voice_recording_bar_exposes_lock_pause_resume_preview_seek_and_discard() {
     paused_snap.voice_recorder = VoiceRecorderSnapshot {
         phase: VoiceRecordingPhase::Paused,
         locked: true,
+        has_cuts: true,
+        audio_duration: std::time::Duration::from_secs(6),
         duration_secs: 6,
         trimmed_duration_secs: 6,
         trim_start: 0.0,
@@ -114,16 +118,46 @@ fn voice_recording_bar_exposes_lock_pause_resume_preview_seek_and_discard() {
     robot2.set_viewport(390, 844);
     robot2.wait_for_motion();
 
+    assert!(robot2.find_by_tag("voice-trim-reset").click());
+    robot2.wait_for_motion();
+    assert!(
+        paused_cmds
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ResetVoiceRecordingTrim))
+    );
     assert!(robot2.find_by_tag("voice-record-resume-btn").click());
     robot2.wait_for_motion();
     assert!(robot2.find_by_tag("voice-record-preview-btn").click());
     robot2.wait_for_motion();
     assert!(robot2.find_by_tag("voice-record-scrubber").click());
     robot2.wait_for_motion();
+    let scrubber = robot2
+        .find_by_tag("voice-record-scrubber")
+        .bounds()
+        .expect("waveform");
+    let mid = scrubber.y + scrubber.height * 0.5;
+    let before_drag = paused_cmds.borrow().len();
+    robot2.drag(
+        scrubber.x + scrubber.width * 0.25,
+        mid,
+        scrubber.x + scrubber.width * 0.75,
+        mid,
+    );
+    robot2.wait_for_motion();
     assert!(robot2.find_by_tag("voice-record-discard-btn").click());
     robot2.wait_for_motion();
 
     let recorded = paused_cmds.borrow();
+    let seeks = recorded[before_drag..]
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SeekVoiceRecordingPreview { fraction } => Some(*fraction),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(seeks.len(), 1);
+    assert!((seeks[0] - 0.75).abs() < 0.02);
     assert!(
         recorded
             .iter()

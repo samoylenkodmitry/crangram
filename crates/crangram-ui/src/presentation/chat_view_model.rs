@@ -2471,6 +2471,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::SeekVoiceRecordingPreview { fraction });
     }
 
+    pub(crate) fn on_reset_voice_recording_trim(&self) {
+        self.telegram
+            .dispatch(ClientCommand::ResetVoiceRecordingTrim);
+    }
+
     pub(crate) fn on_set_voice_recording_trim(&self, start: f32, end: f32) {
         self.telegram
             .dispatch(ClientCommand::SetVoiceRecordingTrim { start, end });

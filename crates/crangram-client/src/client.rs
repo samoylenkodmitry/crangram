@@ -2876,6 +2876,7 @@ impl TelegramClient {
             ClientCommand::LockVoiceRecording => voice_recorder::handle_lock(self),
             ClientCommand::PauseVoiceRecording => voice_recorder::handle_pause(self),
             ClientCommand::ResumeVoiceRecording => voice_recorder::handle_resume(self),
+            ClientCommand::ResetVoiceRecordingTrim => voice_recorder::reset_trim(self),
             ClientCommand::ToggleVoiceRecordingPreview => {
                 voice_recorder::handle_toggle_preview(self);
             }

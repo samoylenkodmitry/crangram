@@ -319,7 +319,11 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
     assert_eq!(interrupted.phase, VoiceRecordingPhase::Paused);
     assert!((interrupted.preview_progress - 0.65).abs() < 0.05);
 
-    // 3. Resume appends a second 0.5 s segment (total ~1.0 s), then discard resets cleanly.
+    // 3. Resume appends the new half-second after the middle quarter-second.
+    app.client.dispatch(ClientCommand::SetVoiceRecordingTrim {
+        start: 0.25,
+        end: 0.75,
+    });
     app.client.dispatch(ClientCommand::ResumeVoiceRecording);
     app.client.tick();
     assert_eq!(
@@ -341,6 +345,17 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
     let recording = &app.client.snapshot_ref().voice_recorder;
     assert_eq!(recording.phase, VoiceRecordingPhase::Paused);
     assert!(recording.locked && recording.has_audio);
+    assert!(recording.has_cuts);
+    assert_eq!(
+        recording.audio_duration,
+        std::time::Duration::from_millis(750)
+    );
+    assert_eq!((recording.trim_start, recording.trim_end), (0.0, 1.0));
+    app.client.dispatch(ClientCommand::ResetVoiceRecordingTrim);
+    app.client.tick();
+    let restored = &app.client.snapshot_ref().voice_recorder;
+    assert!(!restored.has_cuts);
+    assert_eq!(restored.audio_duration, std::time::Duration::from_secs(1));
     app.client.dispatch(ClientCommand::CancelVoiceRecording);
     app.client.tick();
     assert_eq!(

@@ -41,6 +41,10 @@ pub struct VoiceRecorderSnapshot {
     pub phase: VoiceRecordingPhase,
     /// Whether hands-free lock mode is enabled.
     pub locked: bool,
+    /// Whether Reset can restore samples excluded before a recording resumed.
+    pub has_cuts: bool,
+    /// Duration of the captured samples, independent of wall time and pauses.
+    pub audio_duration: std::time::Duration,
     /// Total recorded audio duration in whole seconds.
     pub duration_secs: u32,
     /// Final trimmed duration in whole seconds (equals `duration_secs` when untrimmed).
@@ -64,6 +68,8 @@ impl Default for VoiceRecorderSnapshot {
         Self {
             phase: VoiceRecordingPhase::Idle,
             locked: false,
+            has_cuts: false,
+            audio_duration: std::time::Duration::ZERO,
             duration_secs: 0,
             trimmed_duration_secs: 0,
             trim_start: 0.0,

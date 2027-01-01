@@ -72,7 +72,7 @@ use crate::{
     glass::BubbleColumn,
     header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::{
-        AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
+        BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
         VectorIconButtonWithModifier,
     },
     line_icons::LineIcon,
@@ -6108,10 +6108,8 @@ fn RecordingBar(
     let progress = vr.preview_progress.clamp(0.0, 1.0);
     let has_audio = vr.has_audio;
     let waveform = Rc::new(vr.waveform);
-    let scrubber_size = rememberMutableStateOf(|| Size {
-        width: 160.0,
-        height: 24.0,
-    });
+    let audio_duration = vr.audio_duration;
+    let has_cuts = vr.has_cuts;
     let dot_color = match phase {
         crangram_client::VoiceRecordingPhase::Recording => palette.danger_red,
         crangram_client::VoiceRecordingPhase::Paused => palette.warning_amber,
@@ -6140,19 +6138,19 @@ fn RecordingBar(
                         text_style(13.5, FontWeight::BOLD, dot_color),
                     );
                     let wf_canvas = Rc::clone(&wf_row);
-                    Box(
+                    crate::voice_trim_controls::VoiceSlider(
                         Modifier::empty()
                             .weight(1.0)
-                            .height(24.0)
-                            .report_size_state(scrubber_size)
+                            .height(40.0)
                             .test_tag("voice-record-scrubber")
-                            .clickable(move |pt| {
-                                let w = scrubber_size.get_non_reactive().width.max(1.0);
-                                let frac = (pt.x / w).clamp(0.0, 1.0);
-                                vm.get().on_seek_voice_recording_preview(frac);
-                            }),
-                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                        move || {
+                            .content_description("Voice preview position"),
+                        progress,
+                        (0.0, 1.0),
+                        cranpose::prelude::SliderSpec::new().enabled(
+                            has_audio && phase != crangram_client::VoiceRecordingPhase::Recording,
+                        ),
+                        move |fraction| vm.get().on_seek_voice_recording_preview(fraction),
+                        move |progress| {
                             let wf = Rc::clone(&wf_canvas);
                             Canvas(Modifier::empty().fill_max_size(), move |scope| {
                                 let size = scope.size();
@@ -6231,7 +6229,12 @@ fn RecordingBar(
             );
             if has_audio && phase != crangram_client::VoiceRecordingPhase::Recording {
                 crate::voice_trim_controls::VoiceTrimControls(
-                    trim_start, trim_end, total_secs, secs, palette, vm,
+                    trim_start,
+                    trim_end,
+                    has_cuts,
+                    audio_duration,
+                    palette,
+                    vm,
                 );
             }
             if phase == crangram_client::VoiceRecordingPhase::Paused
@@ -6299,20 +6302,14 @@ fn RecordingBar(
                         Modifier::empty().test_tag("voice-record-discard-btn"),
                         move || vm.get().on_cancel_voice_recording(),
                     );
-                    Box(
+                    crate::icons::AccentIconButtonEnabled(
+                        IconKind::Send,
+                        IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0),
                         Modifier::empty()
                             .test_tag("voice-record-send-btn")
                             .content_description(voice_delivery::send_label(delivery, expiry)),
-                        BoxSpec::new(),
-                        move || {
-                            AccentIconButton(
-                                IconKind::Send,
-                                IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0),
-                                move || {
-                                    vm.get().on_stop_and_send_voice_recording(chat_id);
-                                },
-                            );
-                        },
+                        !expiry.is_ephemeral() || private_option,
+                        move || vm.get().on_stop_and_send_voice_recording(chat_id),
                     );
                 },
             );

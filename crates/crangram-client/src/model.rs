@@ -3193,6 +3193,8 @@ pub enum ClientCommand {
     PauseVoiceRecording,
     /// Resumes microphone capture appending to the paused voice note (`M14`).
     ResumeVoiceRecording,
+    /// Restores the original voice draft with every appended segment in capture order.
+    ResetVoiceRecordingTrim,
     /// Toggles local playback preview of the staged voice recording (`M14`).
     ToggleVoiceRecordingPreview,
     /// Seeks the local voice recording preview to `fraction` (`0.0..=1.0`) (`M14`).
