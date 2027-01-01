@@ -24,7 +24,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::DataUsageViewModel,
     quiet_tap::QuietTap as _,
-    switch_row::ChoiceRow,
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
     tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -280,24 +280,16 @@ fn AutoDownloadRulesSection(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            PillButton(
-                if rules.disabled {
-                    format!("Auto-Download on {}: OFF", network.label())
-                } else {
-                    format!("Auto-Download on {}: ON", network.label())
-                },
-                if rules.disabled {
-                    palette.surface
-                } else {
-                    palette.accent_soft
-                },
-                palette.text_primary,
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("data-autodl-enabled"),
-                move || {
+            SwitchRow(
+                SwitchLabel::new(
+                    format!("Auto-Download on {}", network.label()),
+                    "data-autodl-enabled",
+                ),
+                !rules.disabled,
+                palette,
+                move |is_on| {
                     let mut next = draft.get();
-                    next.disabled = !next.disabled;
+                    next.disabled = !is_on;
                     draft.set(next);
                 },
             );

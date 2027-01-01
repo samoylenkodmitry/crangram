@@ -76,7 +76,10 @@ fn above(place: Place, q: vec2<f32>, day: f32) -> vec3<f32> {
     colour = mix(colour, dusk_or_day(vec3<f32>(0.62, 0.58, 0.50), vec3<f32>(1.0, 1.0, 1.0), day), disc * bite * mix(1.0, 0.45, day));
     let veil = clouds(q, day, place.drift);
     colour = mix(colour, veil.rgb, veil.a);
-    colour = with_still(colour, still_at(place.uv + place.wave.push * 0.006 / place.scale));
+    // Under the shore the picture holds the bed.
+    let land = place.uv + place.wave.push * 0.006 / place.scale;
+    let lowest = SHORE - 1.5 / max(input_size().y, 1.0);
+    colour = with_still(colour, still_at(vec2<f32>(land.x, min(land.y, lowest))));
     // Mist lies on the water.
     let mist = dusk_or_day(vec3<f32>(0.020, 0.046, 0.070), vec3<f32>(0.90, 0.91, 0.90), day);
     let rolls = 0.65 + 0.35 * soft(vec2<f32>(q.x * 5.0, q.y * 24.0) + 0.3 * turned(place.drift));
@@ -143,6 +146,11 @@ fn water(place: Place, x: f32, below: f32, unit: f32, day: f32) -> vec3<f32> {
     // Every ripple leans towards the sky or away.
     let lean = clamp(slope.y * 0.5, -0.6, 1.0);
     colour *= 1.0 + mix(0.72, 0.20, day) * lean;
+    // Near the eye the long waves show the sky on one side and the deep on the other.
+    let broad = running(turned_by(at * vec2<f32>(0.42, 1.0), 0.16) * 8.0 + 2.3, 11.0, place.drift).y;
+    let swell = clamp(broad + 0.30 * slope.y, -1.0, 1.0) * smoothstep(0.10, 0.75, below);
+    colour *= 1.0 + mix(0.55, 0.06, day) * swell;
+    colour += dusk_or_day(vec3<f32>(0.004, 0.022, 0.036), vec3<f32>(0.06, 0.06, 0.05), day) * squared(max(swell, 0.0));
     colour += dusk_or_day(vec3<f32>(0.0040, 0.0240, 0.0380), vec3<f32>(0.05, 0.05, 0.04), day) * max(lean, 0.0) * exp2(-below * 0.8);
 
     // The last light and the lamps of the cabin run towards the eye in broken lines.

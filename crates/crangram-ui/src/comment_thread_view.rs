@@ -44,6 +44,7 @@ use crate::{
     },
     header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    live_glass::is_clear,
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     media_gallery::{MediaGalleryDialog, collect_discussion_gallery_items},
     message_content::LightboxPhoto,
@@ -1351,9 +1352,12 @@ fn DiscussionHeader(
             let hdr_sub = subtitle.clone();
             let av_name = avatar_name.clone();
             let av_bytes = avatar_bytes.clone();
-            let mut info_mod =
-                crate::glass::panel(Modifier::empty().weight(1.0), 28.0, palette.sidebar_bg)
-                    .padding_symmetric(10.0, 6.0);
+            // Between clear buttons the name stands on the background itself.
+            let mut info_mod = Modifier::empty().weight(1.0);
+            if !is_clear() {
+                info_mod = crate::glass::panel(info_mod, 28.0, palette.sidebar_bg);
+            }
+            info_mod = info_mod.padding_symmetric(10.0, 2.0);
             if has_resolved_group {
                 info_mod = info_mod.clickable(move |_: Point| {
                     vm.get().on_open_chat_info(group_chat);

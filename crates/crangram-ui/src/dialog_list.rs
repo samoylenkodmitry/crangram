@@ -353,10 +353,10 @@ pub(crate) fn DialogListPane(
             },
         );
     };
-    // The veil lies still under the page and the menu. The rows run under the header and to the edges
+    // The rows run under the header and to the edges
     // of the screen, as the chat does.
     Box(
-        crate::glass::list_veil(pane, palette),
+        crate::veil::veiled(pane, palette),
         BoxSpec::new(),
         move || {
             SideDrawer(drawer.clone(), is_pulled, menu.clone(), page.clone());

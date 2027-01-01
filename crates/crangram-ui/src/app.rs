@@ -1207,8 +1207,11 @@ fn StackedShell(ctx: ShellContext) {
             );
         }
     };
-    SwipeBackArea(Modifier::empty().fill_max_size(), move || {
-        NavHostWithTransitions(ctx.nav, transitions.clone(), |_| None::<DialogSpec>, screen);
+    crate::veil::VeilUnder(ctx.colors, move || {
+        let transitions = transitions.clone();
+        SwipeBackArea(Modifier::empty().fill_max_size(), move || {
+            NavHostWithTransitions(ctx.nav, transitions.clone(), |_| None::<DialogSpec>, screen);
+        });
     });
 }
 

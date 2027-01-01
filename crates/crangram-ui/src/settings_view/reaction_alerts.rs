@@ -81,9 +81,6 @@ pub(super) fn ReactionsNotifySubsection(
     Column(
         Modifier::empty()
             .fill_max_width()
-            .background(palette.surface_elevated)
-            .rounded_corners(10.0)
-            .padding(8.0)
             .test_tag("settings-reactions-notify-section"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {

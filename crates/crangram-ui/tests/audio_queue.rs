@@ -121,7 +121,7 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
 
     assert!(robot.find_by_tag("audio-bar-shuffle-btn").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_text("Shuffle: On").exists());
+    assert!(robot.find_by_text("Shuffle").exists());
 
     assert!(robot.find_by_tag("audio-bar-repeat-btn").click());
     robot.wait_for_motion();

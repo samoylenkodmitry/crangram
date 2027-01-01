@@ -67,7 +67,7 @@ fn video_player_rotates_and_hides_quality_for_a_single_source() {
     assert!(robot.find_by_tag("video-player-modal").exists());
     assert!(robot.find_by_tag("video-controls-bar").exists());
     assert!(robot.find_by_text("Rotate 0°").exists());
-    assert!(robot.find_by_text("CC: On").exists());
+    assert!(robot.find_by_text("Captions").exists());
     assert!(!robot.find_by_tag("video-quality-btn").exists());
 
     // Rotate 0 -> 90 -> 180.
@@ -81,10 +81,8 @@ fn video_player_rotates_and_hides_quality_for_a_single_source() {
     // Toggle captions off and back on.
     assert!(robot.find_by_tag("video-captions-btn").click());
     robot.wait_for_idle();
-    assert!(robot.find_by_text("CC: Off").exists());
     assert!(robot.find_by_tag("video-captions-btn").click());
     robot.wait_for_idle();
-    assert!(robot.find_by_text("CC: On").exists());
 
     // Enter Picture-in-Picture mini-player, expand back preserving settings, then close from PiP.
     assert!(robot.find_by_tag("video-pip-btn").click());

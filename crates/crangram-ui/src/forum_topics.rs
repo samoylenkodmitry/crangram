@@ -257,7 +257,7 @@ pub(crate) fn ForumTopicsPage(
     let top_topics = Arc::clone(&topics);
     let bottom_topics = Arc::clone(&topics);
     Scaffold(
-        crate::glass::list_veil(Modifier::empty(), palette)
+        crate::veil::veiled(Modifier::empty(), palette)
             .fill_max_size()
             .test_tag("forum-topics"),
         move || {

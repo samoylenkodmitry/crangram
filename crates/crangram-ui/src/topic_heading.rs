@@ -28,6 +28,7 @@ const TABS: UnderlineTabsSpec = UnderlineTabsSpec {
 #[composable]
 pub(crate) fn TopicHeading(
     view: TopicView,
+    shown: TopicFilter,
     unread: usize,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
@@ -57,9 +58,7 @@ pub(crate) fn TopicHeading(
                         .collect();
                     UnderlineTabs(
                         tabs,
-                        TopicFilter::ALL
-                            .iter()
-                            .position(|filter| *filter == view.filter),
+                        TopicFilter::ALL.iter().position(|filter| *filter == shown),
                         TABS,
                         palette,
                         Modifier::empty().weight(1.0),

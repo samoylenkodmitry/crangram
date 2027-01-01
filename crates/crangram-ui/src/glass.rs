@@ -20,6 +20,7 @@ use crate::{
     motion::{Entrance, colour_shift, entering},
     swipe_out::rememberSwipeOut,
     theme::CrangramPalette,
+    tide::MovesWater,
 };
 
 const SHEET_BLUR: f32 = 22.0;
@@ -357,12 +358,23 @@ pub(crate) fn GlassDialog<C>(
                     },
                 );
             };
-            if spec.dismiss_on_back {
+            let follows_swipe = spec.dismiss_on_back;
+            if follows_swipe {
                 let followed = out.clone();
                 ModalBackProgress(move |progress| followed.follow(progress));
-                SwipeBackArea(Modifier::empty(), surface);
+            }
+            let swiped = move || {
+                let surface = surface.clone();
+                if follows_swipe {
+                    SwipeBackArea(Modifier::empty(), surface);
+                } else {
+                    surface();
+                }
+            };
+            if is_page {
+                MovesWater(swiped);
             } else {
-                surface();
+                swiped();
             }
         },
     );

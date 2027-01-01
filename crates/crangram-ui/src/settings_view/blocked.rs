@@ -5,9 +5,8 @@ use std::sync::Arc;
 use crangram_client::model::{BlockStatus, BlockedPeer};
 use cranpose::{
     prelude::{
-        Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment,
-        composable, rememberLazyListState,
+        LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Row,
+        RowSpec, Text, TextWithOptions, VerticalAlignment, composable, rememberLazyListState,
     },
     text::FontWeight,
 };
@@ -16,10 +15,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 use crate::{
     presentation::SettingsViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{
-        Avatar, AvatarSpec, GlassHairline, PillButtonEnabled, glass_modal_modifier,
-        single_line_options,
-    },
+    widgets::{Avatar, AvatarSpec, PillButtonEnabled, single_line_options},
 };
 
 #[composable]
@@ -37,13 +33,10 @@ pub(super) fn BlockedDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
         }
         let rows = Arc::clone(&list);
         LazyColumn(
-            glass_modal_modifier(
-                Modifier::empty().fill_max_width().weight(1.0),
-                24.0,
-                palette,
-            )
-            .padding(10.0)
-            .clip_to_bounds(),
+            Modifier::empty()
+                .fill_max_width()
+                .weight(1.0)
+                .clip_to_bounds(),
             scroll,
             LazyColumnSpec::new(),
             move |scope| {
@@ -54,17 +47,7 @@ pub(super) fn BlockedDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                         .key(move |i| keys.peers[i].chat.stable_key().cast_unsigned()),
                     move |i| {
                         let peer = items.peers[i].clone();
-                        let divider = i + 1 < items.peers.len();
-                        Column(
-                            Modifier::empty().fill_max_width(),
-                            ColumnSpec::new(),
-                            move || {
-                                BlockedRow(peer.clone(), status, vm, palette);
-                                if divider {
-                                    GlassHairline(palette, 42.0, 0.0);
-                                }
-                            },
-                        );
+                        BlockedRow(peer, status, vm, palette);
                     },
                 );
                 if rows.peers.is_empty() && status == BlockStatus::Ready {

@@ -2,17 +2,19 @@
 
 use std::cell::OnceCell;
 
-use cranpose::{DisposableEffect, MutableState, prelude::*};
+use cranpose::prelude::*;
 
-/// The number of pages that lie at rest over a screen.
+use crate::tally::{AskFor, Tally, rememberTally};
+
+/// The pages that lie at rest over a screen.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Cover(MutableState<u32>);
+pub(crate) struct Cover(Tally);
 
 impl Cover {
     /// Leaves out what `modifier` holds while a page covers it.
     pub(crate) fn hides(self, modifier: Modifier) -> Modifier {
         modifier.graphics_layer(move || GraphicsLayer {
-            alpha: if self.0.get() == 0 { 1.0 } else { 0.0 },
+            alpha: if self.0.is_asked() { 0.0 } else { 1.0 },
             ..Default::default()
         })
     }
@@ -20,7 +22,7 @@ impl Cover {
 
 #[composable]
 pub(crate) fn rememberCover() -> Cover {
-    Cover(rememberMutableStateOf(|| 0))
+    Cover(rememberTally())
 }
 
 /// The cover of the screen that the pages of this part of the UI open over.
@@ -35,15 +37,5 @@ pub(crate) fn local_cover() -> CompositionLocal<Option<Cover>> {
 #[composable]
 pub(crate) fn CoverBeneath(is_at_rest: bool) {
     let cover = local_cover().current();
-    DisposableEffect((is_at_rest, cover.is_some()), move |scope| {
-        let covered = cover.filter(|_| is_at_rest);
-        if let Some(Cover(pages)) = covered {
-            pages.update(|pages| *pages += 1);
-        }
-        scope.on_dispose(move || {
-            if let Some(Cover(pages)) = covered {
-                pages.update(|pages| *pages -= 1);
-            }
-        })
-    });
+    AskFor(cover.map(|Cover(pages)| pages), is_at_rest);
 }

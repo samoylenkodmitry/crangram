@@ -72,6 +72,12 @@ pub(crate) fn TopicPages(
     let heading = rememberMutableStateOf(|| Size::new(0.0, HEADING));
     let room = PageRoom { padding, heading };
     let safe_top = window_insets().safe_area.top;
+    // The tab lights up as soon as its page is on the way.
+    let shown = derivedStateOf(move || {
+        let last = TopicFilter::ALL.len() - 1;
+        TopicFilter::ALL[pager.target_page().min(last)]
+    })
+    .get();
     Box(
         Modifier::empty().fill_max_size(),
         BoxSpec::new(),
@@ -121,7 +127,7 @@ pub(crate) fn TopicPages(
                             .report_size_state(heading)
                             .padding_symmetric(6.0, 0.0),
                         BoxSpec::new(),
-                        move || TopicHeading(view, unread, palette, vm),
+                        move || TopicHeading(view, shown, unread, palette, vm),
                     );
                 },
             );

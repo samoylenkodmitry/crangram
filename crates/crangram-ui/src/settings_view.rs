@@ -33,6 +33,7 @@ mod reaction_alerts;
 mod stars_balance;
 mod stars_history;
 mod storage_usage;
+mod title_bar;
 mod translation;
 mod two_step;
 mod websites;
@@ -1162,35 +1163,18 @@ fn AccountPage(
                             .fill_max_size()
                             .padding_each(
                                 insets.left + 12.0,
-                                insets.top + 8.0,
+                                insets.top,
                                 insets.right + 12.0,
                                 insets.bottom + 8.0,
                             ),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
-                            Row(
-                                crate::glass::panel(
-                                    Modifier::empty().fill_max_width(),
-                                    28.0,
-                                    palette.surface,
-                                )
-                                .padding_each(16.0, 6.0, 6.0, 6.0),
-                                RowSpec::new()
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    Text(
-                                        title,
-                                        Modifier::empty().weight(1.0),
-                                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
-                                    );
-                                    PillButton(
-                                        "Back".into(),
-                                        palette.surface,
-                                        palette.accent_text,
-                                        Modifier::empty().test_tag(back_tag),
-                                        move || vm.get().on_overview(),
-                                    );
-                                },
+                            title_bar::TitleBar(
+                                title,
+                                back_tag,
+                                Modifier::empty(),
+                                palette,
+                                move || vm.get().on_overview(),
                             );
                             content();
                         },
