@@ -1,5 +1,5 @@
 //! Local alerts for unread reactions to messages sent by this account.
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use crangram_tl::api::{enums, types};
 use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
@@ -11,7 +11,16 @@ use crate::{
 };
 
 #[derive(Default)]
-pub(super) struct ReactionAlerts(HashMap<(ChatId, i32), Alert>);
+pub(super) struct ReactionAlerts {
+    posted: HashMap<(ChatId, i32), Alert>,
+    waiting: HashMap<(ChatId, i32), Pending>,
+}
+
+struct Pending {
+    topic: Option<i32>,
+    date: i32,
+    recent: Vec<types::MessagePeerReaction>,
+}
 
 struct Alert {
     topic: Option<i32>,
@@ -20,14 +29,25 @@ struct Alert {
 }
 
 impl ReactionAlerts {
+    pub(super) fn waiting_for(&self, chat: ChatId, id: i32) -> bool {
+        self.waiting.contains_key(&(chat, id))
+    }
+
+    pub(super) fn discard_waiting(&mut self) {
+        self.waiting.clear();
+    }
+
     pub(super) fn dismiss(&mut self, chat: ChatId, id: i32) {
-        if let Some(alert) = self.0.remove(&(chat, id)) {
+        self.waiting.remove(&(chat, id));
+        if let Some(alert) = self.posted.remove(&(chat, id)) {
             default_notifier().cancel(&alert.tag);
         }
     }
 
     pub(super) fn read(&mut self, chat: ChatId, topic: Option<i32>) {
-        self.0.retain(|&(peer, _), alert| {
+        self.waiting
+            .retain(|&(peer, _), alert| peer != chat || (topic.is_some() && alert.topic != topic));
+        self.posted.retain(|&(peer, _), alert| {
             if peer == chat && (topic.is_none() || alert.topic == topic) {
                 default_notifier().cancel(&alert.tag);
                 return false;
@@ -37,7 +57,13 @@ impl ReactionAlerts {
     }
 
     pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
-        self.0.retain(|&(chat, id), alert| {
+        self.waiting
+            .retain(|&(chat, id), item| !deleted(chat, i64::from(id), item.date));
+        self.forget_posted(deleted);
+    }
+
+    pub(super) fn forget_posted(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
+        self.posted.retain(|&(chat, id), alert| {
             if deleted(chat, i64::from(id), alert.date) {
                 default_notifier().cancel(&alert.tag);
                 return false;
@@ -81,19 +107,32 @@ pub(super) fn incoming(
     id: i32,
     reactions: &types::MessageReactions,
 ) {
+    let alerts = &mut c.posted_alerts.reactions;
+    alerts.waiting.remove(&(chat, id));
+    let Some(recent) = reactions.recent_reactions.as_deref() else {
+        return;
+    };
+    deliver(c, chat, topic, id, Cow::Borrowed(recent));
+}
+
+pub(super) fn settings_ready(c: &mut TelegramClient) {
+    let waiting = std::mem::take(&mut c.posted_alerts.reactions.waiting);
+    for ((chat, id), alert) in waiting {
+        deliver(c, chat, alert.topic, id, Cow::Owned(alert.recent));
+    }
+}
+
+fn deliver(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    topic: Option<i32>,
+    id: i32,
+    recent: Cow<'_, [types::MessagePeerReaction]>,
+) {
     let Some(owner) = c.session.user_id else {
         return;
     };
-    let settings = &c.notify_settings.reactions;
-    if !c.notify_settings.reactions_loaded
-        || c.notify_settings.reactions_busy
-        || c.viewing_message(chat, topic, i64::from(id))
-        || !c
-            .notify_settings
-            .category(notify_settings::category_for_chat(c, chat))
-            .loaded
-        || notify_settings::effective_muted(c, chat, topic, unix_time_secs() as i32)
-    {
+    if c.notify_settings.reactions_busy || c.viewing_message(chat, topic, i64::from(id)) {
         return;
     }
     let Some(row) = c
@@ -103,18 +142,39 @@ pub(super) fn incoming(
     else {
         return;
     };
-    let Some(recent) = reactions.recent_reactions.as_ref().and_then(|items| {
-        items
-            .iter()
-            .filter(|item| {
-                let actor = peer_to_chat_id(&item.peer_id);
-                item.unread
-                    && !item.my
-                    && actor != ChatId::User(owner)
-                    && permitted(c, actor, settings.messages)
-            })
-            .max_by_key(|item| item.date)
-    }) else {
+    let policy = &c.notify_settings;
+    let category = policy.category(notify_settings::category_for_chat(c, chat));
+    if !policy.reactions_loaded || !category.loaded {
+        // Wait only for a real outstanding read. A failed read must not disclose anything.
+        if (policy.reactions_loaded || policy.reactions_loading)
+            && (category.loaded || category.loading)
+        {
+            c.posted_alerts.reactions.waiting.insert(
+                (chat, id),
+                Pending {
+                    topic,
+                    date: row.date,
+                    recent: recent.into_owned(),
+                },
+            );
+        }
+        return;
+    }
+    if notify_settings::effective_muted(c, chat, topic, unix_time_secs() as i32) {
+        return;
+    }
+    let settings = &policy.reactions;
+    let Some(recent) = recent
+        .iter()
+        .filter(|item| {
+            let actor = peer_to_chat_id(&item.peer_id);
+            item.unread
+                && !item.my
+                && actor != ChatId::User(owner)
+                && permitted(c, actor, settings.messages)
+        })
+        .max_by_key(|item| item.date)
+    else {
         return;
     };
     let notifier = default_notifier();
@@ -158,7 +218,7 @@ pub(super) fn incoming(
             .with_sound(notify_settings::system_sound(c, &settings.sound))
             .with_deeplink(destination),
     );
-    c.posted_alerts.reactions.0.insert(
+    c.posted_alerts.reactions.posted.insert(
         (chat, id),
         Alert {
             topic,

@@ -49,6 +49,16 @@ pub(super) fn set_sent(c: &mut TelegramClient, peer: ChatId, id: i32, label: Opt
 }
 
 pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::UpdateNewStoryReaction) {
+    process(c, update, true);
+}
+
+pub(in crate::client) fn settings_ready(c: &mut TelegramClient) {
+    for (_, update) in std::mem::take(&mut c.stories.pending_reactions) {
+        process(c, &update, false);
+    }
+}
+
+fn process(c: &mut TelegramClient, update: &types::UpdateNewStoryReaction, refresh: bool) {
     let Some(owner) = c.session.user_id else {
         return;
     };
@@ -64,6 +74,7 @@ pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::Update
         ChatId::Channel(_) => peer,
         _ => return,
     };
+    c.stories.pending_reactions.remove(&(publisher, id));
     let state = &c.stories.state;
     let tray = state.peers.iter().find(|row| row.peer == publisher);
     let own = tray
@@ -89,10 +100,12 @@ pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::Update
         });
     let open = visible.is_some() && c.app_lock.visible();
     let viewers = visible.is_some_and(|v| v.viewers.as_ref().is_some_and(|vs| vs.story_id == id));
-    if viewers && open {
-        super::handle_load_viewers(c, publisher, id, StoryViewersPage::FirstPage);
-    } else if own.is_some() {
-        refresh_counts(c, publisher, id);
+    if refresh {
+        if viewers && open {
+            super::handle_load_viewers(c, publisher, id, StoryViewersPage::FirstPage);
+        } else if own.is_some() {
+            refresh_counts(c, publisher, id);
+        }
     }
     if matches!(update.reaction, enums::Reaction::Empty(_)) {
         dismiss(c, publisher, |story| story == id);
@@ -100,11 +113,20 @@ pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::Update
     }
     let settings = &c.notify_settings.reactions;
     if open
-        || !c.notify_settings.reactions_loaded
         || c.notify_settings.reactions_busy
-        || settings.stories == ReactionAlertAudience::Off
         || c.stories.reaction_alerts.contains_key(&(publisher, id))
     {
+        return;
+    }
+    if !c.notify_settings.reactions_loaded {
+        if c.notify_settings.reactions_loading {
+            c.stories
+                .pending_reactions
+                .insert((publisher, id), update.clone());
+        }
+        return;
+    }
+    if settings.stories == ReactionAlertAudience::Off {
         return;
     }
     // Telegram applies stories_notify_from. When the update identifies a
@@ -151,6 +173,9 @@ pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::Update
 }
 
 pub(super) fn dismiss(c: &mut TelegramClient, peer: ChatId, matching: impl Fn(i32) -> bool) {
+    c.stories
+        .pending_reactions
+        .retain(|&(publisher, id), _| publisher != peer || !matching(id));
     c.stories.reaction_alerts.retain(|&(publisher, id), tag| {
         if publisher == peer && matching(id) {
             default_notifier().cancel(tag);

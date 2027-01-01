@@ -464,3 +464,75 @@ fn scheduling_a_reminder_targets_self_and_waits_for_delivery_before_notifying() 
     assert!(snapshot.active_messages.is_empty());
     assert!(lock(&alerts.0).is_empty());
 }
+
+#[test]
+fn a_story_reaction_waits_for_privacy_settings_and_a_withdrawal_cancels_it() {
+    let mut app = SignedIn::new(|data| {
+        if functions::account::GetReactionsNotifySettings::from_bytes(data).is_ok() {
+            return Reply::Hold;
+        }
+        if let Ok(query) = functions::account::GetNotifySettings::from_bytes(data)
+            && matches!(query.peer, enums::InputNotifyPeer::InputNotifyPeer(_))
+        {
+            return Reply::FlushOldestHeldResult(
+                types::ReactionsNotifySettings {
+                    messages_notify_from: None,
+                    stories_notify_from: Some(enums::ReactionNotificationsFrom::All(
+                        types::ReactionNotificationsFromAll,
+                    )),
+                    poll_votes_notify_from: None,
+                    sound: enums::NotificationSound::Default(types::NotificationSoundDefault),
+                    show_previews: false,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    let alerts = Arc::new(Alerts::default());
+    set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    app.client
+        .dispatch(ClientCommand::LoadReactionsNotifySettings);
+    app.client.tick();
+    let reaction = |story_id, added| {
+        types::UpdateShort {
+            update: enums::Update::NewStoryReaction(types::UpdateNewStoryReaction {
+                story_id,
+                peer: enums::Peer::User(types::PeerUser {
+                    user_id: CHAT.stable_key(),
+                }),
+                reaction: if added {
+                    enums::Reaction::Emoji(types::ReactionEmoji {
+                        emoticon: "🔥".into(),
+                    })
+                } else {
+                    enums::Reaction::Empty(types::ReactionEmpty)
+                },
+            }),
+            date: 11,
+        }
+        .to_bytes()
+    };
+    app.deliver(reaction(91, true));
+    app.deliver(reaction(92, true));
+    app.deliver(reaction(91, false));
+    assert!(lock(&alerts.0).is_empty());
+    app.client
+        .dispatch(ClientCommand::LoadPeerNotifySettings(CHAT));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().notify_settings.reactions_loaded);
+    assert_eq!(
+        lock(&alerts.0).len(),
+        1,
+        "delivery does not depend on a replay"
+    );
+    app.deliver(reaction(92, true));
+    {
+        let received = lock(&alerts.0);
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].body, "New reaction");
+    }
+    app.deliver(reaction(92, false));
+    assert!(lock(&alerts.0).is_empty());
+}

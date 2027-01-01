@@ -46,6 +46,7 @@ pub(crate) struct StoriesStore {
     pub(super) preview: Option<StoryEntry>,
     pub(super) alerts: HashMap<ChatId, (i32, String)>,
     reaction_alerts: HashMap<(ChatId, i32), String>,
+    pub(super) pending_reactions: HashMap<(ChatId, i32), types::UpdateNewStoryReaction>,
     latest: HashMap<ChatId, i32>,
     read_through: HashMap<ChatId, i32>,
     pub(crate) tray_seq: u64,
@@ -72,6 +73,7 @@ impl StoriesStore {
 
     pub(crate) fn clear(&mut self) {
         self.withdraw_alerts();
+        self.pending_reactions.clear();
         self.latest.clear();
         self.read_through.clear();
         self.preview = None;

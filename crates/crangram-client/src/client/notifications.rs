@@ -111,6 +111,7 @@ fn waiting(c: &mut TelegramClient, event: Waiting) -> bool {
 }
 
 pub(super) fn settings_ready(c: &mut TelegramClient) {
+    super::reaction_alerts::settings_ready(c);
     for event in std::mem::take(&mut c.posted_alerts.waiting) {
         let chat = event.chat();
         let slot = c
