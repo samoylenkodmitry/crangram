@@ -4558,6 +4558,8 @@ pub enum ClientCommand {
     },
     /// Approves or declines all pending join requests, optionally scoped to one link (`messages.hideAllChatJoinRequests`).
     DecideAllJoinRequests {
+        /// Queue and counts visible when the administrator confirmed.
+        review: crate::JoinRequestReview,
         /// Target group or channel.
         chat: ChatId,
         /// Optional invite link filter (`None` applies to all pending requests).

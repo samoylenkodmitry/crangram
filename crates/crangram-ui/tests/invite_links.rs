@@ -70,6 +70,7 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
             request_needed: false,
         }],
         revoked_links: vec![],
+        request_page: Some(1),
         request_link: Some("https://t.me/+primary".into()),
         request_query: String::new(),
         pending_requests: vec![PendingJoinRequestView {
@@ -164,11 +165,12 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
     assert!(!robot.find_by_tag("join-request-search").exists());
     assert!(robot.find_by_tag("join-requests-decline-all").click());
     robot.wait_for_motion();
+    robot.find_by_text("Decline all 2 pending requests for this link? You loaded 1 of 2. This includes all pages.").assert_exists();
     assert!(robot.find_by_text("Confirm Decline All").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
-        ClientCommand::DecideAllJoinRequests { chat, link: Some(link), decision: JoinRequestDecision::Decline }
-        if *chat == group && link == "https://t.me/+primary"
+        ClientCommand::DecideAllJoinRequests { chat, link: Some(link), decision: JoinRequestDecision::Decline, review }
+        if *chat == group && link == "https://t.me/+primary" && review.total == 2 && review.loaded == 1
     )));
     robot.wait_for_motion();
     assert!(robot.find_by_tag("join-request-approve-801").click());
@@ -204,6 +206,7 @@ fn join_request_search_hides_old_results_and_bulk_actions_while_filtering() {
         date: 1_700_000_000,
         via_chatlist: false,
     });
+    invites.request_page = Some(1);
     invites.pending_requests_total = 1;
     snap.chat_invites = Some(invites.clone());
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -218,6 +221,15 @@ fn join_request_search_hides_old_results_and_bulk_actions_while_filtering() {
     time.run_current();
     robot.wait_for_idle();
     assert!(robot.find_by_tag("join-request-approve-809").exists());
+    assert!(robot.find_by_tag("join-requests-approve-all").click());
+    robot.wait_for_idle();
+    robot.find_by_text("Confirm Approve All").assert_exists();
+    invites.request_page = Some(2);
+    snap.chat_invites = Some(invites.clone());
+    updates.set(snap.clone());
+    time.run_current();
+    robot.wait_for_idle();
+    assert!(!robot.find_by_text("Confirm Approve All").exists());
     assert!(robot.find_by_tag("join-requests-approve-all").click());
     robot.wait_for_idle();
     assert!(robot.find_by_tag("join-request-search").click());
@@ -272,6 +284,7 @@ fn join_request_search_can_reach_page_two_and_approve_its_last_row_on_a_phone() 
     let mut page = ChatInvitesState::for_chat(chat);
     page.request_query = "Ada".into();
     page.has_more_requests = true;
+    page.request_page = Some(1);
     page.pending_requests_total = 51;
     let request = |user_id| PendingJoinRequestView {
         user_id,
