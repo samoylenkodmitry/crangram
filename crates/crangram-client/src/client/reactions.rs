@@ -34,7 +34,7 @@ pub(crate) enum ReactionToggleIntent {
 }
 
 pub(crate) fn allowed_for_chat(c: &TelegramClient, chat: ChatId) -> AllowedReactions {
-    if chat.is_secret() {
+    if chat.is_secret() || super::contact_policy::policy(c, chat) == crate::ContactPolicy::Replies {
         return AllowedReactions::None;
     }
     c.chat_reactions

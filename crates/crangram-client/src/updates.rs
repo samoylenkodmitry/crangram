@@ -1,6 +1,7 @@
 //! Layer 237 TL update conversion, UTF-16 entity mapping, sync state, and base64url encoding.
 
 mod gift_receipt;
+pub(crate) mod replies;
 pub(crate) use gift_receipt::gift_name;
 mod service_event;
 
@@ -143,6 +144,8 @@ impl UserRecord {
     pub(crate) fn chat_subtitle(&self) -> String {
         if self.is_self {
             DialogSummary::SAVED.to_owned()
+        } else if self.is_replies() {
+            "Replies to your comments".into()
         } else {
             self.status_label.clone()
         }
@@ -1590,11 +1593,11 @@ pub fn extract_dialog_summary(
                 (
                     r.username.clone(),
                     r.online,
-                    !r.is_bot && !r.is_self,
+                    !r.is_bot && !r.is_self && !r.is_replies(),
                     r.access_hash,
                     thumb,
                     false,
-                    true,
+                    !r.is_replies(),
                     r.verified,
                     subtitle,
                 )
@@ -1801,7 +1804,8 @@ pub(crate) fn extract_scoped_message(
 ) -> Option<ExtractedMessage> {
     match msg {
         enums::Message::Message(m) => {
-            let chat = peer_to_chat_id(&m.peer_id);
+            let inbox = replies::inbox(m, users);
+            let chat = inbox.unwrap_or_else(|| peer_to_chat_id(&m.peer_id));
             let sender_id = m.from_id.as_ref().map(peer_to_chat_id).or_else(|| {
                 if !m.out {
                     Some(chat)
@@ -1967,6 +1971,17 @@ pub(crate) fn extract_scoped_message(
                 .as_ref()
                 .and_then(|fwd| fwd.from_id.as_ref())
                 .map(peer_to_chat_id);
+            let (sender_id, sender_name, forwarded_from, forwarded_from_chat) =
+                if inbox.is_some() && replies::comment(m).is_some() {
+                    (
+                        forwarded_from_chat,
+                        forwarded_from.unwrap_or_else(|| "Reply".into()),
+                        None,
+                        None,
+                    )
+                } else {
+                    (sender_id, sender_name, forwarded_from, forwarded_from_chat)
+                };
             let (reply_to_id, excerpt) = reply_fields(chat, m.reply_to.as_ref(), users, chats);
             let delivery = if m.out {
                 DeliveryState::Sent

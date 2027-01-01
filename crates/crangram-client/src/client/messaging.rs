@@ -1510,10 +1510,11 @@ pub(crate) fn append_message(
                 avatar_color: (key.unsigned_abs() % 8) as u8,
                 avatar_bytes,
                 folder_id: 0,
-                supports_calls: matches!(chat, ChatId::User(_)),
+                supports_calls: matches!(chat, ChatId::User(id) if !c.users.get(&id).is_some_and(|u| u.is_replies())),
                 access_hash: c.access_hash_for(chat),
                 is_channel: matches!(chat, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_broadcast)),
                 can_post: match chat {
+                    ChatId::User(id) => !c.users.get(&id).is_some_and(|u| u.is_replies()),
                     ChatId::Channel(cid) => c.chats.get(&cid).is_some_and(|r| r.can_post),
                     _ => true,
                 },

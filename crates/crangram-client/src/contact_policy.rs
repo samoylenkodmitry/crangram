@@ -38,6 +38,8 @@ pub enum ContactPolicy {
     /// No private contact restriction applies.
     #[default]
     Free,
+    /// The Telegram Replies service accepts no outgoing messages.
+    Replies,
     /// Telegram explicitly waived this account's message price.
     Exempt,
     /// The full profile has not resolved a public restriction yet.
@@ -62,6 +64,7 @@ impl ContactPolicy {
     pub fn restriction(self) -> Option<String> {
         match self {
             Self::Free | Self::Exempt => None,
+            Self::Replies => Some("Open a reply to continue in its discussion.".into()),
             Self::Checking => Some("Checking message permissions…".into()),
             Self::Unavailable => Some("Could not check message permissions.".into()),
             Self::Premium => Some("Telegram Premium is required to message this person.".into()),

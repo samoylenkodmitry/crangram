@@ -824,6 +824,7 @@ fn DiscussionPane(
                                                     MessageRowData {
                                                         interrupted_edit: None,
                                                         chat_id: root_chat,
+                                                        inbox_reply: false,
                                                         msg: msg.clone(),
                                                         is_group: false,
                                                         show_sender_avatar: false,
@@ -1039,6 +1040,7 @@ fn DiscussionPane(
                                                     MessageRowData {
                                                         interrupted_edit: None,
                                                         chat_id: group_chat,
+                                                        inbox_reply: false,
                                                         msg: msg.clone(),
                                                         is_group: true,
                                                         show_sender_avatar: true,

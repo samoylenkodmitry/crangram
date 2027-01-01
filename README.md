@@ -47,7 +47,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **797 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **798 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -72,7 +72,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | --- | ---: | --- |
 | Tested | 623 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 38 | CranGram implements part of the workflow. The row names the remaining check. |
-| Device | 42 | Verification requires a platform service, a device or live delivery. |
+| Device | 43 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
@@ -868,7 +868,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Channels and comments
 
 <details>
-<summary>21 checks · G08–G12</summary>
+<summary>22 checks · G08–G12</summary>
 
 [Discussion](https://core.telegram.org/api/discussion) · [Threads](https://core.telegram.org/api/threads) · [Channel inbox](https://core.telegram.org/api/monoforum) · [Suggested posts](https://core.telegram.org/api/suggested-posts) · [Stats](https://core.telegram.org/api/stats) · [Recommend](https://core.telegram.org/api/recommend)
 
@@ -885,7 +885,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Read older or newer comments | Tested | Retry preserves the original target. The latest button opens the newest page. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Play attachments in a comment | Tested | The thread displays media cards and dispatches playback. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Keep post permissions independent | Tested | Identical comment and channel message numbers cannot share rights. | [UI](crates/crangram-ui/tests/discussion.rs) |
-| Open a reply alert after restart | Device | A linked-group alert keeps the reply root. A tap checks the forward and comment with Telegram, loads the surrounding page and highlights the comment. Ordinary replies open in the group. Verify cold starts and read state on phones. Check the separate Replies inbox for nonmembers. | [Client](crates/crangram-client/src/client/notifications/thread.rs) · [UI](crates/crangram-ui/src/comment_thread_view.rs) |
+| Open a comment from the [Replies inbox](https://core.telegram.org/api/discussion#replies) | Device | The read-only inbox shows the original author. View in chat checks the inbox copy and opens the corresponding group comment. Verify duplicate alert suppression and a deleted reply with a nonmember account. | [Route](crates/crangram-client/src/client/notifications/inbox.rs) · [UI](crates/crangram-ui/src/message_view.rs) |
+| Open a reply alert after restart | Device | A linked-group alert keeps the reply root. A tap checks the forward and comment with Telegram, loads the surrounding page and highlights the comment. Ordinary replies open in the group. Verify cold starts and read state on phones. | [Client](crates/crangram-client/src/client/notifications/thread.rs) · [UI](crates/crangram-ui/src/comment_thread_view.rs) |
 | Mute or unmute a channel | Tested | The chat menu changes the current mute state. | [UI](crates/crangram-ui/tests/chat_menu.rs) |
 | Open a channel direct inbox | Tested | Subscribers open their own history and can start a conversation. Administrators can select a subscriber thread. | [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) · [UI](crates/crangram-ui/tests/channel_direct_messages.rs) |
 | Review a free suggested post | Tested | The inbox exposes review actions. | [UI](crates/crangram-ui/tests/channel_direct_messages.rs) · [Client](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |

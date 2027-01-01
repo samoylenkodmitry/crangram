@@ -261,10 +261,11 @@ fn summary(c: &TelegramClient, chat_id: ChatId) -> DialogSummary {
             || c.dialog_search.filters.folder_id().unwrap_or_default(),
             |d| d.folder_id,
         ),
-        supports_calls: matches!(chat_id, ChatId::User(uid) if c.users.get(&uid).is_some_and(|u| !u.is_bot)),
+        supports_calls: matches!(chat_id, ChatId::User(uid) if c.users.get(&uid).is_some_and(|u| !u.is_bot && !u.is_replies())),
         access_hash: c.access_hash_for(chat_id),
         is_channel: matches!(chat_id, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_broadcast)),
         can_post: match chat_id {
+            ChatId::User(uid) => !c.users.get(&uid).is_some_and(|u| u.is_replies()),
             ChatId::Channel(cid) => c.chats.get(&cid).is_some_and(|r| r.can_post),
             _ => true,
         },

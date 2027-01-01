@@ -1,4 +1,5 @@
 // Local message alerts, tap routing, and OS notification quick actions (`C10`).
+pub(super) mod inbox;
 pub(super) mod thread;
 
 use crangram_tl::api::{enums, functions, types};
@@ -409,7 +410,13 @@ fn action_unavailable(c: &mut TelegramClient) {
 }
 
 pub(super) fn resume(c: &mut TelegramClient) {
-    if let Some(link) = c.pending_notification.take() {
+    if let Some(link) = c.pending_notification
+        && !c
+            .pending_rpcs
+            .values()
+            .any(|rpc| matches!(rpc,super::PendingRpc::InboxReply(active) if *active==link))
+    {
+        c.pending_notification = None;
         open(c, link);
     }
     if c.link.is_ready() {
