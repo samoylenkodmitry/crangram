@@ -122,6 +122,17 @@ pub(crate) fn observe_live_message(
     }
 }
 
+fn reaction_thread(c: &TelegramClient, chat: ChatId, root: Option<i32>) -> Option<i32> {
+    if matches!(chat, ChatId::Channel(id) if c.chats.get(&id).is_some_and(|row| row.is_forum)) {
+        Some(
+            root.filter(|id| *id > 0)
+                .unwrap_or(crate::TopicHistory::GENERAL),
+        )
+    } else {
+        root
+    }
+}
+
 pub(crate) fn observe_reactions_update(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -132,6 +143,7 @@ pub(crate) fn observe_reactions_update(
     if chat.is_secret() || msg_id <= 0 {
         return;
     }
+    let top_msg_id = reaction_thread(c, chat, top_msg_id);
     let has_unread = reactions
         .recent_reactions
         .as_deref()
@@ -249,6 +261,7 @@ pub(crate) fn on_channel_read_messages_contents(
         return;
     }
     let chat = ChatId::Channel(channel_id);
+    let top_msg_id = reaction_thread(c, chat, top_msg_id);
     let key = chat.stable_key();
     let mut scopes = vec![UnreadAlertScope::new(key, None)];
     if let Some(tid) = top_msg_id {

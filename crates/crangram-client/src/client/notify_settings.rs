@@ -762,7 +762,9 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
     sync::recompute_folder_unreads(c);
     c.notify_settings.error = None;
     c.pending_rpcs.retain(|_, request| match request {
-        PendingRpc::GetNotifySettings(_) | PendingRpc::SnoozeDialog { .. } => false,
+        PendingRpc::GetNotifySettings(_)
+        | PendingRpc::SnoozeDialog { .. }
+        | PendingRpc::AlertTopic(..) => false,
         PendingRpc::TopicAction(action) => !action.changes_alerts(None),
         _ => true,
     });
@@ -973,6 +975,8 @@ pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    // The next event must recheck topics changed while this client was offline.
+    c.mutes.invalidate_topics();
     c.posted_alerts.waiting.clear();
     discard_pending_reactions(c);
     let mut changed = false;
