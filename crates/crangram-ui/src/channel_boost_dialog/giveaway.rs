@@ -15,7 +15,7 @@ use crate::{
     widgets::{CheckOption, PillButton, PillButtonEnabled},
 };
 
-fn label(prize: GiveawayPrize, n: i32) -> String {
+pub(crate) fn label(prize: GiveawayPrize, n: i32) -> String {
     let winners = if n == 1 { "winner" } else { "winners" };
     match prize {
         GiveawayPrize::Premium(months) => {

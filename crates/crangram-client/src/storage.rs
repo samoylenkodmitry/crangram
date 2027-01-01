@@ -2,6 +2,7 @@
 
 pub(crate) mod downloads;
 mod draft_cache;
+pub(crate) mod giveaway;
 pub(crate) mod outbox;
 pub(crate) use draft_cache::{DraftCache, DraftState, DraftSync};
 pub(crate) mod recent_searches;
@@ -657,6 +658,7 @@ pub fn clear_account_blobs(
         removed = true;
     }
     let outbox_prefix = outbox::prefix(key);
+    let giveaway_prefix = giveaway::prefix(key);
     let keys = store.list_keys(STORE_NAMESPACE)?;
     let own_files = outbox::document::pinned(keys.iter().filter(|k| k.starts_with(&outbox_prefix)));
     let other_files =
@@ -672,6 +674,7 @@ pub fn clear_account_blobs(
             || matches_secret_media
             || private_upload
             || blob_key.starts_with(&outbox_prefix)
+            || blob_key.starts_with(&giveaway_prefix)
         {
             store.remove(STORE_NAMESPACE, &blob_key)?;
             removed = true;

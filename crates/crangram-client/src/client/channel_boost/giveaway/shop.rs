@@ -33,8 +33,10 @@ impl Selection {
 }
 
 pub(super) fn begin(c: &mut TelegramClient, channel: ChatId, selection: Selection) {
-    if checkout::resume_giveaway(c, channel) {
-        return;
+    match checkout::resume_giveaway(c, channel) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(reason) => return show(c, channel, BoostStep::Failed(reason.into())),
     }
     show(c, channel, BoostStep::Giveaway(GiveawayStep::Pricing));
     request(

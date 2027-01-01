@@ -47,6 +47,19 @@ pub enum CheckoutStatus {
     Provider(ProviderPayment),
     /// A provider result with the exact submitted giveaway, even after reopening.
     Giveaway(std::sync::Arc<crate::GiveawayPurchase>, ProviderPayment),
+    /// A read-only reminder after the original checkout session ended.
+    InterruptedGiveaway {
+        /// Prize from the approved quote.
+        prize: crate::GiveawayPrize,
+        /// Requested number of recipients.
+        winners: i32,
+        /// Scheduled end time in Unix seconds.
+        until: i32,
+        /// The originally reviewed amount in the provider currency.
+        total: String,
+        /// Whether the payer used the test environment.
+        test: bool,
+    },
     /// Verified one-time Stars invoice, before any authorization.
     StarsReview(std::sync::Arc<InvoiceReview>),
     /// The buyer must approve the displayed recipient and amount for this session.

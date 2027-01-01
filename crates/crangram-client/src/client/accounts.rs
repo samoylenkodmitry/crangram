@@ -294,6 +294,11 @@ pub(crate) fn handle_sign_out_active(c: &mut TelegramClient) {
             super::sync::unregister_push(c);
             c.send_rpc_tracked(&functions::auth::LogOut, PendingRpc::LogOut);
         }
+        if let Some(account) = c.session.account_key()
+            && crate::storage::giveaway::forget_account(account).is_err()
+        {
+            log::warn!("Could not remove giveaway reminders on logout");
+        }
         auth::clear_local_auth_state(c);
     }
 }

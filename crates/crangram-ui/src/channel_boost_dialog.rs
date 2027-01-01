@@ -15,7 +15,7 @@ use crate::{
 };
 
 mod giveaway;
-pub(crate) use giveaway::PurchaseDetails;
+pub(crate) use giveaway::{PurchaseDetails, label as giveaway_label};
 
 type Boosts = Handle<ChannelBoostViewModel>;
 
