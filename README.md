@@ -47,7 +47,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **805 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **806 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -71,7 +71,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
 | Tested | 625 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
-| Partial | 41 | CranGram implements part of the workflow. The row names the remaining check. |
+| Partial | 42 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 45 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 36 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 47 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
@@ -714,7 +714,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Downloads and local storage
 
 <details>
-<summary>17 checks · M12 M13 A12 A13</summary>
+<summary>18 checks · M12 M13 A12 A13</summary>
 
 [Files](https://core.telegram.org/api/files) · [File references](https://core.telegram.org/api/file-references) · [Download queue](https://telegram.org/blog/downloads-attachments-streaming)
 
@@ -728,7 +728,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Reject a changed or deleted source | Tested | Restoration drops stale files and protected content. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Prioritize active playback | Tested | Player requests take precedence over background downloads. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Reorder download priority manually | Tested | Lower entries in the Downloads queue support dragging upward or tapping Top (`DownloadAction::MoveToTop`), promoting both queue order and `StreamQueue` part fetch priority ahead of other background downloads while keeping active playback first. | [UI](crates/crangram-ui/tests/downloads_gallery_polls.rs) · [Client](crates/crangram-client/tests/transfers/downloads.rs) |
-| See storage usage by chat | Tested | The report excludes account records and recognizes shared documents. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| See storage usage by chat | Tested | The report separates shared documents and pending downloads. Restored transfers count toward the total before their chats load. It excludes account records. | [Client](crates/crangram-client/tests/transfers/downloads.rs) |
+| [Find and remove large cached items](https://telegram.org/blog/hidden-media-zero-storage-profile-pics#zero-storage-usage) | Partial | Storage usage charts local copies by size. Media, Files and Music show identifiable copies in descending size order. Select across tabs and review the total before removal. The client rechecks ownership, size and queue state. Older files without a known source stay in the totals. Check the tabs and cleanup under storage pressure on a device. | [Browser](crates/crangram-ui/src/settings_view/storage_usage/browser.rs) · [Client](crates/crangram-client/tests/transfers/downloads.rs) |
 | Confirm a full cache clear | Tested | The settings panel allows cancellation before removal. | [UI](crates/crangram-ui/tests/groups_links_sessions.rs) |
 | Clear one conversation’s cache | Partial | The original action shipped in v0.1.20. The confirmation belongs to the scanned account. Shared files include media indexed by another account and documents in its download queue. Cleanup checks again before removing files. An unreadable ownership index stops cleanup. The multi-account regression awaits execution. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Remove old cached files automatically | In v0.1.20 | The app removes expired media at startup and when the retention period changes. It keeps unsent files and separates accounts. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) · [Client](crates/crangram-client/tests/transfers/data_usage.rs) · [Startup](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-client/src/client/data_usage.rs#L179) |

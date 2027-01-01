@@ -1,4 +1,6 @@
-//! On-device storage by conversation.
+//! Local media by chat and type.
+
+mod browser;
 
 use std::sync::Arc;
 
@@ -39,7 +41,16 @@ pub(super) fn StorageDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                     text_style(15.0, FontWeight::NORMAL, palette.text_primary),
                 );
             }
-            StorageState::Ready(report) => StorageReport(Arc::clone(report), vm, palette),
+            StorageState::Ready(browser) => {
+                browser::StorageReport(browser, vm, palette);
+                if !browser.selected.is_empty() {
+                    return;
+                }
+            }
+            StorageState::Review(browser) => {
+                browser::ConfirmRemoval(browser, vm, palette);
+                return;
+            }
             StorageState::ConfirmClear { report, chat } => {
                 if let Some(row) = report.chats.iter().find(|row| row.chat == *chat) {
                     ConfirmClearChat(row, vm, palette);
@@ -103,50 +114,17 @@ fn ConfirmClearChat(row: &ChatStorage, vm: Handle<SettingsViewModel>, palette: C
 }
 
 #[composable]
-fn StorageReport(
+fn ChatList(
     report: Arc<StorageUsage>,
+    selectable: bool,
     vm: Handle<SettingsViewModel>,
     palette: CrangramPalette,
 ) {
-    let scroll = rememberLazyListState();
     let total = report.total_bytes();
-    let incomplete = report.incomplete;
-    Column(
-        crate::glass::card(Modifier::empty().fill_max_width(), 24.0, palette).padding(16.0),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
-        move || {
-            Text(
-                "Media on this device",
-                Modifier::empty(),
-                text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
-            );
-            Text(
-                if incomplete && total == 0 {
-                    "Unavailable".to_string()
-                } else {
-                    size_label(total)
-                },
-                Modifier::empty(),
-                text_style(30.0, FontWeight::BOLD, palette.text_primary),
-            );
-            if incomplete {
-                Text(
-                    "Some files could not be measured.",
-                    Modifier::empty().test_tag("storage-incomplete"),
-                    text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
-                );
-            } else if total == 0 {
-                Text(
-                    "No cached media",
-                    Modifier::empty().test_tag("storage-empty"),
-                    text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
-                );
-            }
-        },
-    );
     if total == 0 {
         return;
     }
+    let scroll = rememberLazyListState();
     LazyColumn(
         glass_modal_modifier(
             Modifier::empty().weight(1.0).fill_max_width(),
@@ -165,7 +143,7 @@ fn StorageReport(
                 move |i| {
                     let row = &items.chats[i];
                     let chat = row.chat;
-                    let modifier = if chat.is_secret() {
+                    let modifier = if !selectable || chat.is_secret() {
                         Modifier::empty()
                     } else {
                         Modifier::empty()
@@ -178,12 +156,13 @@ fn StorageReport(
                         row.title.clone(),
                         row.bytes,
                         modifier,
-                        !chat.is_secret(),
+                        selectable && !chat.is_secret(),
                         palette,
                     );
                 },
             );
             for (name, bytes) in [
+                ("Pending downloads", report.queued_bytes),
                 ("Shared files", report.shared_bytes),
                 ("Other media", report.other_bytes),
                 ("Unsent attachments", report.unsent_bytes),
@@ -194,10 +173,10 @@ fn StorageReport(
                     });
                 }
             }
-            if report.unsent_bytes > 0 {
+            if report.unsent_bytes > 0 || report.queued_bytes > 0 {
                 scope.item(move || {
                     Text(
-                        "Clearing the cache keeps unsent attachments.",
+                        "Chat cleanup keeps pending downloads and unsent attachments.",
                         Modifier::empty(),
                         text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
                     );

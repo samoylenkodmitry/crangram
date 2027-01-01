@@ -50,16 +50,8 @@ fn build_settings_state(
 
 use super::InactivityEditor;
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum StorageState {
-    Loading,
-    Ready(Arc<crangram_client::client::storage_usage::StorageUsage>),
-    ConfirmClear {
-        report: Arc<crangram_client::client::storage_usage::StorageUsage>,
-        chat: ChatId,
-    },
-    Unavailable,
-}
+mod storage;
+pub(crate) use storage::{StorageBrowser, StorageState};
 
 pub(crate) struct SettingsViewModel {
     storage: MutableStateFlow<StorageState>,
@@ -104,9 +96,10 @@ impl SettingsViewModel {
                 .map(|accounts| accounts.active_account)
                 .distinct_until_changed()
                 .collect(move |account| {
-                    if let StorageState::Ready(report) | StorageState::ConfirmClear { report, .. } =
-                        visible.value()
-                        && report.account != account
+                    if visible
+                        .value()
+                        .report()
+                        .is_some_and(|report| report.account != account)
                     {
                         visible.set(StorageState::Unavailable);
                     }
@@ -193,59 +186,6 @@ impl SettingsViewModel {
 
     pub(crate) fn page(&self) -> StateFlow<super::SettingsPage> {
         self.page.as_state_flow()
-    }
-
-    pub(crate) fn storage(&self) -> StateFlow<StorageState> {
-        self.storage.as_state_flow()
-    }
-
-    pub(crate) fn on_open_storage(&self) {
-        self.page.set(super::SettingsPage::Storage);
-        self.on_refresh_storage();
-    }
-
-    pub(crate) fn on_refresh_storage(&self) {
-        if self.storage.value() == StorageState::Loading {
-            return;
-        }
-        self.storage.set(StorageState::Loading);
-        let target = self.storage.clone();
-        let repo = self.telegram.clone();
-        self.scope.launch(async move {
-            let usage = repo
-                .storage_usage()
-                .await
-                .filter(|report| report.account == repo.accounts().value().active_account);
-            target.set(usage.map_or(StorageState::Unavailable, StorageState::Ready));
-        });
-    }
-
-    pub(crate) fn on_request_clear_chat(&self, chat: ChatId) {
-        if let StorageState::Ready(report) = self.storage.value()
-            && !chat.is_secret()
-            && report.account == self.telegram.accounts().value().active_account
-            && report.chats.iter().any(|row| row.chat == chat)
-        {
-            self.storage
-                .set(StorageState::ConfirmClear { report, chat });
-        }
-    }
-
-    pub(crate) fn on_cancel_clear_chat(&self) {
-        if let StorageState::ConfirmClear { report, .. } = self.storage.value() {
-            self.storage.set(StorageState::Ready(report));
-        }
-    }
-
-    pub(crate) fn on_confirm_clear_chat(&self, selected: ChatId) {
-        if let StorageState::ConfirmClear { report, chat } = self.storage.value()
-            && chat == selected
-        {
-            if report.account == self.telegram.accounts().value().active_account {
-                self.telegram.dispatch(ClientCommand::ClearChatCache(chat));
-            }
-            self.on_refresh_storage();
-        }
     }
 
     pub(crate) fn on_open_downloads(&self) {
@@ -432,6 +372,11 @@ impl SettingsViewModel {
     }
 
     pub(crate) fn on_overview(&self) {
+        if self.page.value() == super::SettingsPage::Storage
+            && self.storage.value() != StorageState::Loading
+        {
+            self.storage.set(StorageState::Unavailable);
+        }
         if self.page.value() == super::SettingsPage::StarsSubscriptions
             && let Some(review) = self.account_details().value().subscription_review
             && review.phase == crangram_client::SubscriptionPhase::Review

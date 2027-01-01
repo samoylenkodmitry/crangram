@@ -727,7 +727,7 @@ fn storage_reports_refresh_on_request_without_clearing_any_media() {
         shared_bytes: 1024,
         other_bytes: 512,
         unsent_bytes: 512,
-        incomplete: false,
+        ..StorageUsage::default()
     }));
     let time = Rc::new(TestScheduler::new());
     let commands = crangram_ui::PreviewCommands::new(|cmd| {
