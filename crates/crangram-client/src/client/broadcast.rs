@@ -8,7 +8,9 @@ use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
 };
-pub(super) use participant::{participants_changed, select_source, toggle_publisher};
+pub(super) use participant::{
+    participants_changed, select_quality, select_source, toggle_publisher,
+};
 
 use super::{
     PendingRpc, TelegramClient,
@@ -210,6 +212,7 @@ pub(super) fn play(c: &mut TelegramClient, call: GroupCallRef) {
     c.group_call.broadcast = Some(crate::BroadcastPlayback {
         generation: c.broadcast.sequence.wrapping_add(1),
         intent: BroadcastIntent::Play,
+        quality: crate::BroadcastQuality::default(),
         source: crate::BroadcastSource::Auto,
         retry: None,
         current: None,
@@ -346,7 +349,11 @@ pub(super) fn media_ready(c: &mut TelegramClient, dc: i16) {
                 c,
                 request.dc,
                 request.id,
-                &segment::request(request.call, at, (!mixed).then_some(1)),
+                &segment::request(
+                    request.call,
+                    at,
+                    (!mixed).then_some((1, crate::BroadcastQuality::High)),
+                ),
             );
         }
         Fetch::Channels => send(

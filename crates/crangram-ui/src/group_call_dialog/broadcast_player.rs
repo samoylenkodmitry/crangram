@@ -84,6 +84,9 @@ pub(super) fn BroadcastPlayer(
         let generation = playback.generation;
         let floating = window.active();
         if !floating && room.media_mode == Some(GroupCallMediaMode::ParticipantStreams) {
+            if playback.source != BroadcastSource::AudioOnly {
+                Quality(generation, playback.quality, vm, palette);
+            }
             Sources(room, generation, playback.source.clone(), vm, palette);
         }
         key(generation, move || {
@@ -113,6 +116,39 @@ pub(super) fn BroadcastPlayer(
             move || vm.get().on_watch(call),
         );
     }
+}
+
+#[composable]
+fn Quality(
+    generation: u64,
+    selected: crangram_client::BroadcastQuality,
+    vm: Handle<GroupCallViewModel>,
+    palette: CrangramPalette,
+) {
+    use crangram_client::BroadcastQuality::{High, Low, Medium};
+
+    use crate::{switch_row::ChoiceRow, tab_lens::Segment};
+
+    Text(
+        "Video quality",
+        Modifier::empty()
+            .heading()
+            .test_tag("group-call-video-quality"),
+        text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+    );
+    ChoiceRow(
+        vec![
+            (Low, Segment::tagged("Low", "group-call-quality-low")),
+            (
+                Medium,
+                Segment::tagged("Medium", "group-call-quality-medium"),
+            ),
+            (High, Segment::tagged("High", "group-call-quality-high")),
+        ],
+        selected,
+        palette,
+        move |quality| vm.get().on_broadcast_quality(generation, quality),
+    );
 }
 
 #[composable]

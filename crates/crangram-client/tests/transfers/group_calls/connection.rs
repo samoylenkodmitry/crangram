@@ -135,6 +135,81 @@ fn the_main_connection_overrides_room_metadata_and_presentation_updates() {
 }
 
 #[test]
+fn quality_changes_leave_mixed_audio_and_the_paused_visit_in_place() {
+    use crangram_client::{BroadcastIntent, BroadcastQuality, BroadcastSource};
+    let mut app = SignedIn::new(move |data| {
+        if GetGroupCall::from_bytes(data).is_ok() {
+            return broadcast_at(Some(2));
+        }
+        if JoinGroupCall::from_bytes(data).is_ok() {
+            return Reply::Result(updates(r#"{"stream":true}"#));
+        }
+        if GetGroupCallStreamChannels::from_bytes(data).is_ok() {
+            return channels();
+        }
+        if let Ok(req) = crangram_tl::api::functions::upload::GetFile::from_bytes(data)
+            && let enums::InputFileLocation::InputGroupCallStream(part) = req.location
+        {
+            assert!(part.video_quality.is_none() && part.video_channel.is_none());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(open_broadcast());
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
+    join(&mut app);
+    let call = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .room
+        .as_ref()
+        .expect("room")
+        .call_ref;
+    app.client.dispatch(ClientCommand::WatchBroadcast(call));
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.broadcast.is_some()));
+    let generation = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .broadcast
+        .as_ref()
+        .expect("broadcast")
+        .generation;
+    app.client.dispatch(ClientCommand::SetBroadcastIntent {
+        generation,
+        intent: BroadcastIntent::Pause,
+    });
+    app.client.dispatch(ClientCommand::SelectBroadcastQuality {
+        generation,
+        quality: BroadcastQuality::Medium,
+    });
+    app.client.dispatch(ClientCommand::SelectBroadcastQuality {
+        generation: generation.wrapping_sub(1),
+        quality: BroadcastQuality::High,
+    });
+    app.client.dispatch(ClientCommand::SelectBroadcastSource {
+        generation,
+        source: BroadcastSource::AudioOnly,
+    });
+    app.client.dispatch(ClientCommand::SelectBroadcastQuality {
+        generation,
+        quality: BroadcastQuality::Low,
+    });
+    app.client.tick();
+    let active = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .broadcast
+        .as_ref()
+        .expect("same session");
+    assert_eq!(active.generation, generation);
+    assert_eq!(active.quality, BroadcastQuality::Medium);
+    assert_eq!(active.intent, BroadcastIntent::Pause);
+    assert_eq!(active.source, BroadcastSource::AudioOnly);
+}
+
+#[test]
 fn a_lost_join_retries_the_exact_missing_part_without_replaying_the_current_part() {
     for error in ["GROUPCALL_JOIN_MISSING", "GROUPCALL_FORBIDDEN"] {
         let times = Arc::new(Mutex::new(Vec::new()));

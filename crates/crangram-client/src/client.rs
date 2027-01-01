@@ -3344,6 +3344,12 @@ impl TelegramClient {
             ClientCommand::ToggleBroadcastPublisher { generation, peer } => {
                 broadcast::toggle_publisher(self, generation, peer)
             }
+            ClientCommand::SelectBroadcastQuality {
+                generation,
+                quality,
+            } => {
+                broadcast::select_quality(self, generation, quality);
+            }
             ClientCommand::SelectBroadcastSource { generation, source } => {
                 broadcast::select_source(self, generation, source);
             }

@@ -1398,9 +1398,8 @@ fn build_room_from_tl(
         stream_channels: existing
             .filter(|r| r.stream_dc_id == stream_dc(gc))
             .map_or_else(Vec::new, |r| r.stream_channels.clone()),
-        replay_timestamp_ms: existing
-            .filter(|r| r.stream_dc_id == stream_dc(gc))
-            .and_then(|r| r.replay_timestamp_ms),
+        // A new data center invalidates channel metadata, not the user's replay selection.
+        replay_timestamp_ms: existing.and_then(|r| r.replay_timestamp_ms),
         comments: existing.map_or_else(Vec::new, |r| r.comments.clone()),
         rtmp: existing.and_then(|r| r.rtmp.clone()),
         version: gc.version,
