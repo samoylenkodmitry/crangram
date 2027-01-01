@@ -1042,7 +1042,10 @@ fn a_missing_video_cannot_resume_or_export() {
     msg.outgoing = true;
     msg.id = -71;
     assert!(!msg.can_save_attachment());
-    let mut robot = support::render(snap, |_| {});
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
     robot.set_viewport(320, 568);
     robot.wait_for_motion();
     robot.find_by_text("holiday.mp4").assert_exists();
