@@ -104,7 +104,7 @@ fn store(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
         shop(c).is_some_and(|s| s.step == GiftStep::Choose && s.note_limit == Some(4))
     }));
     let items = &shop(&a.client).expect("shop").designs;
-    assert_eq!(items.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 5]);
+    assert_eq!(items.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 4, 5]);
     a
 }
 
@@ -309,7 +309,14 @@ fn a_recipient_can_accept_gifts_without_displaying_any_and_can_disallow_them() {
         } else {
             assert!(app.tick_until(|c| shop(c).is_some_and(|s| s.step == GiftStep::Choose)));
             let entries = &shop(&app.client).expect("catalog").designs;
-            assert_eq!(entries.is_empty(), unlimited);
+            let expected: &[i64] = if unlimited {
+                &[4]
+            } else if limited {
+                &[1, 5]
+            } else {
+                &[1, 4, 5]
+            };
+            assert_eq!(entries.iter().map(|d| d.id).collect::<Vec<_>>(), expected);
         }
     }
 }
@@ -353,3 +360,5 @@ fn a_declined_gift_cannot_reuse_a_payment_form() {
         assert_eq!(sent.load(Ordering::SeqCst), 1);
     }
 }
+
+mod auction;

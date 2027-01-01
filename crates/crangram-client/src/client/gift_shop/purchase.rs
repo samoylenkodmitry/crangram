@@ -18,11 +18,12 @@ fn invoice(c: &TelegramClient, id: u64) -> Option<(ChatId, enums::InputInvoice)>
         .as_ref()
         .filter(|info| !info.blocked && info.extended.gift_access.is_some())?;
     let order = shop(c).filter(|s| s.session == id)?;
-    let (GiftStep::Checking(quote) | GiftStep::Confirm(quote)) = &order.step else {
-        return None;
+    let gift = match &order.step {
+        GiftStep::CheckingBid(bid) | GiftStep::ConfirmBid(bid) => bid.auction.gift_id,
+        GiftStep::Checking(q) | GiftStep::Confirm(q) => q.draft.id,
+        _ => return None,
     };
-    let draft = &quote.draft;
-    let design = order.designs.iter().find(|d| d.id == draft.id)?;
+    let design = order.designs.iter().find(|d| d.id == gift)?;
     if design.premium
         && !c
             .session
@@ -32,6 +33,13 @@ fn invoice(c: &TelegramClient, id: u64) -> Option<(ChatId, enums::InputInvoice)>
     {
         return None;
     }
+    if let GiftStep::CheckingBid(bid) | GiftStep::ConfirmBid(bid) = &order.step {
+        return Some((info.chat, super::auction::invoice(c, bid)?));
+    }
+    let (GiftStep::Checking(quote) | GiftStep::Confirm(quote)) = &order.step else {
+        return None;
+    };
+    let draft = &quote.draft;
     let message = (!draft.message.is_empty()).then(|| types::TextWithEntities {
         text: draft.message.clone(),
         entities: Vec::new(),
@@ -55,19 +63,19 @@ pub(super) fn review(c: &mut TelegramClient, id: u64, draft: GiftDraft) {
     let Some(design) = order.designs.iter().find(|d| d.id == draft.id) else {
         return;
     };
+    let crate::GiftPrice::Fixed(stars) = design.price else {
+        return;
+    };
     if draft.message.encode_utf16().count() > order.note_limit.unwrap_or_default() as usize {
         return;
     }
     let total = if draft.upgrade {
-        let Some(total) = design
-            .upgrade
-            .and_then(|price| price.checked_add(design.stars))
-        else {
+        let Some(total) = design.upgrade.and_then(|price| price.checked_add(stars)) else {
             return;
         };
         total
     } else {
-        design.stars
+        stars
     };
     let check = design.check_access;
     let gift_id = design.id;
@@ -87,7 +95,7 @@ pub(super) fn review(c: &mut TelegramClient, id: u64, draft: GiftDraft) {
     }
 }
 
-fn fetch(c: &mut TelegramClient, id: u64) {
+pub(super) fn fetch(c: &mut TelegramClient, id: u64) {
     let Some((_, invoice)) = invoice(c, id) else {
         return fail(c, Request::Form(id), "PREMIUM_ACCOUNT_REQUIRED");
     };
@@ -116,26 +124,31 @@ pub(super) fn eligibility(c: &mut TelegramClient, id: u64, bytes: &[u8]) {
 }
 
 pub(super) fn form(c: &mut TelegramClient, id: u64, bytes: &[u8]) {
-    let Some(GiftStep::Checking(quote)) = shop(c).filter(|s| s.session == id).map(|s| &s.step)
-    else {
+    let Some(step) = shop(c).filter(|s| s.session == id).map(|s| &s.step) else {
         return;
     };
-    let Some(form_id) = checkout::gift_form(bytes, quote.total, c.session.env) else {
+    let (total, confirmed) = match step {
+        GiftStep::Checking(quote) => (quote.total, GiftStep::Confirm(Arc::clone(quote))),
+        GiftStep::CheckingBid(bid) => (bid.charge, GiftStep::ConfirmBid(Arc::clone(bid))),
+        _ => return,
+    };
+    let Some(form_id) = checkout::gift_form(bytes, total, c.session.env) else {
         return change(c, id, |s| {
             s.step = GiftStep::Error("The price or terms changed. Open the catalog again.".into());
         });
     };
-    let quote = Arc::clone(quote);
     let confirmation = next(c);
     c.gift_state.form = Some((confirmation, form_id));
     change(c, id, |s| {
         s.session = confirmation;
-        s.step = GiftStep::Confirm(quote);
+        s.step = confirmed;
     });
 }
 
 pub(super) fn confirm(c: &mut TelegramClient, id: u64) {
-    if !shop(c).is_some_and(|s| s.session == id && matches!(s.step, GiftStep::Confirm(_))) {
+    if !shop(c).is_some_and(|s| {
+        s.session == id && matches!(s.step, GiftStep::Confirm(_) | GiftStep::ConfirmBid(_))
+    }) {
         return;
     }
     let Some((chat, invoice)) = invoice(c, id) else {

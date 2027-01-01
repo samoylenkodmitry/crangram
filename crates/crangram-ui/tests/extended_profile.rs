@@ -759,7 +759,7 @@ fn gift_options_are_reviewed_before_spending_and_the_button_uses_the_confirmed_q
             designs: Arc::new(vec![GiftDesign {
                 id: 42,
                 title: "Daisy".into(),
-                stars: 25,
+                price: crangram_client::GiftPrice::Fixed(25),
                 thumbnail: None,
                 upgrade: Some(10),
                 remaining: Some(21),
@@ -1077,4 +1077,121 @@ fn shared_collectible_artwork_keeps_the_chosen_edition_until_explicit_save() {
     assert!(robot.find_by_tag("ext-emoji-status-save").click());
     robot.wait_for_motion();
     assert_eq!(*commands.borrow(), [(52, 9, None)]);
+}
+
+#[test]
+fn an_auction_raise_shows_the_total_and_the_smaller_debit_before_consent() {
+    use std::sync::Arc;
+
+    use crangram_client::{
+        AuctionBid, AuctionRound, BidReview, GiftAccess, GiftAction, GiftAuction, GiftDesign,
+        GiftPrice, GiftShop, GiftStep, StandingBid,
+    };
+    let mut snap = peer_profile();
+    let profile = snap.chat_info.as_mut().expect("profile");
+    let chat = profile.chat;
+    profile.extended = ExtendedProfileView {
+        gift_access: Some(GiftAccess::All),
+        ..Default::default()
+    };
+    profile.common_chats_count = None;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&calls);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |command| {
+        if let ClientCommand::Gift(action) = command {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(320, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    let mut show = |session, step| {
+        snap.chat_info.as_mut().expect("profile").extended.gift_shop = Some(Arc::new(GiftShop {
+            session,
+            step,
+            test: false,
+            note_limit: Some(4),
+            designs: Arc::new(vec![GiftDesign {
+                id: 42,
+                title: "Daisy".into(),
+                price: GiftPrice::Auction,
+                thumbnail: None,
+                upgrade: None,
+                remaining: None,
+                premium: false,
+                check_access: false,
+            }]),
+        }));
+        updates.set(snap.clone());
+    };
+    show(1, GiftStep::Choose);
+    robot.wait_for_motion();
+    robot.find_by_text("Daisy · Auction").assert_exists();
+    assert!(robot.find_by_tag("gift-design-42").click());
+    robot.wait_for_motion();
+    assert_eq!(*calls.borrow(), [GiftAction::Auction(1, 42)]);
+    let auction = Arc::new(GiftAuction {
+        gift_id: 42,
+        version: Some(8),
+        round: AuctionRound::Open {
+            number: 2,
+            total: 8,
+            until: i32::MAX,
+            left: 14,
+            minimum: 30,
+        },
+        standing: Some(StandingBid {
+            amount: 40,
+            minimum: 60,
+            recipient: chat,
+        }),
+        returned: false,
+        acquired: 1,
+        expires: i64::from(i32::MAX),
+    });
+    show(2, GiftStep::Auction(Arc::clone(&auction)));
+    robot.wait_for_motion();
+    robot.find_by_text("Round 2 of 8 · 14 left").assert_exists();
+    robot.find_by_text("Minimum bid: 60 Stars").assert_exists();
+    assert!(!robot.find_by_tag("gift-private").exists());
+    assert!(!robot.find_by_tag("gift-message").exists());
+    assert!(!robot.find_by_tag("auction-confirm").exists());
+    let bounds = robot.find_by_tag("gift-order").bounds().expect("sheet");
+    let bottom = bounds.y + bounds.height - 18.0;
+    scroll_to(&mut robot, "auction-amount", bottom);
+    assert!(robot.find_by_tag("auction-amount").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("75"));
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "auction-review", bottom);
+    assert!(robot.find_by_tag("auction-review").click());
+    robot.wait_for_motion();
+    let bid = AuctionBid {
+        amount: 75,
+        message: String::new(),
+        hide_name: false,
+    };
+    assert_eq!(
+        calls.borrow().last(),
+        Some(&GiftAction::ReviewBid(2, bid.clone()))
+    );
+    let review = Arc::new(BidReview {
+        auction,
+        bid,
+        charge: 35,
+    });
+    show(3, GiftStep::CheckingBid(Arc::clone(&review)));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("auction-confirm").exists());
+    show(4, GiftStep::ConfirmBid(review));
+    robot.wait_for_motion();
+    robot.find_by_text("Total bid: 75 Stars").assert_exists();
+    robot.find_by_text("Add 35 Stars").assert_exists();
+    assert_eq!(calls.borrow().len(), 2);
+    scroll_to(&mut robot, "auction-confirm", bottom);
+    assert!(robot.find_by_tag("auction-confirm").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.borrow().last(), Some(&GiftAction::Confirm(4)));
 }
