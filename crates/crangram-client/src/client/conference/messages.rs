@@ -10,8 +10,9 @@ use super::{
     input_group_call, now, request, set_error,
 };
 use crate::{
-    ChatId, ReactionKind, ReactionOption, TextSpan, TextStyleKind,
+    ChatId, ReactionKind, ReactionOption, RichText, TextSpan, TextStyleKind,
     client::{group_call_stream::MAX_LIVE_COMMENTS, group_calls::resolve_chat_title, random_i64},
+    rich_text::{entity_ranges, parse_conference_text},
     updates::peer_to_chat_id,
 };
 
@@ -179,16 +180,47 @@ pub(in crate::client) fn react(c: &mut TelegramClient, id: u64, reaction: Reacti
         set_error(c, "This reaction is no longer available.");
         return;
     };
-    let label = choice.label.clone();
-    publish(c, id, label, reaction.custom_emoji_id(), Origin::Reaction);
+    let text = choice.label.clone();
+    let entities = reaction
+        .custom_emoji_id()
+        .map(|document_id| TextSpan {
+            start: 0,
+            end: text.len(),
+            kind: TextStyleKind::CustomEmoji { document_id },
+        })
+        .into_iter()
+        .collect();
+    publish(c, id, RichText { text, entities }, Origin::Reaction);
 }
 
 pub(in crate::client) fn send(c: &mut TelegramClient, id: u64, text: String) {
-    publish(c, id, text, None, Origin::Draft);
+    publish(c, id, parse_conference_text(&text), Origin::Draft);
 }
 
-fn publish(c: &mut TelegramClient, id: u64, text: String, custom: Option<i64>, origin: Origin) {
-    let text = text.trim();
+// Telegram accepts only this subset of textWithEntities in a conference.
+// Keep document IDs as decimal strings and reuse the ordinary UTF-16 mapping.
+fn inline_entities(text: &str, spans: &[TextSpan]) -> Vec<Value> {
+    if spans.is_empty() {
+        return Vec::new();
+    }
+    entity_ranges(text, spans).map(|(span, offset, length)| {
+        let name = match span.kind {
+            TextStyleKind::Bold => "messageEntityBold",
+            TextStyleKind::Italic => "messageEntityItalic",
+            TextStyleKind::Underline => "messageEntityUnderline",
+            TextStyleKind::Strike => "messageEntityStrike",
+            TextStyleKind::Spoiler => "messageEntitySpoiler",
+            TextStyleKind::CustomEmoji { document_id } => {
+                return json!({"_":"messageEntityCustomEmoji", "document_id":document_id.to_string(), "offset":offset,"length":length});
+            }
+            _ => "messageEntityUnknown",
+        };
+        json!({"_":name, "offset":offset, "length":length})
+    }).collect()
+}
+
+fn publish(c: &mut TelegramClient, id: u64, body: RichText, origin: Origin) {
+    let RichText { text, entities } = body;
     let Some(chat) = c
         .group_call
         .conference
@@ -221,24 +253,10 @@ fn publish(c: &mut TelegramClient, id: u64, text: String, custom: Option<i64>, o
         set_error(c, "Could not generate a message identifier. Try again.");
         return;
     }
-    let mut content = json!({"_":"textWithEntities","text":text,"entities":[]});
-    let mut entities = Vec::new();
-    if let Some(document_id) = custom {
-        content["entities"] = json!([{
-            "_":"messageEntityCustomEmoji",
-            "document_id":document_id.to_string(),
-            "offset":0,"length":text.encode_utf16().count()
-        }]);
-        entities.push(TextSpan {
-            start: 0,
-            end: text.len(),
-            kind: TextStyleKind::CustomEmoji { document_id },
-        });
-    }
     let json = Zeroizing::new(
         json!({
             "_":"groupCallMessage","random_id":random_id.to_string(),
-            "message":content
+            "message":{"_":"textWithEntities","text":text,"entities":inline_entities(&text,&entities)}
         })
         .to_string(),
     );
@@ -264,7 +282,7 @@ fn publish(c: &mut TelegramClient, id: u64, text: String, custom: Option<i64>, o
         sender,
         random_id,
         name: "You".into(),
-        text: text.to_owned(),
+        text,
         entities,
         received_at: unix_time_secs() as i64,
     };

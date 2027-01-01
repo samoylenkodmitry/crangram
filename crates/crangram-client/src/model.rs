@@ -3377,7 +3377,7 @@ pub enum ClientCommand {
     SendConferenceText {
         /// Current visit identifier.
         visit: u64,
-        /// Unformatted text. Never pass this to the broadcast comment RPC.
+        /// Conference editor text with inline markers. Never send it as a broadcast comment.
         text: String,
     },
     /// Send one catalogue reaction through the encrypted conference channel.

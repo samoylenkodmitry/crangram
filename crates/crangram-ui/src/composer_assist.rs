@@ -1,6 +1,9 @@
 // Composer helpers: `:emoji:` & `@mention` autocomplete bar and Markdown formatting shortcuts/strip.
 
-use crangram_client::model::SendDeliveryMode;
+use crangram_client::{
+    model::SendDeliveryMode,
+    rich_text::{ComposeSyntax, InlineFormat},
+};
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier,
@@ -107,44 +110,14 @@ pub(crate) enum CompletionTrigger {
     Mention { replace_start: usize, query: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ComposerFormatKind {
-    Bold,
-    Italic,
-    Strike,
-    Code,
-    Spoiler,
-}
-
-impl ComposerFormatKind {
-    fn delimiter(self) -> &'static str {
-        match self {
-            Self::Bold => "**",
-            Self::Italic => "__",
-            Self::Strike => "~~",
-            Self::Code => "`",
-            Self::Spoiler => "||",
-        }
-    }
-
-    fn badge(self) -> &'static str {
-        match self {
-            Self::Bold => "B",
-            Self::Italic => "I",
-            Self::Strike => "S",
-            Self::Code => "<>",
-            Self::Spoiler => "||",
-        }
-    }
-
-    fn tag(self) -> &'static str {
-        match self {
-            Self::Bold => "fmt-bold",
-            Self::Italic => "fmt-italic",
-            Self::Strike => "fmt-strike",
-            Self::Code => "fmt-code",
-            Self::Spoiler => "fmt-spoiler",
-        }
+fn format_button(style: InlineFormat) -> (&'static str, &'static str, &'static str) {
+    match style {
+        InlineFormat::Bold => ("B", "Bold", "fmt-bold"),
+        InlineFormat::Italic => ("I", "Italic", "fmt-italic"),
+        InlineFormat::Underline => ("U", "Underline", "fmt-underline"),
+        InlineFormat::Strike => ("S", "Strikethrough", "fmt-strike"),
+        InlineFormat::Code => ("<>", "Code", "fmt-code"),
+        InlineFormat::Spoiler => ("||", "Spoiler", "fmt-spoiler"),
     }
 }
 
@@ -195,8 +168,8 @@ fn apply_completion(state: TextFieldState, range: TextRange, token: &str, insert
     });
 }
 
-pub(crate) fn insert_format_marker(state: TextFieldState, kind: ComposerFormatKind) {
-    let delim = kind.delimiter();
+pub(crate) fn insert_format_marker(state: TextFieldState, kind: InlineFormat) {
+    let (open, close) = kind.markers();
     state.edit(|buf| {
         let selection = buf.selection();
         let end = selection.max();
@@ -209,15 +182,52 @@ pub(crate) fn insert_format_marker(state: TextFieldState, kind: ComposerFormatKi
         } else {
             selection.min()
         };
-        let marked = format!("{delim}{}{delim}", &buf.text()[start..end]);
-        buf.replace(TextRange::new(start, end), &marked);
-        if start == end {
-            buf.place_cursor_before_char(start + delim.len());
+        let selected = &buf.text()[start..end];
+        let start = start + selected.len() - selected.trim_start().len();
+        let inner = selected.trim();
+        let end = start + inner.len();
+        let (from, to) =
+            if buf.text()[..start].ends_with(open) && buf.text()[end..].starts_with(close) {
+                buf.replace(TextRange::new(end, end + close.len()), "");
+                buf.replace(TextRange::new(start - open.len(), start), "");
+                (start - open.len(), end - open.len())
+            } else if inner.len() >= open.len() + close.len()
+                && inner.starts_with(open)
+                && inner.ends_with(close)
+            {
+                buf.replace(TextRange::new(end - close.len(), end), "");
+                buf.replace(TextRange::new(start, start + open.len()), "");
+                (start, end - close.len() - open.len())
+            } else {
+                let marked = format!("{open}{inner}{close}");
+                buf.replace(TextRange::new(start, end), &marked);
+                (start + open.len(), end + open.len())
+            };
+        if from == to {
+            buf.place_cursor_before_char(from);
+        } else if !selection.collapsed() {
+            // Preserve direction so a second style or Shift+Arrow uses the same selection.
+            let range = if selection.start > selection.end {
+                TextRange::new(to, from)
+            } else {
+                TextRange::new(from, to)
+            };
+            buf.select(range);
+        } else if to <= end {
+            buf.place_cursor_before_char(to);
         }
     });
 }
 
 pub(crate) fn try_format_shortcut(event: &KeyEvent, state: TextFieldState) -> bool {
+    try_format_shortcut_for(event, state, ComposeSyntax::Message)
+}
+
+pub(crate) fn try_format_shortcut_for(
+    event: &KeyEvent,
+    state: TextFieldState,
+    syntax: ComposeSyntax,
+) -> bool {
     if event.type_() != KeyEventType::KeyDown {
         return false;
     }
@@ -227,14 +237,15 @@ pub(crate) fn try_format_shortcut(event: &KeyEvent, state: TextFieldState) -> bo
         return false;
     }
     let kind = match (event.key(), mods.shift) {
-        (Key::B, false) => Some(ComposerFormatKind::Bold),
-        (Key::I, false) => Some(ComposerFormatKind::Italic),
-        (Key::X, true) => Some(ComposerFormatKind::Strike),
-        (Key::M, true) => Some(ComposerFormatKind::Code),
-        (Key::P, true) => Some(ComposerFormatKind::Spoiler),
+        (Key::B, false) => Some(InlineFormat::Bold),
+        (Key::I, false) => Some(InlineFormat::Italic),
+        (Key::U, false) => Some(InlineFormat::Underline),
+        (Key::X, true) => Some(InlineFormat::Strike),
+        (Key::M, true) => Some(InlineFormat::Code),
+        (Key::P, true) => Some(InlineFormat::Spoiler),
         _ => None,
     };
-    let Some(kind) = kind else {
+    let Some(kind) = kind.filter(|style| style.supported(syntax)) else {
         return false;
     };
     insert_format_marker(state, kind);
@@ -344,6 +355,7 @@ pub(crate) fn ComposerAutocompleteBar(
 #[composable]
 pub(crate) fn ComposerFormatStrip(
     composer_state: TextFieldState,
+    syntax: ComposeSyntax,
     delivery_mode: SendDeliveryMode,
     on_set_delivery: Option<crate::widgets::IdCallback>,
     on_toggle_silent: Option<Callback>,
@@ -363,25 +375,27 @@ pub(crate) fn ComposerFormatStrip(
             .main_axis_spacing(6.0)
             .cross_axis_spacing(6.0),
         move || {
-            for kind in [
-                ComposerFormatKind::Bold,
-                ComposerFormatKind::Italic,
-                ComposerFormatKind::Strike,
-                ComposerFormatKind::Code,
-                ComposerFormatKind::Spoiler,
-            ] {
+            for kind in InlineFormat::ALL
+                .into_iter()
+                .filter(|style| style.supported(syntax))
+            {
+                let (badge, label, tag) = format_button(kind);
                 Box(
                     Modifier::empty()
                         .height_in(30.0, f32::INFINITY)
                         .background(palette.surface)
                         .rounded_corners(8.0)
+                        .content_description(label)
+                        .semantics(|config| {
+                            config.role = Some(cranpose::SemanticsWidgetRole::Button)
+                        })
                         .clickable(move |_: Point| insert_format_marker(composer_state, kind))
                         .padding_symmetric(10.0, 5.0)
-                        .test_tag(kind.tag()),
+                        .test_tag(tag),
                     BoxSpec::new().content_alignment(Alignment::CENTER),
                     move || {
                         Text(
-                            kind.badge(),
+                            badge,
                             Modifier::empty(),
                             text_style(12.5, FontWeight::BOLD, palette.text_primary),
                         );

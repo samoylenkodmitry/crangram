@@ -46,6 +46,36 @@ fn parses_markdown_styles_links_and_fenced_code() {
 }
 
 #[test]
+fn conference_formatting_and_restored_drafts_share_utf16_ranges() {
+    use crangram_client::{
+        format_entities_as_markdown,
+        rich_text::{parse_conference_text, preview_text},
+    };
+    let source = "📄 **<u>План</u>** ||予定|| __ok__ ~~old~~";
+    let parsed = parse_conference_text(source);
+    assert_eq!(parsed.text, "📄 План 予定 ok old");
+    assert_eq!(
+        preview_text(&parsed.text, &parsed.entities),
+        "📄 План •• ok old"
+    );
+    assert_eq!(
+        format_entities_as_markdown(&parsed.text, &parsed.entities),
+        source
+    );
+    let encoded = encode_entities(&parsed.text, &parsed.entities);
+    assert_eq!(encoded.len(), 5);
+    assert!(matches!(&encoded[0], MessageEntity::Bold(s) if (s.offset,s.length)==(3,4)));
+    assert!(matches!(&encoded[1], MessageEntity::Underline(s) if (s.offset,s.length)==(3,4)));
+    assert!(matches!(&encoded[2], MessageEntity::Spoiler(s) if (s.offset,s.length)==(8,2)));
+    assert!(matches!(&encoded[3], MessageEntity::Italic(_)));
+    assert!(matches!(&encoded[4], MessageEntity::Strike(_)));
+    let raw = "`code` [text](https://example.org)";
+    assert_eq!(parse_conference_text(raw).text, raw);
+    assert!(parse_conference_text(raw).entities.is_empty());
+    assert_eq!(parse_markdown(raw).entities.len(), 2);
+}
+
+#[test]
 fn parses_fenced_code_block_with_language_and_preserves_unclosed_markers() {
     let fenced = parse_markdown("```rust\nlet x = **raw**;\n```");
     assert_eq!(fenced.text, "let x = **raw**;");
