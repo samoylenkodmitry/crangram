@@ -141,6 +141,16 @@ impl GroupCallViewModel {
     }
 
     #[cfg(feature = "video")]
+    pub(crate) fn on_broadcast_source(
+        &self,
+        generation: u64,
+        source: crangram_client::BroadcastSource,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SelectBroadcastSource { generation, source });
+    }
+
+    #[cfg(feature = "video")]
     pub(crate) fn on_part_ended(&self, id: u64) {
         self.telegram
             .dispatch(ClientCommand::BroadcastPartEnded(id));

@@ -565,6 +565,7 @@ pub(crate) fn on_load_more_participants_result(c: &mut TelegramClient, call_id: 
         for part in decoded {
             upsert_participant(&mut room.participants, part);
         }
+        super::broadcast::participants_changed(c);
     }
     c.mark_dirty_slices(DirtySlices::CALL);
 }
@@ -1198,6 +1199,7 @@ pub(crate) fn on_live_participants_update(
                 upsert_participant(&mut room.participants, view);
             }
         }
+        super::broadcast::participants_changed(c);
         c.mark_dirty_slices(DirtySlices::CALL);
     }
 }
@@ -1368,6 +1370,9 @@ fn decode_participant(
     } else {
         resolve_chat_title(c, peer)
     };
+    let endpoint = |video: &types::GroupCallParticipantVideo| {
+        (!video.paused && !video.endpoint.is_empty()).then(|| video.endpoint.clone())
+    };
     GroupCallParticipantView {
         peer,
         display_name,
@@ -1379,6 +1384,8 @@ fn decode_participant(
         raise_hand_rating: raw.raise_hand_rating,
         volume_percent: raw.volume.map_or(100, |v| (v / 100).clamp(0, 200)),
         has_video: raw.video.is_some(),
+        camera_endpoint: raw.video.as_ref().and_then(endpoint),
+        presentation_endpoint: raw.presentation.as_ref().and_then(endpoint),
         is_screen_sharing: raw.presentation.is_some(),
         active_date: raw.active_date,
     }

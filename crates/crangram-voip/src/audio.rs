@@ -1,3 +1,4 @@
+mod broadcast_channels;
 mod codec;
 mod dsp;
 mod error;
@@ -6,6 +7,7 @@ mod ogg_voice;
 mod resampler;
 mod sample_ring;
 
+pub use broadcast_channels::BroadcastChannels;
 pub use codec::{
     FRAME_SAMPLES_20MS, MAX_OPUS_PACKET, OPUS_SAMPLE_RATE, VoiceDecoder, VoiceEncoder,
 };

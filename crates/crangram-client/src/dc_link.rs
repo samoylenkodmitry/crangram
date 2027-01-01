@@ -196,6 +196,16 @@ impl DcLink {
         )
     }
 
+    /// Media timestamp based on the same server offset as outgoing message IDs.
+    pub(crate) fn server_time_ms(&self) -> Option<i64> {
+        let LinkState::Active { session, .. } = &self.state else {
+            return None;
+        };
+        let (_, offset) = session.salt_and_offset();
+        let seconds = unix_time_secs() + offset;
+        (seconds.is_finite() && seconds > 0.0).then_some((seconds * 1000.0) as i64)
+    }
+
     /// Exports current authorization state for durable session persistence.
     #[must_use]
     pub fn auth_state(&self) -> Option<DcAuthState> {

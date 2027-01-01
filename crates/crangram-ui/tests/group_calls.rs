@@ -111,6 +111,8 @@ fn broadcast() -> crangram_client::AppSnapshot {
                 raise_hand_rating: Some(99),
                 volume_percent: 100,
                 has_video: false,
+                camera_endpoint: None,
+                presentation_endpoint: None,
                 is_screen_sharing: false,
                 active_date: None,
             }],
@@ -411,6 +413,7 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
     );
     snap.group_call.broadcast = Some(crangram_client::BroadcastPlayback {
         generation: 56,
+        source: crangram_client::BroadcastSource::Auto,
         retry: None,
         current: None,
         next: None,
@@ -440,6 +443,7 @@ fn a_pending_broadcast_part_retries_once_after_the_protocol_delay() {
     snap.group_call.room.as_mut().expect("room").schedule_date = None;
     snap.group_call.broadcast = Some(BroadcastPlayback {
         generation: 10,
+        source: crangram_client::BroadcastSource::Auto,
         current: None,
         next: None,
         retry: Some(BroadcastRetry {
