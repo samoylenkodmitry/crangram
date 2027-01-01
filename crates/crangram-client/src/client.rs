@@ -1218,6 +1218,9 @@ pub(crate) enum PendingRpc {
     ReorderAccountUsernames {
         order: Vec<String>,
     },
+    GetPublicProfilePhoto {
+        seq: u64,
+    },
     GetProfilePhotos {
         seq: u64,
         mode: profile_media::ProfilePhotosLoadMode,
@@ -1228,7 +1231,9 @@ pub(crate) enum PendingRpc {
     UpdateProfilePhoto {
         visibility: crate::ProfilePhotoVisibility,
     },
-    DeleteProfilePhotos,
+    DeleteProfilePhotos {
+        requested: Vec<i64>,
+    },
     GetArchiveSettings,
     SetArchiveSettings,
     SnoozeDialog {
@@ -6380,6 +6385,9 @@ impl TelegramClient {
             PendingRpc::ReorderAccountUsernames { order } => {
                 profile_media::on_reorder_usernames_result(self, order, body);
             }
+            PendingRpc::GetPublicProfilePhoto { seq } => {
+                profile_media::on_public_photo(self, seq, Some(body));
+            }
             PendingRpc::GetProfilePhotos { seq, mode } => {
                 profile_media::on_load_photos_result(self, seq, mode, body);
             }
@@ -6387,8 +6395,8 @@ impl TelegramClient {
             | PendingRpc::UpdateProfilePhoto { visibility } => {
                 profile_media::on_photo_updated_result(self, visibility, body);
             }
-            PendingRpc::DeleteProfilePhotos => {
-                profile_media::on_delete_photos_result(self, body);
+            PendingRpc::DeleteProfilePhotos { requested } => {
+                profile_media::on_delete_photos_result(self, &requested, body);
             }
             PendingRpc::GetArchiveSettings => {
                 archive_snooze::on_archive_settings_result(self, body);
@@ -7795,6 +7803,10 @@ impl TelegramClient {
                 profile_media::on_reorder_usernames_error(self, &error);
                 return;
             }
+            PendingRpc::GetPublicProfilePhoto { seq } => {
+                profile_media::on_public_photo(self, seq, None);
+                return;
+            }
             PendingRpc::GetProfilePhotos { seq, .. } => {
                 profile_media::on_load_photos_error(self, seq, &error);
                 return;
@@ -7803,7 +7815,7 @@ impl TelegramClient {
                 profile_media::on_photo_updated_error(self, &error);
                 return;
             }
-            PendingRpc::DeleteProfilePhotos => {
+            PendingRpc::DeleteProfilePhotos { .. } => {
                 profile_media::on_delete_photos_error(self, &error);
                 return;
             }

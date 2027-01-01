@@ -1,13 +1,16 @@
 //! Liquid Glass sheet for account usernames and profile photo/video history (`D06`).
 
+mod photos;
+
 use crangram_client::{
-    ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState, PublicUsername,
+    ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState, PublicProfilePhoto,
+    PublicUsername,
 };
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier,
         Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, key, remember, rememberMutableStateOf,
+        composable, key, mutableStateOf, remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
@@ -22,14 +25,15 @@ use crate::{
     tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConfirmActionRow, CrangramVerticalScrollbar, InputFieldSpec,
-        PillButtonEnabled, StyledTextField, glass_modal_modifier, single_line_options,
+        Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButtonEnabled, StyledTextField,
+        glass_modal_modifier, single_line_options,
     },
 };
 
 #[derive(Clone, PartialEq, Eq)]
 struct PhotoHistoryViewData {
     photos: Vec<ProfilePhotoEntry>,
+    public_photo: PublicProfilePhoto,
     loading: bool,
     has_more: bool,
     busy: bool,
@@ -50,11 +54,10 @@ pub(crate) fn ProfileMediaDialog(
         vm.get().on_refresh_photos();
     });
 
-    let state = vm.get().state().collectAsStateWithLifecycle().get();
+    let state = vm.get().state().collectAsStateWithLifecycle();
     let username_field =
         remember(|| TextFieldState::new(initial_username.unwrap_or_default())).with(|s| *s);
     let upload_visibility = rememberMutableStateOf(|| ProfilePhotoVisibility::Main);
-    let confirm_delete_id = rememberMutableStateOf(|| None::<i64>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     let dismiss_bg = on_close.clone();
@@ -62,7 +65,6 @@ pub(crate) fn ProfileMediaDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| dismiss_bg.call(),
         move || {
-            let view_state = state.clone();
             let close = on_close.clone();
             Box(
                 glass_modal_modifier(
@@ -76,7 +78,6 @@ pub(crate) fn ProfileMediaDialog(
                 .clip_to_bounds(),
                 BoxSpec::new(),
                 move || {
-                    let st = view_state.clone();
                     let close_col = close.clone();
                     Column(
                         Modifier::empty()
@@ -85,7 +86,7 @@ pub(crate) fn ProfileMediaDialog(
                             .padding(18.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                         move || {
-                            let st = st.clone();
+                            let st = state.get();
                             let close_hdr = close_col.clone();
                             Row(
                                 Modifier::empty().fill_max_width(),
@@ -111,14 +112,14 @@ pub(crate) fn ProfileMediaDialog(
                                 },
                             );
 
-                            if let Some(err) = st.error.clone() {
+                            if let Some(err) = st.error {
                                 Text(
                                     err,
                                     Modifier::empty().test_tag("profile-media-error"),
                                     text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
                                 );
                             }
-                            if let Some(msg) = st.status_message.clone() {
+                            if let Some(msg) = st.status_message {
                                 Text(
                                     msg,
                                     Modifier::empty().test_tag("profile-media-status"),
@@ -128,8 +129,8 @@ pub(crate) fn ProfileMediaDialog(
 
                             UsernameSection(
                                 username_field,
-                                st.username_check.clone(),
-                                st.usernames.clone(),
+                                st.username_check,
+                                st.usernames,
                                 st.username_busy,
                                 palette,
                                 vm,
@@ -137,13 +138,13 @@ pub(crate) fn ProfileMediaDialog(
 
                             PhotoHistorySection(
                                 PhotoHistoryViewData {
-                                    photos: st.photos.clone(),
+                                    photos: st.photos,
+                                    public_photo: st.public_photo,
                                     loading: st.photos_loading,
                                     has_more: st.photos_has_more,
                                     busy: st.photo_busy,
                                 },
                                 upload_visibility,
-                                confirm_delete_id,
                                 palette,
                                 vm,
                             );
@@ -361,17 +362,22 @@ fn UsernameSection(
 fn PhotoHistorySection(
     data: PhotoHistoryViewData,
     upload_visibility: cranpose::prelude::MutableState<ProfilePhotoVisibility>,
-    confirm_delete_id: cranpose::prelude::MutableState<Option<i64>>,
     palette: CrangramPalette,
     vm: Handle<ProfileMediaViewModel>,
 ) {
     let PhotoHistoryViewData {
         photos,
+        public_photo,
         loading,
         has_more,
         busy,
     } = data;
     let selected_vis = upload_visibility.get();
+    let public_id = public_photo.entry().map(|photo| photo.id);
+    let pending = rememberKeyed((busy, loading, public_id, selected_vis), |_| {
+        mutableStateOf(None::<photos::Change>)
+    });
+    let blocked = busy || loading;
     Column(
         Modifier::empty()
             .fill_max_width()
@@ -395,7 +401,7 @@ fn PhotoHistorySection(
                         "Refresh".to_owned(),
                         palette.surface_elevated,
                         palette.accent_text,
-                        !loading,
+                        !blocked,
                         Modifier::empty().test_tag("profile-photos-refresh"),
                         move || vm.get().on_refresh_photos(),
                     );
@@ -434,35 +440,37 @@ fn PhotoHistorySection(
                 text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    PillButtonEnabled(
-                        "Upload Photo".to_owned(),
-                        palette.accent,
-                        palette.text_on_accent,
-                        !busy,
-                        Modifier::empty()
-                            .weight(1.0)
-                            .test_tag("profile-upload-photo"),
-                        move || vm.get().on_pick_profile_photo(selected_vis),
+            photos::UploadControls(selected_vis, pending, blocked, palette, vm);
+            match &public_photo {
+                PublicProfilePhoto::Current(entry) => {
+                    let shared = photos.iter().any(|item| item.id == entry.id);
+                    photos::PhotoCard(
+                        entry,
+                        photos::Slot::Public { shared },
+                        pending,
+                        blocked,
+                        palette,
+                        vm,
                     );
-                    PillButtonEnabled(
-                        "Upload Video".to_owned(),
-                        palette.surface_elevated,
-                        palette.accent_text,
-                        !busy,
-                        Modifier::empty()
-                            .weight(1.0)
-                            .test_tag("profile-upload-video"),
-                        move || vm.get().on_pick_profile_video(selected_vis),
-                    );
-                },
-            );
-
+                }
+                status => {
+                    let label = match status {
+                        PublicProfilePhoto::Empty => Some("No public photo"),
+                        PublicProfilePhoto::Loading => Some("Loading public photo…"),
+                        PublicProfilePhoto::Unavailable => {
+                            Some("Public photo unavailable. Refresh to try again.")
+                        }
+                        PublicProfilePhoto::Unknown | PublicProfilePhoto::Current(_) => None,
+                    };
+                    if let Some(label) = label {
+                        Text(
+                            label,
+                            Modifier::empty().test_tag("profile-public-status"),
+                            text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                        );
+                    }
+                }
+            }
             if loading && photos.is_empty() {
                 Row(
                     Modifier::empty()
@@ -491,150 +499,16 @@ fn PhotoHistorySection(
                     text_style(12.5, FontWeight::NORMAL, palette.text_muted),
                 );
             } else {
-                for entry in photos.iter().cloned() {
-                    let photo_id = entry.id;
-                    let is_active = entry.is_active;
-                    let is_video = entry.is_video;
-                    let thumb = entry.thumb_bytes;
-                    let confirming = confirm_delete_id.get() == Some(photo_id);
-                    key(photo_id, move || {
-                        let thumb_row = thumb.clone();
-                        Column(
-                            Modifier::empty()
-                                .fill_max_width()
-                                .background(palette.surface_elevated)
-                                .rounded_corners(12.0)
-                                .padding(10.0)
-                                .test_tag(format!("profile-photo-card-{photo_id}")),
-                            ColumnSpec::new()
-                                .vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
-                            move || {
-                                let thumb_av = thumb_row.clone();
-                                Row(
-                                    Modifier::empty().fill_max_width(),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        Avatar(
-                                            if is_video { "VID" } else { "PIC" }.to_owned(),
-                                            AvatarSpec {
-                                                color_index: (photo_id.unsigned_abs() % 8) as u8,
-                                                size: 42.0,
-                                                online: is_active,
-                                                is_secret: false,
-                                                ring_color: palette.surface_elevated,
-                                                cache_key: Some(format!(
-                                                    "profile-history-{photo_id}"
-                                                )),
-                                                image_bytes: thumb_av.clone(),
-                                            },
-                                            palette,
-                                        );
-                                        let title = match (is_active, is_video) {
-                                            (true, true) => "Active Profile Video",
-                                            (true, false) => "Active Profile Photo",
-                                            (false, true) => "Profile Video",
-                                            (false, false) => "Profile Photo",
-                                        };
-                                        Column(
-                                            Modifier::empty().weight(1.0),
-                                            ColumnSpec::new().vertical_arrangement(
-                                                LinearArrangement::SpacedBy(2.0),
-                                            ),
-                                            move || {
-                                                Text(
-                                                    title,
-                                                    Modifier::empty(),
-                                                    text_style(
-                                                        13.0,
-                                                        FontWeight::SEMI_BOLD,
-                                                        palette.text_primary,
-                                                    ),
-                                                );
-                                                Text(
-                                                    format!("Photo #{photo_id}"),
-                                                    Modifier::empty(),
-                                                    text_style(
-                                                        11.5,
-                                                        FontWeight::NORMAL,
-                                                        palette.text_secondary,
-                                                    ),
-                                                );
-                                            },
-                                        );
-                                    },
-                                );
-                                if confirming {
-                                    ConfirmActionRow(
-                                        "Delete this profile photo?",
-                                        "Confirm Delete",
-                                        palette,
-                                        move || {
-                                            vm.get().on_delete_photo(photo_id);
-                                            confirm_delete_id.set(None);
-                                        },
-                                        move || confirm_delete_id.set(None),
-                                    );
-                                } else {
-                                    Row(
-                                        Modifier::empty().fill_max_width(),
-                                        RowSpec::new()
-                                            .horizontal_arrangement(LinearArrangement::SpacedBy(
-                                                6.0,
-                                            ))
-                                            .vertical_alignment(
-                                                VerticalAlignment::CenterVertically,
-                                            ),
-                                        move || {
-                                            if !is_active {
-                                                PillButtonEnabled(
-                                                    "Set Main".to_owned(),
-                                                    palette.accent,
-                                                    palette.text_on_accent,
-                                                    !busy,
-                                                    Modifier::empty().test_tag(format!(
-                                                        "profile-photo-set-main-{photo_id}"
-                                                    )),
-                                                    move || {
-                                                        vm.get().on_set_active_photo(
-                                                            photo_id,
-                                                            ProfilePhotoVisibility::Main,
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                            PillButtonEnabled(
-                                                "Fallback".to_owned(),
-                                                palette.surface,
-                                                palette.accent_text,
-                                                !busy,
-                                                Modifier::empty().test_tag(format!(
-                                                    "profile-photo-set-fallback-{photo_id}"
-                                                )),
-                                                move || {
-                                                    vm.get().on_set_active_photo(
-                                                        photo_id,
-                                                        ProfilePhotoVisibility::PublicFallback,
-                                                    );
-                                                },
-                                            );
-                                            PillButtonEnabled(
-                                                "Delete".to_owned(),
-                                                palette.surface,
-                                                palette.danger_red,
-                                                !busy,
-                                                Modifier::empty().test_tag(format!(
-                                                    "profile-photo-delete-{photo_id}"
-                                                )),
-                                                move || confirm_delete_id.set(Some(photo_id)),
-                                            );
-                                        },
-                                    );
-                                }
-                            },
-                        );
-                    });
+                for entry in &photos {
+                    let shared = public_id == Some(entry.id);
+                    photos::PhotoCard(
+                        entry,
+                        photos::Slot::History { shared },
+                        pending,
+                        blocked,
+                        palette,
+                        vm,
+                    );
                 }
                 if has_more {
                     PillButtonEnabled(
@@ -646,7 +520,7 @@ fn PhotoHistorySection(
                         .to_owned(),
                         palette.surface_elevated,
                         palette.accent_text,
-                        !loading,
+                        !blocked,
                         Modifier::empty()
                             .fill_max_width()
                             .test_tag("profile-photos-more"),

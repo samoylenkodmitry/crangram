@@ -21,7 +21,7 @@ use crangram_tl::{
     },
 };
 
-use super::support::{Reply, SignedIn, blobs::lock};
+use super::support::{ACCOUNT, Reply, SignedIn, blobs::lock};
 
 fn self_user(
     username: Option<&str>,
@@ -360,6 +360,21 @@ fn profile_photo_history_pagination_upload_video_fallback_set_active_and_delete(
             return Reply::Result(empty.to_bytes());
         }
 
+        if let Ok(req) = crangram_tl::api::functions::users::GetFullUser::from_bytes(query)
+            && matches!(req.id, enums::InputUser::Self_(_))
+        {
+            let mut full =
+                super::extended_profile::sample_user_full(ACCOUNT, None, None, None, None, 0);
+            full.fallback_photo = Some(sample_photo(900, 100, false));
+            return Reply::Result(
+                types::users::UserFull {
+                    full_user: full,
+                    users: vec![],
+                    chats: vec![],
+                }
+                .to_bytes(),
+            );
+        }
         if let Ok(req) = GetUserPhotos::from_bytes(query) {
             let page = if req.offset == 0 {
                 enums::photos::Photos::Slice(types::photos::PhotosSlice {
@@ -395,7 +410,7 @@ fn profile_photo_history_pagination_upload_video_fallback_set_active_and_delete(
                     Some("photo_user"),
                     vec![],
                     if req.fallback {
-                        Some(901)
+                        Some(903)
                     } else {
                         Some(new_id)
                     },
@@ -415,7 +430,7 @@ fn profile_photo_history_pagination_upload_video_fallback_set_active_and_delete(
                 users: vec![self_user(
                     Some("photo_user"),
                     vec![],
-                    if req.fallback { Some(903) } else { Some(pid) },
+                    if req.fallback { Some(902) } else { Some(pid) },
                 )],
             };
             return Reply::Result(resp.to_bytes());
@@ -448,7 +463,10 @@ fn profile_photo_history_pagination_upload_video_fallback_set_active_and_delete(
     app.client
         .dispatch(ClientCommand::LoadProfilePhotos { load_more: false });
     app.client.tick();
-    assert!(app.tick_until(|c| c.snapshot_ref().profile_media.photos_loaded));
+    assert!(app.tick_until(|c| {
+        let state = &c.snapshot_ref().profile_media;
+        state.photos_loaded && state.public_photo.entry().is_some_and(|p| p.id == 900)
+    }));
     {
         let pm = &app.client.snapshot_ref().profile_media;
         assert_eq!(pm.photos.len(), 1);
@@ -512,14 +530,38 @@ fn profile_photo_history_pagination_upload_video_fallback_set_active_and_delete(
     });
     app.client.tick();
     assert!(app.tick_until(|c| {
-        !c.snapshot_ref().profile_media.photo_busy
-            && c.snapshot_ref()
-                .profile_media
-                .photos
-                .iter()
-                .any(|p| p.id == 904)
+        let state = &c.snapshot_ref().profile_media;
+        !state.photo_busy
+            && state
+                .public_photo
+                .entry()
+                .is_some_and(|p| p.id == 904 && p.is_video)
     }));
     assert_eq!(lock(&uploads)[1], (true, false, true, Some(1.5)));
+    let history = |state: &crangram_client::ProfileMediaState| {
+        state
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect::<Vec<_>>()
+    };
+    let before = history(&app.client.snapshot_ref().profile_media);
+    assert_eq!(before, vec![903, 901, 902]);
+    // Telegram must acknowledge the public photo ID. Its removal cannot shrink history.
+    for accepted in [false, true] {
+        app.client
+            .dispatch(ClientCommand::DeleteProfilePhotos(vec![904]));
+        app.client.tick();
+        assert!(app.tick_until(|c| !c.snapshot_ref().profile_media.photo_busy));
+        let state = &app.client.snapshot_ref().profile_media;
+        assert_eq!(state.error.is_none(), accepted);
+        assert_eq!(history(state), before);
+        assert_eq!(
+            state.public_photo.entry().map(|p| p.id),
+            (!accepted).then_some(904)
+        );
+    }
+    assert_eq!(lock(&deletes).last().cloned(), Some(vec![904]));
 
     // 5. Promote existing historical video 902 to Main and 901 to PublicFallback.
     app.client.dispatch(ClientCommand::SetActiveProfilePhoto {
@@ -548,33 +590,19 @@ fn profile_photo_history_pagination_upload_video_fallback_set_active_and_delete(
     assert!(app.tick_until(|c| !c.snapshot_ref().profile_media.photo_busy));
     assert_eq!(lock(&updates)[1], (901, true));
 
-    // 6. Delete photo: empty server return preserves photo; confirmed return removes it!
-    let count_before = app.client.snapshot_ref().profile_media.photos.len();
+    let state = &app.client.snapshot_ref().profile_media;
+    assert_eq!(state.public_photo.entry().map(|entry| entry.id), Some(901));
+    assert_eq!(history(state), vec![902, 903, 901]);
+    // Removing the shared photo must also clear the public slot.
     app.client
-        .dispatch(ClientCommand::DeleteProfilePhotos(vec![904]));
+        .dispatch(ClientCommand::DeleteProfilePhotos(vec![901]));
     app.client.tick();
     assert!(app.tick_until(|c| !c.snapshot_ref().profile_media.photo_busy));
+    let state = &app.client.snapshot_ref().profile_media;
+    assert_eq!(history(state), vec![902, 903]);
     assert_eq!(
-        app.client.snapshot_ref().profile_media.photos.len(),
-        count_before
+        state.public_photo,
+        crangram_client::PublicProfilePhoto::Empty
     );
-    assert!(app.client.snapshot_ref().profile_media.error.is_some());
-
-    app.client
-        .dispatch(ClientCommand::DeleteProfilePhotos(vec![904]));
-    app.client.tick();
-    assert!(app.tick_until(|c| !c.snapshot_ref().profile_media.photo_busy));
-    assert_eq!(
-        app.client.snapshot_ref().profile_media.photos.len(),
-        count_before - 1
-    );
-    assert!(
-        !app.client
-            .snapshot_ref()
-            .profile_media
-            .photos
-            .iter()
-            .any(|p| p.id == 904)
-    );
-    assert_eq!(lock(&deletes).last().cloned(), Some(vec![904]));
+    assert_eq!(lock(&deletes).last().cloned(), Some(vec![901]));
 }

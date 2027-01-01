@@ -562,7 +562,8 @@ pub use privacy::{
 pub use profile_media::{
     MAX_PROFILE_MEDIA_BYTES, MAX_USERNAME_LEN, MIN_USERNAME_LEN, ProfileMediaKind,
     ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState,
-    PublicUsername, normalize_username_for_check, normalize_username_for_update,
+    PublicProfilePhoto, PublicUsername, normalize_username_for_check,
+    normalize_username_for_update,
 };
 pub use qr::{QrMatrix, parse_login_qr_token};
 pub use rich_text::{
