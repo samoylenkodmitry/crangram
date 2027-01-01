@@ -1087,7 +1087,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Drop files from the desktop | Device | Check mixed file types and the destination after a chat switch. | [UI](crates/crangram-ui/tests/search_paste.rs) |
 | Paste an image or styled clipboard text | Device | Check actual OS clipboard formats and preserved entities. | [UI](crates/crangram-ui/tests/composer_and_multiselect.rs) |
 | Share into CranGram from another app | Tested | Cranpose incoming content opens a destination picker to send shared text or files while deduplicating desktop drops. | [UI](crates/crangram-ui/tests/chat_translate_and_incoming_share.rs) |
-| Open registered links from another app | Device | Android, Apple and [Linux](platform/linux/dev.cranpose.crangram.desktop) declare `tg://`. The release workflow checks [GIO launch](scripts/release/check_linux_links.py) with and without a link. Android also requests Telegram web links. The [settings router](crates/crangram-client/src/deep_link/settings.rs) opens supported sections or the closest available parent. Android 0.1.25 recognized shares and lacked the newer URL filters. [Device evidence](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8274975026). Current package launches and desktop associations still need checks. | [Manifest checks](scripts/ci/test_incoming_links.py) · [UI](crates/crangram-ui/tests/notification_taps.rs) |
+| Open registered links from another app | Device | Android, Apple and [Linux](platform/linux/dev.cranpose.crangram.desktop) declare `tg://`. The [Windows launcher](apps/crangram-app/src/lib.rs) offers `tg` through [Cranpose #4165](https://github.com/samoylenkodmitry/Cranpose/pull/4165). The release workflow checks [GIO launch](scripts/release/check_linux_links.py) with and without a link. Android also requests Telegram web links. The [settings router](crates/crangram-client/src/deep_link/settings.rs) opens supported sections or the closest available parent. Android 0.1.25 recognized shares and lacked the newer URL filters. [Device evidence](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8274975026). Current package launches and desktop associations still need checks. | [Manifest checks](scripts/ci/test_incoming_links.py) · [UI](crates/crangram-ui/tests/notification_taps.rs) |
 
 </details>
 
@@ -1397,6 +1397,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Android | Signed APKs for arm64-v8a, armeabi-v7a, x86_64 and x86 |
 | iOS | Unsigned device IPA and a separate simulator app ZIP. Device installation requires signing. |
 | CranOS | [CranOS](https://github.com/samoylenkodmitry/cranos) embeds the client with `--no-default-features`. |
+
+The Windows ZIP supports optional Telegram link handling from the next build that includes [Cranpose #4165](https://github.com/samoylenkodmitry/Cranpose/pull/4165). The first launch from the extracted folder registers CranGram as a candidate for `tg` in [Windows Default Apps](https://learn.microsoft.com/en-us/windows/win32/shell/default-programs). Windows keeps the existing choice until you select CranGram. A launch from a new folder updates the executable path. Windows activation still needs a device check.
 
 Linux users can register CranGram as a Telegram link handler. The desktop session must have the extracted executable on its PATH. The desktop entry accepts one Telegram URL. The desktop decides which app handles the link.
 
