@@ -119,6 +119,21 @@ impl VoiceDecoder {
         Ok(produced)
     }
 
+    // Group Opus packets can carry up to 120 ms (RFC 6716 section 3.2).
+    pub(crate) fn decode_packet(
+        &mut self,
+        packet: &[u8],
+        out: &mut [f32],
+    ) -> Result<usize, AudioPipeError> {
+        self.validate_decode_args(packet, out)?;
+        let produced = self
+            .inner
+            .decode(packet, out.len(), out)
+            .map_err(|err| AudioPipeError::Codec(err.to_string()))?;
+        self.record_frame(&out[produced.saturating_sub(FRAME_SAMPLES_20MS)..produced]);
+        Ok(produced)
+    }
+
     /// Recovers a missing frame using in-band FEC carried inside `next_packet`.
     pub fn decode_fec(
         &mut self,

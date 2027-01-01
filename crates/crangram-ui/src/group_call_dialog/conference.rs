@@ -25,7 +25,7 @@ pub(super) fn ConferencePanel(
 ) {
     let Some(chat) = chat else {
         Text(
-            "Join with text only. The microphone and camera stay off. Closing this panel leaves the conference and clears the conversation on this device.",
+            "Choose text only or join with audio muted. Closing this panel leaves the conference and clears its local messages.",
             Modifier::empty()
                 .fill_max_width()
                 .test_tag("group-call-conference-note"),
@@ -38,6 +38,14 @@ pub(super) fn ConferencePanel(
             !busy,
             Modifier::empty().test_tag("group-call-join-conference-chat"),
             move || vm.get().on_join_conference_chat(),
+        );
+        PillButtonEnabled(
+            "Join with audio muted".to_owned(),
+            palette.surface_elevated,
+            palette.accent_text,
+            !busy,
+            Modifier::empty().test_tag("group-call-join-conference-audio"),
+            move || vm.get().on_join_conference_audio(),
         );
         return;
     };

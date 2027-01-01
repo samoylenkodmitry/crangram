@@ -209,6 +209,7 @@ pub(in crate::client) fn blocks(c: &mut TelegramClient, page: &types::UpdateGrou
             chat.emojis = None;
         }
         c.mark_dirty_slices(DirtySlices::CALL);
+        super::super::room_audio::membership_changed(c);
         fetch(c, index);
         return;
     }
@@ -224,6 +225,7 @@ pub(in crate::client) fn blocks(c: &mut TelegramClient, page: &types::UpdateGrou
                 chat.emojis = None;
             }
             c.mark_dirty_slices(DirtySlices::CALL);
+            super::super::room_audio::membership_changed(c);
             fetch(c, MAIN);
             return;
         }
@@ -244,6 +246,7 @@ pub(in crate::client) fn blocks(c: &mut TelegramClient, page: &types::UpdateGrou
         }
     }
     let height = active.crypto.height();
+    super::super::room_audio::membership_changed(c);
     c.mark_dirty_slices(DirtySlices::CALL);
     if let (Some(block), Some(height)) = (outgoing, height)
         && let Err(reason) = publish(c, height, block)

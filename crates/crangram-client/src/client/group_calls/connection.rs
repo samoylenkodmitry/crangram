@@ -16,14 +16,13 @@ use super::{
 };
 use crate::{
     DirtySlices, GroupCallJoinMode, GroupCallKind, GroupCallMediaMode, GroupCallRef,
-    client::broadcast,
+    client::{broadcast, room_audio},
 };
 
 pub(in crate::client) struct Connection {
     pending: Option<u64>,
     call: GroupCallRef,
     mode: GroupCallJoinMode,
-    muted: bool,
     invite: Option<String>,
     offer: Option<GroupCallOffer>,
 }
@@ -69,10 +68,9 @@ pub(in crate::client) fn join(
     if room.joined {
         return;
     }
-    let muted = mode == GroupCallJoinMode::ListenerViewer || room.join_muted || room.rtmp_stream;
     let call = room.call_ref;
     broadcast::cancel(c);
-    if let Err(reason) = begin(c, call, mode, muted, invite) {
+    if let Err(reason) = begin(c, call, mode, invite) {
         set_error(c, &reason);
     }
 }
@@ -97,7 +95,7 @@ pub(in crate::client) fn rejoin(c: &mut TelegramClient) {
         .filter(|j| j.call == call)
         .and_then(|j| j.invite);
     // A lost viewer session must never unmute the microphone.
-    if let Err(reason) = begin(c, call, mode, true, invite) {
+    if let Err(reason) = begin(c, call, mode, invite) {
         failed(c, reason);
     } else {
         c.group_call.status_message = Some("Reconnecting to broadcast…".into());
@@ -144,14 +142,12 @@ fn begin(
     c: &mut TelegramClient,
     call: GroupCallRef,
     mode: GroupCallJoinMode,
-    muted: bool,
     invite: Option<String>,
 ) -> Result<(), String> {
     if !c.link.is_ready() {
         return Err("Reconnect to join this room".into());
     }
     let (offer, mut request) = offer_request(call, invite)?;
-    request.muted = muted;
     let seq = c.group_call_seq.wrapping_add(1);
     let sent = tracked_rpc(
         &mut c.link,
@@ -166,7 +162,6 @@ fn begin(
         pending: Some(seq),
         call,
         mode,
-        muted,
         invite: request.invite_hash,
         offer: Some(offer),
     });
@@ -199,6 +194,7 @@ pub(in crate::client) fn rejected(c: &mut TelegramClient, seq: u64, error: &RpcE
 
 pub(in crate::client) fn failed(c: &mut TelegramClient, reason: String) {
     broadcast::cancel(c);
+    room_audio::stop(c);
     c.group_connection = None;
     if let Some(room) = &mut c.group_call.room {
         room.joined = false;
@@ -211,18 +207,7 @@ pub(in crate::client) fn failed(c: &mut TelegramClient, reason: String) {
 }
 
 fn media_mode(updates: &enums::Updates) -> Result<Option<GroupCallMediaMode>, ()> {
-    let items = match updates {
-        enums::Updates::Updates(u) => u.updates.as_slice(),
-        enums::Updates::Combined(u) => u.updates.as_slice(),
-        enums::Updates::UpdateShort(u) => std::slice::from_ref(&u.update),
-        _ => return Ok(None),
-    };
-    let Some(params) = items.iter().rev().find_map(|item| match item {
-        enums::Update::GroupCallConnection(connection) if !connection.presentation => {
-            Some(&connection.params.data)
-        }
-        _ => None,
-    }) else {
+    let Some(params) = room_audio::answer::parameters(updates) else {
         return Ok(None);
     };
     let Value::Object(obj) = serde_json::from_str(params).map_err(|_| ())? else {
@@ -250,6 +235,7 @@ pub(in crate::client) fn joined(c: &mut TelegramClient, seq: u64, body: &[u8], n
         return;
     };
     let mode = media_mode(&updates);
+    let answer = room_audio::answer::parse(&updates);
     sync::process_updates(c, updates, now_ms);
     let Some(mut join) = take_pending(c, seq) else {
         return;
@@ -276,27 +262,27 @@ pub(in crate::client) fn joined(c: &mut TelegramClient, seq: u64, body: &[u8], n
         );
         return;
     }
-    let Some(offer) = join.offer.as_ref() else {
+    let Some(offer) = join.offer.take() else {
         return;
     };
     room.joined = true;
     room.join_mode = join.mode;
     room.self_source = offer.source();
-    room.self_muted = join.muted;
+    room.self_muted = true;
     let previous = room.media_mode;
     room.media_mode = mode;
     if mode != Some(GroupCallMediaMode::Rtmp) {
         room.stream_channels.clear();
         room.replay_timestamp_ms = None;
     }
-    if mode != Some(GroupCallMediaMode::WebRtc) {
-        join.offer = None;
-    }
     c.group_call.status_message = Some(match join.mode {
         GroupCallJoinMode::Speaker => "Joined room".into(),
         GroupCallJoinMode::ListenerViewer => "Joined as a viewer".into(),
     });
     c.group_connection = Some(join);
+    if mode == Some(GroupCallMediaMode::WebRtc) {
+        room_audio::start(c, seq, offer, answer);
+    }
     if matches!(
         mode,
         Some(GroupCallMediaMode::Rtmp | GroupCallMediaMode::ParticipantStreams)

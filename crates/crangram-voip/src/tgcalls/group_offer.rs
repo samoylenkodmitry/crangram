@@ -6,7 +6,7 @@ use zeroize::Zeroize;
 
 use super::{
     TgCallsError, generate_self_signed_cert,
-    session::{derive_u32, local_credentials},
+    session::{derive_tie_breaker, derive_u32, local_credentials},
     sha256_fingerprint_colon_hex,
 };
 
@@ -16,6 +16,7 @@ pub struct GroupCallOffer {
     certificate: DtlsCertificate,
     ice: IceCreds,
     source: u32,
+    tie_breaker: u64,
 }
 
 impl GroupCallOffer {
@@ -24,8 +25,30 @@ impl GroupCallOffer {
         Ok(Self {
             certificate: generate_self_signed_cert(*entropy, now_unix_secs)?,
             ice: local_credentials(entropy),
+            tie_breaker: derive_tie_breaker(entropy),
             source: derive_u32(entropy, b"crangram-rtp-ssrc"),
         })
+    }
+
+    pub(super) fn into_transport(
+        mut self,
+        now: std::time::Instant,
+    ) -> Result<(is::IceAgent, dimpl::Dtls), TgCallsError> {
+        let certificate = DtlsCertificate {
+            certificate: std::mem::take(&mut self.certificate.certificate),
+            private_key: std::mem::take(&mut self.certificate.private_key),
+        };
+        let creds = IceCreds {
+            ufrag: std::mem::take(&mut self.ice.ufrag),
+            pass: std::mem::take(&mut self.ice.pass),
+        };
+        super::session::transport(
+            certificate,
+            creds,
+            self.tie_breaker,
+            super::SrtpRole::Server,
+            now,
+        )
     }
 
     /// Nonzero RTP source in the signed representation used by Telegram.

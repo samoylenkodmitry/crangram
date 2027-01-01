@@ -550,9 +550,24 @@ pub struct ConferenceChat {
     pub sent: Option<i64>,
 }
 
+/// Live state for one request to join room audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupAudioState {
+    /// Join generation. A reconnect invalidates all previous wake signals.
+    pub visit: u64,
+    /// True once the media peer and any encrypted membership are verified.
+    pub ready: bool,
+    /// Telegram is processing the microphone change.
+    pub changing: bool,
+    /// True only after local consent and server confirmation.
+    pub microphone: bool,
+}
+
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupCallState {
+    /// Present only during an audio connection.
+    pub audio: Option<GroupAudioState>,
     /// Available only after Telegram confirms a signed conference join.
     pub conference: Option<ConferenceChat>,
     /// Whether the group call / livestream modal sheet is currently open.

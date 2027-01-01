@@ -450,18 +450,39 @@ fn ActiveRoomBody(
 
     // Join / Live participation actions.
     let joined = room.joined;
-    let self_muted = room.self_muted;
     let hand_raised = room.self_hand_raised;
     let screen_sharing = room.screen_sharing_active;
     let is_conference = room.kind == GroupCallKind::Conference;
+    let state = vm.get().state().collectAsStateWithLifecycle().get();
+    if let Some(audio) = state.audio {
+        let label = if !audio.ready {
+            "Connecting audio…"
+        } else if audio.changing {
+            "Updating microphone…"
+        } else if audio.microphone {
+            "Mute"
+        } else {
+            "Unmute"
+        };
+        PillButtonEnabled(
+            label.to_owned(),
+            if audio.microphone {
+                palette.accent
+            } else {
+                palette.surface_elevated
+            },
+            if audio.microphone {
+                palette.text_on_accent
+            } else {
+                palette.text_primary
+            },
+            audio.ready && !audio.changing && (!busy || audio.microphone),
+            Modifier::empty().test_tag("group-call-self-mute"),
+            move || vm.get().on_toggle_microphone(audio),
+        );
+    }
     if is_conference {
-        let chat = vm
-            .get()
-            .state()
-            .collectAsStateWithLifecycle()
-            .get()
-            .conference;
-        conference::ConferencePanel(chat, busy, vm, palette);
+        conference::ConferencePanel(state.conference, busy, vm, palette);
     } else {
         FlowRow(
             Modifier::empty().fill_max_width(),
@@ -471,7 +492,7 @@ fn ActiveRoomBody(
             move || {
                 if !joined {
                     PillButtonEnabled(
-                        "Join Voice".to_owned(),
+                        "Join voice muted".to_owned(),
                         palette.accent,
                         palette.text_on_accent,
                         !busy,
@@ -488,31 +509,6 @@ fn ActiveRoomBody(
                     );
                 } else {
                     if let Some(me) = self_peer {
-                        PillButtonEnabled(
-                            if self_muted { "Unmute" } else { "Mute" }.to_owned(),
-                            if self_muted {
-                                palette.surface_elevated
-                            } else {
-                                palette.accent
-                            },
-                            if self_muted {
-                                palette.text_primary
-                            } else {
-                                palette.text_on_accent
-                            },
-                            !busy,
-                            Modifier::empty().test_tag("group-call-self-mute"),
-                            move || {
-                                vm.get().on_edit_participant(
-                                    me,
-                                    if self_muted {
-                                        GroupCallParticipantAction::Unmute
-                                    } else {
-                                        GroupCallParticipantAction::Mute
-                                    },
-                                );
-                            },
-                        );
                         PillButtonEnabled(
                             if hand_raised {
                                 "Lower Hand"

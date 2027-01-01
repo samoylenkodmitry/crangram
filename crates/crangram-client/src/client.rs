@@ -78,6 +78,8 @@ mod giveaway;
 mod global_search;
 mod group_call_stream;
 mod group_calls;
+mod room_audio;
+pub use room_audio::GroupAudioWake;
 mod group_ephemeral;
 mod group_moderation;
 mod history_cleanup;
@@ -1342,6 +1344,7 @@ pub(crate) enum PendingRpc {
     GetGroupCallParticipants {
         call_id: i64,
     },
+    RoomMicrophone(room_audio::Request),
     EditGroupCallParticipant {
         call_id: i64,
         peer: ChatId,
@@ -1755,6 +1758,7 @@ pub struct TelegramClient {
     pub(crate) group_call_seq: u64,
     broadcast: broadcast::Discovery,
     conference: Option<conference::Visit>,
+    room_audio: Option<room_audio::Session>,
     group_connection: Option<group_calls::connection::Connection>,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
@@ -2246,6 +2250,7 @@ impl TelegramClient {
             group_call_seq: 0,
             broadcast: broadcast::Discovery::default(),
             conference: None,
+            room_audio: None,
             group_connection: None,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
@@ -2505,6 +2510,7 @@ impl TelegramClient {
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::TrimMemory(level) => data_usage::trim(self, level),
             ClientCommand::Interrupted => {
+                room_audio::mute(self);
                 age_check::cover(self);
                 if self.mini_apps.age_check != crate::AgeCheck::Closed {
                     age_check::cancel(self);
@@ -3169,7 +3175,11 @@ impl TelegramClient {
                 schedule_date,
                 kind,
             } => group_calls::handle_create_room(self, chat, title, schedule_date, kind),
-            ClientCommand::JoinConferenceChat => conference::join(self),
+            ClientCommand::JoinConferenceChat => conference::join(self, conference::Mode::Text),
+            ClientCommand::JoinConferenceAudio => conference::join(self, conference::Mode::Audio),
+            ClientCommand::SetRoomMicrophone { visit, enabled } => {
+                room_audio::microphone(self, room_audio::Request { visit, enabled })
+            }
             ClientCommand::RefreshConference(visit) => conference::refresh(self, visit),
             ClientCommand::SendConferenceText { visit, text } => {
                 conference::send(self, visit, text)
@@ -4985,6 +4995,10 @@ impl TelegramClient {
             self.mark_dirty_slices(DirtySlices::EXPORT);
         }
         composer_card::discard_inactive(self);
+        self.refresh_snapshot();
+    }
+
+    fn refresh_snapshot(&mut self) {
         if !self.dirty_rebuild.is_empty() {
             let mask = self.dirty_rebuild;
             self.dirty_rebuild = DirtySlices::NONE;
@@ -6349,6 +6363,9 @@ impl TelegramClient {
             PendingRpc::GetGroupCallParticipants { call_id } => {
                 group_calls::on_load_more_participants_result(self, call_id, body);
             }
+            PendingRpc::RoomMicrophone(request) => {
+                room_audio::confirmed(self, request, body, now_ms)
+            }
             PendingRpc::EditGroupCallParticipant {
                 call_id,
                 peer,
@@ -7327,6 +7344,10 @@ impl TelegramClient {
             }
             PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {
                 group_calls::on_sequenced_group_call_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::RoomMicrophone(request) => {
+                room_audio::rejected(self, request.visit, &error);
                 return;
             }
             PendingRpc::JoinGroupCall { seq } => {

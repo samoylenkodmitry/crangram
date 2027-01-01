@@ -30,11 +30,21 @@ use crate::{
 pub(super) struct Visit {
     id: u64,
     call: GroupCallRef,
+    audio: bool,
     joining: Option<Joining>,
     active: Option<Active>,
     previous_tip: Option<[u8; 32]>,
     recovering: bool,
     interrupted_broadcast: Option<(i32, Vec<u8>)>,
+}
+
+impl Visit {
+    pub(super) fn audio_keys(&mut self, id: u64) -> Option<&mut Conference> {
+        if !self.audio || self.id != id {
+            return None;
+        }
+        Some(&mut self.active.as_mut()?.crypto)
+    }
 }
 
 struct Joining {
@@ -88,7 +98,12 @@ fn request(
     .map(|_| ())
 }
 
-pub(super) fn join(c: &mut TelegramClient) {
+pub(super) enum Mode {
+    Text,
+    Audio,
+}
+
+pub(super) fn join(c: &mut TelegramClient, mode: Mode) {
     if !c.group_call.open || c.group_call.busy || c.group_call.loading || c.conference.is_some() {
         return;
     }
@@ -110,6 +125,7 @@ pub(super) fn join(c: &mut TelegramClient) {
     c.conference = Some(Visit {
         id,
         call,
+        audio: matches!(mode, Mode::Audio),
         joining: None,
         active: None,
         previous_tip: None,
@@ -195,7 +211,7 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
     room.self_muted = true;
     room.join_mode = GroupCallJoinMode::ListenerViewer;
     room.self_source = offer.source();
-    room.media_mode = None;
+    room.media_mode = visit.audio.then_some(crate::GroupCallMediaMode::WebRtc);
     let height = crypto.height().ok_or("Missing conference membership")?;
     c.group_call.conference = Some(ConferenceChat {
         visit: visit.id,
@@ -217,8 +233,12 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
     c.group_call.status_message = None;
     c.group_call.error = None;
     let interrupted = visit.interrupted_broadcast.take();
+    let audio_visit = visit.audio.then_some(visit.id);
     c.mark_dirty_slices(DirtySlices::CALL);
     updates::publish(c, height, commit)?;
+    if let Some(id) = audio_visit {
+        super::room_audio::start(c, id, offer, super::room_audio::answer::parse(updates));
+    }
     // The interrupted broadcast remains bound to its original signed height.
     if let Some((old_height, block)) = interrupted {
         updates::publish(c, old_height, block)?;
@@ -338,6 +358,7 @@ pub(super) fn clear(c: &mut TelegramClient) {
     let Some(visit) = c.conference.take() else {
         return;
     };
+    super::room_audio::stop(c);
     if let Some(room) = c
         .group_call
         .room

@@ -248,22 +248,18 @@ impl TgCallsSession {
             generate_self_signed_cert(config.entropy, config.now_unix_secs)?;
         let local_cert_fingerprint = sha256_fingerprint_colon_hex(&cert.certificate);
 
-        let dtls_config = Arc::new(
-            Config::builder()
-                .with_crypto_provider(default_provider())
-                .srtp_profiles(&[SrtpProfile::AES128_CM_SHA1_80])
-                .use_server_cookie(false)
-                .build()
-                .map_err(|err| TgCallsError::Dtls(err.to_string()))?,
-        );
         let base_instant = Instant::now();
-        let mut dtls = Dtls::new_12(dtls_config, cert, base_instant);
-        dtls.set_active(config.is_outgoing);
-
-        let local_creds = local_credentials(&config.entropy);
-        let mut ice = IceAgent::with_hmac(local_creds, &HMAC_SHA1_PROVIDER);
-        ice.set_controlling(config.is_outgoing);
-        ice.set_control_tie_breaker(derive_tie_breaker(&config.entropy));
+        let (ice, dtls) = transport(
+            cert,
+            local_credentials(&config.entropy),
+            derive_tie_breaker(&config.entropy),
+            if config.is_outgoing {
+                SrtpRole::Client
+            } else {
+                SrtpRole::Server
+            },
+            base_instant,
+        )?;
 
         let direction = if config.is_outgoing {
             CallDirection::Outgoing
@@ -1910,7 +1906,7 @@ fn derive_ice_token(entropy: &[u8; 32], domain: &[u8], len: usize) -> String {
     out
 }
 
-fn derive_tie_breaker(entropy: &[u8; 32]) -> u64 {
+pub(super) fn derive_tie_breaker(entropy: &[u8; 32]) -> u64 {
     let mut input = [0u8; 16 + 32];
     input[..16].copy_from_slice(b"crangram-ice-tie");
     input[16..].copy_from_slice(entropy);
@@ -1926,4 +1922,30 @@ pub(super) fn derive_u32(entropy: &[u8; 32], domain: &[u8; 17]) -> u32 {
     input[17..].copy_from_slice(entropy);
     let digest = sha256(&input);
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]).max(1)
+}
+
+pub(super) fn transport(
+    cert: DtlsCertificate,
+    local_creds: IceCreds,
+    tie_breaker: u64,
+    role: SrtpRole,
+    base_instant: Instant,
+) -> Result<(IceAgent, Dtls), TgCallsError> {
+    let dtls_config = Arc::new(
+        Config::builder()
+            .with_crypto_provider(default_provider())
+            .srtp_profiles(&[SrtpProfile::AES128_CM_SHA1_80])
+            .use_server_cookie(false)
+            .build()
+            .map_err(|err| TgCallsError::Dtls(err.to_string()))?,
+    );
+
+    let mut dtls = Dtls::new_12(dtls_config, cert, base_instant);
+    dtls.set_active(role == SrtpRole::Client);
+
+    let mut ice = IceAgent::with_hmac(local_creds, &HMAC_SHA1_PROVIDER);
+    ice.set_controlling(role == SrtpRole::Client);
+    ice.set_control_tie_breaker(tie_breaker);
+
+    Ok((ice, dtls))
 }

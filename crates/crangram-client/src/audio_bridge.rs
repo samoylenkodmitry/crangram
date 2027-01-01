@@ -40,6 +40,7 @@ pub struct CallAudioBridge {
     source: Option<Box<dyn AudioSource>>,
     sink: Option<Box<dyn AudioSink>>,
     capture_scratch: Vec<f32>,
+    playback_demand: Option<coroflow::Sender<()>>,
 }
 
 impl Default for CallAudioBridge {
@@ -60,9 +61,14 @@ impl CallAudioBridge {
             playback_active: Arc::new(AtomicBool::new(false)),
             played_samples: Arc::new(AtomicU64::new(0)),
             source: None,
+            playback_demand: None,
             sink: None,
             capture_scratch: Vec::with_capacity(FRAME_SAMPLES_20MS * 4),
         }
+    }
+
+    pub(crate) fn set_playback_demand(&mut self, demand: coroflow::Sender<()>) {
+        self.playback_demand = Some(demand);
     }
 
     /// Starts microphone capture into the internal 48 kHz mono ring buffer.
@@ -149,6 +155,7 @@ impl CallAudioBridge {
             Arc::clone(&self.playback_ring),
             Arc::clone(&self.playback_active),
             Arc::clone(&self.played_samples),
+            self.playback_demand.clone(),
         );
         match open(Box::new(renderer)) {
             Ok(sink) => {
@@ -285,6 +292,7 @@ impl Recorder for RingRecorder {
 }
 
 struct RingRenderer {
+    demand: Option<coroflow::Sender<()>>,
     ring: Arc<SampleRing>,
     active: Arc<AtomicBool>,
     played_samples: Arc<AtomicU64>,
@@ -297,12 +305,18 @@ struct RingRenderer {
 }
 
 impl RingRenderer {
-    fn new(ring: Arc<SampleRing>, active: Arc<AtomicBool>, played_samples: Arc<AtomicU64>) -> Self {
+    fn new(
+        ring: Arc<SampleRing>,
+        active: Arc<AtomicBool>,
+        played_samples: Arc<AtomicU64>,
+        demand: Option<coroflow::Sender<()>>,
+    ) -> Self {
         let nominal = OPUS_SAMPLE_RATE as f32;
         Self {
             ring,
             active,
             played_samples,
+            demand,
             sample_rate: nominal,
             channels: 2,
             resampler: MonoResampler::with_rates(nominal, 1, nominal).ok(),
@@ -395,6 +409,11 @@ impl Renderer for RingRenderer {
             self.render_resampled(out);
         }
 
+        if let Some(wake) = &self.demand
+            && self.ring.len() < FRAME_SAMPLES_20MS
+        {
+            let _ = wake.try_send(());
+        }
         if self.active.load(Ordering::Relaxed) || !self.ring.is_empty() {
             RenderStatus::Continue
         } else {

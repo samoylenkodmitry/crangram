@@ -633,6 +633,7 @@ impl TelegramRepository {
         }
         super::notification_clips::start(self.clone(), scope);
         super::conference_refresh::start(self.clone(), scope);
+        self.start_room_audio(scope);
         if let Some(lock) = self.app_lock() {
             use coroflow::FlowExt;
             let visits = lock.visits();
@@ -664,6 +665,46 @@ impl TelegramRepository {
                 repo.tick();
             }
         });
+    }
+
+    fn start_room_audio(&self, scope: &MainScope) {
+        use coroflow::FlowExt;
+
+        let visits = self
+            .group_call()
+            .map(|state| state.audio.map(|audio| audio.visit))
+            .distinct_until_changed();
+        let repo = self.clone();
+        scope.launch(async move {
+            visits
+                .collect_latest(move |visit| async move {
+                    let Some(visit) = visit else { return };
+                    while let Some(signal) = repo.drive_group_audio(visit) {
+                        signal.wait().await;
+                    }
+                })
+                .await;
+        });
+    }
+
+    fn drive_group_audio(&self, visit: u64) -> Option<crangram_client::client::GroupAudioWake> {
+        let (signal, pending_export) = {
+            let mut guard = self.inner.client.borrow_mut();
+            let client = guard.as_mut()?;
+            let signal = client.drive_group_audio(visit);
+            let dirty = client.take_dirty_slices();
+            if dirty.is_empty() {
+                return signal;
+            }
+            (
+                signal,
+                self.publish_dirty_slices(client.snapshot_ref(), dirty, Some(client)),
+            )
+        };
+        if let Some(payload) = pending_export {
+            self.emit_and_clear_export(payload);
+        }
+        signal
     }
 
     pub(crate) fn tick(&self) {
