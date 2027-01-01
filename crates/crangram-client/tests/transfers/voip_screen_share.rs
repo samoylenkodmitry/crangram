@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use crangram_client::ClientCommand;
+use crangram_client::{ClientCommand, ScreenShareAction};
 use crangram_tl::{
     TlDeserialize, TlSerialize,
     api::{
@@ -21,9 +21,8 @@ use crangram_tl::{
 use crangram_voip::protocol::CallMedia;
 use cranpose_services::{
     CallMuteState, CallUiBackend, CallUiDescriptor, CallUiEndReason, CallUiError, CallUiEvent,
-    CallUiMedia, FrameFormat, ScreenCapture, ScreenCaptureConfig, ScreenCaptureError,
-    ScreenCaptureState, ScreenFrame, clear_platform_screen_capture, publish_screen_frame,
-    set_platform_call_ui, set_platform_screen_capture,
+    CallUiMedia, ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureState,
+    clear_platform_screen_capture, set_platform_call_ui, set_platform_screen_capture,
 };
 
 use super::support::{Reply, SignedIn};
@@ -108,7 +107,7 @@ fn dh_config_bytes() -> Vec<u8> {
 }
 
 #[test]
-fn private_call_screen_share_starts_streams_toggles_and_stops_on_hangup() {
+fn a_ringing_call_cannot_open_a_screen_stream_or_replay_a_stale_control() {
     let backend = Arc::new(StubScreenCapture::new());
     let mut s = SignedIn::new(|query| {
         if GetCallConfig::from_bytes(query).is_ok() {
@@ -163,45 +162,32 @@ fn private_call_screen_share_starts_streams_toggles_and_stops_on_hangup() {
     });
     assert!(s.tick_until(|c| c.snapshot_ref().active_call.is_some()));
 
-    // Toggle screen sharing ON.
-    s.client.dispatch(ClientCommand::ToggleCallScreenShare);
-    assert!(s.tick_until(|c| {
-        c.snapshot_ref()
+    let visit = s
+        .client
+        .snapshot_ref()
+        .active_call
+        .as_ref()
+        .expect("ringing call")
+        .visit;
+    for (visit, action) in [
+        (visit, ScreenShareAction::Start),
+        (visit, ScreenShareAction::Stop),
+        (visit.wrapping_add(1), ScreenShareAction::Start),
+    ] {
+        s.client
+            .dispatch(ClientCommand::SetCallScreenShare { visit, action });
+        s.client.tick();
+    }
+    assert!(
+        s.client
+            .snapshot_ref()
             .active_call
             .as_ref()
-            .is_some_and(|call| call.local_screen_share_active && call.local_video_active)
-    }));
-    assert_eq!(backend.starts.load(Ordering::Acquire), 1);
+            .is_some_and(|call| call.local_screen_share.is_none() && !call.local_video_active)
+    );
+    assert_eq!(backend.starts.load(Ordering::Acquire), 0);
     assert_eq!(backend.stops.load(Ordering::Acquire), 0);
-
-    // Publish a synthetic screen frame and ensure ticking handles it cleanly.
-    let frame = ScreenFrame::new(32, 32, FrameFormat::Rgba8, 1, 1000, vec![0x80; 32 * 32 * 4])
-        .expect("valid screen frame");
-    publish_screen_frame(frame);
-    s.client.tick();
-
-    // Toggle screen sharing OFF.
-    s.client.dispatch(ClientCommand::ToggleCallScreenShare);
-    assert!(s.tick_until(|c| {
-        c.snapshot_ref()
-            .active_call
-            .as_ref()
-            .is_some_and(|call| !call.local_screen_share_active && !call.local_video_active)
-    }));
-    assert_eq!(backend.stops.load(Ordering::Acquire), 1);
-
-    // Toggle screen sharing ON again, then hang up -> stream must stop automatically.
-    s.client.dispatch(ClientCommand::ToggleCallScreenShare);
-    assert!(s.tick_until(|c| {
-        c.snapshot_ref()
-            .active_call
-            .as_ref()
-            .is_some_and(|call| call.local_screen_share_active)
-    }));
-    assert_eq!(backend.starts.load(Ordering::Acquire), 2);
-
     s.client.dispatch(ClientCommand::HangupCall);
-    assert!(s.tick_until(|_| backend.stops.load(Ordering::Acquire) == 2));
 }
 
 #[derive(Default)]

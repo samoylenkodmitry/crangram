@@ -136,6 +136,12 @@ struct PendingStunProbe {
     server_addr: SocketAddr,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutgoingVideo {
+    Camera,
+    Screen,
+}
+
 /// Sans-I/O `tgcalls/v2` (`9.0.0`/`8.0.0`) WebRTC voice and video session over ICE/TURN/DTLS/SRTP.
 pub struct TgCallsSession {
     is_outgoing: bool,
@@ -179,7 +185,7 @@ pub struct TgCallsSession {
     rx_video_codecs: Vec<VideoRxCodec>,
     tx_opus_pt: u8,
     rx_opus_pt: u8,
-    tx_h264_pt: u8,
+    tx_h264_pt: Option<u8>,
     rx_video_pts: Vec<(u8, VideoRxCodec)>,
     rx_rtx_pts: Vec<(u8, u8)>,
     rx_cvo_ext_id: Option<u8>,
@@ -207,7 +213,7 @@ pub struct TgCallsSession {
     mic_level: f32,
     muted: bool,
     peer_muted: bool,
-    local_video_active: bool,
+    outgoing_video: Option<OutgoingVideo>,
     peer_video_active: bool,
     peer_video_rotation: i32,
     pending_media_state: bool,
@@ -316,7 +322,7 @@ impl TgCallsSession {
             rx_video_codecs: config.rx_video_codecs,
             tx_opus_pt: OPUS_PAYLOAD_TYPE,
             rx_opus_pt: OPUS_PAYLOAD_TYPE,
-            tx_h264_pt: H264_PAYLOAD_TYPE,
+            tx_h264_pt: None,
             rx_video_pts: Vec::new(),
             rx_rtx_pts: Vec::new(),
             rx_cvo_ext_id: Some(4),
@@ -344,7 +350,7 @@ impl TgCallsSession {
             mic_level: 0.0,
             muted: false,
             peer_muted: false,
-            local_video_active: config.video_enabled,
+            outgoing_video: config.video_enabled.then_some(OutgoingVideo::Camera),
             peer_video_active: false,
             peer_video_rotation: 0,
             pending_media_state: false,
@@ -444,9 +450,6 @@ impl TgCallsSession {
         self.advance_clock(now_ms);
         let payloads = self.signaling.decrypt_v2(bytes)?;
         for json in payloads {
-            if let Ok(text) = core::str::from_utf8(&json) {
-                log::debug!("tgcalls rx signaling: {text}");
-            }
             let msg = decode_signaling_message(&json)?;
             match msg {
                 SignalingMessage::InitialSetup(setup) => self.apply_initial_setup(setup),
@@ -589,19 +592,29 @@ impl TgCallsSession {
         Ok(())
     }
 
+    /// Whether the peer accepted H.264 on our outgoing video track.
+    #[must_use]
+    pub const fn can_send_video(&self) -> bool {
+        self.video_enabled && self.tx_h264_pt.is_some()
+    }
+
     /// Packetizes and sends an Annex-B H.264 access unit over SRTP using the negotiated video payload type.
+    /// Returns true when this frame produced outbound packets.
     pub fn push_video_annex_b(
         &mut self,
         annex_b: &[u8],
         rtp_timestamp_90khz: u32,
         now_ms: u64,
-    ) -> Result<(), TgCallsError> {
-        if self.closed || !self.is_connected() || !self.local_video_active {
-            return Ok(());
+    ) -> Result<bool, TgCallsError> {
+        if self.closed || !self.is_connected() || self.outgoing_video.is_none() {
+            return Ok(false);
         }
+        let Some(payload_type) = self.tx_h264_pt else {
+            return Ok(false);
+        };
         self.advance_clock(now_ms);
         let Some((src, dest)) = self.nominated_pair else {
-            return Ok(());
+            return Ok(false);
         };
         let packets = packetize_h264_annex_b(annex_b);
         let mut sent_any = false;
@@ -616,7 +629,7 @@ impl TgCallsSession {
             };
             let srtp_packet = srtp.protect_rtp_with_cvo(
                 self.local_video_ssrc,
-                self.tx_h264_pt,
+                payload_type,
                 rtp_timestamp_90khz,
                 marker,
                 self.tx_cvo_ext_id.map(|id| (id, 0u8)),
@@ -632,11 +645,11 @@ impl TgCallsSession {
                     "tgcalls TX H.264 frame #{} ({} bytes, pt={})",
                     self.tx_video_frames,
                     annex_b.len(),
-                    self.tx_h264_pt
+                    payload_type
                 );
             }
         }
-        Ok(())
+        Ok(sent_any)
     }
 
     /// Drains reassembled remote frames in the negotiated codec since the last call.
@@ -681,8 +694,17 @@ impl TgCallsSession {
 
     /// Updates local outgoing video active state and queues a `MediaState` signaling update.
     pub fn set_local_video_active(&mut self, active: bool) {
-        if self.local_video_active != active {
-            self.local_video_active = active;
+        self.set_source(active.then_some(OutgoingVideo::Camera));
+    }
+
+    /// Announce a screen on the outgoing video track instead of the camera.
+    pub fn set_local_screen_active(&mut self, active: bool) {
+        self.set_source(active.then_some(OutgoingVideo::Screen));
+    }
+
+    fn set_source(&mut self, next: Option<OutgoingVideo>) {
+        if self.outgoing_video != next {
+            self.outgoing_video = next;
             self.pending_media_state = true;
         }
     }
@@ -870,9 +892,6 @@ impl TgCallsSession {
 
     fn queue_signaling(&mut self, msg: &SignalingMessage) {
         let json = encode_signaling_message(msg);
-        if let Ok(text) = core::str::from_utf8(&json) {
-            log::debug!("tgcalls tx signaling: {text}");
-        }
         let wire = self.signaling.encrypt_reliable(&json, self.last_now_ms);
         self.out_signaling.push(wire);
     }
@@ -880,13 +899,17 @@ impl TgCallsSession {
     fn queue_media_state(&mut self) {
         self.queue_signaling(&SignalingMessage::MediaState(MediaState {
             is_muted: self.muted,
-            video_state: if self.local_video_active {
+            video_state: if self.outgoing_video == Some(OutgoingVideo::Camera) {
                 "active".to_owned()
             } else {
                 "inactive".to_owned()
             },
             video_rotation: 0,
-            screencast_state: "inactive".to_owned(),
+            screencast_state: if self.outgoing_video == Some(OutgoingVideo::Screen) {
+                "active".to_owned()
+            } else {
+                "inactive".to_owned()
+            },
             is_battery_low: false,
         }));
     }
@@ -978,7 +1001,9 @@ impl TgCallsSession {
 
     fn apply_negotiate_channels(&mut self, neg: NegotiateChannels) {
         if neg.exchange_id == self.exchange_id {
-            // Answer to our outgoing offer: update our TX payload types to what peer accepted.
+            // A replacement answer may withdraw a previously accepted video track.
+            self.tx_h264_pt = None;
+            self.tx_cvo_ext_id = None;
             for content in &neg.contents {
                 match content.kind {
                     MediaKind::Audio => {
@@ -991,12 +1016,12 @@ impl TgCallsSession {
                         }
                     }
                     MediaKind::Video => {
-                        if let Some(h264) = content
-                            .payload_types
-                            .iter()
-                            .find(|pt| pt.name.eq_ignore_ascii_case("h264"))
-                        {
-                            self.tx_h264_pt = h264.id;
+                        if let Some(h264) = content.payload_types.iter().find(|pt| {
+                            pt.name.eq_ignore_ascii_case("h264")
+                                && pt.clockrate == H264_CLOCK_RATE
+                                && pt.id <= 127
+                        }) {
+                            self.tx_h264_pt = Some(h264.id);
                         }
                         self.tx_cvo_ext_id = content
                             .rtp_extensions
@@ -1007,7 +1032,7 @@ impl TgCallsSession {
                 }
             }
             log::info!(
-                "tgcalls outgoing channels negotiated: tx_opus_pt={} tx_h264_pt={} tx_cvo_ext={:?}",
+                "tgcalls outgoing channels negotiated: tx_opus_pt={} tx_h264_pt={:?} tx_cvo_ext={:?}",
                 self.tx_opus_pt,
                 self.tx_h264_pt,
                 self.tx_cvo_ext_id

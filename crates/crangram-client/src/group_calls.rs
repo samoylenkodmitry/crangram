@@ -102,10 +102,10 @@ pub enum GroupCallRecordAction {
     Stop,
 }
 
-/// Screen sharing presentation toggle (`phone.joinGroupCallPresentation` / `leaveGroupCallPresentation`, `C02`).
+/// Screen sharing action for one call visit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupCallScreenShareAction {
-    /// Start sharing screen presentation stream in the room.
+    /// Ask the OS for permission to share the screen.
     Start,
     /// Stop sharing screen presentation stream.
     Stop,
@@ -643,7 +643,7 @@ pub enum GroupScreenShare {
     Off,
     /// The connection, OS approval or first outgoing frame is pending.
     Starting,
-    /// The media socket accepted a complete screen frame.
+    /// Screen frames are available to the active media connection.
     Sharing,
     /// Local capture has ended. Telegram has not acknowledged the stop yet.
     Stopping,

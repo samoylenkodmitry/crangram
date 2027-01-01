@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use crangram_client::{CallAudioRoute, CallNetworkHandoffState, model::VoipCallView};
+use crangram_client::{
+    CallAudioRoute, CallNetworkHandoffState, ScreenShareAction, ScreenShareState,
+    model::VoipCallView,
+};
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
 use cranpose::{
     DisposableEffect,
@@ -133,6 +136,12 @@ fn banner_color_for_state(state: CallState, palette: CrangramPalette) -> Color {
 #[composable]
 fn MinimizedCallBanner(call: VoipCallView, palette: CrangramPalette, vm: Handle<CallViewModel>) {
     let status = call_status_label(&call);
+    let visit = call.visit;
+    let screen = match call.local_screen_share {
+        Some(ScreenShareState::Starting) => Some(("Screen access pending", "Cancel")),
+        Some(ScreenShareState::Sharing) => Some(("Sharing screen", "Stop share")),
+        _ => None,
+    };
     let bg = animateColorAsState(
         banner_color_for_state(call.state, palette),
         colour_shift(),
@@ -154,19 +163,41 @@ fn MinimizedCallBanner(call: VoipCallView, palette: CrangramPalette, vm: Handle<
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            VectorIcon(IconKind::Phone, palette.text_on_accent, 16.0);
+            VectorIcon(
+                if screen.is_some() {
+                    IconKind::Share
+                } else {
+                    IconKind::Phone
+                },
+                palette.text_on_accent,
+                16.0,
+            );
             Text(
-                format!("{} · {status}", call.peer_name),
+                if let Some((title, _)) = screen {
+                    format!("{title} · {}", call.peer_name)
+                } else {
+                    format!("{} · {status}", call.peer_name)
+                },
                 Modifier::empty().weight(1.0),
                 text_style(13.5, FontWeight::SEMI_BOLD, palette.text_on_accent),
             );
-            PillButton(
-                "Expand".to_string(),
-                Color::from_rgba_u8(255, 255, 255, 52),
-                palette.text_on_accent,
-                Modifier::empty(),
-                move || vm.get().on_toggle_minimized(),
-            );
+            if let Some((_, label)) = screen {
+                PillButton(
+                    label.into(),
+                    Color::from_rgba_u8(255, 255, 255, 52),
+                    palette.text_on_accent,
+                    Modifier::empty().test_tag("call-banner-screen-stop"),
+                    move || vm.get().on_screen_share(visit, ScreenShareAction::Stop),
+                );
+            } else {
+                PillButton(
+                    "Expand".to_string(),
+                    Color::from_rgba_u8(255, 255, 255, 52),
+                    palette.text_on_accent,
+                    Modifier::empty(),
+                    move || vm.get().on_toggle_minimized(),
+                );
+            }
             PillButton(
                 "End".to_string(),
                 Color::from_rgba_u8(0, 0, 0, 64),
@@ -294,11 +325,13 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                     );
                                     if call.peer_video_active
                                         || call.local_video_active
-                                        || call.local_screen_share_active
+                                        || call.local_screen_share
+                                            == Some(ScreenShareState::Sharing)
                                     {
                                         let video_badge = match (
                                             call.peer_video_active,
-                                            call.local_screen_share_active,
+                                            call.local_screen_share
+                                                == Some(ScreenShareState::Sharing),
                                             call.local_video_active,
                                         ) {
                                             (true, true, _) => "Screen + Remote",
@@ -508,8 +541,9 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                             muted: call_col.muted,
                                             speaker: call_col.speaker,
                                             video_active: call_col.local_video_active
-                                                && !call_col.local_screen_share_active,
-                                            screen_share_active: call_col.local_screen_share_active,
+                                                && call_col.local_screen_share
+                                                    != Some(ScreenShareState::Sharing),
+                                            screen: call_col.local_screen_share,
                                         },
                                         palette,
                                         vm,
@@ -1085,7 +1119,50 @@ struct CallControlsState {
     muted: bool,
     speaker: bool,
     video_active: bool,
-    screen_share_active: bool,
+    screen: Option<ScreenShareState>,
+}
+
+#[composable]
+fn ScreenButton(
+    visit: u64,
+    state: ScreenShareState,
+    palette: CrangramPalette,
+    vm: Handle<CallViewModel>,
+) {
+    if state == ScreenShareState::Off {
+        let confirm = rememberMutableStateOf(|| false);
+        LabeledCallButton(
+            IconKind::Share,
+            "Screen",
+            Color::from_rgba_u8(255, 255, 255, 36),
+            52.0,
+            "call-screen-share-btn",
+            true,
+            move || confirm.set(true),
+        );
+        crate::widgets::ConfirmActionDialog(
+            confirm,
+            "call-screen-share",
+            "The other caller can see your screen, including notifications. Screen audio stays off.",
+            "Share screen",
+            palette,
+            move || vm.get().on_screen_share(visit, ScreenShareAction::Start),
+        );
+    } else {
+        LabeledCallButton(
+            IconKind::Share,
+            if state == ScreenShareState::Starting {
+                "Cancel"
+            } else {
+                "Stop Share"
+            },
+            palette.accent,
+            52.0,
+            "call-screen-share-stop",
+            state != ScreenShareState::Stopping,
+            move || vm.get().on_screen_share(visit, ScreenShareAction::Stop),
+        );
+    }
 }
 
 #[composable]
@@ -1173,23 +1250,11 @@ fn CallActionButtons(
                     true,
                     move || vm.get().on_toggle_video(),
                 );
-                LabeledCallButton(
-                    IconKind::Share,
-                    if controls.screen_share_active {
-                        "Stop Share"
-                    } else {
-                        "Screen"
-                    },
-                    if controls.screen_share_active {
-                        palette.accent
-                    } else {
-                        Color::from_rgba_u8(255, 255, 255, 36)
-                    },
-                    52.0,
-                    "call-screen-share-btn",
-                    true,
-                    move || vm.get().on_toggle_screen_share(),
-                );
+                if let Some(state) = controls.screen {
+                    cranpose::prelude::key(visit, || {
+                        ScreenButton(visit, state, palette, vm);
+                    });
+                }
                 LabeledCallButton(
                     IconKind::Speaker,
                     "Speaker",

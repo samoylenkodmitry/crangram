@@ -598,8 +598,10 @@ fn device_contacts_live_sync_dispatches_import_on_initial_load_and_edits() {
 
 #[test]
 fn private_call_screen_share_button_dispatches_command_and_shows_sharing_badge() {
+    use crangram_client::{ScreenShareAction, ScreenShareState};
     let mut active = call::incoming();
     active.state = CallState::Active;
+    active.local_screen_share = Some(ScreenShareState::Off);
 
     let mut snap = conversation();
     snap.active_call = Some(active.clone());
@@ -614,21 +616,59 @@ fn private_call_screen_share_button_dispatches_command_and_shows_sharing_badge()
 
     assert!(robot.find_by_tag("call-screen-share-btn").click());
     robot.wait_for_motion();
+    assert!(robot.find_by_tag("call-screen-share-cancel").click());
+    robot.wait_for_motion();
     assert!(
-        sent.borrow()
+        !sent
+            .borrow()
             .iter()
-            .any(|c| matches!(c, ClientCommand::ToggleCallScreenShare)),
-        "expected ToggleCallScreenShare command"
+            .any(|cmd| matches!(cmd, ClientCommand::SetCallScreenShare { .. }))
     );
-
+    assert!(robot.find_by_tag("call-screen-share-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Share screen").click());
+    robot.wait_for_motion();
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetCallScreenShare {
+            visit: 1,
+            action: ScreenShareAction::Start
+        }
+    )));
+    active.local_screen_share = Some(ScreenShareState::Starting);
+    snap.active_call = Some(active.clone());
+    snapshots.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Sharing Screen").exists());
+    assert!(robot.find_by_tag("call-screen-share-stop").click());
+    robot.wait_for_motion();
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetCallScreenShare {
+            visit: 1,
+            action: ScreenShareAction::Stop
+        }
+    )));
     active.local_video_active = true;
-    active.local_screen_share_active = true;
+    active.local_screen_share = Some(ScreenShareState::Sharing);
     snap.active_call = Some(active);
     snapshots.set(snap);
     robot.wait_for_motion();
 
     robot.find_by_tag("call-video-status-badge").assert_exists();
     assert!(robot.find_by_text("Sharing Screen").exists());
+    assert!(robot.find_by_text("Minimize").click());
+    robot.wait_for_motion();
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("call-banner-screen-stop").click());
+    robot.wait_for_motion();
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetCallScreenShare {
+            visit: 1,
+            action: ScreenShareAction::Stop
+        }
+    )));
 
     // Native CallKit / Android Telecom actions flow into TelegramClient through rememberCallUiEvents.
     publish_call_ui_event(CallUiEvent::SetMuted {

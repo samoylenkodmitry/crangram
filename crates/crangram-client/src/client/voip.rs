@@ -24,18 +24,18 @@ use cranpose_services::{
     AccessUnit, CallMuteState, CallUiDescriptor, CallUiEndReason, CallUiEvent, CallUiMedia,
     CameraError, CameraFrame, CameraState, DecodeOrder, DecodedFrames, DecoderConfig,
     DecoderOutput, EncodeFrame, EncoderConfig, EncoderError, EncoderInputFormat, FrameFormat,
-    KeyframeRequest, LensFacing, ScreenCaptureConfig, ScreenCaptureError, UdpSocketHandle,
-    VideoCodec, VideoDecoder, VideoEncoder, VideoRotation, acquire_background_work, camera,
-    camera_lenses, camera_state, fill_random, latest_camera_frame, latest_screen_frame,
-    report_call_connected, report_call_ended, report_incoming_call, report_outgoing_call,
-    set_call_ui_muted, sockets, start_camera, start_screen_capture_stream, stop_camera,
-    stop_screen_capture_stream, unix_time_ms,
+    KeyframeRequest, LensFacing, ScreenCaptureError, UdpSocketHandle, VideoCodec, VideoDecoder,
+    VideoEncoder, VideoRotation, acquire_background_work, camera, camera_lenses, camera_state,
+    fill_random, latest_camera_frame, report_call_connected, report_call_ended,
+    report_incoming_call, report_outgoing_call, set_call_ui_muted, sockets, start_camera,
+    stop_camera, unix_time_ms,
 };
 use zeroize::Zeroize;
 
 use super::{ActiveCall, PendingRpc, TelegramClient, call_history, random_i32, secret, sync};
 use crate::{
-    CallAudioRoute, CallNetworkHandoffState, DirtySlices, PendingCallFeedback,
+    CallAudioRoute, CallNetworkHandoffState, DirtySlices, PendingCallFeedback, ScreenShareAction,
+    ScreenShareState,
     audio_bridge::AudioMode,
     model::ChatId,
     updates::{UserRecord, extract_call_endpoints, extract_discard_reason, extract_webrtc_servers},
@@ -44,7 +44,8 @@ use crate::{
 const CALL_AUDIO_TARGET_BUFFER: usize = FRAME_SAMPLES_20MS * 5;
 const MAX_UDP_READS_PER_TICK: usize = 256;
 const CALL_ENDED_DISPLAY_MS: u64 = 2_500;
-const VIDEO_TX_INTERVAL_MS: u64 = 33;
+pub(super) const VIDEO_TX_FPS: u32 = 30;
+const VIDEO_TX_INTERVAL_MS: u64 = 1000 / VIDEO_TX_FPS as u64;
 const VIDEO_TX_MAX_EDGE: u32 = 720;
 const VIDEO_TX_DEFAULT_BITRATE_BPS: u32 = 1_000_000;
 const VIDEO_TX_BITRATE_STEP_BPS: u32 = 64_000;
@@ -112,11 +113,17 @@ impl CallVideoPipeline {
         self.decoder = None;
         self.decoder_codec = None;
         self.remote_frames = None;
-        self.encoder = None;
-        self.encoder_unavailable = false;
-        self.tx_nv12_buf.clear();
+        self.clear_source();
         self.tx_start_ms = None;
         self.last_rx_rtp_ts = None;
+    }
+
+    // Never forward a delayed frame from the old input on a source switch.
+    fn clear_source(&mut self) {
+        self.encoder = None;
+        self.encoder_unavailable = false;
+        self.tx_nv12_buf = Vec::new();
+        self.fallback_h264 = BaselineH264Encoder::new();
     }
 
     pub(crate) fn submit_rx(
@@ -210,18 +217,25 @@ impl CallVideoPipeline {
         tg: &mut TgCallsSession,
         cam_frame: &CameraFrame,
         now_ms: u64,
-    ) {
+    ) -> bool {
         let keyframe = if tg.take_tx_keyframe_requested() {
             KeyframeRequest::Force
         } else {
             KeyframeRequest::Auto
         };
         let bitrate = tg.tx_target_bitrate_bps();
-        self.encode_tx(cam_frame, now_ms, keyframe, bitrate, |bytes, timestamp| {
-            if let Err(err) = tg.push_video_annex_b(bytes, timestamp, now_ms) {
-                log::debug!("tgcalls video push failed: {err}");
-            }
-        });
+        let mut sent = false;
+        self.encode_tx(
+            cam_frame,
+            now_ms,
+            keyframe,
+            bitrate,
+            |bytes, timestamp| match tg.push_video_annex_b(bytes, timestamp, now_ms) {
+                Ok(queued) => sent |= queued,
+                Err(err) => log::debug!("tgcalls video push failed: {err}"),
+            },
+        );
+        sent
     }
 
     pub(super) fn encode_tx(
@@ -242,7 +256,7 @@ impl CallVideoPipeline {
             if needs_open {
                 self.tx_bitrate_bps = target_bps;
                 let cfg = EncoderConfig::new(VideoCodec::H264, tw, th)
-                    .with_fps(30)
+                    .with_fps(VIDEO_TX_FPS)
                     .with_bitrate_bps(target_bps)
                     .with_keyframe_interval(60);
                 match VideoEncoder::new(cfg) {
@@ -324,6 +338,7 @@ pub(crate) struct CallUiState {
     peer_muted: bool,
     local_video_active: bool,
     screen_share_active: bool,
+    can_send_video: bool,
     peer_video_active: bool,
     peer_video_rotation: i32,
     active_endpoint: Option<EndpointKind>,
@@ -552,6 +567,9 @@ pub(crate) fn handle_call_ui_event(c: &mut TelegramClient, event: CallUiEvent) {
             if let Some(ref mut call) = c.active_call {
                 call.held = held;
             }
+            if held {
+                stop_screen(c);
+            }
             apply_microphone(c, CallUiSync::FromOs);
         }
     }
@@ -676,12 +694,10 @@ pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
         let Some(ref mut call) = c.active_call else {
             return;
         };
-        let next = !call.local_video_active || call.screen_share_active;
-        if call.screen_stream_started {
-            let _ = stop_screen_capture_stream();
-            call.screen_stream_started = false;
+        let next = !call.local_video_active || call.screen.is_some();
+        if call.screen.take().is_some() {
+            call.video.clear_source();
         }
-        call.screen_share_active = false;
         call.local_video_active = next;
         let mut error_banner = None;
         if next {
@@ -726,55 +742,95 @@ pub(super) fn format_screen_capture_error(err: &ScreenCaptureError) -> String {
     }
 }
 
-pub(crate) fn handle_toggle_call_screen_share(c: &mut TelegramClient) {
-    let banner = {
-        let Some(ref mut call) = c.active_call else {
-            return;
-        };
-        if call.screen_share_active {
-            if call.screen_stream_started {
-                let _ = stop_screen_capture_stream();
-                call.screen_stream_started = false;
-            }
-            call.screen_share_active = false;
-            call.local_video_active = false;
-            if let Some(ref mut tg) = call.tgcalls {
-                tg.set_local_video_active(false);
-            }
-            None
+fn supports_screen(call: &ActiveCall) -> bool {
+    !call.held
+        && call.end_reason.is_none()
+        && call
+            .tgcalls
+            .as_ref()
+            .is_some_and(|tg| tg.is_connected() && tg.can_send_video())
+}
+
+pub(super) fn screen_state(call: &ActiveCall) -> Option<ScreenShareState> {
+    if call.screen.is_some() {
+        Some(if call.local_video_active {
+            ScreenShareState::Sharing
         } else {
+            ScreenShareState::Starting
+        })
+    } else {
+        (supports_screen(call) && cranpose_services::screen_capture_stream_supported())
+            .then_some(ScreenShareState::Off)
+    }
+}
+
+pub(super) fn stop_screen(c: &mut TelegramClient) {
+    let Some(call) = &mut c.active_call else {
+        return;
+    };
+    if call.screen.take().is_none() {
+        return;
+    }
+    call.video.clear_source();
+    call.local_video_active = false;
+    if let Some(tg) = &mut call.tgcalls {
+        tg.set_local_screen_active(false);
+    }
+    c.mark_dirty_slices(DirtySlices::CALL);
+}
+
+pub(super) fn capture_ended(c: &mut TelegramClient, error: Option<&str>) -> bool {
+    if !c
+        .active_call
+        .as_ref()
+        .is_some_and(|call| call.screen.is_some())
+        || cranpose_services::screen_capture_state() != cranpose_services::ScreenCaptureState::Idle
+    {
+        return false;
+    }
+    stop_screen(c);
+    if let Some(reason) = error {
+        c.status_banner = Some(reason.to_owned());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+    true
+}
+
+pub(super) fn change_screen(c: &mut TelegramClient, visit: u64, action: ScreenShareAction) {
+    let Some(call) = c
+        .active_call
+        .as_mut()
+        .filter(|call| call.call_ui_id == visit)
+    else {
+        return;
+    };
+    if action == ScreenShareAction::Stop {
+        stop_screen(c);
+        return;
+    }
+    if !c.app_lock.visible() || !supports_screen(call) || call.screen.is_some() {
+        return;
+    }
+    match super::screen_stream::ScreenStream::start(&c.wake) {
+        Ok(stream) => {
             if call.camera_started {
                 stop_camera();
                 call.camera_started = false;
             }
-            match start_screen_capture_stream(ScreenCaptureConfig::default()) {
-                Ok(()) => {
-                    call.screen_stream_started = true;
-                    call.screen_share_active = true;
-                    call.local_video_active = true;
-                    call.last_screen_seq = 0;
-                    if let Some(ref mut tg) = call.tgcalls {
-                        tg.set_local_video_active(true);
-                    }
-                    None
-                }
-                Err(err) => {
-                    log::warn!("call screen sharing unavailable: {err}");
-                    call.screen_stream_started = false;
-                    call.screen_share_active = false;
-                    call.local_video_active = false;
-                    if let Some(ref mut tg) = call.tgcalls {
-                        tg.set_local_video_active(false);
-                    }
-                    Some(format_screen_capture_error(&err))
-                }
+            call.video_events = None;
+            call.video.clear_source();
+            call.screen = Some(stream);
+            call.local_video_active = false;
+            if let Some(tg) = &mut call.tgcalls {
+                tg.set_local_video_active(false);
             }
+            c.mark_dirty_slices(DirtySlices::CALL);
         }
-    };
-    if let Some(msg) = banner {
-        c.status_banner = Some(msg);
+        Err(error) => {
+            c.status_banner = Some(error);
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
     }
-    c.mark_dirty();
 }
 
 pub(crate) fn on_call_config(c: &mut TelegramClient, body: &[u8]) {
@@ -898,9 +954,7 @@ fn begin_outgoing_call(
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
-        screen_share_active: false,
-        screen_stream_started: false,
-        last_screen_seq: 0,
+        screen: None,
         last_video_tx_ms: 0,
         video_events: None,
         pending_signaling: Vec::new(),
@@ -928,7 +982,7 @@ fn begin_outgoing_call(
         let Some(ref mut call) = c.active_call else {
             return;
         };
-        if call.local_video_active && !call.camera_started {
+        if call.local_video_active && !call.camera_started && call.screen.is_none() {
             camera_banner = ensure_call_camera_started(call);
         }
     }
@@ -986,9 +1040,7 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
-        screen_share_active: false,
-        screen_stream_started: false,
-        last_screen_seq: 0,
+        screen: None,
         last_video_tx_ms: 0,
         video_events: None,
         pending_signaling: Vec::new(),
@@ -1379,7 +1431,7 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
                 }
             }
         }
-        if call.local_video_active && !call.camera_started {
+        if call.local_video_active && !call.camera_started && call.screen.is_none() {
             camera_banner = ensure_call_camera_started(call);
         }
         if call.bg_lease.is_none() {
@@ -1454,11 +1506,7 @@ fn end_call_with_reason(
             stop_camera();
             call.camera_started = false;
         }
-        if call.screen_stream_started {
-            let _ = stop_screen_capture_stream();
-            call.screen_stream_started = false;
-        }
-        call.screen_share_active = false;
+        call.screen = None;
         call.local_video_active = false;
         call.video.reset();
         call.video_events = None;
@@ -1487,41 +1535,24 @@ fn clear_call(c: &mut TelegramClient) {
         if call.camera_started {
             stop_camera();
         }
-        if call.screen_stream_started {
-            let _ = stop_screen_capture_stream();
-        }
     }
     c.active_call = None;
     c.call_ended_at_ms = None;
     c.mark_dirty();
 }
 
-pub(super) enum VideoEvents {
-    Screen {
-        _frames: cranpose_services::ScreenFrameObserver,
-    },
-    Camera {
-        _frames: cranpose_services::CameraObserver,
-        _state: cranpose_services::CameraObserver,
-    },
+pub(super) struct VideoEvents {
+    _frames: cranpose_services::CameraObserver,
+    _state: cranpose_services::CameraObserver,
 }
 
 fn subscribe_video(call: &mut ActiveCall, wake: &coroflow::Sender<()>) {
-    if !call.local_video_active {
+    if !call.camera_started {
         call.video_events = None;
-    } else if call.screen_share_active {
-        if !matches!(call.video_events, Some(VideoEvents::Screen { .. })) {
-            let tx = wake.clone();
-            call.video_events = Some(VideoEvents::Screen {
-                _frames: cranpose_services::observe_screen_frames(move |_| {
-                    let _ = tx.try_send(());
-                }),
-            });
-        }
-    } else if !matches!(call.video_events, Some(VideoEvents::Camera { .. })) {
+    } else if call.video_events.is_none() {
         let frames = wake.clone();
         let state = wake.clone();
-        call.video_events = Some(VideoEvents::Camera {
+        call.video_events = Some(VideoEvents {
             _frames: cranpose_services::observe_camera_frames(move |_| {
                 let _ = frames.try_send(());
             }),
@@ -1548,12 +1579,15 @@ pub(super) fn deadline(c: &mut TelegramClient, now: u64) -> Option<u64> {
     };
     // Only schedule the frame-rate limit when a real frame arrived early.
     let send = call.last_video_tx_ms.saturating_add(VIDEO_TX_INTERVAL_MS);
-    let waiting = call.local_video_active
-        && call.tgcalls.as_ref().is_some_and(|tg| tg.is_connected())
-        && if call.screen_share_active {
-            latest_screen_frame().is_some_and(|f| f.sequence != call.last_screen_seq)
+    let waiting = call
+        .tgcalls
+        .as_ref()
+        .is_some_and(TgCallsSession::is_connected)
+        && if let Some(screen) = &mut call.screen {
+            screen.has_frame()
         } else {
-            latest_camera_frame().is_some_and(|f| f.sequence != call.last_camera_seq)
+            call.local_video_active
+                && latest_camera_frame().is_some_and(|f| f.sequence != call.last_camera_seq)
         };
     network
         .into_iter()
@@ -1571,6 +1605,14 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
     }
     let mut out_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
     let mut fatal_disconnect: Option<String> = None;
+    if c.active_call.as_ref().is_some_and(|call| {
+        call.screen.is_some()
+            && (!supports_screen(call)
+                || !c.app_lock.visible()
+                || cranpose_services::is_screen_capture_protected())
+    }) {
+        stop_screen(c);
+    }
     let mut camera_banner: Option<String> = None;
     let mut mark_dirty = false;
     {
@@ -1640,18 +1682,15 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                     mark_dirty = true;
                 }
             }
-            if call.local_video_active
+            if (call.local_video_active || call.screen.is_some())
                 && tg.is_connected()
                 && now_ms.saturating_sub(call.last_video_tx_ms) >= VIDEO_TX_INTERVAL_MS
             {
-                if call.screen_share_active {
-                    if let Some(screen) = latest_screen_frame()
-                        && screen.sequence != call.last_screen_seq
-                    {
-                        call.last_screen_seq = screen.sequence;
+                if let Some(screen) = &mut call.screen {
+                    if let Some(frame) = screen.next() {
+                        tg.set_local_screen_active(true);
                         call.last_video_tx_ms = now_ms;
-                        let screen_as_cam = screen_input(screen);
-                        call.video.send_tx(tg, &screen_as_cam, now_ms);
+                        call.local_video_active |= call.video.send_tx(tg, &frame, now_ms);
                     }
                 } else if let Some(cam_frame) = latest_camera_frame()
                     && cam_frame.sequence != call.last_camera_seq
@@ -1701,7 +1740,8 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 muted: metrics.muted,
                 peer_muted: tg.is_peer_muted(),
                 local_video_active: call.local_video_active,
-                screen_share_active: call.screen_share_active,
+                screen_share_active: call.screen.is_some() && call.local_video_active,
+                can_send_video: tg.can_send_video(),
                 peer_video_active: tg.is_peer_video_active(),
                 peer_video_rotation: tg.peer_video_rotation(),
                 active_endpoint: if connected {
@@ -1769,7 +1809,8 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 muted: metrics.muted,
                 peer_muted: call.session.is_peer_muted(),
                 local_video_active: call.local_video_active,
-                screen_share_active: call.screen_share_active,
+                screen_share_active: call.screen.is_some() && call.local_video_active,
+                can_send_video: false,
                 peer_video_active: false,
                 peer_video_rotation: 0,
                 active_endpoint: metrics.active_endpoint,
