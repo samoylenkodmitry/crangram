@@ -1398,6 +1398,45 @@ fn microphone_prompt(robot: &mut support::Robot) -> Arc<MicrophonePrompt> {
 }
 
 #[test]
+fn private_call_unmute_waits_for_consent_and_targets_the_original_call() {
+    use cranpose_services::MicrophonePermission;
+    let _serial = SPEECH_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = SpeechGuard;
+    let previous = cranpose_services::current_lifecycle_state();
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    let mut active = call::incoming();
+    active.state = CallState::Active;
+    active.muted = true;
+    let visit = active.visit;
+    let mut snap = conversation();
+    snap.active_call = Some(active);
+    let unmuted = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&unmuted);
+    let mut robot = render(snap, move |command| {
+        if let ClientCommand::SetCallMuted {
+            visit,
+            state: cranpose_services::CallMuteState::Unmuted,
+        } = command
+        {
+            sink.borrow_mut().push(visit);
+        }
+    });
+    robot.set_viewport(320, 844);
+    let mic = microphone_prompt(&mut robot);
+    assert!(robot.find_by_tag("call-mute-btn").click());
+    robot.wait_for_motion();
+    assert_eq!(mic.requests.load(Ordering::Acquire), 1);
+    assert!(unmuted.borrow().is_empty());
+    mic.answer(MicrophonePermission::Granted);
+    robot.wait_for_motion();
+    assert_eq!(&*unmuted.borrow(), &[visit]);
+    drop(robot);
+    dispatch_lifecycle_state(previous);
+}
+
+#[test]
 fn composer_requests_the_microphone_before_recording_and_requires_a_new_tap_after_settings() {
     use cranpose_services::MicrophonePermission;
     let _serial = SPEECH_TEST

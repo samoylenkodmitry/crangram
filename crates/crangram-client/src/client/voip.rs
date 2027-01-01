@@ -466,30 +466,62 @@ enum CallUiSync {
     FromOs,
 }
 
-fn set_call_muted_inner(c: &mut TelegramClient, state: CallMuteState, sync: CallUiSync) {
-    if let Some(ref mut call) = c.active_call {
-        let muted = state.is_muted();
-        call.session.set_muted(muted);
-        if let Some(ref mut tg) = call.tgcalls {
-            tg.set_muted(muted);
+// Holding a call temporarily silences the input without changing the user's choice.
+fn apply_microphone(c: &mut TelegramClient, sync: CallUiSync) {
+    let Some(call) = c
+        .active_call
+        .as_mut()
+        .filter(|call| call.end_reason.is_none())
+    else {
+        return;
+    };
+    let mut muted = call.held || call.requested_mute;
+    let mut failed = false;
+    // The call holds the media lease from start_call_media until teardown.
+    if call.bg_lease.is_some() {
+        if muted {
+            c.audio.stop_capture();
+        } else if !c.audio.is_capturing()
+            && let Err(err) = c.audio.start_capture(AudioMode::Call)
+        {
+            log::warn!("failed to start call capture: {err}");
+            c.status_banner = Some("Microphone unavailable. Tap Unmute to try again.".into());
+            call.requested_mute = true;
+            muted = true;
+            failed = true;
         }
-        if sync == CallUiSync::NotifyOs && call.call_ui_reported {
-            let _ = set_call_ui_muted(call.call_ui_id, state);
-        }
-        c.mark_dirty();
     }
+    call.session.set_muted(muted);
+    if let Some(tg) = &mut call.tgcalls {
+        tg.set_muted(muted);
+    }
+    if (sync == CallUiSync::NotifyOs || failed) && call.call_ui_reported {
+        let _ = set_call_ui_muted(call.call_ui_id, CallMuteState::from_muted(muted));
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_call_mute(c: &mut TelegramClient, visit: u64, state: CallMuteState) {
+    let muted = state.is_muted();
+    let Some(call) = c
+        .active_call
+        .as_mut()
+        .filter(|call| call.call_ui_id == visit && call.end_reason.is_none())
+    else {
+        return;
+    };
+    if !muted && (call.held || !c.app_lock.admits_content()) {
+        return;
+    }
+    call.requested_mute = muted;
+    apply_microphone(c, CallUiSync::NotifyOs);
 }
 
 pub(crate) fn handle_toggle_call_mute(c: &mut TelegramClient) {
-    let Some(ref call) = c.active_call else {
-        return;
-    };
-    let next_muted = !call.session.metrics(unix_time_ms()).muted;
-    set_call_muted_inner(
-        c,
-        CallMuteState::from_muted(next_muted),
-        CallUiSync::NotifyOs,
-    );
+    if let Some(call) = &c.active_call {
+        let (visit, muted) = (call.call_ui_id, call.requested_mute);
+        handle_call_mute(c, visit, CallMuteState::from_muted(!muted));
+    }
 }
 
 pub(crate) fn handle_call_ui_event(c: &mut TelegramClient, event: CallUiEvent) {
@@ -511,13 +543,16 @@ pub(crate) fn handle_call_ui_event(c: &mut TelegramClient, event: CallUiEvent) {
         CallUiEvent::Answer(_) => handle_accept_call(c),
         CallUiEvent::Decline(_) | CallUiEvent::End(_) => handle_hangup_call(c),
         CallUiEvent::SetMuted { muted, .. } => {
-            set_call_muted_inner(c, CallMuteState::from_muted(muted), CallUiSync::FromOs);
+            if let Some(call) = &mut c.active_call {
+                call.requested_mute = muted;
+            }
+            apply_microphone(c, CallUiSync::FromOs);
         }
         CallUiEvent::SetHeld { held, .. } => {
             if let Some(ref mut call) = c.active_call {
                 call.held = held;
             }
-            set_call_muted_inner(c, CallMuteState::from_muted(held), CallUiSync::FromOs);
+            apply_microphone(c, CallUiSync::FromOs);
         }
     }
 }
@@ -874,6 +909,7 @@ fn begin_outgoing_call(
         call_ui_reported,
         call_ui_connected_reported: false,
         held: false,
+        requested_mute: false,
     });
     let mut camera_banner = None;
     {
@@ -961,6 +997,7 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         call_ui_reported,
         call_ui_connected_reported: false,
         held: false,
+        requested_mute: false,
     });
     for action in actions {
         dispatch_call_action(c, action);
@@ -1303,6 +1340,7 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
                 entropy.zeroize();
                 match TgCallsSession::new(cfg) {
                     Ok(mut tg) => {
+                        tg.set_muted(call.held || call.requested_mute);
                         tg.set_local_video_active(call.local_video_active);
                         if let Some(local) = call.udp.as_ref().and_then(UdpSocketHandle::local_addr)
                         {
@@ -1346,9 +1384,7 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
     if let Some((call_id, access_hash, payloads)) = initial_signaling {
         dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);
     }
-    if let Err(err) = c.audio.start_capture(AudioMode::Call) {
-        log::warn!("failed to start call capture: {err}");
-    }
+    apply_microphone(c, CallUiSync::FromOs);
     if let Err(err) = c.audio.start_playback() {
         log::warn!("failed to start call playback: {err}");
     }

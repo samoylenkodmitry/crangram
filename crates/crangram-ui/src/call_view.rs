@@ -29,12 +29,13 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
 use cranpose_services::VideoRotation;
 use cranpose_services::{
-    CameraFrame, CameraState, FrameFormat, LensFacing, camera, camera_state, latest_camera_frame,
-    rememberCameraFrames, rememberCameraLenses,
+    CallMuteState, CameraFrame, CameraState, FrameFormat, LensFacing, camera, camera_state,
+    latest_camera_frame, rememberCameraFrames, rememberCameraLenses,
 };
 
 use crate::{
-    icons::{AccentIconButton, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{AccentIconButtonEnabled, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    microphone_control::{OnMicrophoneRevoked, rememberMicrophoneControl},
     motion::{Entrance, Unfolding, colour_shift, entering, rememberLatest},
     presentation::{CallPresentation, CallViewModel},
     theme::{CrangramPalette, text_style},
@@ -57,6 +58,10 @@ pub(crate) fn CallOverlaySlot(
             .as_ref()
             .filter(|v| matches!(v.state, CallState::Connecting | CallState::Active))
     {
+        if !active.muted {
+            let visit = active.visit;
+            OnMicrophoneRevoked(move || vm.get().on_mute(visit, CallMuteState::Muted));
+        }
         let route = cranpose_services::rememberMediaRouteState().value().active;
         let identity = route.map(|device| (device.id, device.kind));
         cranpose::LaunchedEffect((active.call_id, identity), async move |_| {
@@ -89,6 +94,9 @@ pub(crate) fn CallOverlaySlot(
 }
 
 fn call_status_label(call: &VoipCallView) -> String {
+    if call.held && !matches!(call.state, CallState::Ended(_)) {
+        return "On hold".into();
+    }
     match call.state {
         CallState::Idle => "Idle".to_string(),
         CallState::RequestingDh => "Securing call…".to_string(),
@@ -494,6 +502,8 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                 move || {
                                     CallActionButtons(
                                         CallControlsState {
+                                            visit: call_col.visit,
+                                            held: call_col.held,
                                             state: call_col.state,
                                             muted: call_col.muted,
                                             speaker: call_col.speaker,
@@ -1038,6 +1048,7 @@ fn LabeledCallButton(
     bg: Color,
     size: f32,
     tag: &'static str,
+    enabled: bool,
     on_click: impl Fn() + 'static,
 ) {
     let white = Color::from_rgb_u8(255, 255, 255);
@@ -1050,12 +1061,13 @@ fn LabeledCallButton(
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             let click_inner = Rc::clone(&click);
-            Box(Modifier::empty().test_tag(tag), BoxSpec::new(), move || {
-                let click_btn = Rc::clone(&click_inner);
-                AccentIconButton(icon, IconButtonSpec::round(bg, white, size), move || {
-                    click_btn();
-                });
-            });
+            AccentIconButtonEnabled(
+                icon,
+                IconButtonSpec::round(bg, white, size),
+                Modifier::empty().test_tag(tag).content_description(label),
+                enabled,
+                move || click_inner(),
+            );
             Text(
                 label,
                 Modifier::empty(),
@@ -1067,6 +1079,8 @@ fn LabeledCallButton(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CallControlsState {
+    visit: u64,
+    held: bool,
     state: CallState,
     muted: bool,
     speaker: bool,
@@ -1080,11 +1094,11 @@ fn CallActionButtons(
     palette: CrangramPalette,
     vm: Handle<CallViewModel>,
 ) {
-    Row(
+    cranpose::widgets::FlowRow(
         Modifier::empty(),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-            .vertical_alignment(VerticalAlignment::Top),
+        cranpose::widgets::FlowSpec::new()
+            .main_axis_spacing(10.0)
+            .cross_axis_spacing(10.0),
         move || {
             if controls.state == CallState::IncomingRinging {
                 LabeledCallButton(
@@ -1093,6 +1107,7 @@ fn CallActionButtons(
                     palette.danger_red,
                     60.0,
                     "call-decline-btn",
+                    true,
                     move || vm.get().on_hangup(),
                 );
                 LabeledCallButton(
@@ -1101,16 +1116,30 @@ fn CallActionButtons(
                     palette.secret_green,
                     60.0,
                     "call-accept-btn",
+                    true,
                     move || vm.get().on_accept(),
                 );
             } else {
+                let visit = controls.visit;
+                let unmute = if controls.muted && !controls.held {
+                    Some(rememberMicrophoneControl(visit, move || {
+                        vm.get().on_mute(visit, CallMuteState::Unmuted)
+                    }))
+                } else {
+                    None
+                };
+                let label = if controls.held {
+                    "On hold"
+                } else {
+                    unmute.map_or("Mute", |control| control.label("Unmute"))
+                };
                 LabeledCallButton(
                     if controls.muted {
                         IconKind::MicOff
                     } else {
                         IconKind::Mic
                     },
-                    if controls.muted { "Unmute" } else { "Mute" },
+                    label,
                     if controls.muted {
                         palette.warning_amber
                     } else {
@@ -1118,7 +1147,14 @@ fn CallActionButtons(
                     },
                     52.0,
                     "call-mute-btn",
-                    move || vm.get().on_toggle_mute(),
+                    !controls.held,
+                    move || {
+                        if let Some(control) = unmute {
+                            control.press();
+                        } else if !controls.held {
+                            vm.get().on_mute(visit, CallMuteState::Muted);
+                        }
+                    },
                 );
                 LabeledCallButton(
                     IconKind::Video,
@@ -1134,6 +1170,7 @@ fn CallActionButtons(
                     },
                     52.0,
                     "call-camera-btn",
+                    true,
                     move || vm.get().on_toggle_video(),
                 );
                 LabeledCallButton(
@@ -1150,6 +1187,7 @@ fn CallActionButtons(
                     },
                     52.0,
                     "call-screen-share-btn",
+                    true,
                     move || vm.get().on_toggle_screen_share(),
                 );
                 LabeledCallButton(
@@ -1162,6 +1200,7 @@ fn CallActionButtons(
                     },
                     52.0,
                     "call-speaker-btn",
+                    true,
                     move || vm.get().on_toggle_speaker(),
                 );
                 LabeledCallButton(
@@ -1170,6 +1209,7 @@ fn CallActionButtons(
                     palette.danger_red,
                     52.0,
                     "call-end-btn",
+                    true,
                     move || vm.get().on_hangup(),
                 );
             }

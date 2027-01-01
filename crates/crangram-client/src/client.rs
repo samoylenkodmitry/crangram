@@ -1577,6 +1577,7 @@ pub(crate) struct ActiveCall {
     pub(crate) call_ui_reported: bool,
     pub(crate) call_ui_connected_reported: bool,
     pub(crate) held: bool,
+    pub(crate) requested_mute: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3214,6 +3215,9 @@ impl TelegramClient {
             ClientCommand::AcceptCall => voip::handle_accept_call(self),
             ClientCommand::HangupCall => voip::handle_hangup_call(self),
             ClientCommand::ToggleCallMute => voip::handle_toggle_call_mute(self),
+            ClientCommand::SetCallMuted { visit, state } => {
+                voip::handle_call_mute(self, visit, state)
+            }
             ClientCommand::ToggleCallSpeaker => voip::handle_toggle_call_speaker(self),
             ClientCommand::CallOutputChanged => voip::output_changed(self),
             ClientCommand::SetCallAudioRoute(route) => {
@@ -8795,6 +8799,8 @@ impl TelegramClient {
                     ),
                 };
                 VoipCallView {
+                    visit: call.call_ui_id,
+                    held: call.held,
                     call_id: call.session.call_id(),
                     peer_name: call.peer_name.clone(),
                     peer_user_id: call.session.peer_id(),
