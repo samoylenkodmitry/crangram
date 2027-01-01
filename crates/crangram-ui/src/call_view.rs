@@ -52,6 +52,17 @@ pub(crate) fn CallOverlaySlot(
 ) {
     let call = vm.get().call().collectAsStateWithLifecycle().get();
     let minimized = vm.get().minimized().collectAsStateWithLifecycle().get();
+    if matches!(presentation, CallPresentation::FullScreen)
+        && let Some(active) = call
+            .as_ref()
+            .filter(|v| matches!(v.state, CallState::Connecting | CallState::Active))
+    {
+        let route = cranpose_services::rememberMediaRouteState().value().active;
+        let identity = route.map(|device| (device.id, device.kind));
+        cranpose::LaunchedEffect((active.call_id, identity), async move |_| {
+            vm.get().on_output_changed();
+        });
+    }
     match presentation {
         CallPresentation::Minimized => {
             let shown = minimized && call.is_some();
@@ -930,8 +941,10 @@ fn CallMetricsPill(call: &VoipCallView, palette: CrangramPalette) {
     if call.peer_muted {
         summary.push_str(" · Peer muted");
     }
-    summary.push_str(" · ");
-    summary.push_str(call.audio_route.label());
+    if let Some(output) = cranpose_services::rememberMediaRouteState().value().active {
+        summary.push_str(" · ");
+        summary.push_str(&output.name);
+    }
     if call.handoff_state != CallNetworkHandoffState::Stable {
         summary.push_str(" · ");
         summary.push_str(call.handoff_state.label());
@@ -962,28 +975,36 @@ fn CallRouteAndHandoffBar(
             .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    for route in CallAudioRoute::ALL {
-                        let selected = route == active_route;
-                        PillButton(
-                            route.label().to_owned(),
-                            if selected { palette.accent } else { CALL_CHIP },
-                            if selected {
-                                palette.text_on_accent
-                            } else {
-                                Color::from_rgb_u8(230, 238, 248)
-                            },
-                            Modifier::empty().test_tag(format!("call-route-{}", route.slug())),
-                            move || vm.get().on_set_audio_route(route),
-                        );
-                    }
-                },
-            );
+            let outputs = cranpose_services::rememberMediaRouteState().value();
+            if outputs.picker_supported || !outputs.routes.is_empty() {
+                crate::media_route_controls::MediaRouteControl(
+                    crate::media_route_controls::RouteControlSurface::Call,
+                    palette,
+                );
+            } else {
+                Row(
+                    Modifier::empty(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        for route in CallAudioRoute::ALL {
+                            let selected = route == active_route;
+                            PillButton(
+                                route.label().to_owned(),
+                                if selected { palette.accent } else { CALL_CHIP },
+                                if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    Color::from_rgb_u8(230, 238, 248)
+                                },
+                                Modifier::empty().test_tag(format!("call-route-{}", route.slug())),
+                                move || vm.get().on_set_audio_route(route),
+                            );
+                        }
+                    },
+                );
+            }
             PillButton(
                 match handoff {
                     CallNetworkHandoffState::Switching => "Switching Network…",

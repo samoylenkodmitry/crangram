@@ -39,6 +39,12 @@ pub enum CheckoutStatus {
     Unavailable,
     /// The validated form contains no payment credentials.
     Review(std::sync::Arc<InvoiceReview>),
+    /// One-time order with an identified provider and at least one payment option.
+    SavedReview(std::sync::Arc<InvoiceReview>),
+    /// Explicit payment method review for this order.
+    Saved(std::sync::Arc<SavedCheckout>),
+    /// Result for one submitted provider payment.
+    Provider(ProviderPayment),
     /// Verified one-time Stars invoice, before any authorization.
     StarsReview(std::sync::Arc<InvoiceReview>),
     /// The buyer must approve the displayed recipient and amount for this session.
@@ -137,6 +143,153 @@ pub struct InvoiceReview {
     pub flexible: bool,
     /// Last delivery quote for the unchanged form.
     pub quote: OrderQuote,
+}
+
+impl InvoiceReview {
+    /// Order total after validation and any shipping selection. This never authorizes payment.
+    #[must_use]
+    pub fn confirmed_total(&self) -> Option<&str> {
+        match &self.quote {
+            OrderQuote::Editing if self.fields.is_empty() && !self.flexible => Some(&self.subtotal),
+            OrderQuote::Validated if !self.flexible => Some(&self.subtotal),
+            OrderQuote::Options {
+                choices,
+                selected: Some(id),
+            } if self.flexible => choices
+                .iter()
+                .find(|choice| &choice.id == id)
+                .map(|choice| choice.total.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// A hosted payment form scoped to a single checkout attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayPage {
+    pub(crate) url: crate::SensitiveText,
+    pub(crate) origin: String,
+    pub(crate) prefix: crate::SensitiveText,
+}
+
+impl GatewayPage {
+    /// Telegram supplies the provider URL for this invoice.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        self.url.as_str()
+    }
+
+    /// Canonical HTTPS origin for the provider label and bridge.
+    #[must_use]
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// Reject navigation outside the selected provider.
+    #[must_use]
+    pub fn accepts_url(&self, raw: &str) -> bool {
+        url::Url::parse(raw).is_ok_and(|url| {
+            url.username().is_empty()
+                && url.password().is_none()
+                && url.scheme() == "https"
+                && url.origin().ascii_serialization() == self.origin
+        })
+    }
+
+    /// Initialize the top frame with the Telegram payment event bridge for this attempt.
+    #[must_use]
+    pub fn init_script(&self) -> crate::SensitiveText {
+        let args = serde_json::json!({"origin":self.origin(),"prefix":self.prefix.as_str()});
+        crate::SensitiveText::new(format!(
+            "({})({args});",
+            include_str!("checkout/payment_form.js")
+        ))
+    }
+}
+
+/// Each action targets one active payment session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GatewayAction {
+    /// Open one of the methods offered by Telegram.
+    Choose(usize),
+    /// Deliver a response from the hosted form.
+    Event(crate::SensitiveText),
+    /// Retire an unavailable form or an unexpected navigation.
+    Failed,
+    /// Submit the reviewed payment after the user presses Pay.
+    Pay,
+}
+
+/// Public view of the payment options. Credentials stay inside the client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedCheckout {
+    /// Order with the selected delivery option.
+    pub order: std::sync::Arc<InvoiceReview>,
+    /// Masked provider labels in the same order as this session's private method IDs.
+    pub methods: std::sync::Arc<[crate::SensitiveText]>,
+    /// Provider labels with canonical HTTPS origins.
+    pub gateways: std::sync::Arc<[String]>,
+    /// Present only during provider entry.
+    pub page: Option<std::sync::Arc<GatewayPage>>,
+    /// Provider method label for final confirmation.
+    pub new_method: Option<crate::SensitiveText>,
+    /// Current decision or check.
+    pub step: SavedStep,
+}
+
+/// Each choice invalidates the previous confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedStep {
+    /// The buyer must select a method.
+    Choose,
+    /// The hosted method is open.
+    Entering(usize),
+    /// The provider returned a method. Payment still needs confirmation.
+    ConfirmNew(usize),
+    /// Telegram is preparing two-step verification for this method.
+    Preparing(usize),
+    /// Confirm a saved method with the Telegram two-step password.
+    Confirm(usize),
+    /// The action awaits Telegram's temporary authorization.
+    Authorizing(usize),
+    /// Nothing was charged. The buyer can choose again.
+    Failed(&'static str),
+}
+
+/// Status of a provider charge, independent of the dialog lifetime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderPayment {
+    /// The request has left the device.
+    Sending,
+    /// Telegram confirmed the payment.
+    Paid,
+    /// A further provider check is required. The link never counts as a receipt.
+    Verification(VerificationLink),
+    /// The request failed before payment or Telegram rejected it.
+    Rejected(&'static str),
+    /// Payment may have succeeded. Never retry automatically.
+    Unconfirmed,
+}
+
+/// An HTTPS verification link from Telegram. Debug output omits the entire URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerificationLink {
+    pub(crate) host: String,
+    pub(crate) url: crate::SensitiveText,
+}
+
+impl VerificationLink {
+    /// Domain to show before leaving the app.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Destination for the explicit browser action.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        self.url.as_str()
+    }
 }
 
 /// Validation progress. Editing invalidates the previous delivery estimate.

@@ -412,17 +412,32 @@ impl ActiveGroupCall {
 }
 
 /// Viewer preference for a broadcast with individually published video.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BroadcastSource {
     /// Follow the active presentation or the most recently active camera.
     #[default]
     Auto,
+    /// Show the active presentation or speaker next to a second participant.
+    Pair,
+    /// Follow the selected participants in order. A shared screen takes priority over their camera.
+    Grid(std::sync::Arc<[ChatId]>),
     /// Only fetch the mixed room audio.
     AudioOnly,
     /// Follow this participant's camera.
     Camera(ChatId),
     /// Follow this participant's shared screen.
     Screen(ChatId),
+}
+
+/// One selected participant. The tile stays in place while a video part arrives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BroadcastTile {
+    /// Participant selected by the viewer.
+    pub peer: ChatId,
+    /// Display name for this room.
+    pub name: String,
+    /// Current video on the shared audio clock.
+    pub video: Option<BroadcastVideo>,
 }
 
 /// Optional video synchronized to a specific mixed audio segment.
@@ -457,6 +472,10 @@ pub struct BroadcastPart {
     pub media: crate::SharedBytes,
     /// Publisher video for this timestamp, if available.
     pub video: Option<BroadcastVideo>,
+    /// Second publisher for the split view, on the same audio clock.
+    pub companion: Option<BroadcastVideo>,
+    /// Pinned participants on the same room clock, in selection order.
+    pub grid: Vec<BroadcastTile>,
     /// Room-specific channel assignment for this second only.
     pub(crate) channels: Option<crangram_voip::audio::BroadcastChannels>,
 }

@@ -3,8 +3,8 @@
 
 use std::collections::HashSet;
 
-use crangram_client::{AddressBookContact, ClientCommand};
-use cranpose::prelude::{LaunchedEffect, composable, rememberMutableStateOf};
+use crangram_client::{AddressBookContact, ClientCommand, ConnectionStatus};
+use cranpose::prelude::{LaunchedEffect, composable, key, rememberMutableStateOf};
 use cranpose_coroflow::{Handle, StateFlowCollect};
 use cranpose_services::{ContactsStatus, ContactsWatch, DeviceContact, rememberDeviceContacts};
 
@@ -18,23 +18,51 @@ pub(crate) fn ContactsSyncEffects(services: Handle<AppServices>) {
         .contacts_sync()
         .collectAsStateWithLifecycle()
         .get();
-    if sync_state.sync_enabled {
-        ActiveDeviceContactsObserver(services);
+    if !sync_state.sync_enabled {
+        return;
     }
+    let Some(account) = services
+        .get()
+        .telegram
+        .accounts()
+        .collectAsStateWithLifecycle()
+        .get()
+        .active_account
+    else {
+        return;
+    };
+    let ready = !sync_state.busy
+        && services
+            .get()
+            .telegram
+            .connection()
+            .collectAsStateWithLifecycle()
+            .get()
+            == ConnectionStatus::Connected;
+    key(account, move || {
+        ActiveDeviceContactsObserver(services, ready)
+    });
 }
 
 #[composable]
-fn ActiveDeviceContactsObserver(services: Handle<AppServices>) {
+fn ActiveDeviceContactsObserver(services: Handle<AppServices>, ready: bool) {
     let last_synced_revision = rememberMutableStateOf(|| 0u64);
     let snapshot = rememberDeviceContacts(ContactsWatch::Active).value();
     let status = snapshot.status;
     let revision = snapshot.revision;
 
-    LaunchedEffect((status, revision), async move |_| {
-        if status != ContactsStatus::Ready || revision == 0 {
+    LaunchedEffect((status, revision, ready), async move |_| {
+        if matches!(
+            status,
+            ContactsStatus::Denied | ContactsStatus::NeedsPermission
+        ) {
+            last_synced_revision.set(0);
             return;
         }
-        if revision <= last_synced_revision.get_non_reactive() {
+        if status != ContactsStatus::Ready || !ready || revision == 0 {
+            return;
+        }
+        if revision == last_synced_revision.get_non_reactive() {
             return;
         }
         let entries = device_contacts_to_address_book(&snapshot.contacts);

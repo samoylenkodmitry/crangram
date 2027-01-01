@@ -18,6 +18,19 @@ pub(crate) fn handle_load_all(c: &mut TelegramClient) {
     load(c, PrivacySettingKind::ALL);
 }
 
+/// Reconcile only rules the current account has already opened.
+pub(super) fn resume(c: &mut TelegramClient) {
+    let viewed: Vec<_> = c
+        .privacy_settings
+        .entries
+        .iter()
+        .filter_map(|(kind, rule)| rule.loaded.then_some(*kind))
+        .collect();
+    if !viewed.is_empty() && !c.privacy_settings.saving {
+        load(c, viewed);
+    }
+}
+
 pub(crate) fn handle_load_one(c: &mut TelegramClient, kind: PrivacySettingKind) {
     load(c, [kind]);
 }

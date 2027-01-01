@@ -1,4 +1,4 @@
-//! Follow a single publisher without blocking mixed audio on a video response.
+//! Follow selected publishers without blocking mixed audio on a video response.
 use crangram_tl::{TlDeserialize, api::enums};
 use crangram_voip::audio::BroadcastChannels;
 
@@ -13,6 +13,38 @@ pub(super) struct FetchVideo {
     part_id: u64,
     source: BroadcastSource,
     endpoint: String,
+    slot: Slot,
+}
+
+pub(in crate::client) fn toggle_publisher(
+    c: &mut TelegramClient,
+    generation: u64,
+    peer: crate::ChatId,
+) {
+    let Some(view) = c
+        .group_call
+        .broadcast
+        .as_ref()
+        .filter(|b| b.generation == generation)
+    else {
+        return;
+    };
+    let BroadcastSource::Grid(pinned) = &view.source else {
+        return;
+    };
+    let mut next = pinned.to_vec();
+    if let Some(index) = next.iter().position(|p| *p == peer) {
+        next.remove(index);
+    } else if c.group_call.room.as_ref().is_some_and(|room| {
+        room.participants.iter().any(|p| {
+            p.peer == peer && (p.presentation_endpoint.is_some() || p.camera_endpoint.is_some())
+        })
+    }) {
+        next.push(peer);
+    } else {
+        return;
+    }
+    select_source(c, generation, BroadcastSource::Grid(next.into()));
 }
 
 pub(in crate::client) fn select_source(
@@ -34,16 +66,28 @@ pub(in crate::client) fn select_source(
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Primary,
+    Companion,
+    Pinned(crate::ChatId),
+}
+
 fn publisher<'a>(
-    preference: BroadcastSource,
+    preference: &BroadcastSource,
     channels: &BroadcastChannels,
     participants: &'a [GroupCallParticipantView],
+    exclude: Option<crate::ChatId>,
 ) -> Option<(BroadcastSource, &'a str, i32)> {
-    if preference == BroadcastSource::AudioOnly {
+    if matches!(
+        preference,
+        BroadcastSource::AudioOnly | BroadcastSource::Grid(_)
+    ) {
         return None;
     }
     participants
         .iter()
+        .filter(|p| Some(p.peer) != exclude)
         .filter_map(|p| {
             let screen = BroadcastSource::Screen(p.peer);
             let camera = BroadcastSource::Camera(p.peer);
@@ -53,12 +97,14 @@ fn publisher<'a>(
             ]
             .into_iter()
             .find_map(|(source, endpoint)| {
-                if preference != BroadcastSource::Auto && preference != source {
+                if !matches!(preference, BroadcastSource::Auto | BroadcastSource::Pair)
+                    && preference != &source
+                {
                     return None;
                 }
                 let name = endpoint?;
                 Some((
-                    (source == screen, p.active_date),
+                    (matches!(source, BroadcastSource::Screen(_)), p.active_date),
                     (source, name, channels.channel(name)?),
                 ))
             })
@@ -84,48 +130,115 @@ pub(in crate::client) fn participants_changed(c: &mut TelegramClient) {
             .chain(&state.next)
             .any(|p| p.id == job.part_id)
     });
-    let mut requests = [None; 2];
-    for (part, request) in state
-        .current
-        .iter_mut()
-        .chain(&mut state.next)
-        .zip(&mut requests)
-    {
-        let selected = part
+    let mut requests = Vec::new();
+    for part in state.current.iter_mut().chain(&mut state.next) {
+        let primary = part
             .channels
             .as_ref()
-            .and_then(|map| publisher(state.source, map, &room.participants));
+            .and_then(|map| publisher(&state.source, map, &room.participants, None));
+        let companion = if state.source == BroadcastSource::Pair
+            && let Some((BroadcastSource::Screen(peer) | BroadcastSource::Camera(peer), _, _)) =
+                primary.as_ref()
+        {
+            part.channels
+                .as_ref()
+                .and_then(|map| publisher(&state.source, map, &room.participants, Some(*peer)))
+        } else {
+            None
+        };
+        let peers: &[crate::ChatId] = match &state.source {
+            BroadcastSource::Grid(peers) => peers,
+            _ => &[],
+        };
+        let mut index = 0;
+        for &peer in peers {
+            let Some(person) = room.participants.iter().find(|p| p.peer == peer) else {
+                continue;
+            };
+            if part.grid[..index].iter().any(|tile| tile.peer == peer) {
+                continue;
+            }
+            if let Some(offset) = part.grid[index..].iter().position(|tile| tile.peer == peer) {
+                part.grid.swap(index, index + offset);
+                if part.grid[index].name != person.display_name {
+                    part.grid[index].name.clone_from(&person.display_name);
+                }
+            } else {
+                part.grid.insert(
+                    index,
+                    crate::BroadcastTile {
+                        peer,
+                        name: person.display_name.clone(),
+                        video: None,
+                    },
+                );
+            }
+            index += 1;
+        }
+        part.grid.truncate(index);
         pending.retain(|job| {
             job.part_id != part.id
-                || selected
-                    .is_some_and(|(source, name, _)| job.source == source && job.endpoint == name)
+                || !matches!(job.slot, Slot::Pinned(peer) if !part.grid.iter().any(|t|t.peer==peer))
         });
-        let Some((source, endpoint, channel)) = selected else {
-            part.video = None;
-            continue;
-        };
-        if part
-            .video
-            .as_ref()
-            .is_some_and(|v| v.source == source && v.endpoint == endpoint)
+        let pinned = part.grid.iter_mut().map(|tile| {
+            let selected = room
+                .participants
+                .iter()
+                .find(|p| p.peer == tile.peer)
+                .and_then(|person| {
+                    publisher(
+                        &BroadcastSource::Auto,
+                        part.channels.as_ref()?,
+                        std::slice::from_ref(person),
+                        None,
+                    )
+                });
+            (Slot::Pinned(tile.peer), selected, &mut tile.video)
+        });
+        for (slot, selected, track) in [
+            (Slot::Primary, primary, &mut part.video),
+            (Slot::Companion, companion, &mut part.companion),
+        ]
+        .into_iter()
+        .chain(pinned)
         {
-            continue;
+            pending.retain(|job| {
+                job.part_id != part.id
+                    || job.slot != slot
+                    || selected.as_ref().is_some_and(|(source, name, _)| {
+                        &job.source == source && job.endpoint == *name
+                    })
+            });
+            let Some((source, endpoint, channel)) = selected else {
+                *track = None;
+                continue;
+            };
+            if track
+                .as_ref()
+                .is_some_and(|v| v.source == source && v.endpoint == endpoint)
+            {
+                continue;
+            }
+            *track = None;
+            if pending
+                .iter()
+                .any(|job| job.part_id == part.id && job.slot == slot)
+            {
+                continue;
+            }
+            let id = c.broadcast.sequence.wrapping_add(1);
+            c.broadcast.sequence = id;
+            pending.push(FetchVideo {
+                id,
+                part_id: part.id,
+                slot,
+                source,
+                endpoint: endpoint.to_owned(),
+            });
+            requests.push((id, part.at_ms, channel));
         }
-        part.video = None;
-        if pending.iter().any(|job| job.part_id == part.id) {
-            continue;
-        }
-        let id = c.broadcast.sequence.wrapping_add(1);
-        c.broadcast.sequence = id;
-        pending.push(FetchVideo {
-            id,
-            part_id: part.id,
-            source,
-            endpoint: endpoint.to_owned(),
-        });
-        *request = Some((id, part.at_ms, channel));
     }
-    for (id, at, channel) in requests.into_iter().flatten() {
+    for (id, at, channel) in requests {
         send(c, dc, id, &segment::request(call, at, Some(channel)));
     }
 }
@@ -157,7 +270,17 @@ pub(super) fn receive(c: &mut TelegramClient, id: u64, body: &[u8]) -> bool {
         return true;
     };
     if let Some(video) = segment::decode(&file.bytes, id, part.at_ms, Some(&job.endpoint)) {
-        part.video = Some(BroadcastVideo {
+        let slot = match job.slot {
+            Slot::Primary => &mut part.video,
+            Slot::Companion => &mut part.companion,
+            Slot::Pinned(peer) => {
+                let Some(tile) = part.grid.iter_mut().find(|tile| tile.peer == peer) else {
+                    return true;
+                };
+                &mut tile.video
+            }
+        };
+        *slot = Some(BroadcastVideo {
             id,
             source: job.source,
             endpoint: job.endpoint,

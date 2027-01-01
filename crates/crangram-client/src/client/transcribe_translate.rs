@@ -127,6 +127,19 @@ impl TranscribeTranslateStore {
         }
     }
 
+    pub(super) fn evict_matching(&mut self, removed: impl Fn(ChatId, i64) -> bool) {
+        let affected: Vec<_> = self
+            .translations
+            .keys()
+            .chain(self.transcriptions.keys())
+            .copied()
+            .filter(|&(chat, id)| removed(chat, id))
+            .collect();
+        for (chat, id) in affected {
+            self.evict_message(chat, id);
+        }
+    }
+
     pub(crate) fn evict_message(&mut self, chat: ChatId, message_id: i64) -> bool {
         let key = (chat, message_id);
         let a = self.remove_translation(key);

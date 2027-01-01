@@ -29,6 +29,19 @@ impl MiniAppsViewModel {
         self.state.clone()
     }
 
+    pub(crate) fn on_accept_age(&self) {
+        self.telegram.dispatch(ClientCommand::AcceptAgeCheck);
+    }
+    pub(crate) fn on_close_age(&self) {
+        self.telegram.dispatch(ClientCommand::CancelAgeCheck);
+    }
+    pub(crate) fn on_check_age(&self) {
+        self.telegram.dispatch(ClientCommand::CheckAgePolicy);
+    }
+    pub(crate) fn on_age_event(&self, bot: i64) {
+        self.telegram.dispatch(ClientCommand::AgeCheckEvent(bot));
+    }
+
     pub(crate) fn on_load_attach_menu(&self) {
         self.telegram.dispatch(ClientCommand::LoadAttachMenuBots);
     }

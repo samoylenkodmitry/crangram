@@ -14,12 +14,19 @@ use crate::{
         ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage, DirtySlices,
         MessageAttachment, SharedMediaItem, SharedMediaTab,
     },
-    updates::{expand_stripped_jpeg, extract_chat_message, message_preview},
+    updates::{expand_stripped_jpeg, message_preview},
 };
 
 const SHARED_MEDIA_LIMIT: i32 = 36;
 
 pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
+    if super::age_check::profile(c, chat) {
+        return;
+    }
+    show_profile(c, chat);
+}
+
+pub(super) fn show_profile(c: &mut TelegramClient, chat: ChatId) {
     c.channel_boost = None;
     super::calendar::close_profile(c);
     super::community_discovery::sync_linked_community_for_chat(c, Some(chat));
@@ -274,6 +281,12 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     info.blocked = resp.full_user.blocked;
     info.common_chats_count =
         (resp.full_user.common_chats_count > 0).then_some(resp.full_user.common_chats_count);
+    let refresh_zone = info.extended.business.hours.as_ref().is_some_and(|hours| {
+        matches!(
+            hours.zone,
+            crate::BusinessZone::Loading | crate::BusinessZone::Offset(_)
+        )
+    });
     if let Some(mut ext) = extended {
         if ext.gifts.is_some() && info.extended.gifts.is_some() {
             ext.gifts = info.extended.gifts.take();
@@ -283,9 +296,13 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     if let ChatId::User(uid) = chat
         && let Some(rec) = c.users.get(&uid)
     {
+        info.title = rec.display_name();
         info.username.clone_from(&rec.username);
         info.phone.clone_from(&rec.phone);
         info.verified = rec.verified;
+    }
+    if refresh_zone {
+        super::business_zone::load(c, chat);
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
@@ -378,6 +395,11 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    if let ChatId::Channel(channel) = chat
+        && let Some(limit) = full.available_min_id
+    {
+        super::revocation::hide_history(c, channel, limit);
+    }
     super::group_calls::record_chat_call(c, chat, full.call.as_ref());
     super::history_cleanup::record_peer_ttl(c, chat, full.ttl_period);
     c.transcribe_translate.set_peer_translations_state(
@@ -682,7 +704,7 @@ pub(crate) fn on_shared_media(
         .min();
     let mut items = Vec::with_capacity(messages.len());
     for raw in &messages {
-        if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
+        if let Some(extracted) = crate::client::sync::visible_message(c, raw, now_secs) {
             items.push(shared_item_from_message(&extracted.message, chat, tab));
         }
     }

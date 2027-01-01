@@ -4,8 +4,10 @@ use crangram_voip::protocol::CallId;
 use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
 
 use super::{
-    TelegramClient, chat_info, expressions, messaging, notify_settings, random_i64, scheduled,
-    secret,
+    TelegramClient, chat_info, expressions, messaging, notify_settings,
+    notify_settings::AlertKind,
+    posted_alerts::Waiting,
+    random_i64, scheduled, secret,
     social::{self, Destination},
     sync,
 };
@@ -14,74 +16,240 @@ use crate::{
     NotificationQuickAction, NotifyMutePreset, SendDeliveryMode, notification_link::Target,
 };
 
-fn post(c: &TelegramClient, target: Target, title: &str, body: &str) {
-    let Some(owner) = c.session.user_id else {
-        return;
-    };
-    let link = NotificationLink {
-        owner,
+fn post(c: &TelegramClient, target: Target, title: &str, body: &str) -> Option<NotificationLink> {
+    let destination = NotificationLink {
+        owner: c.session.user_id?,
         environment: c.session.env,
         target,
+    };
+    let notifier = default_notifier();
+    if !notifier.allowed() {
+        return None;
     }
-    .to_string();
+    let link = destination.to_string();
     // Notifications may remain on the system lock screen after the UI locks again.
     let (title, body) = if c.app_lock.hides_alerts() {
         (
             "CranGram",
-            if matches!(target, Target::Call(_)) {
-                "Incoming call"
-            } else {
-                "New message"
+            match target {
+                Target::Call(_) => "Incoming call",
+                Target::Story { .. } => "New story",
+                _ => "New message",
             },
         )
     } else {
         (title, body)
     };
-    let request = NotifyRequest::new(&link, title, body).with_deeplink(link);
-    default_notifier().notify(request);
+    let mut request = NotifyRequest::new(&link, title, body).with_deeplink(link);
+    let reply = match target {
+        Target::Message { chat, topic, .. } => {
+            request = request.with_sound(notify_settings::alert_sound(
+                c,
+                chat,
+                topic,
+                AlertKind::Message,
+            ));
+            Some(
+                c.dialogs
+                    .get(&chat.stable_key())
+                    .is_some_and(|d| d.id == chat && d.can_post),
+            )
+        }
+        Target::Secret(id) => {
+            request = request.with_sound(notify_settings::alert_sound(
+                c,
+                ChatId::Secret(id),
+                None,
+                AlertKind::Message,
+            ));
+            Some(true)
+        }
+        Target::Story { peer, .. } => {
+            request = request.with_sound(notify_settings::alert_sound(
+                c,
+                peer,
+                None,
+                AlertKind::Story,
+            ));
+            None
+        }
+        Target::Call(_) => None,
+    };
+    if let Some(can_reply) = reply
+        && !c.app_lock.hides_alerts()
+    {
+        request = request.with_category(if can_reply {
+            crate::notification_controls::CONVERSATION
+        } else {
+            crate::notification_controls::READ_ONLY
+        });
+    }
+    notifier.notify(request);
+    Some(destination)
 }
 
-pub(super) fn incoming_call(c: &TelegramClient, id: i64, peer: &str) {
-    post(c, Target::Call(CallId(id)), peer, "Incoming call");
+fn waiting(c: &mut TelegramClient, event: Waiting) -> bool {
+    let category = notify_settings::category_for_chat(c, event.chat());
+    let slot = c.notify_settings.category(category);
+    if slot.loaded || !slot.loading {
+        return false;
+    }
+    // A story or secret conversation replaces its previous alert. Messages keep
+    // their separate destinations even when they belong to the same topic.
+    if !matches!(event, Waiting::Message { .. }) {
+        c.posted_alerts.waiting.retain(|previous| {
+            matches!(*previous, Waiting::Message { .. }) || previous.chat() != event.chat()
+        });
+    }
+    c.posted_alerts.waiting.push(event);
+    true
 }
 
-pub(super) fn secret(c: &TelegramClient, id: i32, peer: &str, body: &str) {
+pub(super) fn settings_ready(c: &mut TelegramClient) {
+    for event in std::mem::take(&mut c.posted_alerts.waiting) {
+        let chat = event.chat();
+        let slot = c
+            .notify_settings
+            .category(notify_settings::category_for_chat(c, chat));
+        if !slot.loaded {
+            if slot.loading {
+                c.posted_alerts.waiting.push(event);
+            }
+            continue;
+        }
+        match event {
+            Waiting::Message {
+                id, date, topic, ..
+            } => {
+                let key = chat.stable_key();
+                if c.viewing_message(chat, topic, i64::from(id))
+                    || notify_settings::effective_muted(c, chat, topic, unix_time_secs() as i32)
+                {
+                    continue;
+                }
+                let Some(row) = c.messages.get(&key).and_then(|rows| {
+                    rows.iter()
+                        .find(|m| m.id == i64::from(id) && m.date == date)
+                }) else {
+                    continue;
+                };
+                let title = if row.outgoing {
+                    "Reminder".to_owned()
+                } else {
+                    row.sender_name.clone()
+                };
+                let preview = crate::updates::message_preview(row);
+                message(c, chat, i64::from(id), date, topic, &title, &preview);
+            }
+            Waiting::Secret(id) => {
+                let title = c
+                    .dialogs
+                    .get(&chat.stable_key())
+                    .map_or_else(|| "CranGram".into(), |d| d.title.clone());
+                let label = if c.pending_secret_accepts.contains_key(&id) {
+                    "Secret chat request"
+                } else {
+                    "Encrypted message"
+                };
+                secret(c, id, &title, label);
+            }
+            Waiting::Story { peer, id } => {
+                if c.stories
+                    .state
+                    .viewer
+                    .as_ref()
+                    .is_none_or(|v| v.peer != peer)
+                    && c.stories.state.peers.iter().any(|p| {
+                        p.peer == peer
+                            && !p.muted
+                            && p.max_read_id < id
+                            && p.stories.iter().any(|s| s.id == id)
+                    })
+                {
+                    story(c, peer, id);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn incoming_call(c: &mut TelegramClient, id: i64, peer: &str) {
+    if let Some(link) = post(c, Target::Call(CallId(id)), peer, "Incoming call") {
+        c.posted_alerts.incoming(link);
+    }
+}
+
+pub(super) fn secret(c: &mut TelegramClient, id: i32, peer: &str, body: &str) {
     let chat = ChatId::Secret(id);
-    if !c.viewing(chat) && !notify_settings::effective_muted(c, chat, None, unix_time_secs() as i32)
+    if !c.viewing(chat)
+        && !waiting(c, Waiting::Secret(id))
+        && !notify_settings::effective_muted(c, chat, None, unix_time_secs() as i32)
     {
         let body = if notify_settings::effective_show_previews(c, chat) {
             body
         } else {
             ""
         };
-        post(c, Target::Secret(id), peer, body);
+        if let Some(link) = post(c, Target::Secret(id), peer, body) {
+            c.posted_alerts.incoming(link);
+        }
     }
 }
 
 pub(super) fn message(
-    c: &TelegramClient,
+    c: &mut TelegramClient,
     chat: ChatId,
     id: i64,
+    date: i32,
     topic: Option<i32>,
     title: &str,
     body: &str,
 ) {
     if let Ok(id) = i32::try_from(id)
         && id > 0
+        && !waiting(
+            c,
+            Waiting::Message {
+                chat,
+                id,
+                topic,
+                date,
+            },
+        )
     {
         let body = if notify_settings::effective_show_previews(c, chat) {
             body
         } else {
             ""
         };
-        post(c, Target::Message { chat, id, topic }, title, body);
+        if let Some(link) = post(c, Target::Message { chat, id, topic }, title, body) {
+            c.posted_alerts.message(link, date);
+        }
+    }
+}
+
+pub(super) fn story(c: &mut TelegramClient, peer: ChatId, id: i32) {
+    if waiting(c, Waiting::Story { peer, id }) {
+        return;
+    }
+    let Some(title) = notify_settings::story_sender(c, peer) else {
+        return;
+    };
+    if let Some(link) = post(c, Target::Story { peer, id }, &title, "New story")
+        && let Some((previous, old)) = c.stories.alerts.insert(peer, (id, link.to_string()))
+        && previous != id
+    {
+        default_notifier().cancel(&old);
     }
 }
 
 pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
-    if c.app_lock.hides_alerts() || !c.app_lock.admits_content() {
+    // Preview redaction survives unlock. A tap may navigate once the owner unlocks.
+    // The stricter guard for notification actions remains independent.
+    if !c.app_lock.admits_content() {
         return;
     }
+    c.pending_notification = None;
     let target_account = link.account_key();
     let matches_active = matches!(c.auth_stage, AuthStage::Authorized)
         && c.session.user_id == Some(link.owner)
@@ -107,6 +275,19 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
                 },
             ),
         ),
+        Target::Story { peer, id } => {
+            let needs_peer = peer != ChatId::User(link.owner) && c.access_hash_for(peer) == 0;
+            if !matches!(c.connection, ConnectionStatus::Connected)
+                || (needs_peer && (c.dialogs_loading || c.archived_dialogs_loading))
+            {
+                c.pending_notification = Some(link);
+            } else if needs_peer {
+                unavailable(c);
+            } else {
+                super::deep_link_preview::story_alert(c, peer, id);
+            }
+            return;
+        }
         Target::Secret(id) => (ChatId::Secret(id), Destination::Chat),
         Target::Call(_) => return,
     };
@@ -122,15 +303,72 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
             || !matches!(c.connection, ConnectionStatus::Connected)
         {
             c.pending_notification = Some(link);
+        } else if let Some(peer) = c.input_peer_for(chat).filter(|_| match chat {
+            ChatId::User(id) => c.session.user_id == Some(id) || c.access_hash_for(chat) != 0,
+            ChatId::Group(id) => c.chats.get(&id).is_some_and(|g| !g.is_channel),
+            ChatId::Channel(_) => true,
+            ChatId::Secret(_) => false,
+        }) {
+            c.pending_notification = Some(link);
+            if c.pending_rpcs.values().any(
+                |rpc| matches!(rpc,super::PendingRpc::NotificationPeer(pending) if *pending==link),
+            ) {
+                return;
+            }
+            let query = functions::messages::GetPeerDialogs {
+                peers: vec![enums::InputDialogPeer::InputDialogPeer(
+                    types::InputDialogPeer { peer },
+                )],
+            };
+            if super::tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
+                &query,
+                super::PendingRpc::NotificationPeer(link),
+            )
+            .is_err()
+            {
+                unavailable(c);
+            }
         } else {
-            c.status_banner = Some("This conversation is unavailable".into());
-            c.mark_dirty_slices(DirtySlices::BANNER);
+            unavailable(c);
         }
         return;
     }
     chat_info::handle_close_chat_info(c);
     scheduled::close(c);
     social::open_destination(c, chat, destination);
+}
+
+fn unavailable(c: &mut TelegramClient) {
+    c.pending_notification = None;
+    c.status_banner = Some("This conversation is unavailable".into());
+    c.mark_dirty_slices(DirtySlices::BANNER);
+}
+
+// A targeted read can restore a chat outside both initial pages. Do not follow
+// stale responses after a different tap, manual navigation or an account switch.
+pub(super) fn peer(c: &mut TelegramClient, link: NotificationLink, body: Option<&[u8]>) {
+    if c.pending_notification != Some(link)
+        || c.session.env != link.environment
+        || c.session.user_id != Some(link.owner)
+    {
+        return;
+    }
+    c.pending_notification = None;
+    let (Target::Message { chat, .. }, Some(bytes)) = (link.target, body) else {
+        return unavailable(c);
+    };
+    sync::on_peer_dialogs(c, bytes);
+    if c.dialogs
+        .get(&chat.stable_key())
+        .is_some_and(|dialog| dialog.id == chat)
+        && (!matches!(chat, ChatId::Channel(_)) || c.access_hash_for(chat) != 0)
+    {
+        open(c, link);
+    } else {
+        unavailable(c);
+    }
 }
 
 pub(super) fn resume(c: &mut TelegramClient) {
@@ -157,30 +395,41 @@ pub(super) fn handle_action(
     if !c.link.is_ready() {
         return;
     }
-    let alert_id = link.to_string();
-    match link.target {
-        Target::Call(_) => {}
+    let tracked = c.posted_alerts.contains(link);
+    let handled = match link.target {
+        Target::Call(_) | Target::Story { .. } => return,
         Target::Secret(secret_id) => {
             let chat = ChatId::Secret(secret_id);
             if !c.secret_chats.iter().any(|s| s.id().0 == secret_id) {
                 return;
             }
-            if apply_secret_action(c, secret_id, chat, action) {
-                default_notifier().cancel(&alert_id);
-            }
+            apply_secret_action(c, secret_id, chat, action)
         }
         Target::Message { chat, id, topic } => {
-            if c.dialogs
-                .get(&chat.stable_key())
-                .is_none_or(|dialog| dialog.id != chat)
-                || (matches!(chat, ChatId::Channel(_)) && c.access_hash_for(chat) == 0)
-            {
+            let Some(dialog) = c.dialogs.get(&chat.stable_key()).filter(|d| d.id == chat) else {
+                return;
+            };
+            if matches!(chat, ChatId::Channel(_)) && c.access_hash_for(chat) == 0 {
                 return;
             }
-            if apply_cloud_action(c, chat, id, topic, action) {
-                default_notifier().cancel(&alert_id);
+            if let ChatId::Channel(channel_id) = chat
+                && c.hidden_through
+                    .get(&channel_id)
+                    .is_some_and(|through| id <= *through)
+            {
+                c.posted_alerts.dismiss(link);
+                return;
             }
+            if matches!(action, NotificationQuickAction::InlineReply(_)) && !dialog.can_post {
+                return;
+            }
+            apply_cloud_action(c, chat, id, topic, action)
         }
+    };
+    // A read can already have removed this alert along with older ones. After a
+    // cold launch the platform still knows the ID even when the client does not.
+    if handled && (!tracked || c.posted_alerts.contains(link)) {
+        c.posted_alerts.dismiss(link);
     }
 }
 
@@ -192,8 +441,7 @@ fn apply_secret_action(
 ) -> bool {
     match action {
         NotificationQuickAction::MarkRead => {
-            messaging::handle_mark_read(c, chat, None);
-            true
+            messaging::mark_dialog_read(c, chat, None, messaging::ReadSource::External)
         }
         NotificationQuickAction::Mute(preset) => {
             let now_secs = unix_time_secs() as i32;
@@ -225,7 +473,6 @@ fn apply_cloud_action(
     match action {
         NotificationQuickAction::MarkRead => {
             if let Some(topic_id) = topic {
-                let updated = expressions::apply_topic_read(c, chat, topic_id, msg_id);
                 if let Some(peer) = c.input_peer_for(chat) {
                     let req = functions::messages::ReadDiscussion {
                         peer,
@@ -239,14 +486,18 @@ fn apply_cloud_action(
                 } else {
                     return false;
                 }
-                if !updated {
+                if !expressions::apply_topic_read(c, chat, topic_id, msg_id) {
                     sync::recompute_folder_unreads(c);
                     c.mark_dirty_slices(DirtySlices::DIALOGS);
                 }
                 return true;
             }
-            messaging::handle_mark_read(c, chat, Some(i64::from(msg_id)));
-            true
+            messaging::mark_dialog_read(
+                c,
+                chat,
+                Some(i64::from(msg_id)),
+                messaging::ReadSource::External,
+            )
         }
         NotificationQuickAction::Mute(preset) => apply_cloud_mute_action(c, chat, topic, preset),
         NotificationQuickAction::InlineReply(text) => {

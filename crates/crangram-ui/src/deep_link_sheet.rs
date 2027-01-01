@@ -593,7 +593,11 @@ fn PreviewContent(
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
                     Text(
-                        format!("@{username} · Story #{story_id}"),
+                        if username.is_empty() {
+                            "Story".to_owned()
+                        } else {
+                            format!("@{username} · Story")
+                        },
                         Modifier::empty(),
                         text_style(14.5, FontWeight::BOLD, palette.text_primary),
                     );
@@ -619,10 +623,21 @@ fn PreviewContent(
                             );
                         }
                     }
+                    if !expired_or_missing {
+                        PillButton(
+                            "View Story".to_owned(),
+                            palette.accent,
+                            palette.text_on_accent,
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("deep-link-story-open"),
+                            move || vm.get().on_open_story(peer_chat, story_id),
+                        );
+                    }
                     PillButton(
                         "Open Chat".to_owned(),
-                        palette.accent,
-                        palette.text_on_accent,
+                        palette.surface_elevated,
+                        palette.accent_text,
                         Modifier::empty()
                             .fill_max_width()
                             .test_tag("deep-link-story-open-chat"),

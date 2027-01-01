@@ -210,7 +210,8 @@ fn PickerBody(
     on_pick: impl Fn(i32) + Copy + 'static,
 ) {
     let now = remember(schedule_now).with(|now| *now);
-    let today = remember(|| parts(utc_to_local_secs(now)).0).with(|d| *d);
+    let lifecycle = cranpose::prelude::local_lifecycle_state().current();
+    let today = rememberKeyed(lifecycle, |_| parts(utc_to_local_secs(schedule_now())).0);
     let start = initial.map_or_else(
         // The minute after the next one, so that it is still ahead when the user confirms it.
         || (now.div_euclid(MINUTE) + 2) * MINUTE,
@@ -232,9 +233,10 @@ fn PickerBody(
                     + i64::from(time.hour()) * HOUR
                     + i64::from(time.minute()) * MINUTE
             });
-            let resolution = rememberKeyed((wall, zone_changed.get()), |(wall, _)| {
-                wall.map(resolve_local_time)
-            });
+            let resolution =
+                rememberKeyed((wall, zone_changed.get(), lifecycle), |(wall, _, _)| {
+                    wall.map(resolve_local_time)
+                });
             let at = resolution.and_then(|value| occurrence(value, preferred.get()));
             let skipped = matches!(resolution, Some(LocalTimeResolution::Skipped { .. }));
             let title = at.map_or_else(

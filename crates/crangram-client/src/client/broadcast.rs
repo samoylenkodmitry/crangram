@@ -8,7 +8,7 @@ use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
 };
-pub(super) use participant::{participants_changed, select_source};
+pub(super) use participant::{participants_changed, select_source, toggle_publisher};
 
 use super::{
     PendingRpc, TelegramClient,

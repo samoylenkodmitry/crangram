@@ -48,6 +48,7 @@ mod draft_reply;
 mod draft_target;
 pub use draft_target::{DraftPreviewPreference, DraftTarget};
 mod account_limits;
+mod age_check;
 mod ai_assist;
 mod album_composer;
 mod bot_chat;
@@ -101,8 +102,10 @@ mod paid_album;
 mod paid_recovery;
 mod passkeys;
 mod passport;
+mod peer_refresh;
 mod pinned;
 mod polls;
+mod posted_alerts;
 mod privacy;
 mod private_text;
 mod profile_gifts;
@@ -111,8 +114,10 @@ mod proxy_diagnostics;
 mod quick_replies;
 mod quote_jump;
 mod quoted_reply;
+mod reaction_alerts;
 mod reactions;
 mod reporting;
+mod revocation;
 mod rich_documents;
 mod ringtones;
 mod scheduled;
@@ -273,7 +278,7 @@ pub(crate) enum PendingRpc {
     GetConfig,
     InvoicePhoto(u64),
     VideoQualities {
-        stream: crate::media_stream::PendingVideo,
+        stream: crate::media_stream::PendingStream,
         original: i64,
     },
     LogOut,
@@ -287,6 +292,7 @@ pub(crate) enum PendingRpc {
         mode: DialogPageMode,
     },
     GetPeerDialogs,
+    NotificationPeer(crate::NotificationLink),
     DialogMark(dialog_mark::Request),
     SaveDraft(draft_target::Write),
     GetDialogFilters,
@@ -686,6 +692,7 @@ pub(crate) enum PendingRpc {
         bot_id: i64,
         action: crate::AttachMenuToggleAction,
     },
+    AgeCheck(age_check::Request),
     RequestMiniApp(mini_apps::PendingMiniAppLaunch),
     ProlongMiniApp,
     LoadPasskeys,
@@ -1068,6 +1075,11 @@ pub(crate) enum PendingRpc {
     },
     ReadStories,
     IncrementStoryViews,
+    StoryReactionCounts {
+        peer: ChatId,
+        id: i32,
+        changed: stories::reactions::CountResponse,
+    },
     SendStoryReaction(Box<stories::PendingStoryReaction>),
     ReplyToStory {
         seq: u64,
@@ -1236,6 +1248,7 @@ pub(crate) enum PendingRpc {
         job_id: u64,
     },
     ResumeDownload,
+    QueueTrack(downloads::restore::Track),
     RenewFileReference {
         job_id: u64,
         message_id: i64,
@@ -1367,7 +1380,7 @@ pub(crate) enum PendingRpc {
         action: crate::RtmpUrlAction,
     },
     RegisterDevice {
-        token: String,
+        token: cranpose_services::PushToken,
     },
     TranscribeAudio {
         seq: u64,
@@ -1397,6 +1410,7 @@ pub(crate) enum PendingRpc {
     PaymentReceipt(u64),
     Giveaway(giveaway::Request),
     Checkout(u64),
+    SavedPayment(checkout::provider::Request),
     StarPayment {
         chat: ChatId,
         source: i64,
@@ -1674,6 +1688,7 @@ pub struct TelegramClient {
     pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
+    hidden_through: HashMap<i64, i32>,
     interrupted_edits: crate::storage::outbox::edits::Edits,
     scheduled_edits: crate::storage::outbox::edits::Edits,
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
@@ -1743,7 +1758,8 @@ pub struct TelegramClient {
     pub(crate) pending_export: Option<MediaExport>,
     pub(crate) media_cache: Option<MediaCache>,
     pub(crate) file_downloads: Vec<FileDownload>,
-    pub(crate) registered_push_token: Option<String>,
+    pub(crate) registered_push_token: Option<cranpose_services::PushToken>,
+    push_request: Option<cranpose_services::PushToken>,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
     pub(crate) status_banner: Option<String>,
@@ -1751,6 +1767,8 @@ pub struct TelegramClient {
     pub(crate) appearance_prefs: crate::AppearancePrefsState,
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
+    covered_messages: HashMap<(ChatId, i64), crate::ChatMessage>,
+    restricted_peers: HashMap<ChatId, Vec<types::RestrictionReason>>,
     pub(crate) passkeys: crate::PasskeysState,
     pub(crate) passport: crate::PassportState,
     pub(crate) passport_master_secret: Option<[u8; 32]>,
@@ -1773,6 +1791,7 @@ pub struct TelegramClient {
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
+    posted_alerts: posted_alerts::PostedAlerts,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
     deep_link_seq: u64,
@@ -1898,7 +1917,7 @@ impl TelegramClient {
     }
 
     fn viewing(&self, chat: ChatId) -> bool {
-        self.active_chat == Some(chat) && self.app_lock.admits_content()
+        self.active_chat == Some(chat) && self.app_lock.visible()
     }
 
     fn viewing_message(&self, chat: ChatId, topic: Option<i32>, id: i64) -> bool {
@@ -1906,7 +1925,7 @@ impl TelegramClient {
             // The linked group can contain several threads. Only the open history window
             // receives the live rows that are visible in place of the source channel.
             let view = &session.view;
-            return self.app_lock.admits_content()
+            return self.app_lock.visible()
                 && view.group_chat == Some(chat)
                 && view
                     .messages
@@ -2013,13 +2032,12 @@ impl TelegramClient {
             AuthStage::EnterPhone { env: session.env }
         };
 
+        crate::notification_controls::register();
         let incoming_push_flag = Arc::new(AtomicBool::new(false));
         let flag_clone = Arc::clone(&incoming_push_flag);
         let push_observer = observe_push_payloads(move |_payload| {
             flag_clone.store(true, Ordering::Release);
         });
-        request_push_registration();
-
         let connection = if link.is_connecting() {
             ConnectionStatus::Connecting
         } else {
@@ -2157,6 +2175,7 @@ impl TelegramClient {
             history_error: None,
             first_unread_id: None,
             channel_pts: HashMap::new(),
+            hidden_through: HashMap::new(),
             interrupted_edits: Default::default(),
             scheduled_edits: Default::default(),
             pending_random_ids: HashMap::new(),
@@ -2230,6 +2249,7 @@ impl TelegramClient {
             media_cache: downloads::cache(),
             file_downloads: Vec::new(),
             registered_push_token: None,
+            push_request: None,
             incoming_push_flag,
             _push_observer: push_observer,
             status_banner: None,
@@ -2237,6 +2257,8 @@ impl TelegramClient {
             appearance_prefs,
             localization,
             mini_apps: crate::MiniAppsState::default(),
+            covered_messages: HashMap::new(),
+            restricted_peers: HashMap::new(),
             passkeys: crate::PasskeysState::default(),
             passport: crate::PassportState::default(),
             passport_master_secret: None,
@@ -2259,6 +2281,7 @@ impl TelegramClient {
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
+            posted_alerts: posted_alerts::PostedAlerts::default(),
             poll_voters: None,
             poll_voters_request_seq: 0,
             deep_link_seq: 0,
@@ -2467,7 +2490,24 @@ impl TelegramClient {
                 sync::handle_open_chat(self, chat);
                 group_calls::refresh_active_chat_call(self);
             }
+            ClientCommand::NotificationPermissionGranted => {
+                request_push_registration();
+                sync::maybe_register_push(self);
+            }
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
+            ClientCommand::TrimMemory(level) => data_usage::trim(self, level),
+            ClientCommand::Interrupted => {
+                age_check::cover(self);
+                if self.mini_apps.age_check != crate::AgeCheck::Closed {
+                    age_check::cancel(self);
+                }
+                voice_recorder::handle_pause(self);
+                ephemeral_media::handle_close(self);
+                if self.bot_store.saved_form.is_some() {
+                    checkout::dismiss(self);
+                }
+            }
+            ClientCommand::RestoreForeground => sync::restore_foreground(self),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
             ClientCommand::LoadMoreDialogs => sync::handle_load_more_dialogs(self),
             ClientCommand::RetryHistory => {
@@ -2923,6 +2963,10 @@ impl TelegramClient {
             ClientCommand::RefreshForumTopics(chat) => {
                 expressions::fetch_forum_topics(self, chat);
             }
+            ClientCommand::PlayQueueTrack {
+                stream,
+                duration_secs,
+            } => downloads::restore::play(self, stream, duration_secs),
             ClientCommand::StreamMedia(stream) => messaging::handle_stream_media(self, &stream),
             ClientCommand::LoadMoreForumTopics(chat) => {
                 if self.active_chat == Some(chat) {
@@ -3011,6 +3055,7 @@ impl TelegramClient {
             ClientCommand::MarkRead { chat, max_id } => {
                 messaging::handle_mark_read(self, chat, Some(max_id));
             }
+            ClientCommand::RetryDraft { target, text } => target.retry(self, &text),
             ClientCommand::SaveDraft { chat, text } => {
                 DraftTarget {
                     chat,
@@ -3085,6 +3130,7 @@ impl TelegramClient {
             ClientCommand::HangupCall => voip::handle_hangup_call(self),
             ClientCommand::ToggleCallMute => voip::handle_toggle_call_mute(self),
             ClientCommand::ToggleCallSpeaker => voip::handle_toggle_call_speaker(self),
+            ClientCommand::CallOutputChanged => voip::output_changed(self),
             ClientCommand::SetCallAudioRoute(route) => {
                 voip::handle_set_call_audio_route(self, route);
             }
@@ -3153,6 +3199,9 @@ impl TelegramClient {
                 broadcast::refresh(self);
             }
             ClientCommand::WatchBroadcast(call) => broadcast::play(self, call),
+            ClientCommand::ToggleBroadcastPublisher { generation, peer } => {
+                broadcast::toggle_publisher(self, generation, peer)
+            }
             ClientCommand::SelectBroadcastSource { generation, source } => {
                 broadcast::select_source(self, generation, source);
             }
@@ -4171,6 +4220,16 @@ impl TelegramClient {
                 return private_text::submit(self, quote, text);
             }
             ClientCommand::ReviewInvoice { chat, source } => checkout::open(self, chat, source),
+            ClientCommand::PaymentGateway { session, action } => {
+                checkout::provider::gateway::action(self, session, action)
+            }
+            ClientCommand::ReviewSavedPayment(session) => checkout::provider::review(self, session),
+            ClientCommand::SelectSavedPayment { session, method } => {
+                checkout::provider::select(self, session, method)
+            }
+            ClientCommand::ConfirmSavedPayment { session, password } => {
+                checkout::provider::confirm(self, session, password)
+            }
             ClientCommand::ReviewStarPayment(session) => {
                 checkout::stars::review(self, session);
             }
@@ -4527,6 +4586,13 @@ impl TelegramClient {
             ClientCommand::ToggleAttachMenuBot { bot_id, action } => {
                 mini_apps::toggle_attach_menu_bot(self, bot_id, action);
             }
+            ClientCommand::CheckAgePolicy => age_check::start(self),
+            ClientCommand::RevealRestricted { chat, message_id } => {
+                age_check::content(self, chat, message_id)
+            }
+            ClientCommand::AcceptAgeCheck => age_check::accept(self),
+            ClientCommand::CancelAgeCheck => age_check::cancel(self),
+            ClientCommand::AgeCheckEvent(bot) => age_check::event(self, bot),
             ClientCommand::PromptMiniAppLaunch(request) => {
                 mini_apps::prompt_launch(self, request);
             }
@@ -4844,6 +4910,7 @@ impl TelegramClient {
             && matches!(self.auth_stage, AuthStage::Authorized)
             && self.link.is_ready()
         {
+            sync::maybe_register_push(self);
             self.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
         }
 
@@ -4857,7 +4924,6 @@ impl TelegramClient {
 
         if self.link.is_ready() {
             transfers::pump_media_transfers(self);
-            sync::maybe_register_push(self);
         }
 
         transfers::drain_completed_downloads(self, now_ms);
@@ -4912,6 +4978,14 @@ impl TelegramClient {
     #[must_use]
     pub fn snapshot(&self) -> AppSnapshot {
         self.cached_snapshot.clone()
+    }
+
+    /// Returns the active draft that still needs a server write and has none in flight.
+    #[must_use]
+    pub fn retryable_draft(&self) -> Option<DraftTarget> {
+        self.active_chat
+            .map(|chat| DraftTarget::active(self, chat))
+            .filter(|target| target.needs_sync(self))
     }
 
     /// Borrows the current cached snapshot without cloning untouched slices.
@@ -5054,6 +5128,7 @@ impl TelegramClient {
                 location_contact::on_disconnect(self);
                 invoice_photos::cancel_all(self);
                 self.pending_rpcs.clear();
+                self.push_request = None;
                 self.history_loading = None;
                 self.peek_loading = false;
                 self.dialogs_loading = false;
@@ -5133,6 +5208,7 @@ impl TelegramClient {
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::DialogMark(request) => request.on_result(self, body),
             PendingRpc::SaveDraft(write) => write.on_result(self, body),
+            PendingRpc::NotificationPeer(link) => notifications::peer(self, link, Some(body)),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::ToggleDialogFilterTags(visibility) => {
@@ -5450,6 +5526,7 @@ impl TelegramClient {
             PendingRpc::ToggleAttachMenuBot { bot_id, action } => {
                 mini_apps::on_attach_menu_toggled(self, bot_id, action);
             }
+            PendingRpc::AgeCheck(request) => age_check::finish(self, request, Some(body)),
             PendingRpc::RequestMiniApp(pending) => {
                 mini_apps::on_mini_app_launched(self, pending, body);
             }
@@ -5983,6 +6060,9 @@ impl TelegramClient {
                 stories::on_all_stories(self, mode, seq, body);
             }
             PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => {}
+            PendingRpc::StoryReactionCounts { peer, id, changed } => {
+                stories::reactions::counts(self, peer, id, changed, body);
+            }
             PendingRpc::SendStoryReaction(pending) => {
                 stories::on_story_reaction_sent(self, *pending, body, now_ms);
             }
@@ -6130,6 +6210,7 @@ impl TelegramClient {
                     self.media.fail_download(job_id);
                 }
             },
+            PendingRpc::QueueTrack(track) => downloads::restore::track(self, track, body),
             PendingRpc::ResumeDownload => downloads::restore::received(self, req_msg_id, body),
             PendingRpc::RenewFileReference {
                 job_id,
@@ -6296,9 +6377,7 @@ impl TelegramClient {
                 group_call_stream::on_load_rtmp_url_result(self, call_id, action, body);
             }
             PendingRpc::RegisterDevice { token } => {
-                if bool::from_bytes(body).unwrap_or(false) {
-                    self.registered_push_token = Some(token);
-                }
+                sync::push_result(self, token, Some(body));
             }
             PendingRpc::CheckChatInvite { seq, hash } => {
                 deep_link_preview::on_check_chat_invite_result(self, seq, hash, body);
@@ -6439,6 +6518,9 @@ impl TelegramClient {
                 session,
             } => {
                 checkout::stars::receive(self, (chat, source), session, body, now_ms);
+            }
+            PendingRpc::SavedPayment(request) => {
+                checkout::provider::receive(self, request, body, now_ms)
             }
             PendingRpc::Checkout(seq) => checkout::receive(self, seq, body),
             PendingRpc::BotCallbackAnswer {
@@ -6609,6 +6691,7 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::QueueTrack(_) => return,
             PendingRpc::ResumeDownload => {
                 downloads::restore::failed(self, req_msg_id);
                 return;
@@ -6666,6 +6749,10 @@ impl TelegramClient {
             }
             PendingRpc::DialogMark(request) => {
                 request.fail(self);
+                return;
+            }
+            PendingRpc::NotificationPeer(link) => {
+                notifications::peer(self, link, None);
                 return;
             }
             PendingRpc::GetPeerDialogs | PendingRpc::GetChannelParticipants { .. } => {
@@ -7172,6 +7259,10 @@ impl TelegramClient {
                 notify_settings::on_reset_all_error(self, &error);
                 return;
             }
+            PendingRpc::RegisterDevice { token } => {
+                sync::push_result(self, token, None);
+                return;
+            }
             PendingRpc::GetReactionsNotifySettings => {
                 notify_settings::on_reactions_load_error(self, &error);
                 return;
@@ -7366,7 +7457,9 @@ impl TelegramClient {
                 stories::on_tray_error(self, seq, &error);
                 return;
             }
-            PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => return,
+            PendingRpc::ReadStories
+            | PendingRpc::IncrementStoryViews
+            | PendingRpc::StoryReactionCounts { .. } => return,
             PendingRpc::SendStory { seq } | PendingRpc::StartLiveStory { seq } => {
                 stories::on_publish_error(self, seq, &error);
                 return;
@@ -7387,8 +7480,8 @@ impl TelegramClient {
                 stories::on_viewers_error(self, seq, &error);
                 return;
             }
-            PendingRpc::SendStoryReaction(pending) => {
-                stories::on_action_error(self, pending.seq, &error);
+            PendingRpc::SendStoryReaction(_) => {
+                stories::reaction_error(self, &error);
                 return;
             }
             PendingRpc::EditStory(pending) => {
@@ -7531,6 +7624,10 @@ impl TelegramClient {
                 } else {
                     localization::on_rpc_error(self, &error.message);
                 }
+                return;
+            }
+            PendingRpc::AgeCheck(request) => {
+                age_check::finish(self, request, None);
                 return;
             }
             PendingRpc::GetAttachMenuBots
@@ -7817,6 +7914,10 @@ impl TelegramClient {
                 session,
             } => {
                 checkout::stars::failed(self, (chat, source), session, &error.message);
+                return;
+            }
+            PendingRpc::SavedPayment(request) => {
+                checkout::provider::failed(self, request, &error.message);
                 return;
             }
             PendingRpc::Checkout(seq) => {
@@ -8516,7 +8617,20 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::PROFILE) {
             self.cached_snapshot.profile = self.session.user_id.map(|uid| {
                 let push_status = match push_token() {
-                    Some(tok) => format!("{:?} registered", tok.platform),
+                    Some(tok) if tok.platform == cranpose_services::PushPlatform::LocalOnly => {
+                        "Local only".to_owned()
+                    }
+                    Some(tok) if self.registered_push_token.as_ref() == Some(&tok) => {
+                        format!("{:?} registered", tok.platform)
+                    }
+                    Some(tok)
+                        if self.pending_rpcs.values().any(
+                            |rpc| matches!(rpc,PendingRpc::RegisterDevice{token} if token==&tok),
+                        ) =>
+                    {
+                        format!("{:?} registering", tok.platform)
+                    }
+                    Some(tok) => format!("{:?} not registered", tok.platform),
                     None => "Local only".to_owned(),
                 };
                 let self_avatar = self

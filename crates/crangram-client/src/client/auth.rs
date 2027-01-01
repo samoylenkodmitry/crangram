@@ -391,6 +391,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.community_discovery.clear();
     c.channel_feed.clear();
     c.stories.clear();
+    c.posted_alerts.clear();
     c.member_directory = None;
     c.calendar = None;
     c.jump_target_message_id = None;
@@ -417,6 +418,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();
+    c.hidden_through.clear();
     c.interrupted_edits.clear();
     c.scheduled_edits.clear();
     c.pending_random_ids.clear();
@@ -452,6 +454,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.pending_secret_accepts.clear();
     c.accepted_secret_queue.clear();
     c.registered_push_token = None;
+    c.push_request = None;
     super::discussion::close(c);
     super::scheduled::switch_chat(c, None);
     super::polls::clear_state(c);

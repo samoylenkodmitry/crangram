@@ -41,10 +41,10 @@ pub use localization::{
 };
 mod mini_apps;
 pub use mini_apps::{
-    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
-    MiniAppCloseGuard, MiniAppDeviceFeature, MiniAppDevicePermissions, MiniAppLaunchRequest,
-    MiniAppLaunchSource, MiniAppPermissionDecision, MiniAppPermissionPrompt, MiniAppsState,
-    WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
+    ActiveMiniAppSession, AgeCheck, AttachMenuBotEntry, AttachMenuPeerScope,
+    AttachMenuToggleAction, MiniAppCloseGuard, MiniAppDeviceFeature, MiniAppDevicePermissions,
+    MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionDecision, MiniAppPermissionPrompt,
+    MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
 };
 mod passkeys;
 pub use passkeys::{
@@ -82,7 +82,8 @@ mod audio_queue;
 mod track_metadata;
 pub use audio_queue::{
     AudioQueueState, AudioQueueTrack, AudioRepeatMode, AudioStepTrigger, MAX_AUDIO_QUEUE_TRACKS,
-    clear_audio_queue_storage, load_audio_queue, save_audio_queue,
+    clear_audio_queue_storage, load_audio_queue, persist_account_queue, restore_account_queue,
+    save_audio_queue,
 };
 mod bot_extensions;
 pub use bot_extensions::{
@@ -148,10 +149,10 @@ pub use call_history::{
 mod group_calls;
 pub use group_calls::{
     ActiveGroupCall, BroadcastPart, BroadcastPlayback, BroadcastRetry, BroadcastSource,
-    BroadcastVideo, GroupCallCommentItem, GroupCallCommentModeration, GroupCallInviteScope,
-    GroupCallJoinMode, GroupCallKind, GroupCallMediaMode, GroupCallParticipantAction,
-    GroupCallParticipantView, GroupCallRecordAction, GroupCallRef, GroupCallRtmpConfig,
-    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
+    BroadcastTile, BroadcastVideo, GroupCallCommentItem, GroupCallCommentModeration,
+    GroupCallInviteScope, GroupCallJoinMode, GroupCallKind, GroupCallMediaMode,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction, GroupCallRef,
+    GroupCallRtmpConfig, GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
     GroupCallStreamChannelView, JoinMutedPolicy, RoomMessagesPolicy, RtmpKeyVisibility,
     RtmpUrlAction, ScheduledReminderAction, VideoOrientation,
 };
@@ -163,8 +164,9 @@ mod contact_policy;
 pub use contact_policy::{ContactPolicy, PrivateTextQuote, PrivateTextState};
 mod checkout;
 pub use checkout::{
-    Checkout, CheckoutStatus, ContactField, InvoiceOffer, InvoiceReview, OrderDetails, OrderQuote,
-    PriceLine, ShippingChoice, StarPayment,
+    Checkout, CheckoutStatus, ContactField, GatewayAction, GatewayPage, InvoiceOffer,
+    InvoiceReview, OrderDetails, OrderQuote, PriceLine, ProviderPayment, SavedCheckout, SavedStep,
+    ShippingChoice, StarPayment, VerificationLink,
 };
 mod invoice;
 pub use invoice::InvoiceDelivery;
@@ -387,6 +389,7 @@ pub use admin_log::{
     AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState,
 };
 pub mod model;
+mod notification_controls;
 mod notification_link;
 pub use notification_link::NotificationLink;
 pub mod notify_settings;

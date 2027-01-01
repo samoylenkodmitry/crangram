@@ -18,7 +18,7 @@ use crate::{
     },
     storage::{load_media, media_blob_key},
     updates::{
-        AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
+        AccountKind, SyncState, build_poll_attachment, extract_chat_record,
         extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
         extract_peer_avatar_target, extract_reactions_with_alts, extract_typing_label,
         extract_user_record, extract_webpage_from_page, format_user_status, message_date,
@@ -44,10 +44,69 @@ impl DialogPageMode {
     }
 }
 
+/// Resume at the existing cursors without resetting scroll positions or discarding pages.
+pub(super) fn restore_foreground(c: &mut TelegramClient) {
+    if !c.app_lock.visible() || !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized)
+    {
+        return;
+    }
+    if !c
+        .pending_rpcs
+        .values()
+        .any(|request| matches!(request, PendingRpc::GetState | PendingRpc::GetDifference))
+    {
+        c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
+    }
+    super::peer_refresh::resume(c);
+    super::account_limits::resume(c);
+    super::broadcast::refresh(c);
+    let discussion = c
+        .discussion
+        .as_ref()
+        .and_then(|thread| thread.view.group_chat);
+    let active = c.active_chat;
+    for chat in [active, discussion.filter(|chat| Some(*chat) != active)] {
+        if let Some(ChatId::Channel(channel_id))=chat &&
+            let Some(&pts)=c.channel_pts.get(&channel_id) && pts>0 &&
+            !c.pending_rpcs.values().any(|request|matches!(request,PendingRpc::GetChannelDifference{channel_id:id} if *id==channel_id)){
+            request_channel_difference(c,channel_id,pts);
+        }
+    }
+    if let Some(chat) = active
+        && c.outbox.is_some()
+    {
+        super::scheduled::dispatch(c, chat, crate::ScheduledAction::Refresh);
+    }
+    if !c.pending_rpcs.values().any(|request| {
+        matches!(
+            request,
+            PendingRpc::GetDialogFilters
+                | PendingRpc::UpdateDialogFilter { .. }
+                | PendingRpc::UpdateDialogFiltersOrder { .. }
+                | PendingRpc::ToggleDialogFilterTags(_)
+        )
+    }) {
+        super::folders::on_update_dialog_filters(c);
+    }
+    if !c
+        .pending_rpcs
+        .values()
+        .any(|rpc| matches!(rpc, PendingRpc::RegisterDevice { .. }))
+    {
+        c.push_request = None;
+    }
+    maybe_register_push(c);
+    super::privacy::resume(c);
+    super::notify_settings::resume(c);
+    super::notifications::resume(c);
+}
+
 pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
     if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
         return;
     }
+    maybe_register_push(c);
+    super::notify_settings::load_missing(c);
     super::star_reaction::load_privacy(c);
     c.dialogs_loading = true;
     c.dialogs_offset_date = 0;
@@ -159,6 +218,9 @@ pub(super) fn open_chat(
     chat: Option<ChatId>,
     topic: Option<crate::TopicHistory>,
 ) {
+    if c.active_chat != chat || c.topic_id() != topic.as_ref().map(|topic| topic.topic_id) {
+        super::age_check::cover(c);
+    }
     if c.active_chat != chat {
         super::paid_album::cancel(c);
         super::sponsored::leave(c);
@@ -297,6 +359,7 @@ pub(crate) fn on_updates_state(c: &mut TelegramClient, body: &[u8]) {
     let Ok(state) = types::updates::State::from_bytes(body) else {
         return;
     };
+    maybe_register_push(c);
     let has_cursor = c.sync.pts > 0 || c.sync.qts > 0 || c.sync.seq > 0;
     let behind = (c.sync.pts > 0 && state.pts > c.sync.pts)
         || (c.sync.qts > 0 && state.qts > c.sync.qts)
@@ -589,6 +652,8 @@ fn ingest_dialog_entries(
         let chat_id = peer_to_chat_id(&raw.peer);
         let key = chat_id.stable_key();
         super::history_cleanup::record_peer_ttl(c, chat_id, raw.ttl_period);
+        c.posted_alerts
+            .read(chat_id, None, Some(raw.read_inbox_max_id));
         c.dialog_read_inbox_max_id
             .insert(key, raw.read_inbox_max_id);
         let unread_mentions = u32::try_from(raw.unread_mentions_count).unwrap_or(0);
@@ -1153,6 +1218,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::StarsBalance(update) => super::stars_balance::changed(c, &update.balance),
         enums::Update::StarsRevenueStatus(update) => super::channel_revenue::changed(c, update),
+        enums::Update::Story(update) => super::stories::live::update(c, update),
+        enums::Update::NewStoryReaction(update) => super::stories::reactions::incoming(c, update),
+        enums::Update::SentStoryReaction(update) => super::stories::reactions::sent(c, update),
+        enums::Update::ReadStories(update) => {
+            super::stories::live::read(c, peer_to_chat_id(&update.peer), update.max_id);
+        }
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);
         }
@@ -1180,6 +1251,35 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::DeleteEphemeralMessages(u) => {
             super::group_ephemeral::on_delete_update(c, u);
+        }
+        enums::Update::UserName(u) => super::peer_refresh::names(c, u),
+        enums::Update::User(u) => super::peer_refresh::refresh(c, ChatId::User(u.user_id)),
+        enums::Update::Channel(u) => super::peer_refresh::refresh(c, ChatId::Channel(u.channel_id)),
+        enums::Update::ChatParticipant(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChatParticipantAdmin(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChatParticipantAdd(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChatParticipantDelete(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChannelParticipant(u) => {
+            super::peer_refresh::refresh(c, ChatId::Channel(u.channel_id))
+        }
+        enums::Update::ChatDefaultBannedRights(u) => {
+            let chat = peer_to_chat_id(&u.peer);
+            if let ChatId::Group(id) | ChatId::Channel(id) = chat
+                && let Some(rec) = c.chats.get_mut(&id)
+            {
+                rec.default_banned_rights =
+                    Some(crate::MemberRestrictions::from_tl(&u.default_banned_rights));
+                super::group_moderation::refresh_rights(c, chat);
+                super::peer_refresh::refresh(c, chat);
+            }
         }
         enums::Update::LangPack(u) => super::localization::on_lang_pack_update(c, u),
         enums::Update::LangPackTooLong(u) => super::localization::on_lang_pack_too_long(c, u),
@@ -1249,81 +1349,20 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::transcribe_translate::on_update_transcribed_audio(c, u);
         }
         enums::Update::DeleteMessages(u) => {
-            super::checkout::deleted(c, None, &u.messages);
-            super::draft_reply::forget_matching(c, |key, reply| {
-                key > -ChatId::CHANNEL_OFFSET
-                    && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
-            });
-            let mut evicted = false;
-            let deleted = |chat: ChatId, id: i64| {
-                matches!(chat, ChatId::User(_) | ChatId::Group(_))
-                    && u.messages.contains(&(id as i32))
-            };
-            super::interrupted_edits::forget(c, |chat, id, _| deleted(chat, id));
-            downloads::restore::forget(c, deleted);
-            let mut touched_chats = Vec::new();
-            for (&chat_key, list) in &mut c.messages {
-                // A channel has its own message IDs and its own deletion update.
-                if chat_key > -ChatId::CHANNEL_OFFSET {
-                    let before = list.len();
-                    list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
-                    if list.len() != before {
-                        touched_chats.push(chat_key);
-                    }
-                }
-            }
-            for chat_key in touched_chats {
-                super::history_cleanup::refresh_cloud_dialog_preview(c, chat_key);
-            }
-            for &mid in &u.messages {
-                if let Some(active) = c.active_chat
-                    && c.transcribe_translate.evict_message(active, i64::from(mid))
-                {
-                    evicted = true;
-                }
-            }
-            if evicted {
-                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
-            }
+            super::revocation::messages(c, None, &u.messages);
             c.sync.apply_pts(u.pts);
-            c.mark_dirty();
+        }
+        enums::Update::ChannelAvailableMessages(u) => {
+            super::revocation::hide_history(c, u.channel_id, u.available_min_id);
         }
         enums::Update::DeleteChannelMessages(u) => {
-            super::checkout::deleted(c, Some(u.channel_id), &u.messages);
-            let key = ChatId::Channel(u.channel_id).stable_key();
-            super::draft_reply::forget_matching(c, |chat, reply| {
-                chat == key && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
-            });
-            let deleted = |chat: ChatId, id: i64| {
-                chat == ChatId::Channel(u.channel_id) && u.messages.contains(&(id as i32))
-            };
-            super::interrupted_edits::forget(c, |chat, id, _| deleted(chat, id));
-            downloads::restore::forget(c, deleted);
-            super::discussion::on_delete(c, u.channel_id, &u.messages);
+            super::revocation::messages(c, Some(u.channel_id), &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
-            let chat = ChatId::Channel(u.channel_id);
-            let mut shrank = false;
-            if let Some(list) = c.messages.get_mut(&key) {
-                let before = list.len();
-                list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
-                shrank = list.len() != before;
-            }
-            if shrank {
-                super::history_cleanup::refresh_cloud_dialog_preview(c, key);
-            }
-            let mut evicted = false;
-            for &mid in &u.messages {
-                if c.transcribe_translate.evict_message(chat, i64::from(mid)) {
-                    evicted = true;
-                }
-            }
-            if evicted {
-                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
-            }
-            c.mark_dirty();
         }
         enums::Update::ReadHistoryInbox(u) => {
-            let key = peer_to_chat_id(&u.peer).stable_key();
+            let chat = peer_to_chat_id(&u.peer);
+            c.posted_alerts.read(chat, None, Some(u.max_id));
+            let key = chat.stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
             let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {
@@ -1342,7 +1381,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             c.sync.apply_pts(u.pts);
         }
         enums::Update::ReadChannelInbox(u) => {
-            let key = ChatId::Channel(u.channel_id).stable_key();
+            let chat = ChatId::Channel(u.channel_id);
+            c.posted_alerts.read(chat, None, Some(u.max_id));
+            let key = chat.stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
             let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {
@@ -1861,6 +1902,7 @@ fn ingest_profiles(
 ) {
     let now_secs = unix_time_secs() as i32;
     let self_uid = c.session.user_id;
+    super::age_check::observe(c, users, chats);
     for user in users {
         if let Some(mut rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
@@ -1885,6 +1927,13 @@ fn ingest_profiles(
                 if !changed {
                     rec.contact_policy = prev.contact_policy;
                 }
+            }
+            if !matches!(user,enums::User::User(u) if u.min)
+                && c.users
+                    .get(&uid)
+                    .is_some_and(|old| old.photo_id != rec.photo_id)
+            {
+                super::peer_refresh::invalidate_photo(c, ChatId::User(uid));
             }
             super::bot_management::record_special_bot_user(c, &rec);
             c.users.insert(uid, rec);
@@ -1916,6 +1965,21 @@ fn ingest_profiles(
             {
                 continue;
             }
+            if c.chats
+                .get(&rec.id)
+                .is_some_and(|old| old.photo_id != rec.photo_id)
+            {
+                super::peer_refresh::invalidate_photo(c, cid);
+            }
+            if let Some(info) = c.chat_info.as_mut().filter(|info| info.chat == cid) {
+                info.title.clone_from(&rec.title);
+                info.username.clone_from(&rec.username);
+                info.verified = rec.verified;
+                if rec.participants_count.is_some() {
+                    info.member_count = rec.participants_count;
+                }
+                c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+            }
             let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
             let new_protected = rec.protected;
             if c.admin_log.chat == Some(cid) {
@@ -1927,6 +1991,8 @@ fn ingest_profiles(
             super::channel_revenue::check_owner(c, cid);
             super::channel_direct_messages::refresh_price(c, cid);
             super::group_moderation::refresh_rights(c, cid);
+            super::history_cleanup::refresh_chat_info_capabilities(c, cid);
+            super::invite_links::refresh_approval(c, cid, chat);
             if prev_protected != Some(new_protected) {
                 let protection = if new_protected {
                     super::chat_settings::ContentProtection::Protected
@@ -1948,6 +2014,10 @@ fn ingest_profiles(
 pub(super) fn apply_peer_avatar(c: &mut TelegramClient, chat: ChatId, bytes: &SharedBytes) {
     let key = chat.stable_key();
     c.avatar_cache.insert(key, bytes.clone());
+    if let Some(info) = c.chat_info.as_mut().filter(|info| info.chat == chat) {
+        info.avatar_bytes = Some(bytes.clone());
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    }
     if let Some(dialog) = c.dialogs.get_mut(&key) {
         dialog.avatar_bytes = Some(bytes.clone());
     }
@@ -1962,6 +2032,9 @@ pub(super) fn apply_peer_avatar(c: &mut TelegramClient, chat: ChatId, bytes: &Sh
 }
 
 pub(crate) fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
+    if c.avatar_cache.contains_key(&chat.stable_key()) {
+        return;
+    }
     let Some((cache_key, target)) = extract_peer_avatar_target(chat, &c.users, &c.chats) else {
         return;
     };
@@ -2075,7 +2148,7 @@ pub(crate) fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<sup
     }
 }
 
-fn invalidate_replaced_media(
+pub(super) fn invalidate_replaced_media(
     c: &mut TelegramClient,
     chat: ChatId,
     msg_id: i64,
@@ -2140,15 +2213,57 @@ fn invalidate_replaced_media(
     c.cached_media_keys.remove(&media_blob_key(&thumb_key));
 }
 
+pub(super) fn visible_message(
+    c: &TelegramClient,
+    msg: &enums::Message,
+    now_secs: i32,
+) -> Option<crate::updates::ExtractedMessage> {
+    let (chat, id, _) = message_date(msg)?;
+    let restrictions = c
+        .restricted_peers
+        .get(&chat)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !available(c, chat, id)
+        || (!restrictions.is_empty() && matches!(msg, enums::Message::Service(_)))
+    {
+        return None;
+    }
+    crate::updates::extract_scoped_message(msg, &c.users, &c.chats, now_secs, restrictions)
+}
+
+pub(super) fn available(c: &TelegramClient, chat: ChatId, id: i32) -> bool {
+    match chat {
+        ChatId::Channel(channel) => c
+            .hidden_through
+            .get(&channel)
+            .is_none_or(|limit| id > *limit),
+        _ => true,
+    }
+}
+
 pub(crate) fn ingest_message(
     c: &mut TelegramClient,
     msg: &enums::Message,
     now_secs: i32,
     origin: MessageOrigin,
 ) {
-    let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
+    let Some(mut extracted) = visible_message(c, msg, now_secs) else {
         return;
     };
+    c.covered_messages
+        .remove(&(extracted.chat, extracted.message.id));
+    if matches!(
+        extracted.message.attachment,
+        Some(crate::MessageAttachment::Restricted)
+    ) {
+        let chat = extracted.chat;
+        let id = extracted.message.id;
+        invalidate_replaced_media(c, chat, id, None);
+        super::chat_settings::record_own_protection(c, &extracted);
+        messaging::append_message(c, chat, extracted.message, origin);
+        return;
+    }
     if let enums::Message::Message(m) = msg {
         let key = (extracted.chat.stable_key(), extracted.message.id);
         c.paid_recovery.received(key);
@@ -2258,6 +2373,50 @@ pub(crate) fn ingest_message(
     }
 }
 
+fn push_type(platform: PushPlatform) -> Option<i32> {
+    match platform {
+        PushPlatform::Apns => Some(1),
+        PushPlatform::Fcm => Some(2),
+        PushPlatform::ApnsVoip => Some(9),
+        PushPlatform::WebPush => Some(10),
+        PushPlatform::LocalOnly => None,
+    }
+}
+
+fn other_push_accounts(c: &TelegramClient) -> Vec<i64> {
+    c.accounts
+        .accounts
+        .iter()
+        .map(|account| account.key)
+        .filter(|key| key.env == c.session.env && Some(key.user_id) != c.session.user_id)
+        .map(|key| key.user_id)
+        .collect()
+}
+
+pub(super) fn unregister_push(c: &mut TelegramClient) {
+    let Some(token) = c.registered_push_token.take() else {
+        return;
+    };
+    let Some(token_type) = push_type(token.platform) else {
+        return;
+    };
+    // Sign-out must still clear local data if the server cannot be reached.
+    let request = functions::account::UnregisterDevice {
+        token_type,
+        token: token.token,
+        other_uids: other_push_accounts(c),
+    };
+    if super::request_id(&mut c.link, &request).is_err() {
+        log::warn!("Could not send push removal before sign-out");
+    }
+}
+
+pub(super) fn accounts_changed(c: &mut TelegramClient) {
+    c.registered_push_token = None;
+    c.push_request = None;
+    maybe_register_push(c);
+}
+
 pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
     if !matches!(c.auth_stage, AuthStage::Authorized) || !c.link.is_ready() {
         return;
@@ -2265,15 +2424,17 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
     let Some(tok) = push_token() else {
         return;
     };
-    if c.registered_push_token.as_deref() == Some(tok.token.as_str()) {
+    if tok.token.trim().is_empty()
+        || c.registered_push_token.as_ref() == Some(&tok)
+        || c.push_request.as_ref() == Some(&tok)
+        || c.pending_rpcs
+            .values()
+            .any(|rpc| matches!(rpc, PendingRpc::RegisterDevice { .. }))
+    {
         return;
     }
-    let token_type = match tok.platform {
-        PushPlatform::Apns => 1,
-        PushPlatform::Fcm => 2,
-        PushPlatform::ApnsVoip => 9,
-        PushPlatform::WebPush => 10,
-        PushPlatform::LocalOnly => return,
+    let Some(token_type) = push_type(tok.platform) else {
+        return;
     };
     let req = functions::account::RegisterDevice {
         no_muted: false,
@@ -2281,9 +2442,29 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
         token: tok.token.clone(),
         app_sandbox: false,
         secret: Vec::new(),
-        other_uids: Vec::new(),
+        other_uids: other_push_accounts(c),
     };
-    c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok.token });
+    c.push_request = Some(tok.clone());
+    c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok });
+    c.mark_dirty_slices(DirtySlices::PROFILE);
+}
+
+pub(super) fn push_result(
+    c: &mut TelegramClient,
+    token: cranpose_services::PushToken,
+    response: Option<&[u8]>,
+) {
+    if c.push_request.as_ref() != Some(&token) {
+        // An account was removed while the server processed the old list.
+        maybe_register_push(c);
+        return;
+    }
+    if response.is_some_and(|body| bool::from_bytes(body).unwrap_or(false)) {
+        c.registered_push_token = Some(token);
+    }
+    // A rotation may have arrived while the previous request was outstanding.
+    maybe_register_push(c);
+    c.mark_dirty_slices(DirtySlices::PROFILE);
 }
 
 pub(super) fn display_name_for_peer(c: &TelegramClient, peer: ChatId) -> String {

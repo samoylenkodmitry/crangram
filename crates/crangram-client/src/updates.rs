@@ -1789,6 +1789,16 @@ pub fn extract_chat_message(
     chats: &HashMap<i64, ChatRecord>,
     now_secs: i32,
 ) -> Option<ExtractedMessage> {
+    extract_scoped_message(msg, users, chats, now_secs, &[])
+}
+
+pub(crate) fn extract_scoped_message(
+    msg: &enums::Message,
+    users: &HashMap<i64, UserRecord>,
+    chats: &HashMap<i64, ChatRecord>,
+    now_secs: i32,
+    restrictions: &[types::RestrictionReason],
+) -> Option<ExtractedMessage> {
     match msg {
         enums::Message::Message(m) => {
             let chat = peer_to_chat_id(&m.peer_id);
@@ -1809,6 +1819,53 @@ pub fn extract_chat_message(
             } else {
                 peer_display_name(users, chats, &m.peer_id)
             };
+            if !restrictions.is_empty()
+                || m.restriction_reason
+                    .as_ref()
+                    .is_some_and(|list| !list.is_empty())
+            {
+                // Do not expose captions, link cards, quotes or downloads before a decision.
+                let message = ChatMessage {
+                    protected: true,
+                    comments: None,
+                    id: i64::from(m.id),
+                    sender_id,
+                    sender_name,
+                    outgoing: m.out,
+                    text: String::new(),
+                    entities: Vec::new(),
+                    date: m.date,
+                    time_label: format_time_label(m.date, now_secs),
+                    edited: m.edit_date.is_some(),
+                    pinned: m.pinned,
+                    forwarded_from: None,
+                    forwarded_from_chat: None,
+                    reply_to_id: None,
+                    reply_preview: None,
+                    delivery: if m.out {
+                        DeliveryState::Sent
+                    } else {
+                        DeliveryState::Read
+                    },
+                    reactions: Vec::new(),
+                    attachment: Some(MessageAttachment::Restricted),
+                    ttl_seconds: m.ttl_period.unwrap_or(0),
+                    ttl_remaining_secs: None,
+                    is_service: false,
+                    views: None,
+                    post_author: None,
+                    grouped_id: None,
+                    fact_check: None,
+                };
+                return Some(ExtractedMessage {
+                    chat,
+                    message,
+                    own_protected: true,
+                    auto_download: None,
+                    deferred_download: None,
+                    ephemeral_download: None,
+                });
+            }
             let mut text = m.message.clone();
             let mut entities = m
                 .entities
@@ -2260,6 +2317,7 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
             }
         }
         Some(MessageAttachment::GeoLive { .. }) => "Live location".to_owned(),
+        Some(MessageAttachment::Restricted) => "Restricted content".into(),
         Some(MessageAttachment::Unsupported) => "Unsupported message — update CranGram".to_owned(),
         Some(MessageAttachment::SuggestedProfilePhoto { .. }) => {
             "Suggested a profile photo".to_owned()

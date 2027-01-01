@@ -18,12 +18,12 @@ use crate::{VideoQuality, model::ChatId, storage::load_media};
 #[derive(Clone)]
 pub struct MediaStream(Arc<Shared>);
 
-/// The optional app configuration query may outlive the player. A pending
+/// A file lookup or optional app configuration query may outlive the player. A pending
 /// reply must not retain a reader or its progressive download.
 #[derive(Clone, Debug)]
-pub(crate) struct PendingVideo(std::sync::Weak<Shared>);
+pub(crate) struct PendingStream(std::sync::Weak<Shared>);
 
-impl PendingVideo {
+impl PendingStream {
     pub(crate) fn reader(&self) -> Option<MediaStream> {
         self.0.upgrade().map(MediaStream)
     }
@@ -89,8 +89,8 @@ impl MediaStream {
         }))
     }
 
-    pub(crate) fn pending_video(&self) -> PendingVideo {
-        PendingVideo(Arc::downgrade(&self.0))
+    pub(crate) fn pending_reader(&self) -> PendingStream {
+        PendingStream(Arc::downgrade(&self.0))
     }
 
     /// Available resolutions, with the original file first. An empty list means

@@ -515,6 +515,7 @@ pub(super) fn apply_topic_read(
     topic_id: i32,
     max_id: i32,
 ) -> bool {
+    c.posted_alerts.read(chat, Some(topic_id), Some(max_id));
     let key = chat.stable_key();
     let Some(read) = c
         .forum_topics

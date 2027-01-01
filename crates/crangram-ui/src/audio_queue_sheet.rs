@@ -106,6 +106,16 @@ fn QueueList(
         rememberLazyListState(),
         LazyColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move |scope| {
+            if queue.tracks.is_empty() {
+                scope.item(move || {
+                    Text(
+                        "Play a song in a chat to start a queue.",
+                        Modifier::empty().test_tag("audio-queue-empty"),
+                        text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
+                    )
+                });
+                return;
+            }
             scope.item(move || AudioQueueControlsRow(shuffle, repeat, vm, palette));
             let tracks = Arc::clone(&queue);
             scope.items(LazyItems::new(tracks.tracks.len()), move |i| {

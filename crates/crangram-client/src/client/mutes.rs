@@ -36,7 +36,11 @@ impl Mutes {
             show_previews: value.show_previews,
             silent: value.silent,
             mute_until: None,
-            sound: value.other_sound.clone(),
+            sound: super::notify_settings::configured_sound(
+                value,
+                super::notify_settings::AlertKind::Message,
+            )
+            .cloned(),
             stories_muted: value.stories_muted,
             stories_hide_sender: value.stories_hide_sender,
             stories_sound: value.stories_other_sound.clone(),
@@ -46,6 +50,10 @@ impl Mutes {
         } else {
             self.preferences.insert((chat, id), preferences);
         }
+    }
+
+    pub(super) fn topic_sound(&self, chat: ChatId, id: i32) -> Option<&enums::NotificationSound> {
+        self.preferences.get(&(chat, id))?.sound.as_ref()
     }
 
     pub(super) fn topic_request(

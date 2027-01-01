@@ -151,6 +151,12 @@ impl GroupCallViewModel {
     }
 
     #[cfg(feature = "video")]
+    pub(crate) fn on_toggle_publisher(&self, generation: u64, peer: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::ToggleBroadcastPublisher { generation, peer });
+    }
+
+    #[cfg(feature = "video")]
     pub(crate) fn on_part_ended(&self, id: u64) {
         self.telegram
             .dispatch(ClientCommand::BroadcastPartEnded(id));

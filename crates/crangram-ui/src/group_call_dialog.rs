@@ -44,6 +44,12 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
     if !state.open {
         return;
     }
+    #[cfg(feature = "video")]
+    let window = broadcast_player::rememberWindow(state.broadcast.as_ref());
+    #[cfg(feature = "video")]
+    let floating = window.active();
+    #[cfg(not(feature = "video"))]
+    let floating = false;
     let on_close = Callback::new(move || vm.get().on_close_sheet());
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let title_field = remember(|| TextFieldState::new("")).with(|s| *s);
@@ -57,15 +63,21 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
             let state = state.clone();
             let close_hdr = on_close.clone();
             Box(
-                glass_modal_modifier(
-                    place
-                        .padding(10.0)
-                        .width_in(310.0, 480.0)
-                        .height_in(0.0, 640.0)
-                        .fill_max_width(),
-                    22.0,
-                    palette,
-                )
+                if floating {
+                    Modifier::empty()
+                        .fill_max_size()
+                        .background(palette.surface)
+                } else {
+                    glass_modal_modifier(
+                        place
+                            .padding(10.0)
+                            .width_in(310.0, 480.0)
+                            .height_in(0.0, 640.0)
+                            .fill_max_width(),
+                        22.0,
+                        palette,
+                    )
+                }
                 .clip_to_bounds()
                 .keep_taps()
                 .test_tag("group-call-dialog"),
@@ -74,82 +86,89 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                     let state = state.clone();
                     let close_col = close_hdr.clone();
                     Column(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .vertical_scroll(scroll, false)
-                            .padding(16.0),
+                        if floating {
+                            Modifier::empty().fill_max_size()
+                        } else {
+                            Modifier::empty()
+                                .fill_max_width()
+                                .vertical_scroll(scroll, false)
+                                .padding(16.0)
+                        },
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
-                            let close_btn = close_col.clone();
-                            let header_title = state.room.as_ref().map_or_else(
-                                || "Group Call & Live Broadcast".to_owned(),
-                                |r| r.title.clone(),
-                            );
-                            let header_badge = state.room.as_ref().map(|r| r.kind.label());
-                            Row(
-                                Modifier::empty().fill_max_width(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    let title_inner = header_title.clone();
-                                    Column(
-                                        Modifier::empty().weight(1.0),
-                                        ColumnSpec::new()
-                                            .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-                                        move || {
-                                            TextWithOptions(
-                                                title_inner.clone(),
-                                                Modifier::empty().test_tag("group-call-title"),
-                                                text_style(
-                                                    16.0,
-                                                    FontWeight::BOLD,
-                                                    palette.text_primary,
-                                                ),
-                                                single_line_options(),
-                                            );
-                                            if let Some(badge) = header_badge {
-                                                Text(
-                                                    badge,
-                                                    Modifier::empty().test_tag("group-call-kind"),
+                            if !floating {
+                                let close_btn = close_col.clone();
+                                let header_title = state.room.as_ref().map_or_else(
+                                    || "Group Call & Live Broadcast".to_owned(),
+                                    |r| r.title.clone(),
+                                );
+                                let header_badge = state.room.as_ref().map(|r| r.kind.label());
+                                Row(
+                                    Modifier::empty().fill_max_width(),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        let title_inner = header_title.clone();
+                                        Column(
+                                            Modifier::empty().weight(1.0),
+                                            ColumnSpec::new().vertical_arrangement(
+                                                LinearArrangement::SpacedBy(2.0),
+                                            ),
+                                            move || {
+                                                TextWithOptions(
+                                                    title_inner.clone(),
+                                                    Modifier::empty().test_tag("group-call-title"),
                                                     text_style(
-                                                        11.5,
-                                                        FontWeight::MEDIUM,
-                                                        palette.accent_text,
+                                                        16.0,
+                                                        FontWeight::BOLD,
+                                                        palette.text_primary,
                                                     ),
+                                                    single_line_options(),
                                                 );
-                                            }
-                                        },
-                                    );
-                                    let close_click = close_btn.clone();
-                                    VectorIconButtonWithModifier(
-                                        IconKind::Close,
-                                        IconButtonSpec::round(
-                                            palette.surface,
-                                            palette.text_secondary,
-                                            32.0,
-                                        ),
-                                        Modifier::empty().test_tag("group-call-close"),
-                                        move || close_click.call(),
-                                    );
-                                },
-                            );
-
-                            if let Some(err) = state.error.clone() {
-                                Text(
-                                    err,
-                                    Modifier::empty().test_tag("group-call-error"),
-                                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                                                if let Some(badge) = header_badge {
+                                                    Text(
+                                                        badge,
+                                                        Modifier::empty()
+                                                            .test_tag("group-call-kind"),
+                                                        text_style(
+                                                            11.5,
+                                                            FontWeight::MEDIUM,
+                                                            palette.accent_text,
+                                                        ),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                        let close_click = close_btn.clone();
+                                        VectorIconButtonWithModifier(
+                                            IconKind::Close,
+                                            IconButtonSpec::round(
+                                                palette.surface,
+                                                palette.text_secondary,
+                                                32.0,
+                                            ),
+                                            Modifier::empty().test_tag("group-call-close"),
+                                            move || close_click.call(),
+                                        );
+                                    },
                                 );
-                            }
-                            if let Some(msg) = state.status_message.clone() {
-                                Text(
-                                    msg,
-                                    Modifier::empty().test_tag("group-call-status"),
-                                    text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
-                                );
-                            }
 
+                                if let Some(err) = state.error.clone() {
+                                    Text(
+                                        err,
+                                        Modifier::empty().test_tag("group-call-error"),
+                                        text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                                    );
+                                }
+                                if let Some(msg) = state.status_message.clone() {
+                                    Text(
+                                        msg,
+                                        Modifier::empty().test_tag("group-call-status"),
+                                        text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+                                    );
+                                }
+                            }
                             if let Some(room) = state.room.clone() {
                                 #[cfg(feature = "video")]
                                 if state.broadcast.is_some()
@@ -159,19 +178,22 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                                     broadcast_player::BroadcastPlayer(
                                         &room,
                                         state.broadcast.clone(),
+                                        window,
                                         vm,
                                         palette,
                                     );
                                 }
-                                ActiveRoomBody(
-                                    room,
-                                    state.busy,
-                                    state.participants_loading,
-                                    state.stream_channels_loading,
-                                    state.broadcast.is_some(),
-                                    vm,
-                                    palette,
-                                );
+                                if !floating {
+                                    ActiveRoomBody(
+                                        room,
+                                        state.busy,
+                                        state.participants_loading,
+                                        state.stream_channels_loading,
+                                        state.broadcast.is_some(),
+                                        vm,
+                                        palette,
+                                    );
+                                }
                             } else if let Some(chat) = state.target_chat {
                                 CreateRoomBody(
                                     chat,
@@ -191,11 +213,13 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                             }
                         },
                     );
-                    CrangramVerticalScrollbar(
-                        scroll,
-                        palette,
-                        Modifier::empty().align(Alignment::CENTER_END),
-                    );
+                    if !floating {
+                        CrangramVerticalScrollbar(
+                            scroll,
+                            palette,
+                            Modifier::empty().align(Alignment::CENTER_END),
+                        );
+                    }
                 },
             );
         });

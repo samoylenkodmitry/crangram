@@ -109,18 +109,23 @@ pub(super) fn form(
     bytes: &[u8],
     offer: &InvoiceOffer,
     post: Option<super::Publisher<'_>>,
-) -> Option<(InvoiceReview, Option<i64>)> {
+    account: Option<i64>,
+) -> Option<(InvoiceReview, Option<i64>, Option<super::provider::Form>)> {
     use enums::payments::PaymentForm;
+    let mut saved = None;
     let (invoice, title, bot, users, provider_id, mut form_id) =
         match PaymentForm::from_bytes(bytes).ok()? {
-            PaymentForm::PaymentForm(f) if f.invoice.currency != "XTR" => (
-                f.invoice,
-                f.title,
-                f.bot_id,
-                f.users,
-                Some(f.provider_id),
-                None,
-            ),
+            PaymentForm::PaymentForm(mut f) if f.invoice.currency != "XTR" => {
+                saved = account.and_then(|account| super::provider::Form::new(&mut f, account));
+                (
+                    f.invoice,
+                    f.title,
+                    f.bot_id,
+                    f.users,
+                    Some(f.provider_id),
+                    None,
+                )
+            }
             PaymentForm::Stars(f) if f.invoice.currency == "XTR" => {
                 (f.invoice, f.title, f.bot_id, f.users, None, Some(f.form_id))
             }
@@ -158,6 +163,16 @@ pub(super) fn form(
         return None;
     }
     let recurring = invoice.recurring || invoice.subscription_period.is_some();
+    if seller.is_none()
+        || provider.is_none()
+        || title.trim().is_empty()
+        || recurring
+        || invoice.terms_url.is_some()
+        || (invoice.email_to_provider && !invoice.email_requested)
+        || (invoice.phone_to_provider && !invoice.phone_requested)
+    {
+        saved = None;
+    }
     // Other checkout types require additional consent or provider support.
     if form_id == Some(0)
         || seller.is_none()
@@ -186,13 +201,18 @@ pub(super) fn form(
             quote: OrderQuote::Editing,
         },
         form_id,
+        saved,
     ))
 }
 
-pub(super) fn delivery(bytes: &[u8], review: &InvoiceReview) -> Option<OrderQuote> {
+pub(super) fn delivery(
+    bytes: &[u8],
+    review: &InvoiceReview,
+) -> Option<(OrderQuote, Option<String>)> {
     let reply = types::payments::ValidatedRequestedInfo::from_bytes(bytes).ok()?;
+    let id = reply.id.filter(|s| !s.trim().is_empty());
     if !review.flexible {
-        return Some(OrderQuote::Validated);
+        return Some((OrderQuote::Validated, id));
     }
     let methods = reply.shipping_options.filter(|s| !s.is_empty())?;
     let mut choices = Vec::with_capacity(methods.len());
@@ -208,6 +228,9 @@ pub(super) fn delivery(bytes: &[u8], review: &InvoiceReview) -> Option<OrderQuot
         }
         let (lines, amount) = prices(currency, method.prices)?;
         let total = review.offer.amount.checked_add(amount)?;
+        if total <= 0 {
+            return None;
+        }
         choices.push(ShippingChoice {
             id: method.id,
             title: method.title,
@@ -216,10 +239,13 @@ pub(super) fn delivery(bytes: &[u8], review: &InvoiceReview) -> Option<OrderQuot
             total: price(currency, total)?,
         });
     }
-    Some(OrderQuote::Options {
-        choices,
-        selected: None,
-    })
+    Some((
+        OrderQuote::Options {
+            choices,
+            selected: None,
+        },
+        id,
+    ))
 }
 
 pub(super) fn order(

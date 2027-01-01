@@ -3,7 +3,7 @@ use crate::model::{ChatId, ExportContent, MediaExport, MessageAttachment};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExportOrigin {
-    account: Option<i64>,
+    account: Option<crate::AccountKey>,
     attachment: Option<Attachment>,
 }
 
@@ -32,7 +32,10 @@ pub(super) fn queue(
         file_name,
         content,
         origin: ExportOrigin {
-            account: client.session.user_id,
+            account: client
+                .session
+                .user_id
+                .map(|id| crate::AccountKey::new(client.session.env, id)),
             attachment,
         },
     });
@@ -41,7 +44,11 @@ pub(super) fn queue(
 pub(super) fn allowed(client: &TelegramClient, export: &MediaExport) -> bool {
     if !client.app_lock.admits_content()
         || client.session.user_id.is_none()
-        || client.session.user_id != export.origin.account
+        || client
+            .session
+            .user_id
+            .map(|id| crate::AccountKey::new(client.session.env, id))
+            != export.origin.account
     {
         return false;
     }

@@ -680,6 +680,7 @@ pub fn clear_account_blobs(
     if removed {
         store.flush()?;
     }
+    crate::audio_queue::remove_account_queue(key);
     if audio_queue == AudioQueueCleanup::Remove {
         crate::audio_queue::clear_audio_queue_storage(key.user_id);
     }
@@ -810,6 +811,7 @@ fn load_secret_messages_at_key(
                 | MessageAttachment::GeoPoint { .. }
                 | MessageAttachment::Venue { .. }
                 | MessageAttachment::GeoLive { .. }
+                | MessageAttachment::Restricted
                 | MessageAttachment::Unsupported
                 | MessageAttachment::SuggestedProfilePhoto { .. }
                 | MessageAttachment::NoForwardsRequest { .. }
@@ -2397,6 +2399,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::Contact { .. }
             | MessageAttachment::Venue { .. }
             | MessageAttachment::GeoLive { .. }
+            | MessageAttachment::Restricted
             | MessageAttachment::Unsupported
             | MessageAttachment::SuggestedProfilePhoto { .. }
             | MessageAttachment::NoForwardsRequest { .. }

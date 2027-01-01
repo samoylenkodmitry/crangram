@@ -115,6 +115,7 @@ pub struct AppLock {
     state: MutableStateFlow<LockState>,
     pin_configured: MutableStateFlow<bool>,
     capture: Arc<LockCapture>,
+    visits: MutableStateFlow<(u64, bool)>,
     _observer: Arc<LifecycleObserver>,
 }
 
@@ -127,6 +128,9 @@ impl AppLock {
         let capture = Arc::new(LockCapture::default());
         let privacy = Arc::clone(&capture);
         let gate = state.clone();
+        let visits =
+            MutableStateFlow::new((0_u64, current_lifecycle_state() == LifecycleState::Resumed));
+        let events = visits.clone();
         // Capture the edge even when the renderer suspends before the next frame.
         let observer = observe_lifecycle(move |event| {
             if matches!(
@@ -134,14 +138,31 @@ impl AppLock {
                 LifecycleState::Paused | LifecycleState::Stopped | LifecycleState::Destroyed
             ) {
                 privacy.lock(&gate);
+                let (generation, visible) = events.value();
+                if visible {
+                    events.set((generation.wrapping_add(1), false));
+                }
+            } else if event.to == LifecycleState::Resumed {
+                events.set((events.value().0, true));
             }
         });
         Self {
             state,
             pin_configured,
             capture,
+            visits,
             _observer: Arc::new(observer),
         }
+    }
+
+    /// Each suspension advances the generation even if rendering resumes before collection.
+    /// The second value indicates whether the app has returned to the foreground.
+    pub fn visits(&self) -> StateFlow<(u64, bool)> {
+        self.visits.as_state_flow()
+    }
+
+    pub(crate) fn visible(&self) -> bool {
+        self.visits.value().1 && self.admits_content()
     }
 
     /// Observes the current access policy, including changes while the UI is suspended.

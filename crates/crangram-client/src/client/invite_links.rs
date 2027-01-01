@@ -309,6 +309,35 @@ pub(crate) fn handle_load_more_join_requests(c: &mut TelegramClient, chat: ChatI
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
+// A member may invite people without the right to approve requests. Only a
+// full chat or channel record can revoke an already open administration panel.
+pub(super) fn refresh_approval(c: &mut TelegramClient, chat: ChatId, record: &enums::Chat) {
+    if !c
+        .chat_invites
+        .as_ref()
+        .is_some_and(|panel| panel.chat == chat)
+    {
+        return;
+    }
+    let allowed = match record {
+        enums::Chat::Chat(g) => {
+            !g.left
+                && !g.deactivated
+                && (g.creator || g.admin_rights.as_ref().is_some_and(|r| r.invite_users))
+        }
+        enums::Chat::Channel(g) if !g.min => {
+            !g.left && (g.creator || g.admin_rights.as_ref().is_some_and(|r| r.invite_users))
+        }
+        enums::Chat::Forbidden(_)
+        | enums::Chat::ChannelForbidden(_)
+        | enums::Chat::CommunityForbidden(_) => false,
+        _ => return,
+    };
+    if !allowed {
+        handle_close_chat_invites(c);
+    }
+}
+
 pub(crate) fn handle_close_chat_invites(c: &mut TelegramClient) {
     cancel_request_pages(&mut c.pending_rpcs);
     c.chat_invites = None;
@@ -857,8 +886,8 @@ pub(crate) fn on_update_pending_join_requests(
             state.pending_requests_total = update.requests_pending.max(0);
         }
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
-        if c.link.is_ready() && !has_pending_loads(&c.pending_rpcs, chat) {
-            handle_load_chat_invites(c, chat);
+        if c.link.is_ready() && !has_pending_mutations(&c.pending_rpcs, chat) {
+            replace_request_page(c, chat);
         }
     }
 }

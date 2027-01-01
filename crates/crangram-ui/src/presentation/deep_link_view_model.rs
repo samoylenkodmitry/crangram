@@ -48,6 +48,14 @@ impl DeepLinkViewModel {
             .dispatch(ClientCommand::ConfirmPrivateInviteJoin { hash });
     }
 
+    pub(crate) fn on_open_story(&self, peer: ChatId, id: i32) {
+        self.telegram.dispatch(ClientCommand::OpenStoryViewer {
+            peer,
+            story_id: Some(id),
+        });
+        self.telegram.dispatch(ClientCommand::CloseDeepLinkPreview);
+    }
+
     pub(crate) fn on_open_chat(&self, chat: ChatId) {
         self.telegram.dispatch(ClientCommand::CloseDeepLinkPreview);
         self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));

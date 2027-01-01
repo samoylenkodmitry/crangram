@@ -18,7 +18,7 @@ fn publish(c: &mut TelegramClient, next: Option<Review>) {
 fn valid(c: &TelegramClient, review: &Review) -> bool {
     let list = &c.self_extended_profile.stars_subscriptions;
     matches!(c.auth_stage, AuthStage::Authorized)
-        && c.app_lock.admits_content()
+        && c.app_lock.visible()
         && list.phase == SearchPhase::Ready
         && list
             .entries

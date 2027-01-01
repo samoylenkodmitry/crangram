@@ -136,6 +136,16 @@ pub(crate) fn render_snapshot_preview(
 
 #[composable]
 fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays) {
+    cranpose::prelude::CollectEvents(
+        cranpose_services::rememberMemoryPressure(),
+        (),
+        move |level| {
+            services
+                .get()
+                .telegram
+                .dispatch(crangram_client::ClientCommand::TrimMemory(level));
+        },
+    );
     let _driver = viewModel((), move |scope| {
         AppDriver::start(scope, &services.get().telegram)
     });
@@ -378,6 +388,15 @@ fn AuthorizedShell(
     crate::platform_effects::AppPrivacyAndBadgeEffects(services);
     crate::live_location_effects::LiveLocationEffects(services);
     crate::contacts_sync_effects::ContactsSyncEffects(services);
+    let notifications_allowed = cranpose_services::rememberNotificationsAllowed().get();
+    cranpose::LaunchedEffect(notifications_allowed, async move |_| {
+        if notifications_allowed {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::NotificationPermissionGranted);
+        }
+    });
     CollectEvents(
         cranpose_services::rememberCallUiEvents(),
         (),
@@ -644,6 +663,7 @@ fn AuthorizedShell(
                     )),
             );
         }
+        AppEvent::OpenAudioQueue => media_vm.get().on_audio_queue_panel(true),
         AppEvent::OpenSettings(page) => show_settings.set(Some(page)),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),

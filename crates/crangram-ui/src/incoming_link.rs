@@ -4,20 +4,20 @@ use std::sync::Arc;
 
 use cranpose::{
     prelude::{
-        CollectEvents, Column, ColumnSpec, LinearArrangement, Modifier, Text, TextWithOptions,
-        composable, key,
+        CollectEvents, Column, ColumnSpec, LinearArrangement, Modifier, ScrollState, Text,
+        composable, key, remember,
     },
     text::FontWeight,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
-use cranpose_services::rememberOpenedLinks;
+use cranpose_services::{rememberNotificationResponses, rememberOpenedLinks};
 
 use crate::{
     data::AppServices,
     list_actions::ActionDialog,
     presentation::{AppMessages, CallViewModel, IncomingLinkViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options},
+    widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier},
 };
 
 #[composable]
@@ -44,6 +44,19 @@ pub(crate) fn IncomingLinkSlot(
             let vm = viewModel((), |_| {
                 IncomingLinkViewModel::new(services.get().telegram.clone(), user_id, &environment)
             });
+            // Cranpose retains native responses during a cold launch. A URL never triggers a reply.
+            let connection = vm.get().connection().collectAsStateWithLifecycle();
+            if connection
+                .read(|state| matches!(state, crangram_client::ConnectionStatus::Connected))
+            {
+                CollectEvents(rememberNotificationResponses(), (), move |response| {
+                    if let Some((link, action)) =
+                        crangram_client::NotificationQuickAction::from_system(response)
+                    {
+                        vm.get().on_notification_action(link, action);
+                    }
+                });
+            }
             CollectEvents(rememberOpenedLinks(), (), move |input| {
                 if AppMessages::open_notification(&services.get().telegram, &calls.get(), &input) {
                     vm.get().on_cancel();
@@ -55,12 +68,8 @@ pub(crate) fn IncomingLinkSlot(
             let Some(link) = vm.get().pending().collectAsStateWithLifecycle().get() else {
                 return;
             };
-            let ready = !link.target.requires_connection
-                || vm
-                    .get()
-                    .connection()
-                    .collectAsStateWithLifecycle()
-                    .read(|s| s.can_submit_message());
+            let ready =
+                !link.target.requires_connection || connection.read(|s| s.can_submit_message());
             let name = profile.read(|p| {
                 p.as_ref()
                     .map(|p| {
@@ -75,6 +84,7 @@ pub(crate) fn IncomingLinkSlot(
                     })
                     .unwrap_or_default()
             });
+            let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
             ActionDialog(Callback::new(move || vm.get().on_cancel()), move |place| {
                 let link = Arc::clone(&link);
                 let name = name.clone();
@@ -87,6 +97,7 @@ pub(crate) fn IncomingLinkSlot(
                         22.0,
                         palette,
                     )
+                    .vertical_scroll(scroll, false)
                     .padding(16.0),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                     move || {
@@ -95,17 +106,15 @@ pub(crate) fn IncomingLinkSlot(
                             Modifier::empty(),
                             text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
                         );
-                        TextWithOptions(
+                        Text(
                             link.target.detail.clone(),
-                            Modifier::empty(),
+                            Modifier::empty().test_tag("opened-link-detail"),
                             text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
-                            single_line_options(),
                         );
-                        TextWithOptions(
+                        Text(
                             format!("Account · {name}"),
-                            Modifier::empty(),
+                            Modifier::empty().test_tag("opened-link-account"),
                             text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
-                            single_line_options(),
                         );
                         let shown = Arc::clone(&link);
                         PillButtonEnabled(

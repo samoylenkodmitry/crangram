@@ -50,6 +50,14 @@ pub(super) fn check_owner(c: &mut TelegramClient, chat: ChatId) {
     }
 }
 
+pub(super) fn resume(c: &mut TelegramClient) {
+    if let Some(chat) = c.chat_stats.state.chat
+        && let Some(Revenue::Ready(balances)) = current(c, chat)
+    {
+        load(c, chat, balances.current.unit());
+    }
+}
+
 pub(super) fn load(c: &mut TelegramClient, chat: ChatId, unit: RevenueUnit) {
     if !matches!(
         current(c, chat),

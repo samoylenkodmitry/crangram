@@ -281,9 +281,38 @@ impl MiniAppDevicePermissions {
     }
 }
 
+/// Regional video verification, scoped to the current account and Mini App visit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AgeCheck {
+    /// No verification is open.
+    #[default]
+    Closed,
+    /// A restricted profile needs an explicit tap before checking access.
+    Profile(ChatId),
+    /// A request to Telegram is outstanding.
+    Checking,
+    /// Telegram does not currently require a video check.
+    NotRequired,
+    /// Consent is required before opening the designated bot.
+    Offer {
+        /// Bot name supplied by Telegram.
+        username: String,
+        /// Regional minimum age returned by Telegram.
+        minimum: u32,
+        /// Region that requires verification.
+        region: String,
+    },
+    /// The verification Mini App is open for this bot ID.
+    Active(i64),
+    /// The policy or verification bot could not be loaded.
+    Unavailable,
+}
+
 /// Public snapshot slice for Telegram Mini Apps and attachment-menu bots (`B02`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MiniAppsState {
+    /// Current regional verification prompt.
+    pub age_check: AgeCheck,
     /// Available and installed attachment-menu bots (`messages.getAttachMenuBots`).
     pub attach_menu_bots: Vec<AttachMenuBotEntry>,
     /// Server hash for `messages.getAttachMenuBots`.

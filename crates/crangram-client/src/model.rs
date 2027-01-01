@@ -1079,6 +1079,8 @@ pub enum MessageAttachment {
         /// Active arrival / proximity alert radius in meters, if set.
         proximity_radius: Option<i32>,
     },
+    /// Telegram requires a policy check before showing this message.
+    Restricted,
     /// Message media from a newer Telegram schema requiring a client update (`L323`).
     Unsupported,
     /// Suggested profile photo sent by a contact (`messageActionSuggestProfilePhoto`, `L703`).
@@ -2708,6 +2710,21 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Retry an offline draft only if the current field still matches the saved version.
+    RetryDraft {
+        /// Chat and optional topic shown in the composer.
+        target: crate::client::DraftTarget,
+        /// Current editor contents, including a pending deletion.
+        text: String,
+    },
+    /// Reclaim temporary memory in response to a platform pressure signal.
+    TrimMemory(cranpose_services::MemoryPressure),
+    /// Cranpose reported a change to granted OS notification access.
+    NotificationPermissionGranted,
+    /// The app lost foreground access. Interrupt private work without sending anything.
+    Interrupted,
+    /// The app returned to an unlocked foreground after a suspension.
+    RestoreForeground,
     /// Recheck a Premium prize and open its review without redeeming it.
     ReviewGiveawayGift {
         /// Original channel or supergroup.
@@ -3179,6 +3196,8 @@ pub enum ClientCommand {
     ToggleCallSpeaker,
     /// Selects a specific call audio output route (`Earpiece`, `Speaker`, `Headset`, `Bluetooth`, `C03`).
     SetCallAudioRoute(crate::CallAudioRoute),
+    /// Refresh the actual call route after the operating system reports an output change.
+    CallOutputChanged,
     /// Rebinds call media transport and probes ICE/reflectors after a network change (`C03`).
     TriggerCallNetworkHandoff,
     /// Toggles local camera video transmission during an active call.
@@ -3271,6 +3290,13 @@ pub enum ClientCommand {
     SeekGroupCallReplay(Option<i64>),
     /// Play a joined broadcast at the selected replay position or live.
     WatchBroadcast(crate::GroupCallRef),
+    /// Change the visible publishers for one broadcast session.
+    ToggleBroadcastPublisher {
+        /// Ignore taps from a prior visit.
+        generation: u64,
+        /// Room participant to pin or remove.
+        peer: ChatId,
+    },
     /// Change a scaled broadcast's video feed without interrupting its audio.
     SelectBroadcastSource {
         /// Playback visit owning the control.
@@ -3352,6 +3378,13 @@ pub enum ClientCommand {
     },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
+    /// Recover an audio track after its history page has left memory.
+    PlayQueueTrack {
+        /// Player reader for the original message and size.
+        stream: MediaStream,
+        /// Expected duration of the original track.
+        duration_secs: i32,
+    },
     /// Loads the missing parts of a file attachment.
     DownloadDocument {
         /// Target chat.
@@ -5042,6 +5075,29 @@ pub enum ClientCommand {
     },
     /// Clear a quote before changing order information.
     EditOrder(u64),
+    /// Show the available masked payment methods for a validated order.
+    ReviewSavedPayment(u64),
+    /// Request a transition for one hosted payment form.
+    PaymentGateway {
+        /// Active checkout attempt.
+        session: u64,
+        /// Explicit buyer action or WebView response.
+        action: crate::GatewayAction,
+    },
+    /// Prepare a new confirmation for this payment method.
+    SelectSavedPayment {
+        /// Active selection session.
+        session: u64,
+        /// Position in the displayed list of masked labels.
+        method: usize,
+    },
+    /// Confirm the displayed price and payment method once.
+    ConfirmSavedPayment {
+        /// Fresh confirmation session for the chosen method.
+        session: u64,
+        /// Used only to compute the existing Telegram two-step check.
+        password: crate::SensitiveText,
+    },
     /// Show the final confirmation for a reviewed one-time Stars invoice.
     ReviewStarPayment(u64),
     /// Authorize the displayed Stars total for this confirmation session only.
@@ -5391,6 +5447,21 @@ pub enum ClientCommand {
         /// Install (with write-access consent) or remove action.
         action: crate::AttachMenuToggleAction,
     },
+    /// Fetch Telegram's regional verification policy.
+    CheckAgePolicy,
+    /// Request a fresh policy and message for a user-selected spoiler.
+    RevealRestricted {
+        /// Source conversation.
+        chat: ChatId,
+        /// Source message.
+        message_id: i64,
+    },
+    /// Continue from the displayed bot and minimum age.
+    AcceptAgeCheck,
+    /// Dismiss the verification prompt and retire pending launches.
+    CancelAgeCheck,
+    /// Reload server policy after the active verification bot signals completion.
+    AgeCheckEvent(i64),
     /// Opens the explicit Mini App launch permission prompt (validating URL & free-only rules).
     PromptMiniAppLaunch(crate::MiniAppLaunchRequest),
     /// Confirms the active permission prompt and launches the Mini App via Telegram RPC.
