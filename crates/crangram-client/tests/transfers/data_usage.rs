@@ -246,6 +246,10 @@ fn cache_retention_prunes_expired_media_blobs_refreshes_on_load_and_isolates_acc
             && snap.accounts.active_account == Some(ACCOUNT_B)
     }));
 
+    let chat = crangram_client::ChatId::Channel(55);
+    let shared_photo = crangram_client::storage::message_media_cache_key(chat, 20);
+    let unique_photo = crangram_client::storage::message_media_cache_key(chat, 21);
+    save_media(&shared_photo, b"photo").expect("B photo");
     save_media("acct_b_only_old", b"b-private").expect("save B only");
     record_media_timestamp("acct_b_only_old", three_days_ago);
     save_media("shared_ab_old", b"shared-payload").expect("save shared");
@@ -256,6 +260,25 @@ fn cache_retention_prunes_expired_media_blobs_refreshes_on_load_and_isolates_acc
     s.client.dispatch(ClientCommand::SwitchAccount(ACCOUNT_A));
     assert!(s.tick_until(|c| c.snapshot_ref().accounts.active_account == Some(ACCOUNT_A)));
 
+    s.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    save_media(&unique_photo, b"local").expect("A photo");
+    record_media_timestamp(&shared_photo, now);
+    let usage = s.client.storage_scan().measure();
+    assert_eq!(usage.account, Some(ACCOUNT_A));
+    assert!(
+        usage
+            .chats
+            .iter()
+            .any(|row| row.chat == chat && row.bytes == 5)
+    );
+    assert!(usage.shared_bytes >= 5);
+    s.client.dispatch(ClientCommand::ClearChatCache(chat));
+    assert_eq!(
+        load_media(&shared_photo).expect("lookup").as_deref(),
+        Some(b"photo".as_slice())
+    );
+    assert!(load_media(&unique_photo).expect("lookup").is_none());
+    s.client.dispatch(ClientCommand::OpenChat(None));
     save_media("acct_a_only_old", b"a-private").expect("save A only");
     record_media_timestamp("acct_a_only_old", three_days_ago);
     record_media_timestamp("shared_ab_old", three_days_ago);

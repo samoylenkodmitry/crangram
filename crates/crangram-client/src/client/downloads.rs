@@ -746,6 +746,10 @@ impl DocumentId {
         }
     }
 
+    pub(super) fn shared_with_account(self, owners: &storage::CacheReferences) -> bool {
+        owners.documents.contains(&self.0)
+    }
+
     pub(super) fn queued(self, c: &TelegramClient) -> bool {
         c.file_downloads.iter().any(|file| file.document == self)
     }
