@@ -25,6 +25,7 @@ use crate::{
 pub(crate) enum RouteControlSurface {
     VideoOverlay,
     AudioBar,
+    Call,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -48,7 +49,13 @@ fn route_kind_label(kind: MediaRouteKind) -> &'static str {
 
 #[composable]
 pub(crate) fn MediaRouteControl(surface: RouteControlSurface, palette: CrangramPalette) {
-    let state = rememberMediaRouteState().value();
+    let mut state = rememberMediaRouteState().value();
+    if surface == RouteControlSurface::Call {
+        state.routes.retain(|r| !r.kind.is_remote());
+        if !state.picker_supported && state.routes.is_empty() {
+            return;
+        }
+    }
     let sheet_open = rememberMutableStateOf(|| false);
     let is_remote = state
         .active
@@ -56,6 +63,19 @@ pub(crate) fn MediaRouteControl(surface: RouteControlSurface, palette: CrangramP
         .is_some_and(|route| route.kind.is_remote());
 
     match surface {
+        RouteControlSurface::Call => {
+            let label = state.active.as_ref().map_or_else(
+                || "Choose audio output".to_owned(),
+                |device| format!("Output · {}", device.name),
+            );
+            PillButton(
+                label,
+                palette.surface_elevated,
+                palette.accent_text,
+                Modifier::empty().test_tag("call-output-picker"),
+                move || sheet_open.set(true),
+            );
+        }
         RouteControlSurface::VideoOverlay => {
             let dark_pill = Color::from_rgba_u8(255, 255, 255, 28);
             let light_fg = Color::from_rgb_u8(245, 248, 252);

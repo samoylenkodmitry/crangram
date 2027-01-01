@@ -86,6 +86,10 @@ pub(super) fn BroadcastPlayer(
         if floating {
             return;
         }
+        crate::media_route_controls::MediaRouteControl(
+            crate::media_route_controls::RouteControlSurface::Call,
+            palette,
+        );
         PillButton(
             "Stop watching".into(),
             palette.surface_elevated,

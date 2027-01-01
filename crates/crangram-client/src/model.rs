@@ -3196,6 +3196,8 @@ pub enum ClientCommand {
     ToggleCallSpeaker,
     /// Selects a specific call audio output route (`Earpiece`, `Speaker`, `Headset`, `Bluetooth`, `C03`).
     SetCallAudioRoute(crate::CallAudioRoute),
+    /// Refresh the actual call route after the operating system reports an output change.
+    CallOutputChanged,
     /// Rebinds call media transport and probes ICE/reflectors after a network change (`C03`).
     TriggerCallNetworkHandoff,
     /// Toggles local camera video transmission during an active call.

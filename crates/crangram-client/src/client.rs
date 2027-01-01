@@ -3120,6 +3120,7 @@ impl TelegramClient {
             ClientCommand::HangupCall => voip::handle_hangup_call(self),
             ClientCommand::ToggleCallMute => voip::handle_toggle_call_mute(self),
             ClientCommand::ToggleCallSpeaker => voip::handle_toggle_call_speaker(self),
+            ClientCommand::CallOutputChanged => voip::output_changed(self),
             ClientCommand::SetCallAudioRoute(route) => {
                 voip::handle_set_call_audio_route(self, route);
             }

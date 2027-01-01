@@ -295,6 +295,15 @@ pub(crate) struct CallUiState {
     active_endpoint: Option<EndpointKind>,
 }
 
+fn take_call_audio(c: &mut TelegramClient) {
+    super::voice_recorder::handle_pause(c);
+    c.voice_player.stop(&mut c.audio);
+    if c.group_call.broadcast.is_some() {
+        super::broadcast::cancel(c);
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
+}
+
 pub(crate) fn handle_start_call(
     c: &mut TelegramClient,
     user_id: i64,
@@ -313,6 +322,7 @@ pub(crate) fn handle_start_call(
     } else {
         c.users.get(&user_id).map_or(0, |u| u.access_hash)
     };
+    take_call_audio(c);
     c.pending_call_request = Some((user_id, resolved_hash, peer_name, media));
     c.send_rpc_tracked(&functions::phone::GetCallConfig, PendingRpc::GetCallConfig);
     secret::request_dh_config(c);
@@ -375,6 +385,7 @@ pub(crate) fn handle_accept_call(c: &mut TelegramClient) {
     let action_res = c.active_call.as_mut().map(|call| call.session.accept());
     match action_res {
         Some(Ok(action)) => {
+            take_call_audio(c);
             if let Some(ref mut call) = c.active_call
                 && call.local_video_active
                 && let Some(banner) = ensure_call_camera_started(call)
@@ -477,23 +488,74 @@ pub(crate) fn handle_call_ui_event(c: &mut TelegramClient, event: CallUiEvent) {
 }
 
 pub(crate) fn handle_toggle_call_speaker(c: &mut TelegramClient) {
-    if let Some(ref mut call) = c.active_call {
-        let next_speaker = !call.session.metrics(unix_time_ms()).speaker;
-        call.session.set_speaker(next_speaker);
-        call.audio_route = if next_speaker {
-            CallAudioRoute::Speaker
-        } else {
-            CallAudioRoute::Earpiece
-        };
+    let Some(call) = &c.active_call else {
+        return;
+    };
+    let next = if call.session.metrics(unix_time_ms()).speaker {
+        CallAudioRoute::Earpiece
+    } else {
+        CallAudioRoute::Speaker
+    };
+    handle_set_call_audio_route(c, next);
+}
+
+fn apply_output(c: &mut TelegramClient, route: CallAudioRoute) {
+    if let Some(call) = &mut c.active_call
+        && call.audio_route != route
+    {
+        call.audio_route = route;
+        call.session.set_speaker(route == CallAudioRoute::Speaker);
         c.mark_dirty_slices(DirtySlices::CALL);
     }
 }
 
+pub(super) fn output_changed(c: &mut TelegramClient) {
+    use cranpose_services::MediaRouteKind;
+    match cranpose_services::media_route_state()
+        .active
+        .map(|r| r.kind)
+    {
+        Some(MediaRouteKind::Bluetooth) => apply_output(c, CallAudioRoute::Bluetooth),
+        Some(MediaRouteKind::Headphones) => apply_output(c, CallAudioRoute::Headset),
+        Some(MediaRouteKind::LocalSpeaker) => apply_output(c, CallAudioRoute::Speaker),
+        _ => apply_output(c, CallAudioRoute::Earpiece),
+    }
+}
+
 pub(crate) fn handle_set_call_audio_route(c: &mut TelegramClient, route: CallAudioRoute) {
-    if let Some(ref mut call) = c.active_call {
-        call.audio_route = route;
-        call.session.set_speaker(route == CallAudioRoute::Speaker);
-        c.mark_dirty_slices(DirtySlices::CALL);
+    use cranpose_services::{
+        MediaRouteKind, media_route_state, select_media_route, show_media_route_picker,
+    };
+    if c.active_call.is_none() {
+        return;
+    }
+    let state = media_route_state();
+    if state.routes.is_empty() && !state.picker_supported && state.active.is_none() {
+        // Some hosts expose only a route preference, with no device feedback.
+        apply_output(c, route);
+        c.status_banner = Some("Choose the output in system sound settings.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let mut candidates = state.routes.iter().filter(|item| {
+        matches!(
+            (route, item.kind),
+            (CallAudioRoute::Speaker, MediaRouteKind::LocalSpeaker)
+                | (CallAudioRoute::Headset, MediaRouteKind::Headphones)
+                | (CallAudioRoute::Bluetooth, MediaRouteKind::Bluetooth)
+        )
+    });
+    // Let the user resolve ambiguous devices or choose a receiver in the native picker.
+    if let (Some(device), None) = (candidates.next(), candidates.next())
+        && (device.active || select_media_route(&device.id).is_ok())
+    {
+        output_changed(c);
+        return;
+    }
+    if !state.picker_supported || show_media_route_picker().is_err() {
+        c.status_banner =
+            Some("That call output is unavailable. Check system sound settings.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
     }
 }
 
