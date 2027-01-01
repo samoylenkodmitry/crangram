@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use crangram_client::{ChatId, DialogSummary, FolderRule, FolderTagColor, MAX_FOLDER_TITLE_CHARS};
+use crangram_client::{
+    ChatId, DialogSummary, FolderLimits, FolderRule, FolderTagColor, MAX_FOLDER_TITLE_CHARS,
+};
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
@@ -46,6 +48,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                 .as_ref()
                 .is_some_and(|profile| profile.premium)
         });
+    let limits = dialogs_slice.folder_editor.limits;
     let rules = dialogs_slice.folder_rules;
     let editor = dialogs_slice.folder_editor;
     let all_dialogs = dialogs_slice.dialogs;
@@ -155,8 +158,12 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                 FolderEditorForm(
                                     draft,
                                     Arc::clone(&dialogs_col),
-                                    editor_col.busy,
-                                    premium && editor_col.tags_enabled,
+                                    FolderFormSettings {
+                                        busy: editor_col.busy,
+                                        colors_enabled: premium && editor_col.tags_enabled,
+                                        limits,
+                                        rules: Arc::clone(&rules_col),
+                                    },
                                     palette,
                                     move || editing.set(None),
                                     move |saved| {
@@ -186,6 +193,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                 FolderListSection(
                                     Arc::clone(&rules_col),
                                     FolderListSettings {
+                                        limits,
                                         busy: editor_col.busy,
                                         default_folder_id,
                                         all_chats_position: premium
@@ -215,6 +223,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
 
 #[derive(Clone, Copy)]
 struct FolderListSettings {
+    limits: FolderLimits,
     busy: bool,
     default_folder_id: Option<i32>,
     all_chats_position: Option<usize>,
@@ -230,17 +239,31 @@ fn FolderListSection(
     on_edit: impl Fn(FolderRule) + 'static,
 ) {
     let FolderListSettings {
+        limits,
         busy,
         default_folder_id,
         all_chats_position,
     } = settings;
     let edit_cb = std::rc::Rc::new(on_edit);
     let create_cb = std::rc::Rc::clone(&edit_cb);
+    let can_create = limits.can_create(rules.len());
+    if let Some(max) = limits.folders {
+        let label = if can_create {
+            format!("{} of {max} folders", rules.len())
+        } else {
+            format!("Folder limit reached · {} of {max}", rules.len())
+        };
+        Text(
+            label,
+            Modifier::empty().test_tag("folder-capacity"),
+            text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
+        );
+    }
     PillButtonEnabled(
         "Create new folder".to_owned(),
         palette.accent,
         palette.text_on_accent,
-        !busy,
+        !busy && can_create,
         Modifier::empty()
             .fill_max_width()
             .test_tag("folder-create-btn"),
@@ -548,16 +571,29 @@ fn TagColors(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalette
     );
 }
 
+#[derive(Clone)]
+struct FolderFormSettings {
+    busy: bool,
+    colors_enabled: bool,
+    limits: FolderLimits,
+    rules: Arc<[FolderRule]>,
+}
+
 #[composable]
 fn FolderEditorForm(
     initial: FolderRule,
     dialogs: Arc<[DialogSummary]>,
-    busy: bool,
-    colors_enabled: bool,
+    settings: FolderFormSettings,
     palette: CrangramPalette,
     on_cancel: impl Fn() + 'static,
     on_save: impl Fn(FolderRule) + 'static,
 ) {
+    let FolderFormSettings {
+        busy,
+        colors_enabled,
+        limits,
+        rules,
+    } = settings;
     let title_state = remember(|| TextFieldState::new(initial.title.clone())).with(|s| *s);
     let draft = rememberMutableStateOf(move || initial);
     let active_bucket = rememberMutableStateOf(|| PeerBucket::Include);
@@ -568,7 +604,15 @@ fn FolderEditorForm(
     let title_text = title_state.text();
     let trimmed_len = title_text.trim().chars().count();
     let title_valid = trimmed_len > 0 && trimmed_len <= MAX_FOLDER_TITLE_CHARS;
-    let can_save = !busy && title_valid && current.has_inclusion();
+    let previous = rules.iter().find(|r| r.id == current.id);
+    let issue = if current.id == 0 && !limits.can_create(rules.len()) {
+        Some("The account has reached its chat folder limit.".to_owned())
+    } else if current.id != 0 && previous.is_none() {
+        Some("This folder was deleted on another device.".to_owned())
+    } else {
+        limits.violation(&current, previous)
+    };
+    let can_save = !busy && title_valid && current.has_inclusion() && issue.is_none();
 
     Text(
         format!("Folder name ({trimmed_len}/{MAX_FOLDER_TITLE_CHARS})"),
@@ -663,6 +707,33 @@ fn FolderEditorForm(
     let pinned_count = current.pinned_peers.len();
     let include_count = current.include_peers.len();
     let exclude_count = current.exclude_peers.len();
+    let mut usage = Vec::new();
+    if let Some(max) = limits.pins {
+        usage.push(format!("{pinned_count}/{max} pinned"));
+    }
+    if let Some(max) = limits.chats {
+        usage.push(format!(
+            "{}/{max} included with pins",
+            pinned_count + include_count
+        ));
+        if !current.is_chatlist {
+            usage.push(format!("{exclude_count}/{max} excluded"));
+        }
+    }
+    if !usage.is_empty() {
+        Text(
+            usage.join(" · "),
+            Modifier::empty().test_tag("folder-peer-capacity"),
+            text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
+        );
+    }
+    if let Some(message) = issue {
+        Text(
+            message,
+            Modifier::empty().test_tag("folder-limit-error"),
+            text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+        );
+    }
     let is_chatlist = current.is_chatlist;
     Row(
         Modifier::empty().fill_max_width(),

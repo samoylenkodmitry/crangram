@@ -153,7 +153,13 @@ pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
         return;
     }
 
-    let id = if rule.id == 0 {
+    let limits = c.folder_editor.limits;
+    let creating = rule.id == 0;
+    let id = if creating {
+        if !limits.can_create(c.dialog_filters.len()) {
+            set_error(c, "The account has reached its chat folder limit.");
+            return;
+        }
         let Some(next) = allocate_folder_id(c) else {
             set_error(c, "No free chat folder slots remain");
             return;
@@ -169,12 +175,21 @@ pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
         set_error(c, "Folder colors require Premium and enabled folder tags");
         return;
     }
-    if let Some(existing) = c.dialog_filters.iter().find(|f| f.id() == id) {
+    let before = if creating {
+        rule.appearance.tag_color = None;
+        crate::folders::FolderUsage::default()
+    } else if let Some(existing) = c.dialog_filters.iter().find(|f| f.id() == id) {
         rule.preserve_appearance(existing);
         rule.is_chatlist = matches!(existing, crate::updates::DialogFilterRule::Chatlist { .. });
         rule.normalize();
+        crate::folders::FolderUsage::from(existing)
     } else {
-        rule.appearance.tag_color = None;
+        set_error(c, "This folder is no longer available.");
+        return;
+    };
+    if let Some(error) = limits.check_usage(&rule, before) {
+        set_error(c, error);
+        return;
     }
 
     if let Some(tag) = tag {
@@ -394,6 +409,7 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.active_folder_id = 0;
     c.folder_manually_selected = false;
     c.folder_editor = crate::FolderEditorState::default();
+    c.folder_plans = super::account_limits::FolderPlans::default();
     c.folder_peer_cache.clear();
 }
 

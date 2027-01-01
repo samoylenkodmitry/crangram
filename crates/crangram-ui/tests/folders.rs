@@ -254,7 +254,9 @@ fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
     for (premium, enabled) in [(false, true), (true, false), (true, true)] {
         let commands = Rc::new(RefCell::new(Vec::new()));
         let log = Rc::clone(&commands);
-        let mut robot = render(labeled_folders(premium, enabled), move |cmd| {
+        let mut snapshot = labeled_folders(premium, enabled);
+        snapshot.folder_editor.limits.folders = Some(if premium { 7 } else { 3 });
+        let mut robot = render(snapshot, move |cmd| {
             log.borrow_mut().push(cmd);
         });
         support::open_settings(&mut robot);
@@ -263,6 +265,18 @@ fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
         assert!(robot.find_by_tag("settings-folders").click());
         robot.wait_for_motion();
         assert_eq!(robot.find_by_tag("folder-tags-toggle").exists(), premium);
+        assert!(
+            commands
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::LoadAccountLimits))
+        );
+        let usage = if premium {
+            "3 of 7 folders"
+        } else {
+            "Folder limit reached · 3 of 3"
+        };
+        robot.find_by_text(usage).assert_exists();
         if !enabled {
             assert!(robot.find_by_tag("folder-tags-toggle").click());
             robot.wait_for_motion();

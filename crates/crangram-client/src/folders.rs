@@ -337,9 +337,108 @@ impl FolderRule {
     }
 }
 
+/// Telegram's folder quotas for a single plan. Unknown quotas leave the decision to Telegram.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderLimits {
+    /// Number of server filters, excluding All Chats and Archive.
+    pub folders: Option<usize>,
+    /// Number of explicitly included chats or excluded chats per list.
+    pub chats: Option<usize>,
+    /// Number of pinned peers inside one filter.
+    pub pins: Option<usize>,
+}
+
+#[derive(Default)]
+pub(crate) struct FolderUsage {
+    pins: usize,
+    included: usize,
+    excluded: usize,
+}
+
+impl From<&FolderRule> for FolderUsage {
+    fn from(rule: &FolderRule) -> Self {
+        Self {
+            pins: rule.pinned_peers.len(),
+            included: rule.pinned_peers.len() + rule.include_peers.len(),
+            excluded: rule.exclude_peers.len(),
+        }
+    }
+}
+
+impl From<&DialogFilterRule> for FolderUsage {
+    fn from(rule: &DialogFilterRule) -> Self {
+        let (pins, included, excluded) = match rule {
+            DialogFilterRule::Filter {
+                pinned_peers,
+                include_peers,
+                exclude_peers,
+                ..
+            } => (pinned_peers, include_peers, exclude_peers.len()),
+            DialogFilterRule::Chatlist {
+                pinned_peers,
+                include_peers,
+                ..
+            } => (pinned_peers, include_peers, 0),
+        };
+        Self {
+            pins: pins.len(),
+            included: pins.len() + included.len(),
+            excluded,
+        }
+    }
+}
+
+impl FolderLimits {
+    pub(crate) fn parse(fields: &[types::JsonObjectValue], plan: &str) -> Self {
+        let read = |prefix: &str| {
+            crate::account_limits::quota(fields, &format!("{prefix}_{plan}"))
+                .and_then(|n| usize::try_from(n).ok())
+        };
+        Self {
+            folders: read("dialog_filters_limit"),
+            chats: read("dialog_filters_chats_limit"),
+            pins: read("dialogs_folder_pinned_limit"),
+        }
+    }
+
+    /// Whether another folder may be created without exceeding a known limit.
+    #[must_use]
+    pub fn can_create(self, count: usize) -> bool {
+        self.folders.is_none_or(|max| count < max)
+    }
+
+    /// Explains a limit exceeded by a normalized change. A downgrade must still
+    /// allow renaming folders and removing peers from an over-limit list.
+    #[must_use]
+    pub fn violation(self, rule: &FolderRule, previous: Option<&FolderRule>) -> Option<String> {
+        self.check_usage(rule, previous.map(FolderUsage::from).unwrap_or_default())
+    }
+
+    pub(crate) fn check_usage(self, rule: &FolderRule, old: FolderUsage) -> Option<String> {
+        let current = FolderUsage::from(rule);
+        for (name, max, count, prior) in [
+            ("pins", self.pins, current.pins, old.pins),
+            ("included chats", self.chats, current.included, old.included),
+            ("excluded chats", self.chats, current.excluded, old.excluded),
+        ] {
+            if let Some(max) = max
+                && count > max
+                && count > prior
+            {
+                return Some(format!(
+                    "This folder has {count} {name}. Your account allows {max}."
+                ));
+            }
+        }
+        None
+    }
+}
+
 /// Async status of folder create/edit/delete/reorder requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderEditorState {
+    /// Quotas for the signed-in user. Unknown values defer to Telegram.
+    pub limits: FolderLimits,
     /// Number of custom filters before Telegram's All Chats tab. Archive is local.
     pub all_chats_position: usize,
     /// Confirmed account setting from Telegram. A pending toggle leaves it unchanged.
