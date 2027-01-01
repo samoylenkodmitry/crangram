@@ -2,7 +2,10 @@
 
 use std::cell::RefCell;
 
-use crangram_client::model::{ExportContent, MediaExport, PhotoDestination};
+use crangram_client::{
+    client::{ArchiveOutcome, ArchiveSave},
+    model::{ClientCommand, ExportContent, MediaExport, PhotoDestination},
+};
 use cranpose::prelude::{
     SaveDocumentRequest, composable, rememberExportFileLauncher, rememberSaveDocumentLauncher,
     write_all,
@@ -10,7 +13,16 @@ use cranpose::prelude::{
 use cranpose_coroflow::{CollectFlow, Handle, rememberCoroutineScope, rememberHandle};
 use cranpose_services::{ShareContent, ShareSheet, local_share_sheet};
 
-use crate::{data::AppServices, widgets::mime_from_file_name};
+use crate::{
+    data::{AppServices, TelegramRepository},
+    widgets::mime_from_file_name,
+};
+
+fn finish(telegram: &TelegramRepository, archive: Option<ArchiveSave>, outcome: ArchiveOutcome) {
+    if let Some(save) = archive {
+        telegram.dispatch(ClientCommand::FinishArchiveSave(save, outcome));
+    }
+}
 
 pub(crate) fn share_photo(sheet: &dyn ShareSheet, file_name: String, bytes: &[u8]) {
     let mime = mime_from_file_name(&file_name);
@@ -30,12 +42,22 @@ pub(crate) fn SaveExportedFiles(services: Handle<AppServices>) {
     let saved = rememberHandle(Saved::default);
     let scope = rememberCoroutineScope();
     let save_bytes = rememberSaveDocumentLauncher("crangram.export-media", move |result| {
-        let (Ok(Some(sink)), Some(export)) = (result, saved.get().0.take()) else {
+        let Some(export) = saved.get().0.take() else {
             return;
         };
         let telegram = services.get().telegram.clone();
+        let archive = export.archive_save();
+        let sink = match result {
+            Ok(Some(sink)) => sink,
+            Ok(None) => return finish(&telegram, archive, ArchiveOutcome::Cancelled),
+            Err(err) => {
+                log::warn!("failed to open export destination: {err}");
+                return finish(&telegram, archive, ArchiveOutcome::Failed);
+            }
+        };
         scope.get().launch(async move {
             if !telegram.can_export(&export) {
+                finish(&telegram, archive, ArchiveOutcome::Blocked);
                 return;
             }
             let bytes = match export.content {
@@ -43,9 +65,14 @@ pub(crate) fn SaveExportedFiles(services: Handle<AppServices>) {
                 ExportContent::Gallery(photo, PhotoDestination::Save) => photo.original,
                 _ => return,
             };
-            if let Err(err) = write_all(&sink, bytes.to_vec()).await {
-                log::warn!("failed to write exported media: {err}");
-            }
+            let outcome = match write_all(&sink, bytes.to_vec()).await {
+                Ok(_) => ArchiveOutcome::Saved,
+                Err(err) => {
+                    log::warn!("failed to write exported media: {err}");
+                    ArchiveOutcome::Failed
+                }
+            };
+            finish(&telegram, archive, outcome);
         });
     });
     let save_file = rememberExportFileLauncher("crangram.export-file", move |result| {
@@ -57,10 +84,18 @@ pub(crate) fn SaveExportedFiles(services: Handle<AppServices>) {
     CollectFlow((), services.get().telegram.exports(), move |export| {
         if save_bytes.is_in_flight() || save_file.is_in_flight() {
             log::warn!("a Save dialog is open already");
-            return;
+            return finish(
+                &services.get().telegram,
+                export.archive_save(),
+                ArchiveOutcome::Failed,
+            );
         }
         if !services.get().telegram.can_export(&export) {
-            return;
+            return finish(
+                &services.get().telegram,
+                export.archive_save(),
+                ArchiveOutcome::Blocked,
+            );
         }
         if let ExportContent::Gallery(photo, PhotoDestination::Share) = &export.content {
             share_photo(sheet.as_ref(), export.file_name, &photo.original);

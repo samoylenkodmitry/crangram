@@ -290,7 +290,7 @@ fn AccountExportSection(
                 } => {
                     Text(
                         format!(
-                            "Ready: {file_name} ({bytes_len} B · {exported_messages} msgs · {protected_omitted} protected omitted)"
+                            "{file_name} ({bytes_len} B · {exported_messages} messages · {protected_omitted} omitted)"
                         ),
                         Modifier::empty().test_tag("export-completed"),
                         text_style(12.0, FontWeight::MEDIUM, palette.accent_text),

@@ -22,6 +22,7 @@ mod community_discovery;
 mod contact_policy;
 mod contacts_manage;
 mod data_portability;
+pub use data_portability::{ArchiveOutcome, ArchiveSave};
 mod data_usage;
 mod deep_link_preview;
 mod devices;
@@ -4488,6 +4489,9 @@ impl TelegramClient {
             ClientCommand::CancelAccountDataExport => {
                 data_portability::handle_cancel_export(self);
             }
+            ClientCommand::FinishArchiveSave(save, result) => {
+                data_portability::finish_save(self, save, result);
+            }
             ClientCommand::CheckHistoryImport(draft) => {
                 data_portability::handle_check_history_import(self, draft);
             }
@@ -5084,7 +5088,13 @@ impl TelegramClient {
             .as_ref()
             .is_some_and(|export| !self.can_export(export))
         {
-            self.pending_export = None;
+            if let Some(save) = self
+                .pending_export
+                .take()
+                .and_then(|export| export.archive_save())
+            {
+                data_portability::finish_save(self, save, ArchiveOutcome::Blocked);
+            }
             self.mark_dirty_slices(DirtySlices::EXPORT);
         }
         composer_card::discard_inactive(self);

@@ -5520,6 +5520,8 @@ pub enum ClientCommand {
     StartAccountDataExport(crate::AccountExportOptions),
     /// Cancels an active local account data export job.
     CancelAccountDataExport,
+    /// Applies the platform outcome only to the matching archive.
+    FinishArchiveSave(crate::client::ArchiveSave, crate::client::ArchiveOutcome),
     /// Checks a chat transcript and destination peer for Telegram history import (`E10`).
     CheckHistoryImport(crate::HistoryImportDraft),
     /// Confirms and uploads a checked chat transcript to initialize and start import.
