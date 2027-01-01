@@ -2,7 +2,7 @@
 
 pub(super) mod search;
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use crangram_tl::{
     TlDeserialize, TlFunction,
@@ -36,6 +36,8 @@ pub(super) struct Session {
     pub(super) view: Arc<Discussion>,
     endpoint: Option<DiscussionPeer>,
     pending: Option<i64>,
+    // An older page or search reply can arrive after a deletion in this group.
+    removed: HashSet<i64>,
     alert: Option<crate::NotificationLink>,
 }
 
@@ -96,6 +98,23 @@ fn request(c: &mut TelegramClient, rpc: &impl TlFunction, kind: Request) {
     }
 }
 
+fn reply_parent(action: &DiscussionAction) -> Option<i64> {
+    match action {
+        DiscussionAction::SendRich { reply_to_id, .. }
+        | DiscussionAction::SendVoice { reply_to_id }
+        | DiscussionAction::SendExistingDocument { reply_to_id, .. } => *reply_to_id,
+        DiscussionAction::OpenAlbum { reply }
+        | DiscussionAction::SendAttachment {
+            options: crate::AttachmentOptions { reply, .. },
+            ..
+        } => reply.as_ref().map(|parent| parent.message_id),
+        DiscussionAction::SendRoundVideo(video) => {
+            video.reply.as_ref().map(|parent| parent.message_id)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action: DiscussionAction) {
     if c.active_chat != Some(ChatId::Channel(target.channel_id)) {
         return;
@@ -138,6 +157,18 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         }
         return;
     };
+    if let Some(parent) = reply_parent(&action)
+        && (session.removed.contains(&parent)
+            || i32::try_from(parent)
+                .ok()
+                .is_none_or(|id| id <= 0 || !sync::available(c, endpoint.group_chat(), id)))
+    {
+        fail(
+            c,
+            "This comment is unavailable. Cancel the reply or choose another comment.".into(),
+        );
+        return;
+    }
     match action {
         DiscussionAction::Refresh => refresh(c, endpoint),
         DiscussionAction::Latest => load_page(c, endpoint, PageSpan::Latest),
@@ -146,7 +177,13 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 && message > 0
                 && !session.view.messages.iter().any(|m| m.id == id)
             {
-                load_page(c, endpoint, PageSpan::Around(message));
+                if session.removed.contains(&id)
+                    || !sync::available(c, endpoint.group_chat(), message)
+                {
+                    fail(c, unavailable(false));
+                } else {
+                    load_page(c, endpoint, PageSpan::Around(message));
+                }
             }
         }
         DiscussionAction::Older if session.view.has_older => {
@@ -346,6 +383,7 @@ fn begin(c: &mut TelegramClient, target: DiscussionTarget, alert: Option<crate::
         }),
         endpoint: None,
         pending: None,
+        removed: HashSet::new(),
         alert,
     });
 }
@@ -465,6 +503,14 @@ fn load_page(c: &mut TelegramClient, endpoint: DiscussionPeer, span: PageSpan) {
     }
 }
 
+fn unavailable(from_alert: bool) -> String {
+    if from_alert {
+        "This comment is unavailable.".into()
+    } else {
+        "The quoted message is unavailable.".into()
+    }
+}
+
 pub(super) fn on_result(c: &mut TelegramClient, kind: Request, body: &[u8], now_ms: u64) {
     let Some(session) = &mut c.discussion else {
         return;
@@ -495,15 +541,7 @@ pub(super) fn on_result(c: &mut TelegramClient, kind: Request, body: &[u8], now_
             let result = apply_page(c, body, span);
             if result.is_none() && matches!(span, PageSpan::Around(_)) {
                 let from_alert = c.discussion.as_mut().and_then(|s| s.alert.take()).is_some();
-                fail(
-                    c,
-                    if from_alert {
-                        "This comment is unavailable."
-                    } else {
-                        "The quoted message is unavailable."
-                    }
-                    .into(),
-                );
+                fail(c, unavailable(from_alert));
                 return;
             }
             result
@@ -576,6 +614,16 @@ fn resolve(
         search::start(c, crate::ChatQuery::default());
     }
     let session = c.discussion.as_mut()?;
+    if session.view.group_chat != Some(group_chat) {
+        session.removed.clear();
+    }
+    if endpoint
+        .root
+        .is_some_and(|root| session.removed.contains(&i64::from(root)))
+    {
+        close(c);
+        return None;
+    }
     session.endpoint = Some(endpoint);
     let view = Arc::make_mut(&mut session.view);
     view.group_chat = Some(group_chat);
@@ -612,6 +660,7 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
     let endpoint = c.discussion.as_ref()?.endpoint?;
     let now = unix_time_secs() as i32;
 
+    let mut count = count;
     let mut page = Vec::with_capacity(messages.len());
     for msg in &messages {
         if matches!(span, PageSpan::Around(_)) && !endpoint.contains(msg) {
@@ -620,13 +669,19 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         let Some(mut extracted) = crate::client::sync::visible_message(c, msg, now) else {
             continue;
         };
-        super::chat_settings::record_own_protection(c, &extracted);
         let Ok(id) = i32::try_from(extracted.message.id) else {
             continue;
         };
         if extracted.chat != endpoint.group_chat() || Some(id) == endpoint.root || id <= 0 {
             continue;
         }
+        let removed = &c.discussion.as_ref()?.removed;
+        if removed.contains(&extracted.message.id) {
+            count = count.saturating_sub(1);
+            continue;
+        }
+        clear_removed_parent(&mut extracted.message, |parent| removed.contains(&parent));
+        super::chat_settings::record_own_protection(c, &extracted);
         if let enums::Message::Message(m) = msg {
             if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
                 c.pending_webpages
@@ -691,7 +746,10 @@ pub(super) fn on_message(
     let Some(endpoint) = session.endpoint.filter(|ep| ep.contains(raw)) else {
         return;
     };
-    if item.id <= 0 || endpoint.root.is_some_and(|root| i64::from(root) == item.id) {
+    if item.id <= 0
+        || session.removed.contains(&item.id)
+        || endpoint.root.is_some_and(|root| i64::from(root) == item.id)
+    {
         return;
     }
     let position = session
@@ -702,6 +760,7 @@ pub(super) fn on_message(
         return;
     }
     let mut row = item.clone();
+    clear_removed_parent(&mut row, |parent| session.removed.contains(&parent));
     let view = Arc::make_mut(&mut session.view);
     match position {
         Ok(index) => {
@@ -744,6 +803,33 @@ pub(super) fn on_media_sent(c: &mut TelegramClient, chat: ChatId) {
     }
 }
 
+pub(super) fn remember_deleted(
+    c: &mut TelegramClient,
+    channel_id: i64,
+    ids: impl Iterator<Item = i64>,
+) {
+    if let Some(session) = &mut c.discussion
+        && session.view.group_chat == Some(ChatId::Channel(channel_id))
+    {
+        session.removed.extend(ids.filter(|&id| id > 0));
+    }
+}
+
+fn clear_removed_parent(row: &mut ChatMessage, deleted: impl Fn(i64) -> bool) -> bool {
+    // A quote from another chat can share its numeric id with a deleted comment.
+    if row.reply_to_id.is_some_and(deleted)
+        && row
+            .reply_preview
+            .as_ref()
+            .is_none_or(|reply| reply.source.is_none())
+    {
+        row.reply_to_id = None;
+        row.reply_preview = None;
+        return true;
+    }
+    false
+}
+
 pub(super) fn on_delete(c: &mut TelegramClient, channel_id: i64, removed: impl Fn(i64) -> bool) {
     let Some(session) = &mut c.discussion else {
         return;
@@ -764,22 +850,10 @@ pub(super) fn on_delete(c: &mut TelegramClient, channel_id: i64, removed: impl F
 }
 
 pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
-    let Some(session) = &mut c.discussion else {
-        return;
-    };
-    let target = session.view.target;
-    if chat == ChatId::Channel(target.channel_id)
-        && target
-            .post_id
-            .is_some_and(|id| message_ids.contains(&i64::from(id)))
-    {
-        close(c);
-        return;
+    if let ChatId::Channel(channel_id) = chat {
+        remember_deleted(c, channel_id, message_ids.iter().copied());
+        on_delete(c, channel_id, |id| message_ids.contains(&id));
     }
-    if session.view.group_chat != Some(chat) {
-        return;
-    }
-    remove_comments(c, |id| message_ids.contains(&id));
 }
 
 fn remove_comments(c: &mut TelegramClient, deleted: impl Fn(i64) -> bool) {
@@ -788,6 +862,22 @@ fn remove_comments(c: &mut TelegramClient, deleted: impl Fn(i64) -> bool) {
     };
     let view = Arc::make_mut(&mut session.view);
     let target = view.target;
+    let mut changed = false;
+    if let Some(pending) = session.pending
+        && let Some(PendingRpc::Discussion(Request::Page(PageSpan::Around(id)))) =
+            c.pending_rpcs.get(&pending)
+        && deleted(i64::from(*id))
+    {
+        c.pending_rpcs.remove(&pending);
+        session.pending = None;
+        view.status = DiscussionStatus::Failed(unavailable(session.alert.take().is_some()));
+        changed = true;
+    }
+    // Notification jumps set focus even when the search pane has never opened.
+    if view.search_focus.is_some_and(&deleted) {
+        view.search_focus = None;
+        changed = true;
+    }
     let mut outside_window = 0;
     if let Some(search) = &mut view.search {
         let before = search.hits.len();
@@ -806,27 +896,35 @@ fn remove_comments(c: &mut TelegramClient, deleted: impl Fn(i64) -> bool) {
         });
         let matches_removed = before - search.hits.len();
         search.total_count = search.total_count.saturating_sub(matches_removed as u32);
-        if view.search_focus.is_some_and(&deleted) {
-            view.search_focus = None;
-        }
+        changed |= matches_removed > 0;
         c.pending_rpcs.retain(|_, rpc| {
             if let PendingRpc::DiscussionSearch(search::Request::Context(id)) = rpc
                 && deleted(i64::from(*id))
             {
                 search.phase = crate::model::SearchPhase::Ready;
+                changed = true;
                 return false;
             }
             true
         });
     }
     let before = view.messages.len();
-    view.messages.retain(|m| !deleted(m.id));
+    view.messages.retain_mut(|m| {
+        if deleted(m.id) {
+            return false;
+        }
+        changed |= clear_removed_parent(m, &deleted);
+        true
+    });
     let known = before - view.messages.len() + outside_window;
     if known > 0 {
         view.total = view.total.saturating_sub(known).max(view.messages.len());
         if let Some(info) = counter(c, target) {
             info.count = info.count.saturating_sub(known as u32);
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
+    }
+    if changed || known > 0 {
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }
 }

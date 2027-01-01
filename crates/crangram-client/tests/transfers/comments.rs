@@ -650,6 +650,43 @@ fn a_deleted_remote_match_disappears_before_the_reader_fetches_its_page() {
         .dispatch(command(DiscussionAction::ShowMatch(99)));
     app.client.tick();
     assert_eq!(lock(&log.pages).len(), 1);
+
+    // The in-memory server still returns 99 in its last page and search.
+    app.client.dispatch(command(DiscussionAction::Latest));
+    assert!(app.tick_until(|c| ids(&view(c)).contains(&i64::from(ROOT + COMMENTS))));
+    let latest = view(&app.client);
+    assert!(!ids(&latest).contains(&99));
+    assert_eq!(latest.total, COMMENTS as usize - 1);
+    app.client
+        .dispatch(command(DiscussionAction::Search("Text again".into())));
+    assert!(app.tick_until(|c| {
+        view(c)
+            .search
+            .as_ref()
+            .is_some_and(|search| search.phase == crangram_client::model::SearchPhase::Ready)
+    }));
+    assert!(
+        view(&app.client)
+            .search
+            .as_ref()
+            .is_some_and(|search| search.hits.is_empty())
+    );
+
+    // A pending composer must not silently send to the thread root instead.
+    app.client.dispatch(command(DiscussionAction::SendRich {
+        text: "Unsent reply".into(),
+        entities: Vec::new(),
+        reply_to_id: Some(99),
+        quote: None,
+        preview: crangram_client::LinkPreview::Automatic,
+        delivery_mode: crangram_client::SendDeliveryMode::Normal,
+    }));
+    app.client.tick();
+    assert!(
+        matches!(&view(&app.client).status, DiscussionStatus::Failed(reason)
+        if reason.contains("unavailable"))
+    );
+    assert!(lock(&log.card).is_none());
 }
 
 fn deliver_comment(app: &mut SignedIn, id: i32, root: i32) {

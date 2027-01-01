@@ -358,6 +358,38 @@ fn resolve_dialog(c: &mut TelegramClient, link: NotificationLink, chat: ChatId) 
     .is_ok()
 }
 
+// A tap may still be waiting for a connection, peer or forwarded root
+// before the discussion session exists. Drop its lookup as well as the tap.
+pub(super) fn cancel_deleted(c: &mut TelegramClient, deleted: impl Fn(ChatId, i64) -> bool) {
+    let Some(link) = c.pending_notification else {
+        return;
+    };
+    let Target::Message { chat, id, scope } = link.target else {
+        return;
+    };
+    if c.session.user_id != Some(link.owner) || c.session.env != link.environment {
+        return;
+    }
+    if !deleted(chat, i64::from(id))
+        && !matches!(scope, MessageScope::Reply(root) if deleted(chat, i64::from(root)))
+    {
+        return;
+    }
+    c.pending_notification = None;
+    c.pending_rpcs.retain(|_, request| {
+        !matches!(
+            request,
+            super::PendingRpc::NotificationThread(active)
+                | super::PendingRpc::NotificationPeer(active)
+                | super::PendingRpc::InboxReply(active) if *active == link
+        )
+    });
+    if c.app_lock.admits_content() {
+        c.status_banner = Some("This message is no longer available.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
 fn unavailable(c: &mut TelegramClient) {
     c.pending_notification = None;
     c.status_banner = Some("This conversation is unavailable".into());
