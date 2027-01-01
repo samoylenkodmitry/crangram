@@ -162,6 +162,15 @@ pub(in crate::client) fn receive(c: &mut TelegramClient, request: Request, body:
                 && let Some(search) = Arc::make_mut(&mut session.view).search.as_mut()
             {
                 search.apply_page(hits, total);
+                // Preserve the server cursor when a stale page consists entirely of
+                // removed hits. The next page can still contain visible comments.
+                if !session.removed.is_empty() {
+                    let before = search.hits.len();
+                    Arc::make_mut(&mut search.hits)
+                        .retain(|hit| !session.removed.contains(&hit.message_id));
+                    let removed = before - search.hits.len();
+                    search.total_count = search.total_count.saturating_sub(removed as u32);
+                }
                 c.mark_dirty_slices(DirtySlices::DISCUSSION);
             } else {
                 fail(c, SearchPhase::Failed);

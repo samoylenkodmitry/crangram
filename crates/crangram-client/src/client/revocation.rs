@@ -7,6 +7,9 @@ use crate::ChatId;
 
 pub(super) fn messages(c: &mut TelegramClient, channel: Option<i64>, ids: &[i32]) {
     let ids: HashSet<_> = ids.iter().copied().map(i64::from).collect();
+    if let Some(channel) = channel {
+        super::discussion::remember_deleted(c, channel, ids.iter().copied());
+    }
     withdraw(c, channel, |id| ids.contains(&id));
 }
 
