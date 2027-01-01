@@ -47,6 +47,15 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
                 Submission::Restored(options)
             }
             outbox::Content::Document(file, mut attachment) => {
+                if matches!(file.stage, outbox::document::Stage::Scheduling) {
+                    // A process exit after dispatch leaves delivery uncertain. Never retry this send.
+                    if let Err(err) = outbox::document::remove(&c.session, chat, random_id) {
+                        log::warn!("failed to retire scheduled upload: {err}");
+                    }
+                    storage::discard_upload(&mut c.cached_media_keys, chat, random_id);
+                    c.status_banner = Some(super::scheduled_upload::UNCERTAIN.into());
+                    continue;
+                }
                 row.reply_preview = super::quote::restored_link(c, file.quote);
                 if matches!(file.stage, outbox::document::Stage::Uploading { .. }) {
                     row.delivery = DeliveryState::UploadPaused;

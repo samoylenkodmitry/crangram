@@ -5,7 +5,7 @@ mod document;
 pub(super) use document::pending_document;
 mod parts;
 mod paused;
-mod scheduled_upload;
+pub(super) mod scheduled_upload;
 pub(super) use paused::checkpoint;
 pub(super) use scheduled_upload::{interrupted_uploads, recover_upload};
 mod quote;
@@ -205,10 +205,13 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
     request.clear_draft = false;
     request.silent = delivery == SendDeliveryMode::Silent;
     if delivery.schedule_date().is_some() {
-        if !scheduled_upload::finish(c, chat, random_id, delivery, checkpoint) {
-            return;
-        }
-        super::scheduled::send_attachment(c, DraftTarget { chat, topic_id }, request, delivery);
+        scheduled_upload::submit(
+            c,
+            DraftTarget { chat, topic_id },
+            request,
+            delivery,
+            checkpoint,
+        );
         return;
     }
     let source = digest.map(|digest| {

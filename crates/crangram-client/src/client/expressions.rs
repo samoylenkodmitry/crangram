@@ -294,7 +294,10 @@ pub(super) fn send_edited_gif(
         !request.message.is_empty() && draft.placement == crate::CaptionPlacement::Above;
     request.effect = draft.effect_id;
     if draft.delivery.schedule_date().is_some() {
-        return super::scheduled::send_attachment(c, target, request, draft.delivery);
+        return match super::scheduled::send_attachment(c, target, request, draft.delivery) {
+            Ok(()) => DispatchFeedback::Handled,
+            Err(reason) => DispatchFeedback::rejected(c, reason),
+        };
     }
     request.silent = draft.delivery == crate::SendDeliveryMode::Silent;
     let pending = PendingRpc::SendMedia { chat, random_id };

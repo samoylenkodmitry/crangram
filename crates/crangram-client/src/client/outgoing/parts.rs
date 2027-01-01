@@ -82,7 +82,7 @@ impl Source {
     }
 }
 
-fn missing_part(error: &RpcErrorInfo) -> Option<i32> {
+pub(super) fn missing_part(error: &RpcErrorInfo) -> Option<i32> {
     let index = error
         .message
         .strip_prefix("FILE_PART_")?

@@ -798,14 +798,18 @@ pub(super) fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id
             secret::on_secret_send_error(c, sid, random_id);
         }
         other => {
-            if super::outgoing::discard(c, random_id)
+            if c.pending_random_ids
+                .get(&random_id)
                 .is_some_and(|pending| pending.is_scheduled_upload())
             {
-                c.status_banner =
-                    Some("The upload failed. The attachment was not scheduled.".into());
-                c.mark_dirty_slices(DirtySlices::BANNER);
+                super::outgoing::scheduled_upload::pause(
+                    c,
+                    random_id,
+                    "The upload failed. The attachment was not scheduled.".into(),
+                );
                 return;
             }
+            super::outgoing::discard(c, random_id);
             if let Some(list) = c.messages.get_mut(&other.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == random_id)
             {

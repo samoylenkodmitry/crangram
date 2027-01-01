@@ -6977,9 +6977,8 @@ impl TelegramClient {
                 scheduled::fail(self, req_msg_id, format_rpc_error(&error));
                 return;
             }
-            PendingRpc::ScheduleAttachment(..) => {
-                self.status_banner = Some(format_rpc_error(&error));
-                self.mark_dirty_slices(DirtySlices::BANNER);
+            PendingRpc::ScheduleAttachment(request) => {
+                outgoing::scheduled_upload::on_error(self, request, &error);
                 return;
             }
             PendingRpc::ScheduleText { request, .. } => {
