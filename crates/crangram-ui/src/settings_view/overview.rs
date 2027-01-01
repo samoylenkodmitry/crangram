@@ -376,6 +376,22 @@ fn PrivacyRows(ctx: SettingsContext, has_account: bool) {
                 .dispatch(crangram_client::ClientCommand::OpenPassport);
         },
     );
+    if has_account {
+        ActionRow(
+            GroupRow::new(
+                IconKind::Line(LineIcon::Key),
+                "Age verification",
+                "settings-age-check",
+            ),
+            palette,
+            move || {
+                services
+                    .get()
+                    .telegram
+                    .dispatch(crangram_client::ClientCommand::CheckAgePolicy);
+            },
+        );
+    }
     ActionRow(
         GroupRow::new(
             IconKind::Line(LineIcon::Globe),

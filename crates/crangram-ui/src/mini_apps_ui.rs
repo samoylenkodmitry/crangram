@@ -66,7 +66,12 @@ pub(crate) fn MiniAppsSlot(
         });
         let state = vm.get().state().collectAsStateWithLifecycle().get();
 
-        if let Some(prompt) = state.permission_prompt {
+        if !matches!(
+            state.age_check,
+            crangram_client::AgeCheck::Closed | crangram_client::AgeCheck::Active(_)
+        ) {
+            AgeCheckDialog(state.age_check, vm, palette);
+        } else if let Some(prompt) = state.permission_prompt {
             let activity = if state.launching {
                 LaunchActivity::Launching
             } else {
@@ -89,6 +94,96 @@ pub(crate) fn MiniAppsSlot(
             MinimizedMiniAppsTray(state.minimized_sessions, vm, palette);
         }
     });
+}
+
+#[composable]
+fn AgeCheckDialog(
+    check: crangram_client::AgeCheck,
+    vm: Handle<MiniAppsViewModel>,
+    palette: CrangramPalette,
+) {
+    use crangram_client::AgeCheck;
+    let message = match &check {
+        AgeCheck::Checking => "Checking the requirements with Telegram…".to_owned(),
+        AgeCheck::Unavailable => "Telegram could not confirm the current age requirements.".into(),
+        AgeCheck::NotRequired => {
+            "Telegram does not currently require video verification for this account.".into()
+        }
+        AgeCheck::Offer {
+            username,
+            region,
+            minimum,
+        } => {
+            let location = if region.is_empty() {
+                String::new()
+            } else {
+                format!(" in {region}")
+            };
+            format!(
+                "Telegram requires a minimum age of {minimum}{location}. The verification Mini App @{username} may request camera access for a video check. Continue only if you agree to share video with this service."
+            )
+        }
+        _ => return,
+    };
+    let offer = matches!(check, AgeCheck::Offer { .. });
+    let retry = check == AgeCheck::Unavailable;
+    crate::glass::GlassDialog(
+        DialogSpec::default().with_alignment(Alignment::CENTER),
+        move |_| vm.get().on_close_age(),
+        move || {
+            let body = message.clone();
+            Column(
+                glass_modal_modifier(
+                    Modifier::empty()
+                        .width_in(0.0, 420.0)
+                        .test_tag("age-check-dialog"),
+                    20.0,
+                    palette,
+                )
+                .padding(16.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                move || {
+                    Text(
+                        "Age verification",
+                        Modifier::empty(),
+                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    Text(
+                        body.clone(),
+                        Modifier::empty(),
+                        text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
+                    );
+                    if offer || retry {
+                        PillButton(
+                            if offer {
+                                "Open verification app"
+                            } else {
+                                "Retry"
+                            }
+                            .into(),
+                            palette.accent,
+                            palette.text_on_accent,
+                            Modifier::empty().test_tag("age-check-continue"),
+                            move || {
+                                if offer {
+                                    vm.get().on_accept_age();
+                                } else {
+                                    vm.get().on_check_age();
+                                }
+                            },
+                        );
+                    }
+                    PillButton(
+                        if offer { "Cancel" } else { "Close" }.into(),
+                        palette.surface_elevated,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("age-check-close"),
+                        move || vm.get().on_close_age(),
+                    );
+                },
+            );
+        },
+    );
 }
 
 #[composable]
@@ -592,6 +687,7 @@ fn ActiveMiniAppDialog(
                                                                             MiniAppBridgeEvent::Expand => {
                                                                                 expanded.set(true);
                                                                             }
+                                                                            MiniAppBridgeEvent::VerifyAge=>vm.get().on_age_event(event_session.bot_id),
                                                                             MiniAppBridgeEvent::Close => {
                                                                                 vm.get()
                                                                                     .on_request_close();

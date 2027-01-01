@@ -59,6 +59,7 @@ pub(crate) struct MiniAppViewport {
 pub(crate) enum MiniAppBridgeEvent {
     Ready,
     Expand,
+    VerifyAge,
     Close,
     SetupClosingBehavior { need_confirmation: bool },
     SetupBackButton { is_visible: bool },
@@ -95,6 +96,7 @@ pub(crate) fn parse_bridge_message(payload: &str) -> Option<MiniAppBridgeEvent> 
     Some(match event_type {
         "web_app_ready" => MiniAppBridgeEvent::Ready,
         "web_app_expand" => MiniAppBridgeEvent::Expand,
+        "web_app_verify_age" => MiniAppBridgeEvent::VerifyAge,
         "web_app_close" => MiniAppBridgeEvent::Close,
         "web_app_setup_closing_behavior" => MiniAppBridgeEvent::SetupClosingBehavior {
             need_confirmation: json_bool(&data, "need_confirmation").unwrap_or(false),

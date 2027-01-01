@@ -48,6 +48,7 @@ mod draft_reply;
 mod draft_target;
 pub use draft_target::{DraftPreviewPreference, DraftTarget};
 mod account_limits;
+mod age_check;
 mod ai_assist;
 mod album_composer;
 mod bot_chat;
@@ -687,6 +688,7 @@ pub(crate) enum PendingRpc {
         bot_id: i64,
         action: crate::AttachMenuToggleAction,
     },
+    AgeCheck(age_check::Request),
     RequestMiniApp(mini_apps::PendingMiniAppLaunch),
     ProlongMiniApp,
     LoadPasskeys,
@@ -2475,6 +2477,9 @@ impl TelegramClient {
             }
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::Interrupted => {
+                if self.mini_apps.age_check != crate::AgeCheck::Closed {
+                    age_check::cancel(self);
+                }
                 voice_recorder::handle_pause(self);
                 ephemeral_media::handle_close(self);
                 if self.bot_store.saved_form.is_some() {
@@ -4548,6 +4553,10 @@ impl TelegramClient {
             ClientCommand::ToggleAttachMenuBot { bot_id, action } => {
                 mini_apps::toggle_attach_menu_bot(self, bot_id, action);
             }
+            ClientCommand::CheckAgePolicy => age_check::start(self),
+            ClientCommand::AcceptAgeCheck => age_check::accept(self),
+            ClientCommand::CancelAgeCheck => age_check::cancel(self),
+            ClientCommand::AgeCheckEvent(bot) => age_check::event(self, bot),
             ClientCommand::PromptMiniAppLaunch(request) => {
                 mini_apps::prompt_launch(self, request);
             }
@@ -5472,6 +5481,7 @@ impl TelegramClient {
             PendingRpc::ToggleAttachMenuBot { bot_id, action } => {
                 mini_apps::on_attach_menu_toggled(self, bot_id, action);
             }
+            PendingRpc::AgeCheck(request) => age_check::finish(self, request, Some(body)),
             PendingRpc::RequestMiniApp(pending) => {
                 mini_apps::on_mini_app_launched(self, pending, body);
             }
@@ -7558,6 +7568,10 @@ impl TelegramClient {
                 } else {
                     localization::on_rpc_error(self, &error.message);
                 }
+                return;
+            }
+            PendingRpc::AgeCheck(request) => {
+                age_check::finish(self, request, None);
                 return;
             }
             PendingRpc::GetAttachMenuBots

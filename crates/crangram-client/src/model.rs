@@ -5413,6 +5413,14 @@ pub enum ClientCommand {
         /// Install (with write-access consent) or remove action.
         action: crate::AttachMenuToggleAction,
     },
+    /// Fetch Telegram's regional verification policy.
+    CheckAgePolicy,
+    /// Continue from the displayed bot and minimum age.
+    AcceptAgeCheck,
+    /// Dismiss the verification prompt and retire pending launches.
+    CancelAgeCheck,
+    /// Reload server policy after the active verification bot signals completion.
+    AgeCheckEvent(i64),
     /// Opens the explicit Mini App launch permission prompt (validating URL & free-only rules).
     PromptMiniAppLaunch(crate::MiniAppLaunchRequest),
     /// Confirms the active permission prompt and launches the Mini App via Telegram RPC.

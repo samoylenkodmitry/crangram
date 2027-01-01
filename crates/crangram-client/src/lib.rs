@@ -41,10 +41,10 @@ pub use localization::{
 };
 mod mini_apps;
 pub use mini_apps::{
-    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
-    MiniAppCloseGuard, MiniAppDeviceFeature, MiniAppDevicePermissions, MiniAppLaunchRequest,
-    MiniAppLaunchSource, MiniAppPermissionDecision, MiniAppPermissionPrompt, MiniAppsState,
-    WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
+    ActiveMiniAppSession, AgeCheck, AttachMenuBotEntry, AttachMenuPeerScope,
+    AttachMenuToggleAction, MiniAppCloseGuard, MiniAppDeviceFeature, MiniAppDevicePermissions,
+    MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionDecision, MiniAppPermissionPrompt,
+    MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
 };
 mod passkeys;
 pub use passkeys::{
