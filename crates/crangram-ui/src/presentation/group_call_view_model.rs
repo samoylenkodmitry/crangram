@@ -95,6 +95,15 @@ impl GroupCallViewModel {
             .dispatch(ClientCommand::WatchConferenceVideo { visit, source });
     }
 
+    pub(crate) fn on_unwatch_conference(
+        &self,
+        visit: u64,
+        source: crangram_client::ConferenceSource,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::UnwatchConferenceVideo { visit, source });
+    }
+
     pub(crate) fn on_conference_camera(
         &self,
         visit: u64,

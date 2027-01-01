@@ -640,8 +640,8 @@ impl Eq for ConferenceVideo {}
 pub struct GroupCallState {
     /// Present only during an audio connection.
     pub audio: Option<GroupAudioState>,
-    /// The selected remote conference camera or screen share.
-    pub conference_video: Option<ConferenceVideo>,
+    /// Selected conference cameras and screen shares in the order requested.
+    pub conference_videos: Vec<ConferenceVideo>,
     /// Available only after Telegram confirms a signed conference join.
     pub conference: Option<ConferenceChat>,
     /// Whether the group call / livestream modal sheet is currently open.

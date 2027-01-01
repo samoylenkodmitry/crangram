@@ -1530,6 +1530,10 @@ impl RemoteVideoStream {
         self.frames
     }
 
+    pub(crate) fn uses_frames(&self, frames: &DecodedFrames) -> bool {
+        &self.frames == frames
+    }
+
     /// Clones the underlying [`DecodedFrames`] queue handle.
     #[must_use]
     pub fn frames(&self) -> DecodedFrames {
@@ -3303,12 +3307,19 @@ pub enum ClientCommand {
         /// Only a local action may request camera access.
         action: crate::ConferenceCameraAction,
     },
-    /// Subscribe to one remote conference camera or presentation.
+    /// Add a remote conference camera or presentation to the current selection.
     WatchConferenceVideo {
         /// Join generation from the visible panel.
         visit: u64,
-        /// Clear the subscription with `None`.
+        /// Clear all subscriptions with `None`. Selecting an active source is idempotent.
         source: Option<crate::ConferenceSource>,
+    },
+    /// Remove a single feed without interrupting other selected participants.
+    UnwatchConferenceVideo {
+        /// Join generation from the visible panel.
+        visit: u64,
+        /// Camera or screen to stop receiving.
+        source: crate::ConferenceSource,
     },
     /// Fetch missing server blocks for the current authenticated visit.
     RefreshConference(u64),

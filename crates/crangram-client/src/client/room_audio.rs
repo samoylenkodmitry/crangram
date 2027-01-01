@@ -98,7 +98,8 @@ pub(super) fn start(
 
 pub(super) fn stop(c: &mut TelegramClient) {
     c.room_audio = None;
-    let watching = c.group_call.conference_video.take().is_some();
+    let watching = !c.group_call.conference_videos.is_empty();
+    c.group_call.conference_videos.clear();
     if c.group_call.audio.take().is_some() || watching {
         c.mark_dirty_slices(DirtySlices::CALL);
     }
