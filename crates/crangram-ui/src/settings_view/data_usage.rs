@@ -189,7 +189,12 @@ fn DataUsageDialogBody(
                                     );
 
                                     GlassHairline(palette, 2.0, 2.0);
-                                    CacheRetentionSection(st.cache_retention, vm, palette);
+                                    CacheRetentionSection(
+                                        st.cache_retention,
+                                        st.pending_retention_chats,
+                                        vm,
+                                        palette,
+                                    );
                                     for (scope, tag) in [
                                         (CacheScope::Private, "private"),
                                         (CacheScope::Groups, "groups"),
@@ -400,6 +405,7 @@ fn AutoDownloadRulesSection(
 #[composable]
 fn CacheRetentionSection(
     active: CacheRetention,
+    pending: usize,
     vm: Handle<DataUsageViewModel>,
     palette: CrangramPalette,
 ) {
@@ -443,6 +449,18 @@ fn CacheRetentionSection(
                 palette,
                 move |choice| vm.get().on_set_cache_retention(choice),
             );
+            if pending > 0 {
+                let unit = if pending == 1 { "chat" } else { "chats" };
+                Text(
+                    format!(
+                        "Cleanup will resume for {pending} {unit} when Telegram confirms the chat type."
+                    ),
+                    Modifier::empty()
+                        .test_tag("data-cache-pending")
+                        .live_region(cranpose::LiveRegionMode::Polite),
+                    text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                );
+            }
             PillButton(
                 "Clean Expired Cache Now".to_owned(),
                 palette.surface,

@@ -1639,13 +1639,13 @@ pub fn prune_media_cache_older_than(
     keep: &HashSet<String>,
 ) -> Result<usize, ClientError> {
     let session = load_session().ok().flatten().unwrap_or_default();
-    prune_media_cache_for_session(&session, now_secs, |_| Some(max_age_secs), keep)
+    prune_media_cache_for_session(&session, now_secs, |_, age| age > max_age_secs, keep)
 }
 
 pub(crate) fn prune_media_cache_for_session(
     session: &SessionRecord,
     now_secs: u64,
-    max_age: impl Fn(&str) -> Option<u64>,
+    mut expired: impl FnMut(&str, u64) -> bool,
     keep: &HashSet<String>,
 ) -> Result<usize, ClientError> {
     let store = blob_store();
@@ -1700,7 +1700,7 @@ pub(crate) fn prune_media_cache_for_session(
         let Some(media) = key.strip_prefix(MEDIA_KEY_PREFIX) else {
             continue;
         };
-        if max_age(media).is_some_and(|age| now_secs.saturating_sub(last_used) > age) {
+        if expired(media, now_secs.saturating_sub(last_used)) {
             times.remove(&key);
             index_changed = true;
             if !protected.blobs.contains(&key) {

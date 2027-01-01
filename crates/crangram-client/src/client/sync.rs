@@ -2021,6 +2021,7 @@ fn ingest_profiles(
         }
     }
     if !chats.is_empty() {
+        super::data_usage::resolve_retention(c);
         super::chat_info::resume_preview(c);
     }
 }

@@ -507,17 +507,36 @@ fn cache_categories_separate_broadcasts_from_supergroups_and_keep_chat_exception
     }));
     old(&news);
     old(&basic);
+    old(&supergroup);
+    let reopened = message_media_cache_key(ChatId::Channel(71), 2);
+    old(&reopened);
     app.client = TelegramClient::new();
+    assert!(
+        cached(&supergroup) && cached(&news),
+        "unknown peers must wait for Telegram"
+    );
+    crangram_client::storage::record_media_timestamp(
+        &reopened,
+        cranpose_services::unix_time_ms() / 1000,
+    );
     assert!(app.tick_until(|c| {
-        c.snapshot_ref()
-            .data_usage
-            .category_retention(CacheScope::Groups)
-            == CacheRetention::OneDay
+        let snap = c.snapshot_ref();
+        snap.dialogs.len() >= 2
+            && snap.data_usage.category_retention(CacheScope::Groups) == CacheRetention::OneDay
     }));
+    assert_eq!(
+        app.client.snapshot_ref().data_usage.pending_retention_chats,
+        0
+    );
+    assert!(!cached(&supergroup), "the group rule should run after sync");
+    assert!(
+        cached(&reopened),
+        "a fresh access beats the deferred decision"
+    );
     assert!(!cached(&basic));
     assert!(
         cached(&news),
-        "unknown channel types must not inherit the shorter interval"
+        "a confirmed broadcast must not inherit the group interval"
     );
     assert!(cached(&quiet));
     app.client.dispatch(ClientCommand::SetCacheException {

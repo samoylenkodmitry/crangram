@@ -435,6 +435,8 @@ pub struct DataUsageSettingsState {
     pub cache_retention: CacheRetention,
     /// Category defaults and chat exceptions. Missing entries inherit their parent interval.
     pub cache_exceptions: BTreeMap<CacheScope, CacheRetention>,
+    /// Chats with old cache entries that need a confirmed group or broadcast type.
+    pub pending_retention_chats: usize,
     /// Number of expired cached blobs evicted during the latest retention sweep.
     pub last_pruned_count: usize,
     /// Whether `account.getAutoDownloadSettings` is currently in flight.
@@ -487,6 +489,7 @@ impl Default for DataUsageSettingsState {
             usage: DataUsageTotals::default(),
             cache_retention: CacheRetention::default(),
             cache_exceptions: BTreeMap::new(),
+            pending_retention_chats: 0,
             last_pruned_count: 0,
             loading: false,
             saving: false,
