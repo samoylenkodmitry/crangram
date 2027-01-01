@@ -18,6 +18,24 @@ pub(crate) struct GroupCallViewModel {
 
 impl GroupCallViewModel {
     pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
+        #[cfg(feature = "video")]
+        {
+            use coroflow::FlowExt;
+            let requests = telegram.group_call();
+            let target = telegram.clone();
+            scope.launch(async move {
+                requests
+                    .map(|state| state.broadcast.and_then(|p| p.retry))
+                    .distinct_until_changed()
+                    .collect_latest(async move |retry| {
+                        if let Some(retry) = retry {
+                            coroflow::delay(crangram_client::BroadcastRetry::DELAY).await;
+                            target.dispatch(ClientCommand::RetryBroadcastPart(retry.request_id));
+                        }
+                    })
+                    .await;
+            });
+        }
         Self {
             telegram,
             _scope: scope,
@@ -115,6 +133,23 @@ impl GroupCallViewModel {
     pub(crate) fn on_load_stream_channels(&self) {
         self.telegram
             .dispatch(ClientCommand::LoadGroupCallStreamChannels);
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_watch(&self, call: GroupCallRef) {
+        self.telegram.dispatch(ClientCommand::WatchBroadcast(call));
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_part_ended(&self, id: u64) {
+        self.telegram
+            .dispatch(ClientCommand::BroadcastPartEnded(id));
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_stop_broadcast(&self, generation: u64) {
+        self.telegram
+            .dispatch(ClientCommand::StopBroadcast(generation));
     }
 
     pub(crate) fn on_seek_replay(&self, timestamp_ms: Option<i64>) {

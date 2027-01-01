@@ -1,6 +1,9 @@
 //! Group calls, voice chats, invitation links, scheduled rooms, raise hand, host moderation (`C01`),
 //! and live broadcasts with viewer mode, screen sharing, recording indicators, and stream replay (`C02`).
 
+#[cfg(feature = "video")]
+mod broadcast_player;
+
 use crangram_client::{
     ActiveGroupCall, ChatId, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
     GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction,
@@ -147,11 +150,21 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                             }
 
                             if let Some(room) = state.room.clone() {
+                                #[cfg(feature = "video")]
+                                if room.can_watch_broadcast() && !state.stream_channels_loading {
+                                    broadcast_player::BroadcastPlayer(
+                                        room.call_ref,
+                                        state.broadcast.clone(),
+                                        vm,
+                                        palette,
+                                    );
+                                }
                                 ActiveRoomBody(
                                     room,
                                     state.busy,
                                     state.participants_loading,
                                     state.stream_channels_loading,
+                                    state.broadcast.is_some(),
                                     vm,
                                     palette,
                                 );
@@ -312,6 +325,7 @@ fn ActiveRoomBody(
     busy: bool,
     participants_loading: bool,
     stream_channels_loading: bool,
+    watching: bool,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
@@ -771,7 +785,7 @@ fn ActiveRoomBody(
                             .to_owned(),
                             palette.surface_elevated,
                             palette.accent_text,
-                            !stream_channels_loading,
+                            !stream_channels_loading && !watching,
                             Modifier::empty().test_tag("group-call-load-channels"),
                             move || vm.get().on_load_stream_channels(),
                         );
