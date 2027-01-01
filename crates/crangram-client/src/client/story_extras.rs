@@ -240,7 +240,12 @@ pub(crate) fn handle_open_repost_channel_post(c: &mut TelegramClient, chat: Chat
         .chats
         .get(&channel_id)
         .map_or_else(|| format!("Channel {channel_id}"), |ch| ch.title.clone());
-    let excerpt = msg.map_or_default(|m| m.text.chars().take(100).collect::<String>());
+    let excerpt = msg.map_or_default(|m| {
+        crate::rich_text::preview_text(&m.text, &m.entities)
+            .chars()
+            .take(100)
+            .collect::<String>()
+    });
     c.stories.state.composer_open = true;
     c.stories.state.composer_target = None;
     c.stories.state.channel_quota = None;

@@ -1715,6 +1715,20 @@ pub fn extract_reply_to_id(reply_to: Option<&enums::MessageReplyHeader>) -> Opti
     })
 }
 
+pub(crate) fn wire_preview<'a>(
+    text: &'a str,
+    entities: Option<&[enums::MessageEntity]>,
+) -> std::borrow::Cow<'a, str> {
+    let entities = entities.unwrap_or_default();
+    if !entities
+        .iter()
+        .any(|entity| matches!(entity, enums::MessageEntity::Spoiler(_)))
+    {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    crate::rich_text::preview_text(text, &parse_entities(text, entities))
+}
+
 pub(crate) fn reply_fields(
     chat: ChatId,
     reply: Option<&enums::MessageReplyHeader>,
@@ -1728,10 +1742,7 @@ pub(crate) fn reply_fields(
         .quote_text
         .as_deref()
         .filter(|s| !s.is_empty())
-        .map(|text| {
-            let spans = parse_entities(text, header.quote_entities.as_deref().unwrap_or_default());
-            crate::rich_text::preview_text(text, &spans)
-        });
+        .map(|text| wire_preview(text, header.quote_entities.as_deref()));
     let text = preview.as_deref();
     let todo_item_id = header.todo_item_id.filter(|id| *id > 0);
     let Some(peer) = header
