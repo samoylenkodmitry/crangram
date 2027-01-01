@@ -46,7 +46,7 @@ mod watch_companion;
 pub use discussion_peer::DiscussionPeer;
 mod draft_reply;
 mod draft_target;
-pub use draft_target::{DraftPreviewPreference, DraftTarget};
+pub use draft_target::{DraftChoice, DraftConflict, DraftPreviewPreference, DraftTarget};
 mod account_limits;
 mod age_check;
 mod ai_assist;
@@ -3090,6 +3090,11 @@ impl TelegramClient {
                 messaging::handle_mark_read(self, chat, Some(max_id));
             }
             ClientCommand::RetryDraft { target, text } => target.retry(self, &text),
+            ClientCommand::ResolveDraft {
+                draft,
+                current,
+                choice,
+            } => DraftTarget::resolve(self, &draft, &current, choice),
             ClientCommand::SaveDraft { chat, text } => {
                 DraftTarget {
                     chat,
@@ -5043,6 +5048,12 @@ impl TelegramClient {
     #[must_use]
     pub fn snapshot(&self) -> AppSnapshot {
         self.cached_snapshot.clone()
+    }
+
+    /// Returns a conflicting remote copy for the active composer after pending writes settle.
+    #[must_use]
+    pub fn draft_conflict(&self) -> Option<Arc<DraftConflict>> {
+        self.retryable_draft()?.conflict(self).cloned()
     }
 
     /// Returns the active draft that still needs a server write and has none in flight.

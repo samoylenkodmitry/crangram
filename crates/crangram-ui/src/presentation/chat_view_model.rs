@@ -2337,6 +2337,19 @@ impl ChatViewModel {
             .dispatch(ClientCommand::MarkRead { chat, max_id });
     }
 
+    pub(crate) fn on_resolve_draft(
+        &self,
+        draft: Arc<crangram_client::client::DraftConflict>,
+        current: String,
+        choice: crangram_client::client::DraftChoice,
+    ) {
+        self.telegram.dispatch(ClientCommand::ResolveDraft {
+            draft,
+            current,
+            choice,
+        });
+    }
+
     pub(crate) fn on_retry_draft(&self, target: DraftTarget, text: String) {
         self.telegram
             .dispatch(ClientCommand::RetryDraft { target, text });

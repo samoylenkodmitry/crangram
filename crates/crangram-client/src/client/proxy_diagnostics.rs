@@ -206,7 +206,8 @@ pub(crate) fn handle_probe_proxy(c: &mut TelegramClient, proxy_id: u64) {
             let wake = c.wake.clone();
             if let Err(err) = tcp.on_ready(move |_| {
                 let _ = wake.try_send(());
-            }) {
+            }) && !matches!(err, cranpose_services::SocketError::Unsupported)
+            {
                 finish_probe_error(c, proxy_id, err.to_string());
                 return;
             }

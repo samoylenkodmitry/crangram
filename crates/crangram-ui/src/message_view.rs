@@ -1,5 +1,6 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
+mod draft_review;
 pub(crate) mod interrupted_edit;
 mod saved_sheet;
 mod unconfirmed_message;
@@ -4998,13 +4999,7 @@ pub(crate) fn ComposerArea(
                     .read(|state| state.messages.retry_draft)
                 && target.chat == chat_id
             {
-                PillButton(
-                    "Saved on this device · Sync draft".into(),
-                    palette.surface_elevated,
-                    palette.accent_text,
-                    Modifier::empty().test_tag("draft-sync-retry"),
-                    move || vm.get().on_retry_draft(target, composer_state.text()),
-                );
+                draft_review::DraftReview(target, composer_state, palette, vm);
             }
             if !editing && matches!(chat_id, ChatId::User(_)) {
                 SelectedMessageEffect(palette, vm);

@@ -335,12 +335,14 @@ impl DcLink {
                 if let Some(wake) = self.wake.clone() {
                     let failed = Arc::new(AtomicBool::new(false));
                     self.listener_failed = Some(Arc::clone(&failed));
+                    // Custom hosts can advance a connection explicitly without a native event source.
                     if let Err(error) = tcp.on_ready(move |result| {
                         if result.is_err() {
                             failed.store(true, Ordering::Release);
                         }
                         let _ = wake.try_send(());
-                    }) {
+                    }) && !matches!(error, SocketError::Unsupported)
+                    {
                         log::warn!("Cannot subscribe to DC connection: {error}");
                         self.schedule_backoff(now_ms);
                         return;

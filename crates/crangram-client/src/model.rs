@@ -2727,6 +2727,15 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Resolve a conflict only if this exact remote version is still current.
+    ResolveDraft {
+        /// Server copy displayed in the review dialog.
+        draft: Arc<crate::client::DraftConflict>,
+        /// Current text in the editor.
+        current: String,
+        /// Which copy to use.
+        choice: crate::client::DraftChoice,
+    },
     /// Retry an offline draft only if the current field still matches the saved version.
     RetryDraft {
         /// Chat and optional topic shown in the composer.
