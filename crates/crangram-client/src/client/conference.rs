@@ -124,6 +124,7 @@ pub(super) fn join(c: &mut TelegramClient, mode: Mode) {
     }
     c.group_call_seq = c.group_call_seq.wrapping_add(1);
     let id = c.group_call_seq;
+    c.group_call.conference_draft_visit = Some(id);
     c.conference = Some(Visit {
         id,
         call,
@@ -353,9 +354,12 @@ fn recover(c: &mut TelegramClient, interrupted: Option<(i32, Vec<u8>)>) {
     }
     // Drop the old media session first. Never replay a request to start capture.
     let mode = visit.mode;
+    let draft = c.group_call.conference_draft_visit;
     clear(c);
     join(c, mode);
     if let Some(next) = &mut c.conference {
+        // The draft stays in the UI. The replacement visit owns all receipts.
+        c.group_call.conference_draft_visit = draft;
         next.recovering = true;
         next.interrupted_broadcast = interrupted;
         c.group_call.status_message = Some("Restoring conference membership…".into());
@@ -423,6 +427,7 @@ pub(super) fn clear(c: &mut TelegramClient) {
     c.pending_rpcs
         .retain(|_, rpc| !matches!(rpc,PendingRpc::Conference(r) if r.id==visit.id));
     c.group_call.conference = None;
+    c.group_call.conference_draft_visit = None;
     c.group_call.status_message = None;
     c.group_call.busy = false;
     c.mark_dirty_slices(DirtySlices::CALL);

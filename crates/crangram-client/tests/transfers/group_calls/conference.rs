@@ -157,6 +157,7 @@ fn rejected_mute_rejoins_audio_without_reopening_capture_or_accepting_old_refres
     }));
     let current = &app.client.snapshot_ref().group_call;
     let audio = current.audio.expect("replacement audio session");
+    assert_eq!(current.conference_draft_visit, Some(visit));
     assert_eq!(
         current.joined_conference().expect("joined").visit,
         audio.visit
@@ -167,6 +168,13 @@ fn rejected_mute_rejoins_audio_without_reopening_capture_or_accepting_old_refres
     assert!(current.error.is_none());
     app.client.dispatch(ClientCommand::RefreshConference(visit));
     app.client.dispatch(ClientCommand::CloseGroupCallSheet);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .group_call
+            .conference_draft_visit
+            .is_none()
+    );
     app.client
         .dispatch(ClientCommand::RefreshConference(audio.visit));
     app.client.tick();

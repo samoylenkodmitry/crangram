@@ -29,6 +29,9 @@ pub(super) fn ConferencePanel(
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
+    // Keep only the editor across an automatic rejoin. The draft is never
+    // persisted, sent automatically or shared with the next manual join.
+    let field = remember(|| TextFieldState::new("")).with(|state| *state);
     let Some(chat) = chat else {
         Text(
             "Choose text only or join with audio muted. Closing this panel leaves the conference and clears its local messages.",
@@ -95,7 +98,7 @@ pub(super) fn ConferencePanel(
             }
         }
         reactions::Picker(&chat, art, busy, vm, palette);
-        Composer(&chat, busy, vm, palette);
+        Composer(&chat, field, busy, vm, palette);
     });
 }
 
@@ -155,11 +158,11 @@ fn ConferenceLine(message: &ConferenceMessage, palette: CrangramPalette) {
 #[composable]
 fn Composer(
     chat: &ConferenceChat,
+    field: TextFieldState,
     busy: bool,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
-    let field = remember(|| TextFieldState::new("")).with(|state| *state);
     // A replacement draft can have the same text as the sent one.
     let pending = rememberMutableStateOf(|| None::<(Option<i64>, u64)>);
     let sent = chat.sent;
