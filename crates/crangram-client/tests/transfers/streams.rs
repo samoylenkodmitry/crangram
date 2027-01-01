@@ -619,7 +619,18 @@ fn telegram_quality_uses_distinct_files_renews_the_selected_reference_and_keeps_
         read(&mut app, &switched, 0, 20).expect("renewed rendition"),
         vec![12; 20]
     );
-    let restored = switched
+    let retried = switched.reopened();
+    assert_ne!(retried, switched);
+    assert_eq!(retried.video_quality(), Some(accelerated));
+    assert_eq!(retried.original_size(), original.size());
+    assert_eq!(retried.video_bandwidth().value(), None);
+    app.client
+        .dispatch(ClientCommand::StreamMedia(retried.clone()));
+    assert_eq!(
+        read(&mut app, &retried, 0, 20).expect("same rendition"),
+        vec![12; 20]
+    );
+    let restored = retried
         .with_video_quality(choices[0])
         .expect("original file");
     app.client
