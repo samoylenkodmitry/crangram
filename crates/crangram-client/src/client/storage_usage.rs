@@ -13,6 +13,7 @@ use super::{
     downloads::{self, DocumentId, FileState, unsent_files},
     messaging,
 };
+pub use crate::storage::FileCacheLimit;
 use crate::{
     model::ChatId,
     storage::{CacheReferences, MEDIA_KEY_PREFIX, STORE_NAMESPACE, media_blob_key},
@@ -27,6 +28,15 @@ pub struct ChatStorage {
     pub title: String,
     /// Payload size of files unique to this conversation.
     pub bytes: u64,
+}
+
+/// The device cache of documents and streams. This is part of the total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileCacheUsage {
+    /// Current budget shared across all signed-in accounts.
+    pub limit: FileCacheLimit,
+    /// Stored parts, including protected and incomplete downloads.
+    pub used_bytes: u64,
 }
 
 /// Local media payload sizes. Each file contributes to one category only.
@@ -46,6 +56,8 @@ pub struct StorageUsage {
     pub queued_bytes: u64,
     /// Individually removable copies, largest first. Their sizes are included in chat totals.
     pub items: Vec<CachedItem>,
+    /// Stream and document cache, when the device can open it.
+    pub files: Option<FileCacheUsage>,
     /// At least one store or size was unavailable.
     pub incomplete: bool,
 }
@@ -116,6 +128,21 @@ impl StorageScan {
             documents,
             dialogs,
         }
+    }
+
+    /// Saves the device limit before evicting unused files. Call on the I/O
+    /// dispatcher. The report reflects the new sizes, including protected downloads.
+    pub fn apply_file_limit(
+        self,
+        limit: FileCacheLimit,
+    ) -> Result<StorageUsage, crate::ClientError> {
+        let cache = self
+            .cache
+            .as_ref()
+            .ok_or(crate::ClientError::InvalidState("file cache unavailable"))?;
+        limit.save()?;
+        cache.set_max_bytes(limit.bytes());
+        Ok(self.measure())
     }
 
     /// Reads only cache metadata. The client can continue receiving messages during the scan.
@@ -197,7 +224,12 @@ impl StorageScan {
             }
             accounted += bytes;
         }
-        let total = cache.stats().total_bytes;
+        let stats = cache.stats();
+        let total = stats.total_bytes;
+        usage.files = FileCacheLimit::from_bytes(stats.max_bytes).map(|limit| FileCacheUsage {
+            limit,
+            used_bytes: total,
+        });
         usage.incomplete |= accounted > total;
         usage.other_bytes += total.saturating_sub(accounted);
     }

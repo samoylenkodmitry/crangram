@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use coroflow::StateFlow;
 use crangram_client::{
     ChatId, ClientCommand,
-    client::storage_usage::{StorageKind, StorageUsage},
+    client::storage_usage::{FileCacheLimit, StorageKind, StorageUsage},
 };
 
 use super::SettingsViewModel;
@@ -16,6 +16,10 @@ pub(crate) enum StorageState {
     Loading,
     Ready(StorageBrowser),
     Review(StorageBrowser),
+    Limit {
+        browser: StorageBrowser,
+        failed: bool,
+    },
     ConfirmClear {
         report: Arc<StorageUsage>,
         chat: ChatId,
@@ -26,7 +30,9 @@ pub(crate) enum StorageState {
 impl StorageState {
     pub(super) fn report(&self) -> Option<&StorageUsage> {
         match self {
-            Self::Ready(browser) | Self::Review(browser) => Some(&browser.report),
+            Self::Ready(browser) | Self::Review(browser) | Self::Limit { browser, .. } => {
+                Some(&browser.report)
+            }
             Self::ConfirmClear { report, .. } => Some(report),
             Self::Loading | Self::Unavailable => None,
         }
@@ -100,18 +106,68 @@ impl SettingsViewModel {
             StorageState::Ready(browser) | StorageState::Review(browser) => browser.kind,
             _ => None,
         };
+        self.measure_storage(kind, None);
+    }
+
+    pub(crate) fn on_edit_file_limit(&self) {
+        if let StorageState::Ready(browser) = self.storage.value()
+            && browser.selected.is_empty()
+            && browser.report.files.is_some()
+        {
+            self.storage.set(StorageState::Limit {
+                browser,
+                failed: false,
+            });
+        }
+    }
+
+    pub(crate) fn on_cancel_file_limit(&self) {
+        if let StorageState::Limit { browser, .. } = self.storage.value() {
+            self.storage.set(StorageState::Ready(browser));
+        }
+    }
+
+    pub(crate) fn on_apply_file_limit(&self, limit: FileCacheLimit) {
+        if let StorageState::Limit { browser, .. } = self.storage.value()
+            && browser
+                .report
+                .files
+                .is_some_and(|files| files.limit != limit)
+            && browser.report.account == self.telegram.accounts().value().active_account
+        {
+            self.measure_storage(browser.kind, Some((limit, browser)));
+        }
+    }
+
+    fn measure_storage(
+        &self,
+        kind: Option<StorageKind>,
+        change: Option<(FileCacheLimit, StorageBrowser)>,
+    ) {
         self.storage.set(StorageState::Loading);
         let target = self.storage.clone();
         let page = self.page.clone();
         let repo = self.telegram.clone();
         self.scope.launch(async move {
-            let usage = repo.storage_usage().await.filter(|report| {
-                page.value() == SettingsPage::Storage
-                    && report.account == repo.accounts().value().active_account
-            });
-            target.set(usage.map_or(StorageState::Unavailable, |report| {
+            let usage = repo
+                .storage_usage(change.as_ref().map(|(limit, _)| *limit))
+                .await;
+            let active = repo.accounts().value().active_account;
+            let next = if page.value() != SettingsPage::Storage {
+                StorageState::Unavailable
+            } else if let Some(report) = usage.filter(|report| report.account == active) {
                 StorageState::Ready(StorageBrowser::new(report, kind))
-            }));
+            } else if let Some((_, browser)) = change
+                && browser.report.account == active
+            {
+                StorageState::Limit {
+                    browser,
+                    failed: true,
+                }
+            } else {
+                StorageState::Unavailable
+            };
+            target.set(next);
         });
     }
 

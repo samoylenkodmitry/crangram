@@ -1796,6 +1796,8 @@ pub struct TelegramClient {
     pub(crate) pending_export: Option<MediaExport>,
     pub(crate) media_cache: Option<MediaCache>,
     pub(crate) file_downloads: Vec<FileDownload>,
+    // Other accounts share the same disk cache but keep separate download queues.
+    foreign_downloads: Vec<downloads::DocumentId>,
     push: push::Registration,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
@@ -2302,7 +2304,8 @@ impl TelegramClient {
             typing_labels: HashMap::new(),
             pending_export: None,
             app_lock: crate::AppLock::restore(),
-            media_cache: downloads::cache(),
+            media_cache: None,
+            foreign_downloads: Vec::new(),
             file_downloads: Vec::new(),
             push,
             incoming_push_flag,
@@ -3449,6 +3452,7 @@ impl TelegramClient {
                 });
                 self.mark_dirty_slices(DirtySlices::BANNER);
             }
+            ClientCommand::RefreshCachedFiles => downloads::refresh_cached(self),
             ClientCommand::ClearCachedItems(items) => {
                 self.status_banner = Some(match storage_usage::clear_items(self, &items) {
                     Ok(0) => "No selected copies are still available to remove".into(),

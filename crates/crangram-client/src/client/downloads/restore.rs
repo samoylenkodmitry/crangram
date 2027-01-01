@@ -30,13 +30,42 @@ pub(in crate::client) fn eligible(c: &TelegramClient, chat: ChatId, message_id: 
 }
 
 pub(in crate::client) fn load(c: &mut TelegramClient) {
-    let Some(cache) = &c.media_cache else {
-        return;
-    };
-    let entries = downloads::load(&c.session).unwrap_or_else(|err| {
-        log::warn!("Could not restore downloads: {err}");
-        Vec::new()
-    });
+    if let Err(err) = restore_queue(c) {
+        // Never apply pressure to a shared cache with unknown ownership.
+        c.media_cache = None;
+        log::warn!("Could not reopen the download cache: {err}");
+    }
+}
+
+fn restore_queue(c: &mut TelegramClient) -> Result<(), crate::ClientError> {
+    let entries = downloads::load(&c.session)?;
+    let mut foreign = Vec::new();
+    if let Some(registry) = crate::load_accounts_registry()? {
+        for account in registry.accounts {
+            if Some(account.key) != c.session.account_key() {
+                foreign.extend(
+                    downloads::load_for_account(account.key)?
+                        .into_iter()
+                        .map(|item| DocumentId(item.document_id)),
+                );
+            }
+        }
+    }
+    let retained = foreign
+        .iter()
+        .copied()
+        .chain(entries.iter().map(|item| DocumentId(item.document_id)))
+        .map(DocumentId::uri);
+    if let Some(cache) = &c.media_cache {
+        cache.set_retained(retained);
+    } else {
+        c.media_cache = Some(crate::storage::open_media_cache(retained)?);
+    }
+    c.foreign_downloads = foreign;
+    let cache = c
+        .media_cache
+        .as_ref()
+        .ok_or(crate::ClientError::InvalidState("missing cache"))?;
     let count = entries.len();
     for entry in entries {
         let document = DocumentId(entry.document_id);
@@ -60,6 +89,7 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
     if c.file_downloads.len() != count {
         save(c);
     }
+    Ok(())
 }
 
 pub(in crate::client) fn clear(c: &mut TelegramClient) {
@@ -69,6 +99,15 @@ pub(in crate::client) fn clear(c: &mut TelegramClient) {
 
 // Progress comes from MediaCache. Persist only changes to queue membership.
 pub(super) fn save(c: &TelegramClient) {
+    if let Some(cache) = &c.media_cache {
+        cache.set_retained(
+            c.foreign_downloads
+                .iter()
+                .copied()
+                .chain(c.file_downloads.iter().map(|file| file.document))
+                .map(DocumentId::uri),
+        );
+    }
     let entries = c
         .file_downloads
         .iter()

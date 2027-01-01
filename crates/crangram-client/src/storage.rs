@@ -244,7 +244,56 @@ pub(crate) fn cloud_chat(key: i64) -> Option<ChatId> {
 }
 
 const MEDIA_FOLDER: &str = "media";
-const MOST_MEDIA_BYTES: u64 = 2 << 30;
+const MEDIA_LIMIT_KEY: &str = "file_cache_limit_mib_v1";
+
+/// Device-wide budget for files and media saved by parts, in mebibytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileCacheLimit(u64);
+
+impl Default for FileCacheLimit {
+    fn default() -> Self {
+        // Preserve the original two GiB policy until the user changes it.
+        Self(2048)
+    }
+}
+
+impl FileCacheLimit {
+    const MIB: u64 = 1 << 20;
+
+    /// A positive whole number of mebibytes that fits in the byte counter.
+    #[must_use]
+    pub fn from_mib(value: u64) -> Option<Self> {
+        (value != 0 && value <= u64::MAX / Self::MIB).then_some(Self(value))
+    }
+
+    pub(crate) fn from_bytes(bytes: u64) -> Option<Self> {
+        Self::from_mib(bytes / Self::MIB)
+    }
+
+    /// Whole mebibytes shown in the editor.
+    #[must_use]
+    pub const fn mib(self) -> u64 {
+        self.0
+    }
+
+    /// Maximum bytes for Cranpose's file cache.
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        self.0 * Self::MIB
+    }
+
+    fn load() -> Result<Self, ClientError> {
+        let stored = blob_store().read(STORE_NAMESPACE, MEDIA_LIMIT_KEY)?;
+        Ok(stored
+            .and_then(|bytes| bytes.as_slice().try_into().ok())
+            .and_then(|raw| Self::from_mib(u64::from_le_bytes(raw)))
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn save(self) -> Result<(), ClientError> {
+        write_and_flush(MEDIA_LIMIT_KEY, &self.0.to_le_bytes())
+    }
+}
 // Versions before 0.1.18 kept the pieces of streamed files here.
 const OLD_STREAM_NAMESPACE: &str = "crangram-stream";
 
@@ -1588,13 +1637,15 @@ pub fn playable_mime(mime_type: &str, file_name: &str) -> String {
 }
 
 /// Opens the files that play or load by parts. They stay in the cache folder of the application.
-pub(crate) fn open_media_cache() -> Result<MediaCache, ClientError> {
+pub(crate) fn open_media_cache(
+    retained: impl IntoIterator<Item = String>,
+) -> Result<MediaCache, ClientError> {
     remove_old_stream_pieces()?;
     let folder = application_directories()
         .map_err(|error| ClientError::MediaFolder(error.to_string()))?
         .cache
         .join(MEDIA_FOLDER);
-    MediaCache::open(folder, MOST_MEDIA_BYTES)
+    MediaCache::open_retaining(folder, FileCacheLimit::load()?.bytes(), retained)
         .map_err(|error| ClientError::MediaFolder(error.to_string()))
 }
 
