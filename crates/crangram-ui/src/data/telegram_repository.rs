@@ -135,6 +135,7 @@ pub(crate) struct RecordingSlice {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReactionsSlice {
+    pub(crate) premium: bool,
     pub(crate) active_chat_reactions: AllowedReactions,
     pub(crate) stars: crangram_client::StarReactionState,
     pub(crate) catalog: ReactionCatalogView,
@@ -250,6 +251,7 @@ fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
 
 fn reactions_slice_from(snap: &AppSnapshot) -> ReactionsSlice {
     ReactionsSlice {
+        premium: snap.profile.as_ref().is_some_and(|account| account.premium),
         active_chat_reactions: snap.active_chat_reactions.clone(),
         stars: snap.star_reactions.clone(),
         catalog: snap.reaction_catalog.clone(),

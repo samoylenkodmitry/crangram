@@ -1075,6 +1075,11 @@ pub(crate) enum PendingRpc {
     },
     ReadStories,
     IncrementStoryViews,
+    StoryReactionCounts {
+        peer: ChatId,
+        id: i32,
+        changed: stories::reactions::CountResponse,
+    },
     SendStoryReaction(Box<stories::PendingStoryReaction>),
     ReplyToStory {
         seq: u64,
@@ -6048,6 +6053,9 @@ impl TelegramClient {
                 stories::on_all_stories(self, mode, seq, body);
             }
             PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => {}
+            PendingRpc::StoryReactionCounts { peer, id, changed } => {
+                stories::reactions::counts(self, peer, id, changed, body);
+            }
             PendingRpc::SendStoryReaction(pending) => {
                 stories::on_story_reaction_sent(self, *pending, body, now_ms);
             }
@@ -7442,7 +7450,9 @@ impl TelegramClient {
                 stories::on_tray_error(self, seq, &error);
                 return;
             }
-            PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => return,
+            PendingRpc::ReadStories
+            | PendingRpc::IncrementStoryViews
+            | PendingRpc::StoryReactionCounts { .. } => return,
             PendingRpc::SendStory { seq } | PendingRpc::StartLiveStory { seq } => {
                 stories::on_publish_error(self, seq, &error);
                 return;
@@ -7463,8 +7473,8 @@ impl TelegramClient {
                 stories::on_viewers_error(self, seq, &error);
                 return;
             }
-            PendingRpc::SendStoryReaction(pending) => {
-                stories::on_action_error(self, pending.seq, &error);
+            PendingRpc::SendStoryReaction(_) => {
+                stories::reaction_error(self, &error);
                 return;
             }
             PendingRpc::EditStory(pending) => {

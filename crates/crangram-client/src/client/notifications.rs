@@ -232,12 +232,12 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
             ),
         ),
         Target::Story { peer, id } => {
+            let needs_peer = peer != ChatId::User(link.owner) && c.access_hash_for(peer) == 0;
             if !matches!(c.connection, ConnectionStatus::Connected)
-                || (c.access_hash_for(peer) == 0
-                    && (c.dialogs_loading || c.archived_dialogs_loading))
+                || (needs_peer && (c.dialogs_loading || c.archived_dialogs_loading))
             {
                 c.pending_notification = Some(link);
-            } else if c.access_hash_for(peer) == 0 {
+            } else if needs_peer {
                 unavailable(c);
             } else {
                 super::deep_link_preview::story_alert(c, peer, id);

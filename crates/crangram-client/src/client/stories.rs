@@ -3,6 +3,7 @@
 //! editing, deletion, highlights pinning, archive, and paginated viewer lists.
 
 pub(super) mod live;
+pub(super) mod reactions;
 
 use std::collections::HashMap;
 
@@ -28,7 +29,6 @@ pub(crate) struct PendingStoryReaction {
     pub(crate) peer: ChatId,
     pub(crate) story_id: i32,
     pub(crate) emoji: Option<String>,
-    pub(crate) seq: u64,
 }
 
 pub(crate) struct PendingStoryEdit {
@@ -45,6 +45,7 @@ pub(crate) struct StoriesStore {
     pub(crate) state: StoriesState,
     pub(super) preview: Option<StoryEntry>,
     pub(super) alerts: HashMap<ChatId, (i32, String)>,
+    reaction_alerts: HashMap<(ChatId, i32), String>,
     latest: HashMap<ChatId, i32>,
     read_through: HashMap<ChatId, i32>,
     pub(crate) tray_seq: u64,
@@ -56,7 +57,14 @@ pub(crate) struct StoriesStore {
 }
 
 impl StoriesStore {
+    pub(super) fn clear_reaction_alerts(&mut self) {
+        for (_, tag) in self.reaction_alerts.drain() {
+            cranpose_services::default_notifier().cancel(&tag);
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
+        self.clear_reaction_alerts();
         for (_, (_, key)) in self.alerts.drain() {
             cranpose_services::default_notifier().cancel(&key);
         }
@@ -362,6 +370,14 @@ fn mark_active_story_viewed(c: &mut TelegramClient, peer: ChatId, story_index: u
     let story_id = story.id;
     let is_self = peer_item.is_self || story.outgoing;
     let should_mark_read = story_id > peer_item.max_read_id;
+    reactions::dismiss(c, peer, |id| id == story_id);
+    if !is_self
+        && c.available_reactions.is_empty()
+        && !c.reaction_catalog_loading
+        && c.link.is_ready()
+    {
+        super::reactions::handle_load_catalog(c);
+    }
     if should_mark_read {
         live::read(c, peer, story_id);
     }
@@ -400,9 +416,8 @@ pub(crate) fn handle_react_to_story(
         }),
         None => enums::Reaction::Empty(types::ReactionEmpty),
     };
-    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
-    let seq = c.stories.action_seq;
-
+    // Only the latest local intent for this story can supply a missing server echo.
+    reactions::supersede(c, peer, story_id);
     let req = functions::stories::SendReaction {
         add_to_recent: true,
         peer: input_peer,
@@ -415,7 +430,6 @@ pub(crate) fn handle_react_to_story(
             peer,
             story_id,
             emoji,
-            seq,
         })),
     );
     c.mark_dirty_slices(DirtySlices::STORIES);
@@ -427,21 +441,9 @@ pub(crate) fn on_story_reaction_sent(
     body: &[u8],
     now_ms: u64,
 ) {
-    if pending.seq != c.stories.action_seq {
-        return;
-    }
+    // A server echo can replace the requested emoji. Apply it last.
+    reactions::set_sent(c, pending.peer, pending.story_id, pending.emoji);
     sync::handle_updates_bytes(c, body, now_ms);
-    update_story_in_all_lists(c, pending.peer, pending.story_id, |story| {
-        let had = story.sent_reaction.is_some();
-        let has = pending.emoji.is_some();
-        story.sent_reaction.clone_from(&pending.emoji);
-        if !had && has {
-            story.reactions_count = story.reactions_count.saturating_add(1);
-        } else if had && !has {
-            story.reactions_count = story.reactions_count.saturating_sub(1);
-        }
-    });
-    c.mark_dirty_slices(DirtySlices::STORIES);
 }
 
 pub(crate) fn handle_reply_to_story(
@@ -1368,14 +1370,21 @@ pub(crate) fn on_story_views_list(
             vs.viewers.clear();
         }
         for row in parsed_rows {
-            if !vs
-                .viewers
-                .iter()
-                .any(|existing| existing.user_id == row.user_id)
-            {
+            if let Some(old) = vs.viewers.iter_mut().find(|old| old.user_id == row.user_id) {
+                *old = row;
+            } else {
                 vs.viewers.push(row);
             }
         }
+        let peer = vs.peer;
+        reactions::apply_counts(
+            c,
+            peer,
+            story_id,
+            resp.views_count,
+            Some(resp.forwards_count),
+            Some(resp.reactions_count),
+        );
     }
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
@@ -1395,6 +1404,11 @@ pub(crate) fn on_viewers_error(c: &mut TelegramClient, seq: u64, error: &RpcErro
         vs.loading_more = false;
         vs.error = Some(friendly_story_error(error));
     }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(super) fn reaction_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
+    c.stories.state.status_message = Some(friendly_story_error(error));
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
 
@@ -1562,6 +1576,14 @@ fn update_story_in_all_lists(
     story_id: i32,
     mut f: impl FnMut(&mut StoryEntry),
 ) {
+    if let Some(s) = c
+        .stories
+        .preview
+        .as_mut()
+        .filter(|s| s.peer == peer && s.id == story_id)
+    {
+        f(s);
+    }
     for p in &mut c.stories.state.peers {
         if p.peer == peer
             && let Some(s) = p.stories.iter_mut().find(|s| s.id == story_id)

@@ -47,7 +47,11 @@ impl ReactionAlerts {
     }
 }
 
-fn permitted(c: &TelegramClient, actor: ChatId, audience: ReactionAlertAudience) -> bool {
+pub(super) fn permitted(
+    c: &TelegramClient,
+    actor: ChatId,
+    audience: ReactionAlertAudience,
+) -> bool {
     match audience {
         ReactionAlertAudience::Off => false,
         ReactionAlertAudience::Contacts => matches!(actor,

@@ -1219,6 +1219,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::StarsBalance(update) => super::stars_balance::changed(c, &update.balance),
         enums::Update::StarsRevenueStatus(update) => super::channel_revenue::changed(c, update),
         enums::Update::Story(update) => super::stories::live::update(c, update),
+        enums::Update::NewStoryReaction(update) => super::stories::reactions::incoming(c, update),
+        enums::Update::SentStoryReaction(update) => super::stories::reactions::sent(c, update),
         enums::Update::ReadStories(update) => {
             super::stories::live::read(c, peer_to_chat_id(&update.peer), update.max_id);
         }

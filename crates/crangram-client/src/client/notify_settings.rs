@@ -111,6 +111,7 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
 fn apply_reactions(c: &mut TelegramClient, next: ReactionsNotifyConfig) {
     if c.notify_settings.reactions != next {
         c.posted_alerts.reactions.forget(|_, _, _| true);
+        c.stories.clear_reaction_alerts();
     }
     c.notify_settings.reactions = next;
     c.notify_settings.reactions_loaded = true;

@@ -139,6 +139,7 @@ pub(in crate::client) fn restrict(c: &mut TelegramClient, peer: ChatId) {
     if c.stories.preview.as_ref().is_some_and(|s| s.peer == peer) {
         crate::client::deep_link_preview::handle_close(c);
     }
+    super::reactions::dismiss(c, peer, |_| true);
     dismiss(c, peer, |_| true);
 }
 
@@ -171,6 +172,8 @@ pub(super) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
         c.stories.preview = None;
         crate::client::deep_link_preview::handle_close(c);
     }
+    super::reactions::supersede(c, peer, id);
+    super::reactions::dismiss(c, peer, |current| current == id);
     dismiss(c, peer, |current| current == id);
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
