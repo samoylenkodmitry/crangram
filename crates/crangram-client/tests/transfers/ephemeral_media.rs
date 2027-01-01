@@ -351,6 +351,21 @@ fn affected_messages_reply() -> Reply {
     )
 }
 
+// An older message can arrive after the recipient has opened it.
+fn redeliver(app: &mut SignedIn, id: i32, media: enums::MessageMedia) {
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewMessage(types::UpdateNewMessage {
+                message: base_message(id, false, true, "Earlier copy", media),
+                pts: id,
+                pts_count: 1,
+            }),
+            date: 1_700_000_000 + id,
+        }
+        .to_bytes(),
+    );
+}
+
 #[test]
 fn view_once_photo_read_expire_no_disk_cache_and_export_forward_blocked() {
     let get_file_count = Arc::new(Mutex::new(0usize));
@@ -512,6 +527,22 @@ fn view_once_photo_read_expire_no_disk_cache_and_export_forward_blocked() {
         assert_eq!(summary.lifecycle, EphemeralMediaLifecycle::Expired);
     }
 
+    redeliver(
+        &mut app,
+        VIEW_ONCE_PHOTO_MSG,
+        photo_media(5001, Some(VIEW_ONCE_TTL_SECONDS)),
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|row| row.id == i64::from(VIEW_ONCE_PHOTO_MSG)
+                && matches!(
+                    &row.attachment, Some(MessageAttachment::EphemeralMedia(summary))
+                    if summary.lifecycle == EphemeralMediaLifecycle::Expired
+                ))
+    );
     // Attempt to reopen expired view-once photo must fail without another upload.getFile.
     app.client.dispatch(ClientCommand::OpenEphemeralMedia {
         chat: peer,
@@ -664,6 +695,30 @@ fn one_time_voice_and_round_video_playback_expiry_and_cross_device_sync() {
         voice_open && round_expired && outgoing_opened
     }));
 
+    redeliver(
+        &mut app,
+        ONE_TIME_VOICE_MSG,
+        voice_media(6001, Some(VIEW_ONCE_TTL_SECONDS)),
+    );
+    redeliver(
+        &mut app,
+        ONE_TIME_ROUND_VIDEO_MSG,
+        round_video_media(6002, Some(VIEW_ONCE_TTL_SECONDS)),
+    );
+    for (id, expected) in [
+        (ONE_TIME_VOICE_MSG, EphemeralMediaLifecycle::Active),
+        (ONE_TIME_ROUND_VIDEO_MSG, EphemeralMediaLifecycle::Expired),
+    ] {
+        assert!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|row| row.id == i64::from(id)
+                    && matches!(&row.attachment, Some(MessageAttachment::EphemeralMedia(summary))
+                if summary.lifecycle == expected))
+        );
+    }
     // Update playback progress, then finish playback -> expires and purges viewer.
     app.client
         .dispatch(ClientCommand::UpdateEphemeralPlaybackProgress {

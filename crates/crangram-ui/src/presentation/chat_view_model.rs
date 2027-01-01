@@ -2923,8 +2923,14 @@ impl ChatViewModel {
             .dispatch(ClientCommand::OpenEphemeralMedia { chat, message_id });
     }
 
-    pub(crate) fn on_close_ephemeral_media(&self) {
-        self.telegram.dispatch(ClientCommand::CloseEphemeralMedia);
+    pub(crate) fn on_close_ephemeral_media(&self, chat: ChatId, message_id: i64) {
+        if self
+            .ephemeral_viewer()
+            .value()
+            .is_some_and(|viewer| viewer.chat == chat && viewer.message_id == message_id)
+        {
+            self.telegram.dispatch(ClientCommand::CloseEphemeralMedia);
+        }
     }
 
     pub(crate) fn on_finish_ephemeral_playback(&self, chat: ChatId, message_id: i64) {

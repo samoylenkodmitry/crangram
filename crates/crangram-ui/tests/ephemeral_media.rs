@@ -186,10 +186,8 @@ fn a_build_without_a_decoder_leaves_one_time_notes_unopened() {
     robot.find_by_tag("ephemeral-card-12").click();
 }
 
-#[test]
-fn ephemeral_viewer_can_close_while_loading_without_finishing_playback() {
-    let mut snap = conversation();
-    snap.ephemeral_viewer = Some(EphemeralMediaViewer {
+fn loading_viewer() -> EphemeralMediaViewer {
+    EphemeralMediaViewer {
         chat: CHAT,
         message_id: 22,
         sender_name: "Alice".into(),
@@ -204,7 +202,40 @@ fn ephemeral_viewer_can_close_while_loading_without_finishing_playback() {
         remaining_secs: Some(7),
         caption: "Quick check-in".into(),
         playback_progress: 0.0,
+    }
+}
+
+#[test]
+fn a_failed_one_time_download_offers_retry_for_only_that_message() {
+    let mut snap = conversation();
+    snap.ephemeral_viewer = Some(EphemeralMediaViewer {
+        loading: false,
+        error: Some("Download interrupted".into()),
+        ..loading_viewer()
     });
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("ephemeral-viewer-retry").click());
+    robot.wait_for_idle();
+    assert!(sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::OpenEphemeralMedia {
+            chat: CHAT,
+            message_id: 22
+        }
+    )));
+    assert!(!sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::FinishEphemeralPlayback { .. } | ClientCommand::CloseEphemeralMedia
+    )));
+}
+
+#[test]
+fn ephemeral_viewer_can_close_while_loading_without_finishing_playback() {
+    let mut snap = conversation();
+    snap.ephemeral_viewer = Some(loading_viewer());
 
     let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let record = Rc::clone(&sent);
