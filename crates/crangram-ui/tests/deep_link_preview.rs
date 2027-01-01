@@ -80,7 +80,7 @@ fn public_auction_links_show_account_terms_and_never_place_a_bid() {
         round: AuctionRound::Finished(48),
         standing: None,
         expires: 1,
-        ..auction.clone()
+        ..auction
     });
     let mut finished = render(snap.clone(), |_| {});
     finished
