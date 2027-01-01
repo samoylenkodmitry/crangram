@@ -2,13 +2,14 @@
 
 use std::cell::OnceCell;
 
-use crangram_client::{LockAction, LockFailure, LockState};
+use crangram_client::{IdleLock, LockAction, LockFailure, LockState};
 use cranpose::{prelude::*, text::FontWeight};
 use cranpose_coroflow::{Handle, StateFlowCollect};
 use cranpose_services::{DeviceAuthAvailability, rememberDeviceAuthAvailability};
 
 use crate::{
     presentation::{LockPrompt, LockViewModel},
+    tab_lens::{Segment, SegmentedChoice},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, PillButton, PillButtonEnabled, SecureFieldSpec, StyledSecureField,
@@ -137,6 +138,7 @@ pub(crate) fn LockSettings(palette: CrangramPalette) {
                 palette,
             );
             if state == LockState::Open {
+                IdleLockSelector(vm, palette, available.can_authenticate());
                 PillButton(
                     "Lock now".into(),
                     palette.accent_soft,
@@ -155,6 +157,48 @@ pub(crate) fn LockSettings(palette: CrangramPalette) {
             }
         },
     );
+}
+
+#[composable]
+fn IdleLockSelector(vm: Handle<LockViewModel>, palette: CrangramPalette, has_device_button: bool) {
+    let current = vm.get().idle_lock().collectAsState().get();
+    let prompt = vm.get().prompt().collectAsState().get();
+    let choices = [
+        ("Off", "off", IdleLock::Off),
+        ("1 min", "1m", IdleLock::Minute),
+        ("5 min", "5m", IdleLock::FiveMinutes),
+        ("1 hr", "1h", IdleLock::Hour),
+        ("5 hr", "5h", IdleLock::FiveHours),
+    ];
+    Text(
+        "Lock after inactivity",
+        Modifier::empty(),
+        text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+    );
+    SegmentedChoice(
+        choices
+            .iter()
+            .map(|(label, tag, _)| Segment::tagged(*label, format!("idle-lock-{tag}")))
+            .collect(),
+        choices
+            .iter()
+            .position(|(_, _, value)| Ok(*value) == current),
+        palette,
+        move |at| vm.get().on_idle_lock(choices[at].2),
+    );
+    if current.is_err() {
+        LockNote(
+            "CranGram could not read the timeout. It will lock after one minute. Choose a timeout to save it again.",
+            palette,
+        );
+    } else {
+        LockNote("CranGram always locks when you leave the app.", palette);
+    }
+    if let LockPrompt::Error(LockFailure::Storage) = prompt
+        && !has_device_button
+    {
+        LockNote(lock_failure_message(LockFailure::Storage), palette);
+    }
 }
 
 #[composable]

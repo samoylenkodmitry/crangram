@@ -24,6 +24,8 @@ pub use album_composer::{
     AlbumMoveDirection, AlbumPayment, AlbumSendSilence, AlbumSpoilerMode, AlbumUploadSpec,
     MAX_ALBUM_ITEMS,
 };
+mod idle_lock;
+pub use idle_lock::IdleLock;
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
 mod appearance_prefs;

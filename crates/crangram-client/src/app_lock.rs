@@ -10,7 +10,10 @@ use cranpose_services::{
     current_lifecycle_state, fill_random, observe_lifecycle,
 };
 
-use crate::storage::{self, AppLockRecord};
+use crate::{
+    IdleLock,
+    storage::{self, AppLockRecord},
+};
 
 const PIN_MIN_CHARS: usize = 4;
 const PIN_MAX_CHARS: usize = 32;
@@ -114,6 +117,7 @@ impl LockCapture {
 pub struct AppLock {
     state: MutableStateFlow<LockState>,
     pin_configured: MutableStateFlow<bool>,
+    idle_lock: MutableStateFlow<Result<IdleLock, LockFailure>>,
     capture: Arc<LockCapture>,
     visits: MutableStateFlow<(u64, bool)>,
     _observer: Arc<LifecycleObserver>,
@@ -149,6 +153,9 @@ impl AppLock {
         Self {
             state,
             pin_configured,
+            idle_lock: MutableStateFlow::new(
+                storage::load_idle_lock().map_err(|_| LockFailure::Storage),
+            ),
             capture,
             visits,
             _observer: Arc::new(observer),
@@ -185,9 +192,26 @@ impl AppLock {
     pub fn retry(&self) {
         if self.state.value() == LockState::ReadError {
             let (next_state, has_pin) = LockState::load_pair();
+            self.idle_lock
+                .set(storage::load_idle_lock().map_err(|_| LockFailure::Storage));
             self.pin_configured.set(has_pin);
             self.state.set(next_state);
         }
+    }
+
+    /// Observes the owner's foreground timeout preference.
+    pub fn idle_lock(&self) -> StateFlow<Result<IdleLock, LockFailure>> {
+        self.idle_lock.as_state_flow()
+    }
+
+    /// Changes the device preference only from the unlocked settings screen.
+    pub fn set_idle_lock(&self, choice: IdleLock) -> Result<(), LockFailure> {
+        if self.state.value() != LockState::Open {
+            return Err(LockFailure::Cancelled);
+        }
+        storage::save_idle_lock(choice).map_err(|_| LockFailure::Storage)?;
+        self.idle_lock.set(Ok(choice));
+        Ok(())
     }
 
     /// Locks immediately if the owner has enabled app lock.

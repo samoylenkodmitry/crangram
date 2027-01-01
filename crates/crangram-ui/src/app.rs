@@ -160,6 +160,13 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         })
     });
     let lock_state = gate.map(|vm| vm.get().state().collectAsState().get());
+    if let (Some(vm), Some(crangram_client::LockState::Open)) = (gate, lock_state) {
+        cranpose::DisposableEffect((), move |scope| {
+            let owner = vm.get();
+            let activity = cranpose::observe_input_activity(move || owner.on_input_activity());
+            scope.on_dispose(move || drop(activity))
+        });
+    }
 
     let auth_slice = services
         .get()
