@@ -751,7 +751,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Reorder additional usernames | Tested | The profile handles activation and ordering. | [UI](crates/crangram-ui/tests/profile_media.rs) |
 | Browse profile photo history | Tested | The client pages photos and can set an older image as active. | [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
 | Upload or remove profile media | Tested | The client covers photo upload, video fallback and deletion. | [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
-| Choose who sees a profile image | Partial | The visibility control exists. Verify the resulting public and restricted views. | [UI](crates/crangram-ui/tests/profile_media.rs) |
+| Choose who sees a profile image | Partial | Settings retrieves the [public photo](https://core.telegram.org/constructor/userFull) separately from the main history. It asks before sharing a new or historical image with excluded viewers. Removal waits for Telegram to confirm the photo ID. Verify both audiences from a second account. | [UI](crates/crangram-ui/tests/profile_media.rs) [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
 | Set a birthday | Tested | The settings flow validates the selected date. | [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Link a personal channel | Tested | The profile editor checks the loaded account before saving. | [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Choose profile music and colors | Tested | The client supports updating personal profile details. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |

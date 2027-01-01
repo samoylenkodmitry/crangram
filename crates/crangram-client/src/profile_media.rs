@@ -108,6 +108,33 @@ pub struct ProfilePhotoEntry {
     pub thumb_bytes: Option<SharedBytes>,
 }
 
+/// The public audience uses a separate image from the primary profile history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PublicProfilePhoto {
+    /// The account has not requested its public photo yet.
+    #[default]
+    Unknown,
+    /// A full self profile request is in flight.
+    Loading,
+    /// Telegram returned no public photo.
+    Empty,
+    /// The request failed or the response was incomplete.
+    Unavailable,
+    /// The current public photo or video reported by Telegram.
+    Current(ProfilePhotoEntry),
+}
+
+impl PublicProfilePhoto {
+    /// Returns the public image when Telegram has identified it.
+    #[must_use]
+    pub const fn entry(&self) -> Option<&ProfilePhotoEntry> {
+        match self {
+            Self::Current(entry) => Some(entry),
+            _ => None,
+        }
+    }
+}
+
 /// Complete client state for `D06` usernames and profile photo/video management.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileMediaState {
@@ -117,6 +144,8 @@ pub struct ProfileMediaState {
     pub username_check: ProfileUsernameCheckState,
     /// Whether a username update, toggle, or reorder RPC is currently in flight.
     pub username_busy: bool,
+    /// The separate photo for people who cannot see the main image.
+    pub public_photo: PublicProfilePhoto,
     /// Loaded profile photo/video history entries, newest first.
     pub photos: Vec<ProfilePhotoEntry>,
     /// Total count reported by Telegram when paginated (`photos.photosSlice`), if known.

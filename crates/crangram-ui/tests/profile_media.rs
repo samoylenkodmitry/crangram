@@ -166,7 +166,27 @@ fn settings_profile_media_manages_photo_history_visibility_and_2step_delete() {
         }
     )));
 
-    assert!(robot.find_by_tag("profile-photo-set-fallback-501").click());
+    for confirm in [false, true] {
+        assert!(robot.find_by_tag("profile-photo-set-fallback-501").click());
+        robot.wait_for_motion();
+        robot
+            .find_by_tag("profile-audience-warning")
+            .assert_exists();
+        assert!(!commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::SetActiveProfilePhoto {
+                visibility: ProfilePhotoVisibility::PublicFallback,
+                ..
+            }
+        )));
+        let action = if confirm {
+            "profile-photo-confirm"
+        } else {
+            "profile-photo-cancel"
+        };
+        assert!(robot.find_by_tag(action).click());
+        robot.wait_for_motion();
+    }
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,

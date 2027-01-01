@@ -13,7 +13,8 @@ use cranpose_services::unix_time_secs;
 use super::{PendingRpc, TelegramClient, format_rpc_error, sync, tracked_rpc};
 use crate::{
     DirtySlices, MAX_PROFILE_MEDIA_BYTES, ProfileMediaKind, ProfileMediaState, ProfilePhotoEntry,
-    ProfilePhotoVisibility, ProfileUsernameCheckState, PublicUsername, SharedBytes,
+    ProfilePhotoVisibility, ProfileUsernameCheckState, PublicProfilePhoto, PublicUsername,
+    SharedBytes,
     media::{NewUpload, UploadPayload},
     normalize_username_for_check, normalize_username_for_update,
     updates::{expand_stripped_jpeg, extract_user_record},
@@ -370,7 +371,7 @@ pub(crate) fn on_reorder_usernames_error(c: &mut TelegramClient, err: &RpcErrorI
 }
 
 pub(crate) fn handle_load_photos(c: &mut TelegramClient, mode: ProfilePhotosLoadMode) {
-    if c.profile_media.photos_loading {
+    if c.profile_media.photos_loading || c.profile_media.photo_busy {
         return;
     }
     if mode == ProfilePhotosLoadMode::More && !c.profile_media.photos_has_more {
@@ -381,7 +382,10 @@ pub(crate) fn handle_load_photos(c: &mut TelegramClient, mode: ProfilePhotosLoad
         return;
     }
     sync_self_usernames(c);
-    c.profile_photos_seq = c.profile_photos_seq.wrapping_add(1);
+    if mode == ProfilePhotosLoadMode::Initial {
+        c.profile_photos_seq = c.profile_photos_seq.wrapping_add(1);
+        request_public_photo(c);
+    }
     let seq = c.profile_photos_seq;
     let offset = if mode == ProfilePhotosLoadMode::More {
         i32::try_from(c.profile_media.photos.len()).unwrap_or(0)
@@ -405,6 +409,45 @@ pub(crate) fn handle_load_photos(c: &mut TelegramClient, mode: ProfilePhotosLoad
         c.profile_media.photos_loading = false;
         c.profile_media.error = Some(reason);
     }
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+// Only the full profile identifies which image serves the public audience.
+fn request_public_photo(c: &mut TelegramClient) {
+    c.profile_media.public_photo = PublicProfilePhoto::Loading;
+    let req = functions::users::GetFullUser {
+        id: enums::InputUser::Self_(types::InputUserSelf),
+    };
+    if tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::GetPublicProfilePhoto {
+            seq: c.profile_photos_seq,
+        },
+    )
+    .is_err()
+    {
+        c.profile_media.public_photo = PublicProfilePhoto::Unavailable;
+    }
+}
+
+pub(crate) fn on_public_photo(c: &mut TelegramClient, seq: u64, body: Option<&[u8]>) {
+    // A completed upload or deletion supersedes a late profile read.
+    if seq != c.profile_photos_seq || c.profile_media.public_photo != PublicProfilePhoto::Loading {
+        return;
+    }
+    let profile = body
+        .and_then(|bytes| types::users::UserFull::from_bytes(bytes).ok())
+        .filter(|response| Some(response.full_user.id) == c.session.user_id);
+    c.profile_media.public_photo = match profile {
+        None => PublicProfilePhoto::Unavailable,
+        Some(response) => match response.full_user.fallback_photo.as_ref() {
+            None | Some(enums::Photo::Empty(_)) => PublicProfilePhoto::Empty,
+            Some(photo) => decode_photo_entry(photo, None)
+                .map_or(PublicProfilePhoto::Unavailable, PublicProfilePhoto::Current),
+        },
+    };
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
@@ -615,9 +658,14 @@ pub(crate) fn on_photo_updated_result(
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     };
+    let Some(entry) = decode_photo_entry(&resp.photo, None) else {
+        set_error(c, "Telegram did not return a profile photo");
+        return;
+    };
     sync::ingest_users_chats(c, &resp.users, &[]);
-    let active_photo_id = self_photo_id(c);
-    if let Some(entry) = decode_photo_entry(&resp.photo, active_photo_id) {
+    if visibility.is_fallback() {
+        c.profile_media.public_photo = PublicProfilePhoto::Current(entry);
+    } else {
         c.profile_media.photos.retain(|p| p.id != entry.id);
         c.profile_media.photos.insert(0, entry);
         c.profile_media.photos_loaded = true;
@@ -650,7 +698,14 @@ pub(crate) fn handle_delete_photos(c: &mut TelegramClient, photo_ids: Vec<i64>) 
     }
     let inputs: Vec<enums::InputPhoto> = photo_ids
         .iter()
-        .filter_map(|&id| c.profile_media.photos.iter().find(|p| p.id == id))
+        .filter_map(|&id| {
+            c.profile_media
+                .public_photo
+                .entry()
+                .into_iter()
+                .chain(&c.profile_media.photos)
+                .find(|p| p.id == id)
+        })
         .map(|entry| {
             enums::InputPhoto::InputPhoto(types::InputPhoto {
                 id: entry.id,
@@ -659,7 +714,7 @@ pub(crate) fn handle_delete_photos(c: &mut TelegramClient, photo_ids: Vec<i64>) 
             })
         })
         .collect();
-    if inputs.is_empty() {
+    if inputs.len() != photo_ids.len() {
         set_error(c, "Selected profile photos are unavailable");
         return;
     }
@@ -675,7 +730,9 @@ pub(crate) fn handle_delete_photos(c: &mut TelegramClient, photo_ids: Vec<i64>) 
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::DeleteProfilePhotos,
+        PendingRpc::DeleteProfilePhotos {
+            requested: photo_ids,
+        },
     ) {
         c.profile_media.photo_busy = false;
         c.profile_media.error = Some(reason);
@@ -683,17 +740,27 @@ pub(crate) fn handle_delete_photos(c: &mut TelegramClient, photo_ids: Vec<i64>) 
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(crate) fn on_delete_photos_result(c: &mut TelegramClient, body: &[u8]) {
+pub(crate) fn on_delete_photos_result(c: &mut TelegramClient, requested: &[i64], body: &[u8]) {
     c.profile_media.photo_busy = false;
     let Ok(deleted_ids) = Vec::<i64>::from_bytes(body) else {
         c.profile_media.error = Some("Unexpected delete photos reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     };
-    if deleted_ids.is_empty() {
+    if deleted_ids.is_empty() || deleted_ids.iter().any(|id| !requested.contains(id)) {
         c.profile_media.error = Some("Telegram did not delete the selected profile photo".into());
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
+    }
+    let public_removed = c
+        .profile_media
+        .public_photo
+        .entry()
+        .is_some_and(|photo| deleted_ids.contains(&photo.id));
+    if public_removed {
+        c.profile_media.public_photo = PublicProfilePhoto::Empty;
+    } else if c.profile_media.public_photo == PublicProfilePhoto::Loading {
+        c.profile_media.public_photo = PublicProfilePhoto::Unavailable;
     }
     let before = c.profile_media.photos.len();
     c.profile_media
@@ -713,10 +780,14 @@ pub(crate) fn on_delete_photos_result(c: &mut TelegramClient, body: &[u8]) {
     }
     sync_active_photo_flag(c);
     c.profile_media.error = None;
-    c.profile_media.status_message = Some(format!(
-        "Deleted {removed} profile {}",
-        if removed == 1 { "photo" } else { "photos" }
-    ));
+    c.profile_media.status_message = Some(if public_removed && removed == 0 {
+        "Public profile photo removed".to_owned()
+    } else {
+        format!(
+            "Deleted {removed} profile {}",
+            if removed == 1 { "photo" } else { "photos" }
+        )
+    });
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::PROFILE));
 }
 
@@ -737,6 +808,11 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
         ProfileUsernameCheckState::Checking { .. }
     ) {
         c.profile_media.username_check = ProfileUsernameCheckState::Idle;
+        changed = true;
+    }
+    c.profile_photos_seq = c.profile_photos_seq.wrapping_add(1);
+    if c.profile_media.public_photo == PublicProfilePhoto::Loading {
+        c.profile_media.public_photo = PublicProfilePhoto::Unavailable;
         changed = true;
     }
     if c.profile_media.photos_loading || c.profile_media.photo_busy {
