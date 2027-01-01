@@ -332,6 +332,8 @@ pub struct ActiveGroupCall {
     pub participants: Vec<GroupCallParticipantView>,
     /// Pagination cursor for `phone.getGroupParticipants`.
     pub participants_next_offset: String,
+    /// Telegram data center that serves the stream of the current room.
+    pub stream_dc_id: Option<i16>,
     /// Available live/replay stream channels from `phone.getGroupCallStreamChannels`.
     pub stream_channels: Vec<GroupCallStreamChannelView>,
     /// Selected replay timestamp in milliseconds (`None` = live edge).
@@ -342,6 +344,27 @@ pub struct ActiveGroupCall {
     pub rtmp: Option<GroupCallRtmpConfig>,
     /// Latest participant list version reported by Telegram.
     pub version: i32,
+}
+
+impl ActiveGroupCall {
+    /// End of the available broadcast. Telegram uses channel 1 for unified RTMP.
+    /// Other broadcasts may advertise multiple video sources.
+    #[must_use]
+    pub fn live_edge_ms(&self) -> Option<i64> {
+        self.stream_channels
+            .iter()
+            .filter(|ch| !self.rtmp_stream || ch.channel == 1)
+            .map(|ch| ch.last_timestamp_ms)
+            .filter(|at| *at > 0)
+            .max()
+    }
+
+    /// Returns the selected timestamp or the live edge when a seek catches up.
+    #[must_use]
+    pub fn replay_position(&self, requested: Option<i64>) -> Option<i64> {
+        let end = self.live_edge_ms()?;
+        requested.filter(|at| (0..end).contains(at))
+    }
 }
 
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).

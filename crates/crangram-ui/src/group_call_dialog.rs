@@ -726,8 +726,19 @@ fn ActiveRoomBody(
 
     // Live broadcast stream channels & replay controls (C02).
     if room.kind == GroupCallKind::LiveStream || !room.stream_channels.is_empty() {
-        let channels = room.stream_channels.clone();
-        let replay_ts = room.replay_timestamp_ms;
+        let edge = room.live_edge_ms();
+        let replay = room.replay_position(room.replay_timestamp_ms);
+        let title = match (edge, replay) {
+            (Some(end), Some(at)) => {
+                let seconds = std::time::Duration::from_millis((end - at).unsigned_abs()).as_secs();
+                let delay =
+                    crate::widgets::format_duration(u32::try_from(seconds).unwrap_or(u32::MAX));
+                format!("{delay} behind live")
+            }
+            (Some(_), None) => "Live edge".into(),
+            (None, _) if stream_channels_loading => "Loading broadcast…".into(),
+            _ => "No broadcast available".into(),
+        };
         Column(
             Modifier::empty()
                 .fill_max_width()
@@ -737,7 +748,7 @@ fn ActiveRoomBody(
                 .test_tag("group-call-stream-channels"),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
             move || {
-                let channels = channels.clone();
+                let title = title.clone();
                 Row(
                     Modifier::empty().fill_max_width(),
                     RowSpec::new()
@@ -745,18 +756,17 @@ fn ActiveRoomBody(
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
                         Text(
-                            match replay_ts {
-                                Some(ts) => format!("Broadcast Replay · {ts} ms"),
-                                None => "Live Broadcast Stream".to_owned(),
-                            },
-                            Modifier::empty().test_tag("group-call-replay-label"),
+                            title.clone(),
+                            Modifier::empty()
+                                .weight(1.0)
+                                .test_tag("group-call-replay-label"),
                             text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
                         );
                         PillButtonEnabled(
                             if stream_channels_loading {
                                 "Loading…"
                             } else {
-                                "Channels"
+                                "Refresh"
                             }
                             .to_owned(),
                             palette.surface_elevated,
@@ -767,26 +777,44 @@ fn ActiveRoomBody(
                         );
                     },
                 );
-                if let Some(first) = channels.first().copied() {
-                    let back_30s = first.last_timestamp_ms.saturating_sub(30_000).max(0);
-                    Row(
+                if let Some(end) = edge {
+                    let current = replay.unwrap_or(end);
+                    let step = std::time::Duration::from_secs(30);
+                    let millis = i64::try_from(step.as_millis()).unwrap_or(i64::MAX);
+                    let back = current.saturating_sub(millis).max(0);
+                    let forward = current.saturating_add(millis);
+                    FlowRow(
                         Modifier::empty().fill_max_width(),
-                        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                        FlowSpec::new()
+                            .main_axis_spacing(6.0)
+                            .cross_axis_spacing(6.0),
                         move || {
-                            PillButton(
-                                "Replay -30s".to_owned(),
+                            PillButtonEnabled(
+                                format!("Back {}s", step.as_secs()),
                                 palette.surface_elevated,
                                 palette.accent_text,
+                                back < current,
                                 Modifier::empty().test_tag("group-call-replay-back"),
-                                move || vm.get().on_seek_replay(Some(back_30s)),
+                                move || vm.get().on_seek_replay(Some(back)),
                             );
-                            PillButton(
-                                "Live Edge".to_owned(),
-                                palette.accent,
-                                palette.text_on_accent,
-                                Modifier::empty().test_tag("group-call-replay-live"),
-                                move || vm.get().on_seek_replay(None),
-                            );
+                            if replay.is_some() {
+                                if forward < end {
+                                    PillButton(
+                                        format!("Forward {}s", step.as_secs()),
+                                        palette.surface_elevated,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("group-call-replay-forward"),
+                                        move || vm.get().on_seek_replay(Some(forward)),
+                                    );
+                                }
+                                PillButton(
+                                    "Go live".into(),
+                                    palette.accent,
+                                    palette.text_on_accent,
+                                    Modifier::empty().test_tag("group-call-replay-live"),
+                                    move || vm.get().on_seek_replay(None),
+                                );
+                            }
                         },
                     );
                 }

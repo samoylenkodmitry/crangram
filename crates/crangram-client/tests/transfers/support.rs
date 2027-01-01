@@ -73,6 +73,7 @@ pub(crate) type Answer = dyn FnMut(&[u8]) -> Reply + Send;
 
 /// The sockets of a process with one data center behind each address.
 pub(crate) struct FakeDc {
+    destinations: Arc<Mutex<Vec<SocketAddr>>>,
     update: Arc<Mutex<Option<Vec<u8>>>>,
     answer: Arc<Mutex<Box<Answer>>>,
 }
@@ -82,6 +83,7 @@ impl FakeDc {
         Self {
             answer: Arc::new(Mutex::new(Box::new(answer))),
             update: Arc::default(),
+            destinations: Arc::default(),
         }
     }
 }
@@ -91,7 +93,8 @@ impl SocketProvider for FakeDc {
         Err(SocketError::Unsupported)
     }
 
-    fn connect_tcp(&self, _: SocketAddr) -> Result<TcpStreamHandle, SocketError> {
+    fn connect_tcp(&self, addr: SocketAddr) -> Result<TcpStreamHandle, SocketError> {
+        blobs::lock(&self.destinations).push(addr);
         Ok(TcpStreamHandle::new(Connection {
             answer: Arc::clone(&self.answer),
             update: Arc::clone(&self.update),
@@ -367,6 +370,7 @@ pub(crate) const CHAT: ChatId = ChatId::User(77);
 
 /// A client that is signed in to a data center in memory and shows [`CHAT`].
 pub(crate) struct SignedIn {
+    pub(crate) destinations: Arc<Mutex<Vec<SocketAddr>>>,
     update: Arc<Mutex<Option<Vec<u8>>>>,
     pub(crate) client: TelegramClient,
     pub(crate) blobs: Arc<Blobs>,
@@ -408,6 +412,7 @@ impl SignedIn {
         set_platform_blob_store(Arc::<Blobs>::clone(&blobs));
         let server = FakeDc::new(answer);
         let update = Arc::clone(&server.update);
+        let destinations = Arc::clone(&server.destinations);
         set_platform_sockets(Arc::new(server));
         save_session(&SessionRecord {
             api_id: 1,
@@ -424,6 +429,7 @@ impl SignedIn {
             client,
             blobs,
             update,
+            destinations,
             _folder: folder,
             _alone: alone,
         }
