@@ -11,7 +11,7 @@ use cranpose_services::{
     start_speech_recognition, stop_speech_recognition,
 };
 
-use super::Callback;
+use super::{Callback, FocusRef};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     theme::CrangramPalette,
@@ -35,6 +35,7 @@ struct Recognition {
 pub(crate) struct SearchInput {
     pub(crate) field: TextFieldState,
     recognition: MutableState<Option<Recognition>>,
+    action_focused: MutableState<bool>,
 }
 
 impl SearchInput {
@@ -42,6 +43,7 @@ impl SearchInput {
         Self {
             field: TextFieldState::new(query),
             recognition: mutableStateOf(None),
+            action_focused: mutableStateOf(false),
         }
     }
 
@@ -61,7 +63,7 @@ impl SearchInput {
         }
     }
 
-    pub(super) fn dismiss(self, clear: Option<&Callback>) -> bool {
+    pub(super) fn dismiss(self, clear: Option<&Callback>, focus: &FocusRef) -> bool {
         let Some(active) = self.recognition.get_non_reactive() else {
             return false;
         };
@@ -72,6 +74,7 @@ impl SearchInput {
         {
             clear.call();
         }
+        focus.request_focus();
         true
     }
 
@@ -84,22 +87,27 @@ impl SearchInput {
         Some(active)
     }
 
-    fn on_event(self, event: SpeechEvent) {
+    fn on_event(self, event: SpeechEvent, focus: &FocusRef) {
         let Some(active) = self.current() else { return };
         if active.phase == Phase::RequestingAccess {
             return;
         }
         match event {
-            SpeechEvent::Started => {}
+            SpeechEvent::Started => return,
             SpeechEvent::PartialTranscript(text) => {
                 self.field.set_text(text);
                 self.record(active.phase);
+                return;
             }
             SpeechEvent::FinalTranscript(text) => {
                 self.recognition.set(None);
                 self.field.set_text(text);
             }
             SpeechEvent::Ended | SpeechEvent::Error(_) => self.recognition.set(None),
+        }
+        // The button may disappear on completion. Respect a move to another control.
+        if self.action_focused.get_non_reactive() {
+            focus.request_focus();
         }
     }
 
@@ -124,7 +132,7 @@ impl SearchInput {
         }
     }
 
-    fn activate(self, prompt: &str, clear: Option<&Callback>) {
+    fn activate(self, prompt: &str, clear: Option<&Callback>, focus: &FocusRef) {
         match self.recognition.get_non_reactive().map(|r| r.phase) {
             None => match microphone_permission() {
                 MicrophonePermission::Granted => self.start(prompt),
@@ -141,17 +149,17 @@ impl SearchInput {
                 }
             }
             Some(Phase::RequestingAccess | Phase::Finalizing) => {
-                self.dismiss(clear);
+                self.dismiss(clear, focus);
             }
         }
     }
 }
 
 #[composable]
-pub(super) fn SearchSpeech(input: SearchInput) {
+pub(super) fn SearchSpeech(input: SearchInput, focus: FocusRef) {
     if speech_supported() {
         CollectEvents(rememberSpeechEvents(), input.field.id(), move |event| {
-            input.on_event(event);
+            input.on_event(event, &focus);
         });
         CollectFlow(
             input.field.id(),
@@ -172,6 +180,7 @@ pub(super) fn SearchAction(
     palette: CrangramPalette,
     prompt: String,
     clear: Option<Callback>,
+    focus: FocusRef,
 ) {
     let phase = input.recognition.get().map(|r| r.phase);
     if phase.is_none()
@@ -182,7 +191,10 @@ pub(super) fn SearchAction(
             IconKind::ClearSearch,
             IconButtonSpec::round(Color::TRANSPARENT, palette.text_secondary, 26.0),
             Modifier::empty().test_tag("clear-search"),
-            move || clear.call(),
+            move || {
+                clear.call();
+                focus.request_focus();
+            },
         );
     } else if speech_supported() {
         let access = rememberMicrophonePermission().get();
@@ -210,9 +222,10 @@ pub(super) fn SearchAction(
             kind,
             spec,
             Modifier::empty()
+                .on_focus_changed(move |state| input.action_focused.set(state.has_focus()))
                 .content_description(label)
                 .test_tag("search-dictation-btn"),
-            move || input.activate(&prompt, clear.as_ref()),
+            move || input.activate(&prompt, clear.as_ref(), &focus),
         );
     }
 }

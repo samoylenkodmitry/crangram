@@ -1160,6 +1160,10 @@ fn speech_dictation_announces_each_action_and_cancels_a_pending_result() {
         time.advance_until_idle();
         robot.find_by_tag("search-dictation-btn").assert_exists();
         assert!(requests.borrow().iter().all(String::is_empty));
+        assert!(robot.shell_mut().on_paste("lake"));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("lake").assert_exists();
     });
 }
 
@@ -1188,14 +1192,19 @@ fn speech_dictation_escape_cancels_before_a_late_transcript_can_restart_search()
     });
 }
 
+fn start_voice_search_from_keyboard(robot: &mut support::Robot, time: &coroflow::TestScheduler) {
+    use cranpose::prelude::Key;
+    key(robot, Key::Tab);
+    key(robot, Key::Enter);
+    time.run_current();
+    robot.wait_for_motion();
+}
+
 #[test]
 fn speech_dictation_works_from_the_keyboard_without_submitting_a_result() {
     use cranpose::prelude::Key;
     with_voice_search(|robot, time, backend, _| {
-        key(robot, Key::Tab);
-        key(robot, Key::Enter);
-        time.run_current();
-        robot.wait_for_motion();
+        start_voice_search_from_keyboard(robot, time);
         assert_eq!(backend.starts.lock().expect("speech requests").len(), 1);
         publish_speech_event(SpeechEvent::PartialTranscript("Chat".into()));
         time.run_current();
@@ -1212,6 +1221,112 @@ fn speech_dictation_works_from_the_keyboard_without_submitting_a_result() {
         robot.wait_for_motion();
         assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
         robot.find_by_tag("dialog-search-input").assert_exists();
+    });
+}
+
+#[test]
+fn finishing_voice_search_keeps_the_transcript_editable_from_the_keyboard() {
+    with_voice_search(|robot, time, _, _| {
+        start_voice_search_from_keyboard(robot, time);
+        publish_speech_event(SpeechEvent::FinalTranscript("river".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("river").assert_exists();
+        assert!(
+            robot.shell_mut().on_paste("s"),
+            "the completed transcript needs keyboard focus"
+        );
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("rivers").assert_exists();
+    });
+}
+
+#[test]
+fn speech_dictation_allows_typing_after_a_recognizer_error_or_stop() {
+    for event in [
+        SpeechEvent::Error(SpeechError::NoSpeech),
+        SpeechEvent::Ended,
+    ] {
+        with_voice_search(|robot, time, _, _| {
+            start_voice_search_from_keyboard(robot, time);
+            publish_speech_event(event);
+            time.run_current();
+            robot.wait_for_motion();
+            assert!(robot.shell_mut().on_paste("north"));
+            time.run_current();
+            robot.wait_for_motion();
+            robot.find_by_text("north").assert_exists();
+        });
+    }
+}
+
+#[test]
+fn speech_dictation_accepts_a_new_query_after_clearing_the_transcript() {
+    use cranpose::prelude::Key;
+    with_voice_search(|robot, time, _, _| {
+        start_voice_search_from_keyboard(robot, time);
+        publish_speech_event(SpeechEvent::FinalTranscript("river".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_tag("clear-search").assert_exists();
+        key(robot, Key::Tab);
+        key(robot, Key::Enter);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("clear-search").exists());
+        assert!(
+            robot.shell_mut().on_paste("coast"),
+            "Clear should return typing to search"
+        );
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("coast").assert_exists();
+    });
+}
+
+#[test]
+fn speech_dictation_respects_keyboard_focus_outside_the_field() {
+    use cranpose::prelude::Key;
+    with_voice_search(|robot, time, _, _| {
+        start_voice_search_from_keyboard(robot, time);
+        key(robot, Key::Tab);
+        publish_speech_event(SpeechEvent::FinalTranscript("river".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("river").assert_exists();
+        assert!(!robot.shell_mut().on_paste("s"));
+        key(robot, Key::Enter);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("dialog-search-input").exists());
+    });
+}
+
+#[test]
+fn escape_from_the_voice_button_returns_typing_to_search() {
+    use cranpose::prelude::{Key, KeyEvent};
+    with_voice_search(|robot, time, backend, requests| {
+        start_voice_search_from_keyboard(robot, time);
+        key(robot, Key::Escape);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+
+        let keyboard = robot.shell_mut();
+        assert!(
+            keyboard.on_key_event(&KeyEvent::key_down(Key::R, "r")),
+            "typing needs the search field after Escape"
+        );
+        keyboard.on_key_event(&KeyEvent::key_up(Key::R));
+        assert!(keyboard.on_paste("iver"));
+        publish_speech_event(SpeechEvent::FinalTranscript("obsolete".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        robot.find_by_text("river").assert_exists();
+        assert!(requests.borrow().iter().any(|query| query == "river"));
     });
 }
 

@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **745 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **746 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 583 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 584 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -95,7 +95,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | --- | --- | --- | --- |
 | Recognize an effect before sending | In v0.1.20 | The grid shows emoji and access labels. Supported animated stickers use a visible tile preview. A broken sticker or reduced motion leaves the emoji available. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [#137](https://github.com/samoylenkodmitry/crangram/pull/137) |
 | Browse the complete effects catalog | In v0.1.20 | The grid scrolls past ten entries. The narrow layout test selects item 18 and checks Premium restrictions. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
-| See a moving GIF inside a bubble | Partial | The muted player keeps the thumbnail until the first frame. A [native macOS test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8221087209) showed motion from a cached clip. A [physical Android test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8225753951) showed motion from a cold cache and a full loop. The [partial download](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8226120188) also played before the last part arrived. An [iOS 27.2 simulator run](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8248878817) matched all 48 frames of a cached test clip across three loops. A physical iPhone still needs a check. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/media_playback.rs) |
+| See a moving GIF inside a bubble | Partial | The muted player keeps the thumbnail until the first frame. A [native macOS test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8221087209) showed motion from a cached clip. A [physical Android test](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8225753951) showed motion from a cold cache and a full loop. The [partial download](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8226120188) also played before the last part arrived. An [iOS 27.2 simulator run](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8248878817) matched all 48 frames of a cached test clip across three loops. The [iPhone 15 runner](https://github.com/samoylenkodmitry/crangram/issues/52#issuecomment-8270272985) timed out before frame capture. Physical iPhone playback remains unverified. | [#133](https://github.com/samoylenkodmitry/crangram/pull/133) · [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Recover from a failed GIF frame | In v0.1.20 | Retry reopens an interrupted stream inside the muted bubble. The client reuses cached parts. A local clip retries its decoder. Phone network changes still need a check. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Read the first chat below Frequent | In v0.1.20 | Empty Search shows frequent contacts above recent searches. The home list reserves no row for suggestions. A query hides the strip. | [#134](https://github.com/samoylenkodmitry/crangram/pull/134) · [UI](crates/crangram-ui/tests/top_peers.rs) |
 | Reach the last folder on a narrow screen | In v0.1.20 | The selected tab stays in view after a badge change or rotation at 130% text size. | [#139](https://github.com/samoylenkodmitry/crangram/pull/139) · [UI](crates/crangram-ui/tests/chat_list.rs) |
@@ -253,7 +253,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Search and discovery
 
 <details>
-<summary>21 checks · S01–S07 D11</summary>
+<summary>22 checks · S01–S07 D11</summary>
 
 [Search](https://core.telegram.org/api/search) · [Mentions](https://core.telegram.org/api/mentions) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Public posts](https://telegram.org/blog/post-search-story-albums-and-more)
 
@@ -278,6 +278,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Jump to an unread reaction or mention | Tested | Separate floating controls navigate and allow clearing all. | [UI](crates/crangram-ui/tests/unread_alerts.rs) |
 | Open a result with Enter or the Search key | In v0.1.22 | Search defaults to the first matching chat or the first message when no chat matches. A change to the field invalidates the previous result. Invitations still require review. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Move through global search with the arrow keys | In v0.1.22 | Up and Down move between chats and messages. Enter opens the highlighted result. It stays visible after rotation at 130% text size. A refresh preserves the selection. Enter ignores removed results. | [UI](crates/crangram-ui/tests/directory_search.rs) |
+| Resume typing after voice search | Tested | Escape, Cancel and Clear return focus to search. A finished transcript accepts edits immediately. An error also returns focus. A late result respects manual edits and any move to another control. | [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Dictate a search query | Tested | The microphone appears when Cranpose provides speech recognition. Command or Ctrl+K opens search. Tab reaches voice search. Enter starts or stops it. Escape cancels recognition. Manual edits survive late transcripts. A permission grant starts dictation once. A blocked microphone offers settings. Returning from settings requires another tap. Offline tests check the spoken actions. Real speech and phone prompts still need device checks. | [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Search for related channels from a result | Tested | Channel search results expose a direct Related action and Community Discovery switches between Global Recommendations and channel-scoped suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
