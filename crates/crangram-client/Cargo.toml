@@ -26,6 +26,7 @@ crangram-tl.workspace = true
 crangram-voip.workspace = true
 cranpose-audio.workspace = true
 cranpose-services.workspace = true
+csv = "1"
 filmcraft-vp9 = { version = "0.9.0", default-features = false }
 linkify = "0.12.0"
 log.workspace = true

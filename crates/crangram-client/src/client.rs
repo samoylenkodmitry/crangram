@@ -3768,7 +3768,7 @@ impl TelegramClient {
                 );
             }
             ClientCommand::ImportContactFile { account, contacts } => {
-                if self.session.account_key() == Some(account) {
+                if self.app_lock.admits_content() && self.session.account_key() == Some(account) {
                     contacts_manage::handle_import_address_book(
                         self,
                         contacts,

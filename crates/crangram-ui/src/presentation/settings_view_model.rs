@@ -10,8 +10,8 @@ use crangram_client::model::{
 use crangram_mtproto::Environment;
 
 use crate::data::{
-    AppServices, Appearance, AppearanceRepository, AuthSlice, Backdrop, GlassTint, SessionsSlice,
-    TelegramRepository,
+    AppServices, Appearance, AppearanceRepository, AuthSlice, Backdrop, GlassTint, PickerAccess,
+    SessionsSlice, TelegramRepository,
 };
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -653,42 +653,40 @@ impl SettingsViewModel {
         self.contacts_import_error.set(error);
     }
 
-    pub(crate) fn on_import_contacts_handle(
+    pub(crate) fn contacts_file_access(&self) -> Option<PickerAccess> {
+        let access = PickerAccess::capture(&self.telegram)?;
+        access.account()?;
+        self.telegram
+            .contacts_sync()
+            .value()
+            .sync_enabled
+            .then_some(access)
+    }
+
+    pub(crate) fn can_read_contacts(&self, access: &PickerAccess) -> bool {
+        access.unlocked(&self.telegram)
+    }
+
+    pub(crate) fn on_contacts_file(
         &self,
-        account: crangram_client::AccountKey,
-        handle: cranpose_services::ContentHandle,
+        access: &PickerAccess,
+        file: Result<crate::data::IncomingFile, &'static str>,
     ) {
-        if self.contacts_owner() != Some(account)
-            || !self.telegram.contacts_sync().value().sync_enabled
-        {
+        let Some(account) = access.account() else {
+            return;
+        };
+        if self.contacts_file_access().as_ref() != Some(access) {
             return;
         }
-        let repo = self.telegram.clone();
-        let error_flow = self.contacts_import_error.clone();
-        error_flow.set(None);
-        self.scope.launch(async move {
-            let meta = handle.metadata();
-            let file_name = if meta.name.is_empty() {
-                "contacts.vcf".to_owned()
-            } else {
-                meta.name
-            };
-            let result = handle.read_all().await;
-            if repo.accounts().value().active_account != Some(account)
-                || !repo.contacts_sync().value().sync_enabled
-            {
-                return;
-            }
-            match result {
-                Ok(bytes) => match crangram_client::parse_contacts_file(&file_name, &bytes) {
-                    Ok(contacts) => {
-                        repo.dispatch(ClientCommand::ImportContactFile { account, contacts })
-                    }
-                    Err(msg) => error_flow.set(Some(msg)),
-                },
-                Err(err) => error_flow.set(Some(format!("Could not read contacts file: {err}"))),
-            }
-        });
+        let result = file
+            .map_err(str::to_owned)
+            .and_then(|file| crangram_client::parse_contacts_file(&file.name, &file.bytes));
+        match result {
+            Ok(contacts) => self
+                .telegram
+                .dispatch(ClientCommand::ImportContactFile { account, contacts }),
+            Err(error) => self.on_contacts_import_status(Some(error)),
+        }
     }
 
     pub(crate) fn on_load_saved_contacts(&self) {

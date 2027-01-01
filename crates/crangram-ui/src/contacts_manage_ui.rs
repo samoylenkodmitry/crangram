@@ -9,7 +9,7 @@ use cranpose::{
     },
     text::FontWeight,
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{Handle, StateFlowCollect, rememberCoroutineScope};
 use cranpose_services::{
     ContactsStatus, ContactsWatch, refresh_contacts, rememberDeviceContacts,
     request_contacts_permission,
@@ -250,28 +250,11 @@ pub(crate) fn ContactsSyncSettingsCard(
 ) {
     let confirm_reset = rememberMutableStateOf(|| false);
     let reset_owner = rememberMutableStateOf(|| None::<crangram_client::AccountKey>);
-    let picker_owner = rememberMutableStateOf(|| None::<crangram_client::AccountKey>);
     let import_error = vm
         .get()
         .contacts_import_error()
         .collectAsStateWithLifecycle()
         .get();
-    let import_picker = rememberOpenFileLauncher("crangram.import-contacts", move |picked| {
-        let owner = picker_owner.get_non_reactive();
-        picker_owner.set(None);
-        if let Some(owner) = owner
-            && vm.get().contacts_owner() == Some(owner)
-        {
-            match picked {
-                Ok(Some(handle)) => vm.get().on_import_contacts_handle(owner, handle),
-                Ok(None) => {}
-                Err(error) => vm.get().on_contacts_import_status(Some(format!(
-                    "Could not select the contacts file: {error}"
-                ))),
-            }
-        }
-    });
-
     let enabled = sync_state.sync_enabled;
     let busy = sync_state.busy || sync_state.loading_saved;
     let loading_saved = sync_state.loading_saved;
@@ -378,28 +361,9 @@ pub(crate) fn ContactsSyncSettingsCard(
                         },
                     );
                 }
-                let picker = import_picker.clone();
-                PillButton(
-                    "Import Address Book (.vcf / .csv)".to_owned(),
-                    palette.accent,
-                    palette.text_on_accent,
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag("settings-contacts-import-btn"),
-                    move || {
-                        if !busy
-                            && !picker.is_in_flight()
-                            && let Some(owner) = vm.get().contacts_owner()
-                        {
-                            picker_owner.set(Some(owner));
-                            vm.get().on_contacts_import_status(None);
-                            let options = FilePickerOptions::default()
-                                .with_title("Import contacts")
-                                .with_filter(FileFilter::new("Contacts", &["vcf", "vcard", "csv"]));
-                            picker.launch(options);
-                        }
-                    },
-                );
+                cranpose::prelude::key(vm.get().contacts_owner(), move || {
+                    ImportContactsButton(vm, busy, palette);
+                });
             }
             Text(
                 "Telegram may notify your other devices when you request a contacts export. This check only requests contacts.",
@@ -473,4 +437,81 @@ fn split_contact_name(name: &str) -> (String, String) {
         Some((first, rest)) => (first.trim().to_owned(), rest.trim().to_owned()),
         None => (trimmed.to_owned(), String::new()),
     }
+}
+
+// Leaving settings or disabling sync ends this chooser and its reader.
+#[composable]
+fn ImportContactsButton(vm: Handle<SettingsViewModel>, busy: bool, palette: CrangramPalette) {
+    let scope = std::rc::Rc::downgrade(&rememberCoroutineScope().get());
+    let pending = rememberMutableStateOf(|| None::<crate::data::PickerAccess>);
+    let reading = rememberMutableStateOf(|| false);
+    let picker = rememberOpenFileLauncher("crangram.import-contacts", move |picked| {
+        let Some(scope) = scope.upgrade() else {
+            return;
+        };
+        let Some(access) = pending.update(Option::take) else {
+            return;
+        };
+        let settings = vm.get();
+        if settings.contacts_file_access().as_ref() != Some(&access) {
+            return;
+        }
+        let handle = match picked {
+            Ok(Some(handle)) => handle,
+            Ok(None) => return,
+            Err(_) => {
+                vm.get().on_contacts_import_status(Some(
+                    "Could not select the contacts file.".to_owned(),
+                ));
+                return;
+            }
+        };
+        reading.set(true);
+        scope.launch(async move {
+            let file = crate::data::IncomingFile::picked(handle, "contacts.csv", || {
+                settings.can_read_contacts(&access)
+            })
+            .await;
+            reading.set(false);
+            settings.on_contacts_file(&access, file);
+        });
+    });
+    let loading = reading.get();
+    crate::widgets::PillButtonEnabled(
+        if loading {
+            "Reading contacts…"
+        } else {
+            "Import Address Book (.vcf / .csv)"
+        }
+        .to_owned(),
+        palette.accent,
+        palette.text_on_accent,
+        !busy && !loading,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("settings-contacts-import-btn"),
+        move || {
+            if !picker.is_in_flight()
+                && !reading.get_non_reactive()
+                && let Some(access) = vm.get().contacts_file_access()
+            {
+                pending.set(Some(access));
+                vm.get().on_contacts_import_status(None);
+                picker.launch(
+                    FilePickerOptions::default()
+                        .with_title("Import contacts")
+                        .with_filter(
+                            FileFilter::new("Contacts", &["vcf", "vcard", "csv"]).with_mime_types(
+                                &[
+                                    "text/vcard",
+                                    "text/x-vcard",
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                ],
+                            ),
+                        ),
+                );
+            }
+        },
+    );
 }
