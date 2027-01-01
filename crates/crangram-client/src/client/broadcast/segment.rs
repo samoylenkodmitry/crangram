@@ -45,6 +45,7 @@ pub(super) fn mixed(bytes: Vec<u8>, id: u64, at_ms: i64) -> Option<BroadcastPart
         mime: "audio/ogg",
         rotation: 0,
         media: bytes.into(),
+        grid: Vec::new(),
         channels: Some(channels),
         companion: None,
         video: None,
@@ -93,6 +94,7 @@ pub(super) fn decode(
         rotation,
         media: SharedBytes::new(&body[start..]),
         video: None,
+        grid: Vec::new(),
         channels: None,
         companion: None,
     })

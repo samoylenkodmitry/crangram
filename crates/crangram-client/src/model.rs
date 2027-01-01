@@ -3290,6 +3290,13 @@ pub enum ClientCommand {
     SeekGroupCallReplay(Option<i64>),
     /// Play a joined broadcast at the selected replay position or live.
     WatchBroadcast(crate::GroupCallRef),
+    /// Change the visible publishers for one broadcast session.
+    ToggleBroadcastPublisher {
+        /// Ignore taps from a prior visit.
+        generation: u64,
+        /// Room participant to pin or remove.
+        peer: ChatId,
+    },
     /// Change a scaled broadcast's video feed without interrupting its audio.
     SelectBroadcastSource {
         /// Playback visit owning the control.

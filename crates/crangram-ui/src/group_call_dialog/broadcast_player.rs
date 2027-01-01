@@ -1,8 +1,8 @@
 //! Live room playback. The player owns the media clock and signals each transition.
 
 use crangram_client::{
-    ActiveGroupCall, BroadcastPart, BroadcastPlayback, BroadcastSource, BroadcastVideo,
-    GroupCallMediaMode,
+    ActiveGroupCall, BroadcastPart, BroadcastPlayback, BroadcastSource, BroadcastTile,
+    BroadcastVideo, GroupCallMediaMode,
 };
 use cranpose::{
     DisposableEffect, LaunchedEffect, PlayerDisplayMode,
@@ -78,7 +78,7 @@ pub(super) fn BroadcastPlayer(
         let generation = playback.generation;
         let floating = window.active();
         if !floating && room.media_mode == Some(GroupCallMediaMode::ParticipantStreams) {
-            Sources(room, generation, playback.source, vm, palette);
+            Sources(room, generation, playback.source.clone(), vm, palette);
         }
         key(generation, move || {
             StreamFrame(playback.clone(), window, vm, palette);
@@ -120,9 +120,29 @@ fn Sources(
     let mut choices = vec![
         (BroadcastSource::Auto, "Auto".to_owned()),
         (BroadcastSource::Pair, "Two speakers".to_owned()),
+        (
+            BroadcastSource::Grid(std::sync::Arc::from([])),
+            "Grid".to_owned(),
+        ),
         (BroadcastSource::AudioOnly, "Audio only".to_owned()),
     ];
+    if matches!(selected, BroadcastSource::Grid(_)) {
+        Text(
+            "Select people to show together",
+            Modifier::empty(),
+            text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+        );
+    }
     for p in &room.participants {
+        if let BroadcastSource::Grid(pinned) = &selected {
+            if p.camera_endpoint.is_some()
+                || p.presentation_endpoint.is_some()
+                || pinned.contains(&p.peer)
+            {
+                choices.push((BroadcastSource::Camera(p.peer), p.display_name.clone()));
+            }
+            continue;
+        }
         if p.camera_endpoint.is_some() {
             choices.push((
                 BroadcastSource::Camera(p.peer),
@@ -136,7 +156,9 @@ fn Sources(
             ));
         }
     }
-    if !choices.iter().any(|(source, _)| *source == selected) {
+    if !matches!(selected, BroadcastSource::Grid(_))
+        && !choices.iter().any(|(source, _)| *source == selected)
+    {
         Text(
             "Waiting for the selected video",
             Modifier::empty(),
@@ -152,8 +174,18 @@ fn Sources(
             .cross_axis_spacing(6.0),
         move || {
             for (source, label) in &choices {
-                let source = *source;
-                let active = source == selected;
+                let source = source.clone();
+                let toggle = match (&selected, &source) {
+                    (BroadcastSource::Grid(_), BroadcastSource::Camera(peer)) => Some(*peer),
+                    _ => None,
+                };
+                let active = match (&selected, &source) {
+                    (BroadcastSource::Grid(peers), BroadcastSource::Camera(peer)) => {
+                        peers.contains(peer)
+                    }
+                    (BroadcastSource::Grid(_), BroadcastSource::Grid(_)) => true,
+                    _ => source == selected,
+                };
                 PillButton(
                     label.clone(),
                     if active {
@@ -167,7 +199,13 @@ fn Sources(
                         palette.accent_text
                     },
                     Modifier::empty().semantics(move |config| config.selected = Some(active)),
-                    move || vm.get().on_broadcast_source(generation, source),
+                    move || {
+                        if let Some(peer) = toggle {
+                            vm.get().on_toggle_publisher(generation, peer);
+                        } else if !active {
+                            vm.get().on_broadcast_source(generation, source.clone());
+                        }
+                    },
                 );
             }
         },
@@ -180,6 +218,83 @@ fn Listening(palette: CrangramPalette) {
         "Live audio",
         Modifier::empty().test_tag("group-call-live-audio"),
         text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+    );
+}
+
+#[composable]
+fn PublisherGrid(
+    clock: Player,
+    tiles: Vec<BroadcastTile>,
+    window: Window,
+    palette: CrangramPalette,
+) {
+    use cranpose::prelude::{Column, ColumnSpec, Row, RowSpec};
+    if window.active() {
+        if let Some(video) = tiles.into_iter().find_map(|tile| tile.video) {
+            key(video.id, move || {
+                PublisherFrame(clock.clone(), video.clone(), window, palette)
+            });
+        } else {
+            Listening(palette);
+        }
+        return;
+    }
+    let columns = tiles.len().saturating_sub(1).isqrt() + 1;
+    let tiles: std::sync::Arc<[BroadcastTile]> = tiles.into();
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("group-call-grid"),
+        ColumnSpec::new(),
+        move || {
+            for start in (0..tiles.len()).step_by(columns) {
+                let items = std::sync::Arc::clone(&tiles);
+                let master = clock.clone();
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new(),
+                    move || {
+                        for tile in items[start..].iter().take(columns) {
+                            let tile = tile.clone();
+                            let player = master.clone();
+                            Column(
+                                Modifier::empty().weight(1.0),
+                                ColumnSpec::new(),
+                                move || {
+                                    if let Some(video) = &tile.video {
+                                        let audio = player.clone();
+                                        let track = video.clone();
+                                        key(track.id, move || {
+                                            PublisherFrame(
+                                                audio.clone(),
+                                                track.clone(),
+                                                window,
+                                                palette,
+                                            )
+                                        });
+                                    } else {
+                                        Text(
+                                            "Waiting for video",
+                                            Modifier::empty(),
+                                            text_style(
+                                                12.5,
+                                                FontWeight::MEDIUM,
+                                                palette.text_secondary,
+                                            ),
+                                        );
+                                    }
+                                    Text(
+                                        tile.name.clone(),
+                                        Modifier::empty(),
+                                        text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
+                                    );
+                                },
+                            );
+                        }
+                    },
+                );
+            }
+        },
     );
 }
 
@@ -390,7 +505,14 @@ fn StreamFrame(
         );
     }
     if let Some(mut current) = playback.current {
-        if let Some(companion) = current.companion.take() {
+        if !current.grid.is_empty() {
+            PublisherGrid(
+                player.clone(),
+                std::mem::take(&mut current.grid),
+                window,
+                palette,
+            );
+        } else if let Some(companion) = current.companion.take() {
             let primary = current.video.take();
             let clock = player.clone();
             cranpose::prelude::Row(

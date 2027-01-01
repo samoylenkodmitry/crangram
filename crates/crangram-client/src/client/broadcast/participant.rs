@@ -16,6 +16,37 @@ pub(super) struct FetchVideo {
     slot: Slot,
 }
 
+pub(in crate::client) fn toggle_publisher(
+    c: &mut TelegramClient,
+    generation: u64,
+    peer: crate::ChatId,
+) {
+    let Some(view) = c
+        .group_call
+        .broadcast
+        .as_ref()
+        .filter(|b| b.generation == generation)
+    else {
+        return;
+    };
+    let BroadcastSource::Grid(pinned) = &view.source else {
+        return;
+    };
+    let mut next = pinned.to_vec();
+    if let Some(index) = next.iter().position(|p| *p == peer) {
+        next.remove(index);
+    } else if c.group_call.room.as_ref().is_some_and(|room| {
+        room.participants.iter().any(|p| {
+            p.peer == peer && (p.presentation_endpoint.is_some() || p.camera_endpoint.is_some())
+        })
+    }) {
+        next.push(peer);
+    } else {
+        return;
+    }
+    select_source(c, generation, BroadcastSource::Grid(next.into()));
+}
+
 pub(in crate::client) fn select_source(
     c: &mut TelegramClient,
     generation: u64,
@@ -39,15 +70,19 @@ pub(in crate::client) fn select_source(
 enum Slot {
     Primary,
     Companion,
+    Pinned(crate::ChatId),
 }
 
 fn publisher<'a>(
-    preference: BroadcastSource,
+    preference: &BroadcastSource,
     channels: &BroadcastChannels,
     participants: &'a [GroupCallParticipantView],
     exclude: Option<crate::ChatId>,
 ) -> Option<(BroadcastSource, &'a str, i32)> {
-    if preference == BroadcastSource::AudioOnly {
+    if matches!(
+        preference,
+        BroadcastSource::AudioOnly | BroadcastSource::Grid(_)
+    ) {
         return None;
     }
     participants
@@ -63,13 +98,13 @@ fn publisher<'a>(
             .into_iter()
             .find_map(|(source, endpoint)| {
                 if !matches!(preference, BroadcastSource::Auto | BroadcastSource::Pair)
-                    && preference != source
+                    && preference != &source
                 {
                     return None;
                 }
                 let name = endpoint?;
                 Some((
-                    (source == screen, p.active_date),
+                    (matches!(source, BroadcastSource::Screen(_)), p.active_date),
                     (source, name, channels.channel(name)?),
                 ))
             })
@@ -100,26 +135,78 @@ pub(in crate::client) fn participants_changed(c: &mut TelegramClient) {
         let primary = part
             .channels
             .as_ref()
-            .and_then(|map| publisher(state.source, map, &room.participants, None));
+            .and_then(|map| publisher(&state.source, map, &room.participants, None));
         let companion = if state.source == BroadcastSource::Pair
             && let Some((BroadcastSource::Screen(peer) | BroadcastSource::Camera(peer), _, _)) =
-                primary
+                primary.as_ref()
         {
             part.channels
                 .as_ref()
-                .and_then(|map| publisher(state.source, map, &room.participants, Some(peer)))
+                .and_then(|map| publisher(&state.source, map, &room.participants, Some(*peer)))
         } else {
             None
         };
+        let peers: &[crate::ChatId] = match &state.source {
+            BroadcastSource::Grid(peers) => peers,
+            _ => &[],
+        };
+        let mut index = 0;
+        for &peer in peers {
+            let Some(person) = room.participants.iter().find(|p| p.peer == peer) else {
+                continue;
+            };
+            if part.grid[..index].iter().any(|tile| tile.peer == peer) {
+                continue;
+            }
+            if let Some(offset) = part.grid[index..].iter().position(|tile| tile.peer == peer) {
+                part.grid.swap(index, index + offset);
+                if part.grid[index].name != person.display_name {
+                    part.grid[index].name.clone_from(&person.display_name);
+                }
+            } else {
+                part.grid.insert(
+                    index,
+                    crate::BroadcastTile {
+                        peer,
+                        name: person.display_name.clone(),
+                        video: None,
+                    },
+                );
+            }
+            index += 1;
+        }
+        part.grid.truncate(index);
+        pending.retain(|job| {
+            job.part_id != part.id
+                || !matches!(job.slot, Slot::Pinned(peer) if !part.grid.iter().any(|t|t.peer==peer))
+        });
+        let pinned = part.grid.iter_mut().map(|tile| {
+            let selected = room
+                .participants
+                .iter()
+                .find(|p| p.peer == tile.peer)
+                .and_then(|person| {
+                    publisher(
+                        &BroadcastSource::Auto,
+                        part.channels.as_ref()?,
+                        std::slice::from_ref(person),
+                        None,
+                    )
+                });
+            (Slot::Pinned(tile.peer), selected, &mut tile.video)
+        });
         for (slot, selected, track) in [
             (Slot::Primary, primary, &mut part.video),
             (Slot::Companion, companion, &mut part.companion),
-        ] {
+        ]
+        .into_iter()
+        .chain(pinned)
+        {
             pending.retain(|job| {
                 job.part_id != part.id
                     || job.slot != slot
-                    || selected.is_some_and(|(source, name, _)| {
-                        job.source == source && job.endpoint == name
+                    || selected.as_ref().is_some_and(|(source, name, _)| {
+                        &job.source == source && job.endpoint == *name
                     })
             });
             let Some((source, endpoint, channel)) = selected else {
@@ -186,6 +273,12 @@ pub(super) fn receive(c: &mut TelegramClient, id: u64, body: &[u8]) -> bool {
         let slot = match job.slot {
             Slot::Primary => &mut part.video,
             Slot::Companion => &mut part.companion,
+            Slot::Pinned(peer) => {
+                let Some(tile) = part.grid.iter_mut().find(|tile| tile.peer == peer) else {
+                    return true;
+                };
+                &mut tile.video
+            }
         };
         *slot = Some(BroadcastVideo {
             id,

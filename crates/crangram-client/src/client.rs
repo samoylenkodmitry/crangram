@@ -3199,6 +3199,9 @@ impl TelegramClient {
                 broadcast::refresh(self);
             }
             ClientCommand::WatchBroadcast(call) => broadcast::play(self, call),
+            ClientCommand::ToggleBroadcastPublisher { generation, peer } => {
+                broadcast::toggle_publisher(self, generation, peer)
+            }
             ClientCommand::SelectBroadcastSource { generation, source } => {
                 broadcast::select_source(self, generation, source);
             }
