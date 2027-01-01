@@ -5,6 +5,7 @@ use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
 
 use super::{
     TelegramClient, chat_info, expressions, messaging, notify_settings,
+    notify_settings::AlertKind,
     posted_alerts::Waiting,
     random_i64, scheduled, secret,
     social::{self, Destination},
@@ -39,7 +40,50 @@ fn post(c: &TelegramClient, target: Target, title: &str, body: &str) -> Option<N
     } else {
         (title, body)
     };
-    let request = NotifyRequest::new(&link, title, body).with_deeplink(link);
+    let mut request = NotifyRequest::new(&link, title, body).with_deeplink(link);
+    let reply = match target {
+        Target::Message { chat, topic, .. } => {
+            request = request.with_sound(notify_settings::alert_sound(
+                c,
+                chat,
+                topic,
+                AlertKind::Message,
+            ));
+            Some(
+                c.dialogs
+                    .get(&chat.stable_key())
+                    .is_some_and(|d| d.id == chat && d.can_post),
+            )
+        }
+        Target::Secret(id) => {
+            request = request.with_sound(notify_settings::alert_sound(
+                c,
+                ChatId::Secret(id),
+                None,
+                AlertKind::Message,
+            ));
+            Some(true)
+        }
+        Target::Story { peer, .. } => {
+            request = request.with_sound(notify_settings::alert_sound(
+                c,
+                peer,
+                None,
+                AlertKind::Story,
+            ));
+            None
+        }
+        Target::Call(_) => None,
+    };
+    if let Some(can_reply) = reply
+        && !c.app_lock.hides_alerts()
+    {
+        request = request.with_category(if can_reply {
+            crate::notification_controls::CONVERSATION
+        } else {
+            crate::notification_controls::READ_ONLY
+        });
+    }
     notifier.notify(request);
     Some(destination)
 }

@@ -389,6 +389,7 @@ pub use admin_log::{
     AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState,
 };
 pub mod model;
+mod notification_controls;
 mod notification_link;
 pub use notification_link::NotificationLink;
 pub mod notify_settings;

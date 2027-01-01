@@ -10,7 +10,7 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
-use cranpose_services::rememberOpenedLinks;
+use cranpose_services::{rememberNotificationResponses, rememberOpenedLinks};
 
 use crate::{
     data::AppServices,
@@ -44,6 +44,19 @@ pub(crate) fn IncomingLinkSlot(
             let vm = viewModel((), |_| {
                 IncomingLinkViewModel::new(services.get().telegram.clone(), user_id, &environment)
             });
+            // Cranpose retains native responses during a cold launch. A URL never triggers a reply.
+            let connection = vm.get().connection().collectAsStateWithLifecycle();
+            if connection
+                .read(|state| matches!(state, crangram_client::ConnectionStatus::Connected))
+            {
+                CollectEvents(rememberNotificationResponses(), (), move |response| {
+                    if let Some((link, action)) =
+                        crangram_client::NotificationQuickAction::from_system(response)
+                    {
+                        vm.get().on_notification_action(link, action);
+                    }
+                });
+            }
             CollectEvents(rememberOpenedLinks(), (), move |input| {
                 if AppMessages::open_notification(&services.get().telegram, &calls.get(), &input) {
                     vm.get().on_cancel();
@@ -55,12 +68,8 @@ pub(crate) fn IncomingLinkSlot(
             let Some(link) = vm.get().pending().collectAsStateWithLifecycle().get() else {
                 return;
             };
-            let ready = !link.target.requires_connection
-                || vm
-                    .get()
-                    .connection()
-                    .collectAsStateWithLifecycle()
-                    .read(|s| s.can_submit_message());
+            let ready =
+                !link.target.requires_connection || connection.read(|s| s.can_submit_message());
             let name = profile.read(|p| {
                 p.as_ref()
                     .map(|p| {

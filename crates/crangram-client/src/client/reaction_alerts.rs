@@ -6,7 +6,7 @@ use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
 
 use super::{TelegramClient, notify_settings};
 use crate::{
-    ChatId, NotificationLink, NotifySound, ReactionAlertAudience, notification_link::Target,
+    ChatId, NotificationLink, ReactionAlertAudience, notification_link::Target,
     updates::peer_to_chat_id,
 };
 
@@ -85,10 +85,8 @@ pub(super) fn incoming(
         return;
     };
     let settings = &c.notify_settings.reactions;
-    // Do not substitute a ringing notification when the user requested silence.
     if !c.notify_settings.reactions_loaded
         || c.notify_settings.reactions_busy
-        || settings.sound == NotifySound::None
         || c.viewing_message(chat, topic, i64::from(id))
         || !c
             .notify_settings
@@ -151,7 +149,11 @@ pub(super) fn incoming(
         .unwrap_or_else(|| "CranGram".into());
         NotifyRequest::new(&tag, title, caption(c, &recent.reaction))
     };
-    notifier.notify(request.with_deeplink(destination));
+    notifier.notify(
+        request
+            .with_sound(notify_settings::system_sound(&settings.sound))
+            .with_deeplink(destination),
+    );
     c.posted_alerts.reactions.0.insert(
         (chat, id),
         Alert {

@@ -2032,6 +2032,7 @@ impl TelegramClient {
             AuthStage::EnterPhone { env: session.env }
         };
 
+        crate::notification_controls::register();
         let incoming_push_flag = Arc::new(AtomicBool::new(false));
         let flag_clone = Arc::clone(&incoming_push_flag);
         let push_observer = observe_push_payloads(move |_payload| {

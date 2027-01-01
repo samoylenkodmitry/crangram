@@ -9,7 +9,7 @@ use super::{
     PendingRpc, StoryViewersPage, TelegramClient, input_peer_for_story, update_story_in_all_lists,
 };
 use crate::{
-    ChatId, DirtySlices, NotificationLink, NotifySound, ReactionAlertAudience, ReactionKind,
+    ChatId, DirtySlices, NotificationLink, ReactionAlertAudience, ReactionKind,
     notification_link::Target, updates::peer_to_chat_id,
 };
 
@@ -103,7 +103,6 @@ pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::Update
         || !c.notify_settings.reactions_loaded
         || c.notify_settings.reactions_busy
         || settings.stories == ReactionAlertAudience::Off
-        || settings.sound == NotifySound::None
         || c.stories.reaction_alerts.contains_key(&(publisher, id))
     {
         return;
@@ -140,7 +139,11 @@ pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::Update
     } else {
         "New story reaction".to_owned()
     };
-    notifier.notify(NotifyRequest::new(&tag, "CranGram", text).with_deeplink(destination));
+    notifier.notify(
+        NotifyRequest::new(&tag, "CranGram", text)
+            .with_sound(super::super::notify_settings::system_sound(&settings.sound))
+            .with_deeplink(destination),
+    );
     c.stories.reaction_alerts.insert((publisher, id), tag);
 }
 

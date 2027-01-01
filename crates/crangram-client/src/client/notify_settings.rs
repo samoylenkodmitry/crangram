@@ -1017,17 +1017,68 @@ fn apply_patch(
     (input, next_raw)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AlertKind {
+    Message,
+    Story,
+}
+
+pub(super) fn configured_sound(
+    raw: &types::PeerNotifySettings,
+    kind: AlertKind,
+) -> Option<&enums::NotificationSound> {
+    if matches!(kind, AlertKind::Story) {
+        raw.stories_other_sound
+            .as_ref()
+            .or(raw.stories_ios_sound.as_ref())
+            .or(raw.stories_android_sound.as_ref())
+    } else {
+        raw.other_sound
+            .as_ref()
+            .or(raw.ios_sound.as_ref())
+            .or(raw.android_sound.as_ref())
+    }
+}
+
+pub(super) fn system_sound(sound: &NotifySound) -> cranpose_services::NotificationSound {
+    use cranpose_services::NotificationSound;
+    match sound {
+        NotifySound::None => NotificationSound::Silent,
+        NotifySound::Local { data, .. }
+            if !data.trim().is_empty() && !data.contains(['/', '\\']) =>
+        {
+            NotificationSound::Named(data.clone())
+        }
+        // Telegram document IDs are not local sound files.
+        NotifySound::Ringtone(_) | NotifySound::Default | NotifySound::Local { .. } => {
+            NotificationSound::Default
+        }
+    }
+}
+
+pub(super) fn alert_sound(
+    c: &TelegramClient,
+    chat: ChatId,
+    topic: Option<i32>,
+    kind: AlertKind,
+) -> cranpose_services::NotificationSound {
+    let setting = |target| {
+        c.raw_notify_settings
+            .get(&target)
+            .and_then(|raw| configured_sound(raw, kind))
+    };
+    let sound = topic
+        .and_then(|id| c.mutes.topic_sound(chat, id))
+        .or_else(|| setting(NotifyTarget::Peer(chat)))
+        .or_else(|| setting(NotifyTarget::Category(category_for_chat(c, chat))));
+    sound
+        .map(|value| system_sound(&decode_sound(value)))
+        .unwrap_or_default()
+}
+
 fn decode_config(raw: &types::PeerNotifySettings) -> PeerNotifyConfig {
-    let sound_src = raw
-        .other_sound
-        .as_ref()
-        .or(raw.ios_sound.as_ref())
-        .or(raw.android_sound.as_ref());
-    let story_sound_src = raw
-        .stories_other_sound
-        .as_ref()
-        .or(raw.stories_ios_sound.as_ref())
-        .or(raw.stories_android_sound.as_ref());
+    let sound_src = configured_sound(raw, AlertKind::Message);
+    let story_sound_src = configured_sound(raw, AlertKind::Story);
     PeerNotifyConfig {
         show_previews: raw.show_previews.unwrap_or(true),
         silent: raw.silent.unwrap_or(false),
