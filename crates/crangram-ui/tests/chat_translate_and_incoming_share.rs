@@ -193,10 +193,7 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
     // 1. Plain-text share opens the destination picker, filters by query, and sends text.
-    publish_incoming_content(
-        IncomingContent::from_bytes(b"https://cranpose.dev/docs".to_vec())
-            .with_mime_type("text/plain"),
-    );
+    publish_incoming_content(IncomingContent::from_text("https://cranpose.dev/docs"));
     robot.wait_for_motion();
     robot.find_by_tag("incoming-share-dialog").assert_exists();
     assert!(robot.find_by_tag("incoming-share-search").click());
