@@ -1730,7 +1730,9 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
     super::interrupted_edits::forget(c, |owner, id, _| owner == chat && message_ids.contains(&id));
     super::draft_reply::forget(c, chat, message_ids);
     super::effect_playback::forget(c, chat, message_ids);
-    super::notifications::cancel_deleted(c, |peer, id| peer == chat && message_ids.contains(&id));
+    super::notifications::cancel_deleted(c, |peer, id, _| {
+        peer == chat && message_ids.contains(&id)
+    });
     super::discussion::on_local_delete(c, chat, message_ids);
     let key = chat.stable_key();
     let removed = if let Some(list) = c.messages.get_mut(&key) {

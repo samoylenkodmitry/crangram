@@ -55,7 +55,8 @@ fn chat(id: i64, title: &str, kind: u32) -> enums::Chat {
 fn chats() -> Vec<enums::Chat> {
     vec![
         chat(CHANNEL, "News", 1 << 5),
-        chat(GROUP, "Study group", 1 << 8),
+        // Telegram marks the discussion group as both megagroup and has_link.
+        chat(GROUP, "Study group", (1 << 8) | (1 << 20)),
     ]
 }
 
@@ -814,6 +815,24 @@ fn a_visible_reply_is_quiet_but_replies_to_other_posts_still_notify() {
     assert_eq!(lock(&alerts.0).len(), 3);
     deliver_comment(&mut app, last + 4, ROOT);
     assert_eq!(lock(&alerts.0).len(), 3);
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteChannelMessages(
+                types::UpdateDeleteChannelMessages {
+                    channel_id: GROUP,
+                    messages: vec![ROOT],
+                    pts: last + 5,
+                    pts_count: 1,
+                }
+                .into(),
+            ),
+            date: 1_700_000_000 + last + 5,
+        }
+        .to_bytes(),
+    );
+    let remaining = lock(&alerts.0);
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0].id.ends_with(&format!("/reply/{}", ROOT + 1)));
 }
 
 #[test]

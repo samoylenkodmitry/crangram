@@ -48,6 +48,17 @@ pub(crate) enum Target {
     Call(CallId),
 }
 
+impl Target {
+    pub(crate) fn references_message(self, matches: impl Fn(ChatId, i32) -> bool) -> bool {
+        let Self::Message { chat, id, scope } = self else {
+            return false;
+        };
+        // A forum's topic ID selects a discussion, even for General. Only a
+        // linked reply explicitly depends on a second message in this chat.
+        matches(chat, id) || matches!(scope, MessageScope::Reply(root) if matches(chat, root))
+    }
+}
+
 /// The destination of a local alert. The link contains no message text or access hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationLink {

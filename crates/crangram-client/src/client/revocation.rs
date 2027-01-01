@@ -37,9 +37,7 @@ fn withdraw(c: &mut TelegramClient, channel: Option<i64>, removed: impl Fn(i64) 
     let matches = |key: i64, id: i64| in_scope(key) && removed(id);
     let deleted = |chat: ChatId, id| matches(chat.stable_key(), id);
 
-    super::notifications::cancel_deleted(c, deleted);
-    c.posted_alerts
-        .forget_actions(|chat, id, _| deleted(chat, id));
+    super::notifications::cancel_deleted(c, |chat, id, _| deleted(chat, id));
     c.posted_alerts.forget(|chat, id, _| deleted(chat, id));
     super::device_locations::forget(c, |key, id, _| matches(key, id));
     super::checkout::deleted(c, channel, &removed);

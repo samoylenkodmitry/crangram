@@ -309,6 +309,11 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
         Target::Secret(id) => (ChatId::Secret(id), Destination::Chat),
         Target::Call(_) => return,
     };
+    if hidden(c, link) {
+        c.posted_alerts.dismiss(link);
+        message_unavailable(c);
+        return;
+    }
     if thread::request(c, link) {
         return;
     }
@@ -369,36 +374,67 @@ fn resolve_dialog(c: &mut TelegramClient, link: NotificationLink, chat: ChatId) 
     .is_ok()
 }
 
-// A tap may still be waiting for a connection, peer or forwarded root
-// before the discussion session exists. Drop its lookup as well as the tap.
-pub(super) fn cancel_deleted(c: &mut TelegramClient, deleted: impl Fn(ChatId, i64) -> bool) {
-    let Some(link) = c.pending_notification else {
+// A body tap and a native action can share a lookup. Either can also exist
+// alone while the account reconnects or restores an off-page conversation.
+pub(super) fn cancel_deleted(
+    c: &mut TelegramClient,
+    deleted: impl Fn(ChatId, i64, Option<i32>) -> bool,
+) {
+    if c.pending_notification.is_none() && c.posted_alerts.actions.is_empty() {
         return;
+    }
+    let mut actions = std::mem::take(&mut c.posted_alerts.actions);
+    let messages = &c.messages;
+    let discussion = c.discussion.as_ref();
+    let owner = c.session.account_key();
+    let affected = |link: NotificationLink| {
+        Some(link.account_key()) == owner
+            && link.target.references_message(|chat, id| {
+                let date = c.posted_alerts.message_date(chat, id).or_else(|| {
+                    let id = i64::from(id);
+                    discussion
+                        .and_then(|session| session.view.message(chat, id))
+                        .or_else(|| {
+                            messages.get(&chat.stable_key())?.iter().find(|row| {
+                                row.id == id && super::history_cleanup::is_cloud_row(row)
+                            })
+                        })
+                        .map(|row| row.date)
+                });
+                deleted(chat, i64::from(id), date)
+            })
     };
-    let Target::Message { chat, id, scope } = link.target else {
-        return;
-    };
-    if c.session.user_id != Some(link.owner) || c.session.env != link.environment {
-        return;
+    let before = actions.len();
+    actions.retain(|(link, _)| !affected(*link));
+    let tap = c.pending_notification.is_some_and(&affected);
+    let cancelled = tap || actions.len() != before;
+    if cancelled {
+        c.pending_rpcs.retain(|_, request| {
+            !matches!(
+                request,
+                super::PendingRpc::NotificationThread(link)
+                    | super::PendingRpc::NotificationPeer(link)
+                    | super::PendingRpc::InboxReply(link) if affected(*link)
+            )
+        });
     }
-    if !deleted(chat, i64::from(id))
-        && !matches!(scope, MessageScope::Reply(root) if deleted(chat, i64::from(root)))
-    {
-        return;
+    c.posted_alerts.actions = actions;
+    if tap {
+        c.pending_notification = None;
     }
-    c.pending_notification = None;
-    c.pending_rpcs.retain(|_, request| {
-        !matches!(
-            request,
-            super::PendingRpc::NotificationThread(active)
-                | super::PendingRpc::NotificationPeer(active)
-                | super::PendingRpc::InboxReply(active) if *active == link
-        )
-    });
-    if c.app_lock.admits_content() {
-        c.status_banner = Some("This message is no longer available.".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
+    if cancelled && c.app_lock.admits_content() {
+        message_unavailable(c);
     }
+}
+
+fn message_unavailable(c: &mut TelegramClient) {
+    c.status_banner = Some("This message is no longer available.".into());
+    c.mark_dirty_slices(DirtySlices::BANNER);
+}
+
+fn hidden(c: &TelegramClient, link: NotificationLink) -> bool {
+    link.target
+        .references_message(|chat, id| !sync::available(c, chat, id))
 }
 
 fn unavailable(c: &mut TelegramClient) {
@@ -535,6 +571,11 @@ pub(super) fn handle_action(
     {
         return;
     }
+    if hidden(c, link) {
+        c.posted_alerts.dismiss(link);
+        message_unavailable(c);
+        return;
+    }
     // The OS can deliver a response before the authenticated connection and
     // the first dialog page. Keep it only in this account's memory.
     let defer = if !c.link.is_ready() {
@@ -564,19 +605,11 @@ pub(super) fn handle_action(
             }
             apply_secret_action(c, secret_id, chat, action)
         }
-        Target::Message { chat, id, scope } => {
+        Target::Message { chat, scope, .. } => {
             let Some(dialog) = c.dialogs.get(&chat.stable_key()).filter(|d| d.id == chat) else {
                 return;
             };
             if matches!(chat, ChatId::Channel(_)) && c.access_hash_for(chat) == 0 {
-                return;
-            }
-            if let ChatId::Channel(channel_id) = chat
-                && c.hidden_through
-                    .get(&channel_id)
-                    .is_some_and(|through| id <= *through)
-            {
-                c.posted_alerts.dismiss(link);
                 return;
             }
             if matches!(action, NotificationQuickAction::InlineReply(_)) && !dialog.can_post {
