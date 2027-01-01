@@ -1798,6 +1798,22 @@ impl ChatViewModel {
             && self.active_chat() == Some(chat)
     }
 
+    pub(crate) fn can_check_giveaway(&self, chat: ChatId, source: i64) -> bool {
+        self.discussion_target.is_none()
+            && matches!(chat, ChatId::Channel(_))
+            && self.can_review_post(chat)
+            && source > 0
+    }
+
+    pub(crate) fn on_check_giveaway(&self, source: i64) {
+        if self.can_check_giveaway(self.chat, source) {
+            self.telegram.dispatch(ClientCommand::CheckGiveaway {
+                chat: self.chat,
+                source,
+            });
+        }
+    }
+
     pub(crate) fn on_review_invoice(&self, source: i64) {
         self.telegram.dispatch(ClientCommand::ReviewInvoice {
             chat: self.chat,

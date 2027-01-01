@@ -815,6 +815,7 @@ fn load_secret_messages_at_key(
                 | MessageAttachment::NoForwardsRequest { .. }
                 | MessageAttachment::PaidAlbum(_)
                 | MessageAttachment::PaidPreview { .. }
+                | MessageAttachment::Giveaway { .. }
                 | MessageAttachment::InfoCard { .. }
                 | MessageAttachment::EphemeralMedia(_)
                 | MessageAttachment::Dice { .. } => {}
@@ -2393,6 +2394,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::NoForwardsRequest { .. }
             | MessageAttachment::PaidAlbum(_)
             | MessageAttachment::PaidPreview { .. }
+            | MessageAttachment::Giveaway { .. }
             | MessageAttachment::InfoCard { .. },
         ) => out.push(0),
     }

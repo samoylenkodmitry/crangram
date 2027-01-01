@@ -784,6 +784,19 @@ pub enum LivePhotoStill {
     Original,
 }
 
+/// Account status for a giveaway in the open chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GiveawayStatus {
+    /// The giveaway has not been checked.
+    Idle,
+    /// Telegram is checking this account.
+    Checking,
+    /// A private result for this account.
+    Answer(String),
+    /// The check failed. The user can retry it.
+    Unavailable,
+}
+
 /// Media attachment displayed inside a message bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageAttachment {
@@ -1055,6 +1068,15 @@ pub enum MessageAttachment {
     },
     /// View-once photo, one-time voice/video message, or self-destructing cloud media (`M21`).
     EphemeralMedia(crate::EphemeralMediaSummary),
+    /// Telegram giveaway or giveaway winners message.
+    Giveaway {
+        /// Published prize or result.
+        title: String,
+        /// Public conditions.
+        subtitle: String,
+        /// Temporary account result. Never include this in a public preview.
+        status: GiveawayStatus,
+    },
     /// Interactive Telegram dice (`messageMediaDice`, `C08`).
     Dice {
         /// Dice game emoticon (`🎲`, `🎯`, `🏀`, `⚽`, `🎳`, `🎰`).
@@ -2546,6 +2568,13 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Check eligibility or the result of a giveaway in the open channel.
+    CheckGiveaway {
+        /// Channel that published the giveaway.
+        chat: ChatId,
+        /// ID of the giveaway or winners message.
+        source: i64,
+    },
     /// Request only one selected URL, or cancel the preview for this composer.
     PreviewLink {
         /// Chat, topic or discussion that owns the link.

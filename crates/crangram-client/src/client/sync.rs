@@ -163,6 +163,7 @@ pub(super) fn open_chat(
         super::sponsored::leave(c);
         super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
+        super::giveaway::leave(c);
         super::payment_receipt::close(c);
         super::checkout::dismiss(c);
         super::discussion::close(c);

@@ -1775,6 +1775,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         | MessageAttachment::NoForwardsRequest { .. }
         | MessageAttachment::PaidAlbum(_)
         | MessageAttachment::PaidPreview { .. }
+        | MessageAttachment::Giveaway { .. }
         | MessageAttachment::InfoCard { .. }
         | MessageAttachment::EphemeralMedia(_)
         | MessageAttachment::Dice { .. } => None,

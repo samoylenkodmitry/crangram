@@ -3365,6 +3365,8 @@ fn MessageItemRowContent(
                                     AttachmentContext {
                                         local_document,
                                         can_save: msg_body.can_save_attachment(),
+                                        forwarded: msg_body.forwarded_from.is_some()
+                                            || msg_body.forwarded_from_chat.is_some(),
                                         chat: chat_id,
                                         message_id: msg_id,
                                         sent_date: i64::from(msg_body.date),
