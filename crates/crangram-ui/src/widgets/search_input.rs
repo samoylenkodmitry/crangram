@@ -36,6 +36,21 @@ struct Recognition {
     revision: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notice {
+    PromptDismissed,
+    Failure(&'static str),
+}
+
+impl Notice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PromptDismissed => "Voice search cancelled",
+            Self::Failure(message) => message,
+        }
+    }
+}
+
 enum InputEvent {
     Speech(Option<SpeechSession>, SpeechEvent),
     Lifecycle(LifecycleState),
@@ -64,7 +79,7 @@ pub(crate) struct SearchInput {
     pub(crate) field: TextFieldState,
     recognition: MutableState<Option<Recognition>>,
     action_focused: MutableState<bool>,
-    notice: MutableState<Option<(u64, &'static str)>>,
+    notice: MutableState<Option<(u64, Notice)>>,
 }
 
 impl SearchInput {
@@ -95,17 +110,20 @@ impl SearchInput {
         }
     }
 
+    fn current_notice(self) -> Option<Notice> {
+        self.notice
+            .get()
+            .filter(|(revision, _)| *revision == self.field.text_revision())
+            .map(|(_, notice)| notice)
+    }
+
     pub(super) fn status(self) -> Option<&'static str> {
         match self.recognition.get().map(|r| r.phase) {
             Some(Phase::RequestingAccess) => Some("Waiting for permission…"),
             Some(Phase::WaitingForResume) => Some("Ready to listen"),
             Some(Phase::Listening) => Some("Listening…"),
             Some(Phase::Finalizing) => Some("Finishing…"),
-            None => self
-                .notice
-                .get()
-                .filter(|(revision, _)| *revision == self.field.text_revision())
-                .map(|(_, text)| text),
+            None => self.current_notice().map(Notice::label),
         }
     }
 
@@ -214,8 +232,10 @@ impl SearchInput {
             self.discard_partial(active);
             self.recognition.set(None);
         }
-        self.notice
-            .set(Some((self.field.text_revision(), failure_message(error))));
+        self.notice.set(Some((
+            self.field.text_revision(),
+            Notice::Failure(failure_message(error)),
+        )));
         self.restore_focus(focus);
     }
 
@@ -249,8 +269,17 @@ impl SearchInput {
 
     fn permission_answer(self, answer: MicrophonePermission, prompt: &str, focus: &FocusRef) {
         let Some(active) = self.current() else { return };
-        if answer != MicrophonePermission::Granted
-            || microphone_permission() != MicrophonePermission::Granted
+        let current = microphone_permission();
+        if active.phase == Phase::RequestingAccess
+            && answer == MicrophonePermission::NotAsked
+            && current == MicrophonePermission::NotAsked
+        {
+            self.cancel();
+            self.notice
+                .set(Some((self.field.text_revision(), Notice::PromptDismissed)));
+            self.restore_focus(focus);
+        } else if answer != MicrophonePermission::Granted
+            || current != MicrophonePermission::Granted
         {
             self.abort(SpeechError::PermissionDenied, focus);
         } else if active.phase == Phase::RequestingAccess {
@@ -420,5 +449,23 @@ pub(super) fn SearchAction(
                 .test_tag("search-dictation-btn"),
             move || input.activate(&prompt, &focus),
         );
+        // A device can also return an inconclusive result after an upgrade.
+        // Keep retry first in keyboard order and offer Settings as a separate choice.
+        if phase.is_none()
+            && access == MicrophonePermission::NotAsked
+            && input.current_notice() == Some(Notice::PromptDismissed)
+        {
+            VectorIconButtonWithModifier(
+                IconKind::Gear,
+                IconButtonSpec::round(Color::TRANSPARENT, palette.text_secondary, 26.0),
+                Modifier::empty()
+                    .content_description("Open microphone settings")
+                    .test_tag("search-microphone-settings"),
+                move || {
+                    input.cancel();
+                    open_microphone_settings();
+                },
+            );
+        }
     }
 }
