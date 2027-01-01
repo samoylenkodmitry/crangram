@@ -21,6 +21,21 @@ pub(crate) struct ForwardBatchProgress {
     pub(crate) total_targets: usize,
     pub(crate) succeeded: usize,
     pub(crate) failed: usize,
+    pending_comments: usize,
+    comment_failed: bool,
+    charge_unconfirmed: bool,
+}
+
+pub(crate) struct Delivery {
+    batch_id: u64,
+    destination: ChatId,
+    part: Part,
+    charge: Option<Vec<i64>>,
+}
+
+enum Part {
+    Messages,
+    Comment,
 }
 
 enum TargetOutcome<'a> {
@@ -76,13 +91,14 @@ fn source_rows<'a>(c: &'a TelegramClient, batch: &ForwardBatch) -> &'a [crate::C
 }
 
 pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
-    if batch
-        .destinations
-        .iter()
-        .any(|chat| super::contact_policy::reject(c, *chat))
-    {
-        return;
-    }
+    super::forward_payment::start(c, batch);
+}
+
+pub(super) fn prepare(
+    c: &mut TelegramClient,
+    batch: ForwardBatch,
+    approved: Option<super::forward_payment::Confirmed>,
+) {
     if !c.link.is_ready() {
         c.status_banner = Some("Reconnect before forwarding".into());
         c.mark_dirty();
@@ -152,7 +168,7 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
     let drop_author = allow_hide_author && (normalized.drop_author || drop_media_captions);
 
     let mut targets: Vec<(ChatId, enums::InputPeer)> = Vec::new();
-    for dest in batch.destinations {
+    for &dest in &batch.destinations {
         if targets.iter().any(|(existing, _)| *existing == dest) {
             continue;
         }
@@ -172,6 +188,41 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
         return;
     }
 
+    let mut payment = None;
+    if approved.is_some()
+        || targets
+            .iter()
+            .any(|(chat, _)| !super::contact_policy::policy(c, *chat).can_send())
+    {
+        let prices =
+            super::forward_payment::review(c, &batch, &ids, targets.iter().map(|(chat, _)| *chat));
+        match (prices, approved) {
+            (Ok(Some(mut view)), Some((reviewed, previous))) => {
+                view.id = previous.id;
+                if reviewed == ids && view == *previous {
+                    payment = Some(previous);
+                } else {
+                    view.id = random_i64();
+                    super::forward_payment::present(c, batch, ids, view);
+                    return;
+                }
+            }
+            (Ok(Some(view)), None) => {
+                super::forward_payment::present(c, batch, ids, view);
+                return;
+            }
+            (result, _) => {
+                c.status_banner = Some(
+                    result
+                        .err()
+                        .unwrap_or("The price changed. Choose the recipients again.")
+                        .into(),
+                );
+                c.mark_dirty_slices(crate::DirtySlices::BANNER);
+                return;
+            }
+        }
+    }
     let comment_trimmed = batch.comment.trim();
     let parsed_comment = (!comment_trimmed.is_empty()).then(|| parse_markdown(comment_trimmed));
     let comment_entities = parsed_comment
@@ -189,10 +240,21 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
             total_targets: targets.len(),
             succeeded: 0,
             failed: 0,
+            pending_comments: if parsed_comment.is_some() {
+                targets.len()
+            } else {
+                0
+            },
+            comment_failed: false,
+            charge_unconfirmed: false,
         },
     );
 
-    for (destination, to_peer) in targets {
+    for (index, (destination, to_peer)) in targets.into_iter().enumerate() {
+        let charge = payment
+            .as_ref()
+            .and_then(|offer| offer.recipients.get(index))
+            .filter(|line| line.chat == destination && line.unit.is_some());
         if let Some(rich) = &parsed_comment {
             let comment_req = functions::messages::SendMessage {
                 no_webpage: false,
@@ -214,11 +276,20 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
                 send_as: super::send_as::input_peer_for(c, destination),
                 quick_reply_shortcut: None,
                 effect: None,
-                allow_paid_stars: None,
+                allow_paid_stars: charge.and_then(|line| line.price(1)),
                 suggested_post: None,
                 rich_message: None,
             };
-            c.send_rpc_tracked(&comment_req, PendingRpc::ForwardComment);
+            submit(
+                c,
+                &comment_req,
+                Delivery {
+                    batch_id,
+                    destination,
+                    part: Part::Comment,
+                    charge: charge.map(|_| vec![comment_req.random_id]),
+                },
+            );
         }
         let random_id: Vec<i64> = (0..message_count).map(|_| random_i64()).collect();
         let req = functions::messages::ForwardMessages {
@@ -242,50 +313,88 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
             quick_reply_shortcut: None,
             effect: None,
             video_timestamp: None,
-            allow_paid_stars: None,
+            allow_paid_stars: charge.and_then(|line| line.price(message_count)),
             suggested_post: None,
         };
-        c.send_rpc_tracked(&req, PendingRpc::ForwardMessage { batch_id });
+        submit(
+            c,
+            &req,
+            Delivery {
+                batch_id,
+                destination,
+                part: Part::Messages,
+                charge: charge.map(|_| req.random_id.clone()),
+            },
+        );
     }
 }
 
-pub(super) fn on_result(c: &mut TelegramClient, batch_id: u64, body: &[u8], now_ms: u64) {
+fn submit(c: &mut TelegramClient, request: &impl crangram_tl::TlFunction, delivery: Delivery) {
+    match super::request_id(&mut c.link, request) {
+        Ok(id) => {
+            c.pending_rpcs
+                .insert(id, PendingRpc::ForwardMessage(delivery));
+        }
+        Err(reason) => record_outcome(c, delivery, TargetOutcome::Failed(Some(&reason))),
+    }
+}
+
+pub(super) fn on_result(c: &mut TelegramClient, delivery: Delivery, body: &[u8], now_ms: u64) {
     let outcome = if let Ok(updates) = enums::Updates::from_bytes(body) {
+        let confirmed = delivery
+            .charge
+            .as_ref()
+            .is_none_or(|ids| super::contact_policy::confirmed(ids, &updates));
         sync::process_updates(c, updates, now_ms);
-        TargetOutcome::Succeeded
+        if confirmed {
+            TargetOutcome::Succeeded
+        } else {
+            TargetOutcome::Failed(None)
+        }
     } else {
         TargetOutcome::Failed(None)
     };
-    record_outcome(c, batch_id, outcome);
+    record_outcome(c, delivery, outcome);
 }
 
-pub(super) fn on_error(c: &mut TelegramClient, batch_id: u64, error: &RpcErrorInfo) {
-    record_outcome(c, batch_id, TargetOutcome::Failed(Some(&error.message)));
-}
-
-pub(super) fn on_comment_result(c: &mut TelegramClient, body: &[u8], now_ms: u64) {
-    sync::handle_updates_bytes(c, body, now_ms);
+pub(super) fn on_error(c: &mut TelegramClient, delivery: Delivery, error: &RpcErrorInfo) {
+    if delivery.charge.is_some() {
+        let (changed, reason) = super::contact_policy::send_error(error);
+        if changed {
+            super::contact_policy::recheck_price(c, delivery.destination);
+        }
+        record_outcome(c, delivery, TargetOutcome::Failed(Some(&reason)));
+    } else {
+        record_outcome(c, delivery, TargetOutcome::Failed(Some(&error.message)));
+    }
 }
 
 pub(super) fn clear_batches(c: &mut TelegramClient) {
+    super::forward_payment::clear(c);
     c.forward_batches.clear();
 }
 
-fn record_outcome(c: &mut TelegramClient, batch_id: u64, outcome: TargetOutcome<'_>) {
+fn record_outcome(c: &mut TelegramClient, delivery: Delivery, outcome: TargetOutcome<'_>) {
+    let batch_id = delivery.batch_id;
     let Some(progress) = c.forward_batches.get_mut(&batch_id) else {
         return;
     };
+    let failed = matches!(outcome, TargetOutcome::Failed(_));
+    progress.charge_unconfirmed |= failed && delivery.charge.is_some();
+    match delivery.part {
+        Part::Comment => {
+            progress.pending_comments -= 1;
+            progress.comment_failed |= failed;
+        }
+        Part::Messages if failed => progress.failed += 1,
+        Part::Messages => progress.succeeded += 1,
+    }
     let detail = match outcome {
-        TargetOutcome::Succeeded => {
-            progress.succeeded += 1;
-            None
-        }
-        TargetOutcome::Failed(msg) => {
-            progress.failed += 1;
-            msg
-        }
+        TargetOutcome::Failed(msg) => msg,
+        _ => None,
     };
-    let done = progress.succeeded + progress.failed >= progress.total_targets;
+    let done = progress.pending_comments == 0
+        && progress.succeeded + progress.failed >= progress.total_targets;
     let snapshot = *progress;
     if done {
         c.forward_batches.remove(&batch_id);
@@ -295,6 +404,14 @@ fn record_outcome(c: &mut TelegramClient, batch_id: u64, outcome: TargetOutcome<
 }
 
 fn format_batch_summary(progress: ForwardBatchProgress, err_detail: Option<&str>) -> String {
+    if progress.charge_unconfirmed {
+        return "Telegram did not confirm every paid message. Check the chats before paying again."
+            .into();
+    }
+    if progress.comment_failed {
+        return "Telegram did not confirm every comment. Check the chats before forwarding again."
+            .into();
+    }
     if progress.failed == 0 {
         return match (progress.message_count, progress.total_targets) {
             (1, 1) => "Message forwarded".into(),

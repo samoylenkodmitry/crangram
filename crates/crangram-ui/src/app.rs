@@ -914,6 +914,7 @@ fn AuthorizedShell(
             );
             crate::desktop_host_ui::DesktopHostSlot(services, messages, colors);
             crate::rich_documents_ui::RichDocumentsSlot(services, colors);
+            crate::paid_text::ForwardReview(services, colors);
             crate::album_composer_dialog::AlbumComposerSlot(services, messages, colors);
             crate::channel_direct_messages_dialog::ChannelDirectMessagesSlot(services, colors);
             crate::group_ephemeral_dialog::GroupEphemeralSlot(services, colors);

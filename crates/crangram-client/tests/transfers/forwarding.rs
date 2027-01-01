@@ -859,3 +859,218 @@ fn external_reply_cannot_retry_after_deletion_but_can_be_dismissed() {
 }
 
 mod attachments;
+
+fn priced_chat(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
+    SignedIn::new(move |body| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(body) {
+            if req.folder_id == Some(1) {
+                return Reply::Silence;
+            }
+            let mut dialogs =
+                types::messages::Dialogs::from_bytes(&dialogs_reply()).expect("dialogs");
+            for user in &mut dialogs.users {
+                if let enums::User::User(u) = user
+                    && u.id == 88
+                {
+                    u.send_paid_messages_stars = Some(16);
+                }
+            }
+            return Reply::Result(dialogs.to_bytes());
+        }
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(history_reply());
+        }
+        if let Ok(req) = functions::users::GetFullUser::from_bytes(body) {
+            assert!(matches!(req.id,enums::InputUser::InputUser(uid) if uid.user_id==88));
+            let mut full_user =
+                super::extended_profile::sample_user_full(88, None, None, None, None, 0);
+            full_user.send_paid_messages_stars = Some(11);
+            return Reply::Result(
+                types::users::UserFull {
+                    full_user,
+                    users: vec![],
+                    chats: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        answer(body)
+    })
+}
+
+#[test]
+fn a_priced_forward_reviews_album_expansion_and_charges_only_the_private_destination() {
+    let forwards = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&forwards);
+    let mut app = priced_chat(move |body| {
+        if let Ok(req) = functions::messages::ForwardMessages::from_bytes(body) {
+            assert_eq!(req.id, [10, 11, 12]);
+            captured
+                .lock()
+                .expect("forwards")
+                .push((input_peer_user_id(&req.to_peer), req.allow_paid_stars));
+            let updates = req
+                .random_id
+                .into_iter()
+                .enumerate()
+                .map(|(i, random_id)| {
+                    enums::Update::MessageId(types::UpdateMessageId {
+                        id: 100 + i32::try_from(i).expect("index"),
+                        random_id,
+                    })
+                })
+                .collect();
+            return Reply::Result(
+                types::Updates {
+                    updates,
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_090,
+                    seq: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().dialogs.len() >= 3 && c.snapshot_ref().active_messages.len() >= 5
+    ));
+    let forward = || {
+        ClientCommand::ForwardBatch(ForwardBatch {
+            source: CHAT,
+            message_ids: vec![10],
+            destinations: vec![DEST_A, DEST_B, DEST_A],
+            comment: String::new(),
+            options: ForwardOptions::default(),
+        })
+    };
+    app.client.dispatch(forward());
+    assert!(app.tick_until(|c| c.snapshot_ref().forward_payment.is_some()));
+    let review = app
+        .client
+        .snapshot_ref()
+        .forward_payment
+        .as_ref()
+        .expect("review");
+    assert_eq!(review.amount(), "33 Stars");
+    assert_eq!(review.message_count, 3);
+    let first = review.id;
+    app.client
+        .dispatch(ClientCommand::CancelForwardPayment(first));
+    app.client
+        .dispatch(ClientCommand::ConfirmForwardPayment(first));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().forward_payment.is_none());
+    assert!(forwards.lock().expect("forwards").is_empty());
+    app.client.dispatch(forward());
+    app.client.tick();
+    let id = app
+        .client
+        .snapshot_ref()
+        .forward_payment
+        .as_ref()
+        .expect("second review")
+        .id;
+    assert_ne!(id, first);
+    app.client
+        .dispatch(ClientCommand::ConfirmForwardPayment(id));
+    app.client
+        .dispatch(ClientCommand::ConfirmForwardPayment(id));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().status_banner.as_deref()
+            == Some("Forwarded 3 messages to 2 chats"))
+    );
+    assert_eq!(
+        *forwards.lock().expect("forwards"),
+        [(Some(88), Some(33)), (Some(89), None)]
+    );
+}
+
+#[test]
+fn a_priced_comment_and_album_are_separate_charges_and_need_every_receipt() {
+    let mut app = priced_chat(|body| {
+        if let Ok(req) = functions::messages::SendMessage::from_bytes(body) {
+            assert_eq!(req.allow_paid_stars, Some(11));
+            assert_eq!(input_peer_user_id(&req.peer), Some(88));
+            assert_eq!(req.message, "Check these");
+            return Reply::Result(
+                types::Updates {
+                    updates: vec![enums::Update::MessageId(types::UpdateMessageId {
+                        id: 9,
+                        random_id: req.random_id,
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_090,
+                    seq: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::ForwardMessages::from_bytes(body) {
+            assert_eq!(req.allow_paid_stars, Some(33));
+            assert_eq!(req.id, [10, 11, 12]);
+            return Reply::Result(empty_updates());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().dialogs.len() >= 3 && c.snapshot_ref().active_messages.len() >= 5
+    ));
+    app.client
+        .dispatch(ClientCommand::ForwardBatch(ForwardBatch {
+            source: CHAT,
+            message_ids: vec![11],
+            destinations: vec![DEST_A],
+            comment: "**Check these**".into(),
+            options: ForwardOptions::default(),
+        }));
+    assert!(app.tick_until(|c| c.snapshot_ref().forward_payment.is_some()));
+    let review = app
+        .client
+        .snapshot_ref()
+        .forward_payment
+        .as_ref()
+        .expect("review");
+    assert_eq!(review.amount(), "44 Stars");
+    assert_eq!(review.comment, "**Check these**");
+    app.client
+        .dispatch(ClientCommand::ConfirmForwardPayment(review.id));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|s| s.contains("did not confirm every paid message"))
+    }));
+    assert!(app.client.snapshot_ref().forward_payment.is_none());
+}
+
+#[test]
+fn leaving_the_source_chat_expires_paid_forward_consent() {
+    let mut app = priced_chat(|body| {
+        assert!(functions::messages::ForwardMessages::from_bytes(body).is_err());
+        Reply::Silence
+    });
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().dialogs.len() >= 3 && c.snapshot_ref().active_messages.len() >= 5
+    ));
+    app.client.dispatch(ClientCommand::ForwardMessage {
+        source: CHAT,
+        message_id: 21,
+        destination: DEST_A,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().forward_payment.is_some()));
+    let id = app
+        .client
+        .snapshot_ref()
+        .forward_payment
+        .as_ref()
+        .expect("review")
+        .id;
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client
+        .dispatch(ClientCommand::ConfirmForwardPayment(id));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().forward_payment.is_none());
+}

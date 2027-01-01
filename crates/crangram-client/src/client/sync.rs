@@ -175,6 +175,9 @@ pub(super) fn open_chat(
         c.history_error = None;
         c.private_text = crate::PrivateTextState::default();
     }
+    if c.active_chat != chat {
+        super::forward_payment::clear(c);
+    }
     c.active_chat = chat;
     super::private_text::update(c);
     c.first_unread_id = None;

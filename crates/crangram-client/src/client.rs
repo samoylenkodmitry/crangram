@@ -66,6 +66,7 @@ mod fact_check;
 mod file_reference;
 mod folders;
 mod forum_manage;
+mod forward_payment;
 mod forwarding;
 mod gift_shop;
 mod giveaway;
@@ -242,10 +243,7 @@ pub(crate) enum PendingRpc {
         target: DraftTarget,
         text: String,
     },
-    ForwardMessage {
-        batch_id: u64,
-    },
-    ForwardComment,
+    ForwardMessage(forwarding::Delivery),
     SendCode {
         phone: String,
     },
@@ -1779,6 +1777,7 @@ pub struct TelegramClient {
     pub(crate) active_contact_photo_users: HashSet<i64>,
     forward_batches: HashMap<u64, forwarding::ForwardBatchProgress>,
     forward_batch_seq: u64,
+    forward_consent: forward_payment::Consent,
     pub(crate) pinned_order: HashMap<i32, Vec<ChatId>>,
     pub(crate) main_pin_limit: Option<usize>,
     pub(crate) archived_pin_limit: Option<usize>,
@@ -2258,6 +2257,7 @@ impl TelegramClient {
             active_contact_photo_users: HashSet::new(),
             forward_batches: HashMap::new(),
             forward_batch_seq: 0,
+            forward_consent: forward_payment::Consent::default(),
             pinned_order: HashMap::new(),
             main_pin_limit: None,
             archived_pin_limit: None,
@@ -2589,6 +2589,8 @@ impl TelegramClient {
             } => {
                 forwarding::send_many(self, source, message_ids, destination);
             }
+            ClientCommand::ConfirmForwardPayment(id) => forward_payment::confirm(self, id),
+            ClientCommand::CancelForwardPayment(id) => forward_payment::cancel(self, id),
             ClientCommand::ForwardBatch(batch) => {
                 forwarding::send_batch(self, batch);
             }
@@ -5012,11 +5014,8 @@ impl TelegramClient {
         now_ms: u64,
     ) {
         match pending {
-            PendingRpc::ForwardMessage { batch_id } => {
-                forwarding::on_result(self, batch_id, body, now_ms);
-            }
-            PendingRpc::ForwardComment => {
-                forwarding::on_comment_result(self, body, now_ms);
+            PendingRpc::ForwardMessage(delivery) => {
+                forwarding::on_result(self, delivery, body, now_ms);
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
             PendingRpc::ScheduledChange(..) => scheduled::on_change(self, req_msg_id, body, now_ms),
@@ -6937,12 +6936,8 @@ impl TelegramClient {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
                 return;
             }
-            PendingRpc::ForwardMessage { batch_id } => {
-                forwarding::on_error(self, batch_id, &error);
-                return;
-            }
-            PendingRpc::ForwardComment => {
-                log::warn!("forward comment send failed: {error}");
+            PendingRpc::ForwardMessage(delivery) => {
+                forwarding::on_error(self, delivery, &error);
                 return;
             }
             PendingRpc::ToggleDialogPin(pending) => {
@@ -8286,6 +8281,7 @@ impl TelegramClient {
                     .snapshot_for(self.active_chat, self.session.user_id, now_secs);
             self.cached_snapshot.forum_topic_layout = self.forum_topic_layout;
             self.cached_snapshot.private_text = self.private_text;
+            self.cached_snapshot.forward_payment = self.forward_consent.snapshot();
             self.cached_snapshot.active_contact_policy =
                 self.active_chat.map_or(crate::ContactPolicy::Free, |chat| {
                     contact_policy::policy(self, chat)
@@ -8639,6 +8635,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_private_no_forwards: None,
         active_contact_policy: crate::ContactPolicy::Free,
         private_text: crate::PrivateTextState::default(),
+        forward_payment: None,
         interactive_emoji: None,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),

@@ -2321,6 +2321,8 @@ pub struct AppSnapshot {
     pub active_contact_policy: crate::ContactPolicy,
     /// Approval and delivery state for one private text.
     pub private_text: crate::PrivateTextState,
+    /// The current multi-recipient forwarding review, if any.
+    pub forward_payment: Option<Arc<crate::ForwardPayment>>,
     /// Latest synchronized interactive emoji playback in the active chat (`L506`).
     pub interactive_emoji: Option<InteractiveEmojiPlayback>,
     /// The chats of the active folder, sorted.
@@ -2804,6 +2806,10 @@ pub enum ClientCommand {
     },
     /// Forwards one or more cloud messages to one or more chats with options and optional comment.
     ForwardBatch(crate::ForwardBatch),
+    /// Confirm one reviewed forward to the listed recipients.
+    ConfirmForwardPayment(i64),
+    /// Dismiss the current review without sending any part of the batch.
+    CancelForwardPayment(i64),
     /// Remove a local edit without changing the message on Telegram.
     DiscardEdit {
         /// Conversation that owns the edit.

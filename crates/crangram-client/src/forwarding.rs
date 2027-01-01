@@ -107,3 +107,62 @@ pub fn expand_album_ids(
     }
     selected_set.into_iter().collect()
 }
+
+/// A destination and its complete maximum amount in the forwarding review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardDestination {
+    /// Actual delivery chat.
+    pub chat: ChatId,
+    /// Display name at the time of review.
+    pub name: String,
+    /// Maximum per message. A free or exempt chat has no charge.
+    pub unit: Option<std::num::NonZeroU64>,
+}
+
+impl ForwardDestination {
+    /// Cost for a set of messages, checked against Telegram's wire format.
+    pub(crate) fn price(&self, count: usize) -> Option<i64> {
+        let unit = self.unit.map_or(0, std::num::NonZeroU64::get);
+        i64::try_from(unit)
+            .ok()?
+            .checked_mul(i64::try_from(count).ok()?)
+    }
+
+    /// Review label for an individual recipient.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let name = &self.name;
+        match self.unit {
+            Some(value) => format!(
+                "{name} · {} per message",
+                crate::invoice::stars_label(value.get())
+            ),
+            None => format!("{name} · Free"),
+        }
+    }
+}
+
+/// One confirmation for a resolved set of forwarded messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardPayment {
+    /// Unique to this review. Closed and submitted reviews expire immediately.
+    pub id: i64,
+    /// Title of the source chat.
+    pub source: String,
+    /// Message count after album expansion.
+    pub message_count: usize,
+    /// Optional additional message, billed once per destination.
+    pub comment: String,
+    /// Distinct recipients in selection order.
+    pub recipients: Vec<ForwardDestination>,
+    /// Checked total for all recipients including the optional comment.
+    pub total: std::num::NonZeroU64,
+}
+
+impl ForwardPayment {
+    /// Total displayed in the confirmation.
+    #[must_use]
+    pub fn amount(&self) -> String {
+        crate::invoice::stars_label(self.total.get())
+    }
+}
