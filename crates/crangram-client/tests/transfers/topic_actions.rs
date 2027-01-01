@@ -519,3 +519,71 @@ fn a_late_scheduled_send_only_completes_its_own_composer() {
         assert_eq!(topic.draft.as_deref(), retained);
     }
 }
+
+#[test]
+fn scheduling_only_clears_the_submitted_topic_draft_and_honors_sibling_updates() {
+    use crangram_client::ScheduledSend;
+    for (local, remote, retained, expected) in [
+        (
+            "Another draft",
+            None,
+            Some("Another draft"),
+            ScheduledSend::ConfirmedWithNewDraft,
+        ),
+        ("Reminder", None, None, ScheduledSend::Confirmed),
+        (
+            "Reminder",
+            Some("From tablet"),
+            Some("From tablet"),
+            ScheduledSend::ConfirmedWithNewDraft,
+        ),
+    ] {
+        let mut app = forum_with(move |query| {
+            let Ok(req) = functions::messages::SendMessage::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            let date = req.schedule_date.expect("date");
+            assert_eq!(req.clear_draft, local == req.message);
+            let mut updates = vec![enums::Update::NewScheduledMessage(
+                types::UpdateNewScheduledMessage {
+                    message: super::forum::message(13, date, &req.message, Some(GROUP)),
+                },
+            )];
+            if req.clear_draft {
+                updates.push(enums::Update::DraftMessage(Box::new(
+                    super::drafts::incoming(date, remote, Some(GROUP)),
+                )));
+            }
+            Reply::Result(
+                types::Updates {
+                    updates,
+                    date,
+                    chats: vec![],
+                    users: vec![],
+                    seq: 1,
+                }
+                .to_bytes(),
+            )
+        });
+        app.client.dispatch(ClientCommand::SelectForumTopic {
+            chat: CHAT,
+            topic_id: Some(GROUP),
+        });
+        app.client.tick();
+        app.client.dispatch(ClientCommand::SaveTopicDraft {
+            chat: CHAT,
+            topic_id: GROUP,
+            text: local.to_owned(),
+        });
+        schedule(&mut app);
+        assert!(app.tick_until(|c| c.snapshot_ref().scheduled_send == expected));
+        let topic = app
+            .client
+            .snapshot_ref()
+            .forum_topics
+            .iter()
+            .find(|row| row.id == GROUP)
+            .expect("selected topic");
+        assert_eq!(topic.draft.as_deref(), retained);
+    }
+}

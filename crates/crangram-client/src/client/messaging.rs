@@ -213,7 +213,13 @@ pub(super) fn handle_send_text(
     let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     req.send_as = super::send_as::input_peer_for(c, chat);
     // Only the main composer owns the saved draft and armed message effect.
-    req.clear_draft = from_composer && (schedule.is_none() || target.conflict(c).is_none());
+    req.clear_draft = from_composer
+        && (schedule.is_none()
+            || (target.conflict(c).is_none()
+                && target.text(c).is_none_or(|draft| {
+                    draft.trim() == req.message
+                        || crate::parse_markdown(draft.trim()).text == req.message
+                })));
     let armed_effect = if from_composer {
         super::effects_dice_emoji::armed_effect_for_chat(c, chat)
     } else {
@@ -235,15 +241,16 @@ pub(super) fn handle_send_text(
     } else {
         None
     };
+    let clear_draft = req.clear_draft;
     let req = super::text_request::TextRequest::new(req, preview);
     if schedule.is_some() {
-        super::scheduled_text::send(c, chat, delivery_mode, req);
-        return if c.scheduled_send == crate::ScheduledSend::Pending {
-            // The scheduled receipt owns the draft, including the selected effect.
-            DispatchFeedback::Handled
-        } else {
-            DispatchFeedback::KeepDraft
+        let request = super::scheduled::Submission {
+            target,
+            delivery: delivery_mode,
+            random_id,
         };
+        let revision = clear_draft.then(|| target.revision(c));
+        return super::scheduled_text::send(c, request, req, revision);
     }
     let body = match req.submit_now(c, target, random_id, layout, options.as_ref()) {
         Ok(sent) => sent,

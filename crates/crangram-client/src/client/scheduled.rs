@@ -83,6 +83,7 @@ pub(super) fn process_receipt(
     request: Submission,
     body: &[u8],
     now_ms: u64,
+    on_confirmed: impl FnOnce(&mut TelegramClient),
 ) -> Option<crate::ScheduleReceipt> {
     let chat = request.target.chat;
     enums::Updates::from_bytes(body).ok().and_then(|updates| {
@@ -92,6 +93,9 @@ pub(super) fn process_receipt(
             &updates,
             Some((request.delivery, request.random_id)),
         );
+        if receipt.is_some() {
+            on_confirmed(c);
+        }
         if let enums::Updates::UpdateShortSentMessage(short) = updates {
             // The short reply lacks a message body. This send has no optimistic bubble.
             c.sync.apply_pts(short.pts);
@@ -112,7 +116,7 @@ pub(super) fn on_attachment_result(
 ) {
     let target = request.target;
     scheduled_upload::retire_request(c, request.random_id);
-    let message = match process_receipt(c, request, body, now_ms) {
+    let message = match process_receipt(c, request, body, now_ms, |_| {}) {
         Some(crate::ScheduleReceipt::Queued)
             if target.chat.is_saved_messages(c.session.user_id) =>
         {
