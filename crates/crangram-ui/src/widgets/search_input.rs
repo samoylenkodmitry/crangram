@@ -7,8 +7,8 @@ use cranpose_coroflow::{CollectFlow, snapshotFlow};
 use cranpose_services::{
     MicrophonePermission, SpeechEvent, SpeechRequest, cancel_speech_recognition,
     microphone_permission, open_microphone_settings, rememberMicrophonePermission,
-    rememberSpeechEvents, request_microphone_permission, speech_supported,
-    start_speech_recognition, stop_speech_recognition,
+    rememberMicrophonePermissionEvents, rememberSpeechEvents, request_microphone_permission,
+    speech_supported, start_speech_recognition, stop_speech_recognition,
 };
 
 use super::{Callback, FocusRef};
@@ -105,45 +105,55 @@ impl SearchInput {
             }
             SpeechEvent::Ended | SpeechEvent::Error(_) => self.recognition.set(None),
         }
-        // The button may disappear on completion. Respect a move to another control.
+        self.restore_focus(focus);
+    }
+
+    fn restore_focus(self, focus: &FocusRef) {
+        // A late result must respect a move to another control.
         if self.action_focused.get_non_reactive() {
             focus.request_focus();
         }
     }
 
-    fn start(self, prompt: &str) {
+    fn abort(self, focus: &FocusRef) {
+        self.cancel();
+        self.restore_focus(focus);
+    }
+
+    fn start(self, prompt: &str, focus: &FocusRef) {
         let request = SpeechRequest::new().with_prompt(prompt);
         self.record(Phase::Listening);
         if start_speech_recognition(&request).is_err() {
             self.recognition.set(None);
+            self.restore_focus(focus);
         }
     }
 
-    fn permission_changed(self, access: MicrophonePermission, prompt: &str) {
-        if matches!(
-            access,
-            MicrophonePermission::Denied | MicrophonePermission::Blocked
-        ) && matches!(self.current(),Some(active) if active.phase != Phase::RequestingAccess)
+    fn permission_answer(self, answer: MicrophonePermission, prompt: &str, focus: &FocusRef) {
+        let Some(active) = self.current() else { return };
+        if answer != MicrophonePermission::Granted
+            || microphone_permission() != MicrophonePermission::Granted
         {
-            self.cancel();
-            return;
+            self.abort(focus);
+        } else if active.phase == Phase::RequestingAccess {
+            self.start(prompt, focus);
         }
-        if !matches!(self.current(), Some(active) if active.phase == Phase::RequestingAccess) {
-            return;
-        }
-        match access {
-            MicrophonePermission::Granted => self.start(prompt),
-            MicrophonePermission::Denied | MicrophonePermission::Blocked => {
-                self.recognition.set(None);
-            }
-            MicrophonePermission::NotAsked => {}
+    }
+
+    fn check_revocation(self, focus: &FocusRef) {
+        // Settings can revoke access without a prompt. Only an actual prompt
+        // answer can finish a pending request.
+        if matches!(self.current(), Some(active) if active.phase != Phase::RequestingAccess)
+            && microphone_permission() != MicrophonePermission::Granted
+        {
+            self.abort(focus);
         }
     }
 
     fn activate(self, prompt: &str, clear: Option<&Callback>, focus: &FocusRef) {
         match self.recognition.get_non_reactive().map(|r| r.phase) {
             None => match microphone_permission() {
-                MicrophonePermission::Granted => self.start(prompt),
+                MicrophonePermission::Granted => self.start(prompt, focus),
                 MicrophonePermission::Blocked => open_microphone_settings(),
                 MicrophonePermission::Denied | MicrophonePermission::NotAsked => {
                     self.record(Phase::RequestingAccess);
@@ -153,7 +163,7 @@ impl SearchInput {
             Some(Phase::Listening) => {
                 self.record(Phase::Finalizing);
                 if stop_speech_recognition().is_err() {
-                    self.cancel();
+                    self.abort(focus);
                 }
             }
             Some(Phase::RequestingAccess | Phase::Finalizing) => {
@@ -207,8 +217,19 @@ pub(super) fn SearchAction(
     } else if speech_supported() {
         let access = rememberMicrophonePermission().get();
         let prompt_on_grant = prompt.clone();
-        LaunchedEffect(access, async move |_| {
-            input.permission_changed(access, &prompt_on_grant);
+        let answer_focus = focus.clone();
+        CollectEvents(
+            rememberMicrophonePermissionEvents(),
+            input.field.id(),
+            move |answer| {
+                input.permission_answer(answer, &prompt_on_grant, &answer_focus);
+            },
+        );
+        let settings_focus = focus.clone();
+        LaunchedEffect((input.field.id(), access), async move |_| {
+            if access != MicrophonePermission::Granted {
+                input.check_revocation(&settings_focus);
+            }
         });
         // One button keeps keyboard focus when its action changes.
         let (kind, label) = match phase {

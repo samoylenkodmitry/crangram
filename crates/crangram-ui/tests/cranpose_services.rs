@@ -915,6 +915,8 @@ static SPEECH_TEST: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 struct StubSpeechBackend {
+    start_failure: Mutex<Option<SpeechError>>,
+    stop_failure: Mutex<Option<SpeechError>>,
     starts: Mutex<Vec<SpeechRequest>>,
     stops: AtomicUsize,
     cancels: AtomicUsize,
@@ -930,12 +932,18 @@ impl SpeechBackend for StubSpeechBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(request.clone());
+        if let Some(error) = self.start_failure.lock().expect("start failure").take() {
+            return Err(error);
+        }
         publish_speech_event(SpeechEvent::Started);
         Ok(())
     }
 
     fn stop(&self) -> Result<(), SpeechError> {
         self.stops.fetch_add(1, Ordering::AcqRel);
+        if let Some(error) = self.stop_failure.lock().expect("stop failure").take() {
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -1387,6 +1395,46 @@ fn microphone_prompt(robot: &mut support::Robot) -> Arc<MicrophonePrompt> {
     cranpose_services::set_platform_microphone_access(Some(Arc::clone(&mic) as _));
     robot.wait_for_motion();
     mic
+}
+
+#[test]
+fn repeated_microphone_denials_release_the_voice_button_and_restore_typing() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, _| {
+        let mic = microphone_prompt(robot);
+        for attempt in 1..=2 {
+            start_voice_search_from_keyboard(robot, time);
+            assert_eq!(mic.requests.load(Ordering::Acquire), attempt);
+            mic.answer(MicrophonePermission::Denied);
+            time.run_current();
+            robot.wait_for_motion();
+        }
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        assert!(robot.shell_mut().on_paste("coast"));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("coast").assert_exists();
+        robot.find_by_tag("clear-search").assert_exists();
+    });
+}
+
+#[test]
+fn failed_voice_commands_restore_typing_without_waiting_for_an_event() {
+    with_voice_search(|robot, time, backend, _| {
+        *backend.start_failure.lock().expect("start failure") = Some(SpeechError::Busy);
+        start_voice_search_from_keyboard(robot, time);
+        start_voice_search_from_keyboard(robot, time);
+        assert_eq!(backend.starts.lock().expect("starts").len(), 2);
+        *backend.stop_failure.lock().expect("stop failure") = Some(SpeechError::NoSpeech);
+        key(robot, cranpose::prelude::Key::Enter);
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+        assert!(robot.shell_mut().on_paste("north"));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("north").assert_exists();
+    });
 }
 
 #[test]
