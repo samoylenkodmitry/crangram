@@ -1100,17 +1100,37 @@ pub(super) fn mark_dialog_read(
         }
         // Telegram represents a read of the entire conversation with zero.
         let max = through.unwrap_or(0);
-        if !send_read_history(c, chat, max) && source == ReadSource::External {
+        if send_read_history(c, chat, max).is_none() && source == ReadSource::External {
             return false;
         }
-        if let Some(id) = through
-            && matches!(chat, ChatId::User(_) | ChatId::Group(_))
-        {
+        apply_dialog_read(c, chat, through);
+        return true;
+    }
+    refresh_read_counts(c, chat);
+    true
+}
+
+// Another client can advance the inbox while a notification read is in flight.
+pub(super) fn apply_dialog_read(c: &mut TelegramClient, chat: ChatId, through: Option<i32>) {
+    c.posted_alerts.read(chat, None, through);
+    let previous = c
+        .dialog_read_inbox_max_id
+        .get(&chat.stable_key())
+        .copied()
+        .unwrap_or(0);
+    if let Some(id) = through {
+        if id <= previous {
+            return;
+        }
+        if matches!(chat, ChatId::User(_) | ChatId::Group(_)) {
             super::effects_dice_emoji::on_read(c, chat, previous, id);
         }
-        update_local_read_state(c, chat, through.is_none(), max);
-        c.posted_alerts.read(chat, None, through);
     }
+    update_local_read_state(c, chat, through.is_none(), through.unwrap_or(0));
+    refresh_read_counts(c, chat);
+}
+
+fn refresh_read_counts(c: &mut TelegramClient, chat: ChatId) {
     sync::recompute_folder_unreads(c);
     let dirty = if c.active_chat == Some(chat) {
         DirtySlices::DIALOGS.union(DirtySlices::MESSAGES)
@@ -1118,28 +1138,21 @@ pub(super) fn mark_dialog_read(
         DirtySlices::DIALOGS
     };
     c.mark_dirty_slices(dirty);
-    true
 }
 
-fn send_read_history(c: &mut TelegramClient, chat: ChatId, max_id: i32) -> bool {
+pub(super) fn send_read_history(c: &mut TelegramClient, chat: ChatId, max_id: i32) -> Option<i64> {
     let result = if let ChatId::Channel(id) = chat {
-        let Some(channel) = c.input_channel_for(id) else {
-            return false;
-        };
+        let channel = c.input_channel_for(id)?;
         c.link
             .send_rpc(&functions::channels::ReadHistory { channel, max_id })
     } else {
-        let Some(peer) = c.input_peer_for(chat) else {
-            return false;
-        };
+        let peer = c.input_peer_for(chat)?;
         c.link
             .send_rpc(&functions::messages::ReadHistory { peer, max_id })
     };
-    if let Err(err) = result {
-        log::debug!("failed to mark history read: {err}");
-        return false;
-    }
-    true
+    result
+        .inspect_err(|err| log::debug!("failed to mark history read: {err}"))
+        .ok()
 }
 
 fn update_local_read_state(c: &mut TelegramClient, chat: ChatId, mark_all: bool, tl_max_id: i32) {
