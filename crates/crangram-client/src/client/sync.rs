@@ -740,23 +740,16 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
     };
     c.folder_editor.tags_enabled = resp.tags_enabled;
     c.dialog_filters.clear();
-    let mut tabs = vec![FolderTab {
-        id: 0,
-        title: "All Chats".to_owned(),
-        unread_count: 0,
-    }];
+    c.folder_editor.all_chats_position = 0;
     let mut missing_input_peers: Vec<enums::InputDialogPeer> = Vec::new();
     let mut seen_missing: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for filter in &resp.filters {
         super::folders::remember_filter_peers(c, filter);
-        if let Some(rule) = extract_dialog_filter_rule(filter, c.session.user_id)
-            && rule.id() != 0
+        if matches!(filter, enums::DialogFilter::Default(_)) {
+            c.folder_editor.all_chats_position = c.dialog_filters.len();
+        } else if let Some(rule) = extract_dialog_filter_rule(filter, c.session.user_id)
+            && rule.id() > 1
         {
-            tabs.push(FolderTab {
-                id: rule.id(),
-                title: rule.tab_title(),
-                unread_count: 0,
-            });
             c.dialog_filters.push(rule);
         }
         let raw_peers: Vec<&enums::InputPeer> = match filter {
@@ -791,18 +784,19 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
         };
         c.send_rpc_tracked(&req, PendingRpc::GetPeerDialogs);
     }
-    c.folders = tabs;
     super::shared_folders::refresh_chatlist_filter_ids(c);
     recompute_folder_unreads(c);
-    if !c.folder_manually_selected
-        && let Some(default_id) = c.default_folder_id
+    if c.default_folder_id
+        .is_some_and(|id| !c.folders.iter().any(|tab| tab.id == id))
     {
-        if c.folders.iter().any(|tab| tab.id == default_id) {
-            c.active_folder_id = default_id;
-        } else {
-            c.default_folder_id = None;
-            let _ = crate::storage::save_default_launch_folder_for_session(&c.session, None);
-        }
+        c.default_folder_id = None;
+        let _ = crate::storage::save_default_launch_folder_for_session(&c.session, None);
+    }
+    if !c.folder_manually_selected || !c.folders.iter().any(|tab| tab.id == c.active_folder_id) {
+        c.active_folder_id = c
+            .default_folder_id
+            .or_else(|| c.folders.first().map(|tab| tab.id))
+            .unwrap_or_default();
     }
     c.mark_dirty();
 }
@@ -820,18 +814,7 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
         .count() as u32;
     let has_archived = c.dialogs.values().any(|d| d.folder_id == 1);
 
-    let mut tabs = vec![FolderTab {
-        id: 0,
-        title: "All Chats".to_owned(),
-        unread_count: all_unread,
-    }];
-    if has_archived {
-        tabs.push(FolderTab {
-            id: 1,
-            title: "Archived".to_owned(),
-            unread_count: archived_unread,
-        });
-    }
+    let mut tabs = Vec::with_capacity(c.dialog_filters.len() + 1 + usize::from(has_archived));
     for rule in &c.dialog_filters {
         let unread_count = c
             .dialogs
@@ -843,6 +826,26 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
             title: rule.tab_title(),
             unread_count,
         });
+    }
+    // The Archive tab belongs beside All Chats and never enters Telegram's filter order.
+    let all = c.folder_editor.all_chats_position.min(tabs.len());
+    tabs.insert(
+        all,
+        FolderTab {
+            id: 0,
+            title: "All Chats".to_owned(),
+            unread_count: all_unread,
+        },
+    );
+    if has_archived {
+        tabs.insert(
+            all + 1,
+            FolderTab {
+                id: 1,
+                title: "Archived".to_owned(),
+                unread_count: archived_unread,
+            },
+        );
     }
     c.folders = tabs;
 }

@@ -340,6 +340,8 @@ impl FolderRule {
 /// Async status of folder create/edit/delete/reorder requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderEditorState {
+    /// Number of custom filters before Telegram's All Chats tab. Archive is local.
+    pub all_chats_position: usize,
     /// Confirmed account setting from Telegram. A pending toggle leaves it unchanged.
     pub tags_enabled: bool,
     /// Whether a folder mutation or reorder RPC is currently in flight.

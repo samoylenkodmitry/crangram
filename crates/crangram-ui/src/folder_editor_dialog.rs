@@ -185,8 +185,12 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                 }
                                 FolderListSection(
                                     Arc::clone(&rules_col),
-                                    editor_col.busy,
-                                    default_folder_id,
+                                    FolderListSettings {
+                                        busy: editor_col.busy,
+                                        default_folder_id,
+                                        all_chats_position: premium
+                                            .then_some(editor_col.all_chats_position),
+                                    },
                                     confirm_delete_id,
                                     palette,
                                     vm,
@@ -209,16 +213,27 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
     );
 }
 
+#[derive(Clone, Copy)]
+struct FolderListSettings {
+    busy: bool,
+    default_folder_id: Option<i32>,
+    all_chats_position: Option<usize>,
+}
+
 #[composable]
 fn FolderListSection(
     rules: Arc<[FolderRule]>,
-    busy: bool,
-    default_folder_id: Option<i32>,
+    settings: FolderListSettings,
     confirm_delete_id: cranpose::prelude::MutableState<Option<i32>>,
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
     on_edit: impl Fn(FolderRule) + 'static,
 ) {
+    let FolderListSettings {
+        busy,
+        default_folder_id,
+        all_chats_position,
+    } = settings;
     let edit_cb = std::rc::Rc::new(on_edit);
     let create_cb = std::rc::Rc::clone(&edit_cb);
     PillButtonEnabled(
@@ -237,10 +252,14 @@ fn FolderListSection(
         },
     );
 
-    let default_choices: Vec<(Option<i32>, String)> =
-        std::iter::once((None, "All Chats".to_owned()))
-            .chain(rules.iter().map(|r| (Some(r.id), r.tab_title())))
-            .collect();
+    let mut default_choices = Vec::with_capacity(rules.len() + 2);
+    if all_chats_position.is_some() || default_folder_id == Some(0) {
+        default_choices.push((None, "Follow Telegram folder order".to_owned()));
+        default_choices.push((Some(0), "All Chats".to_owned()));
+    } else {
+        default_choices.push((None, "All Chats".to_owned()));
+    }
+    default_choices.extend(rules.iter().map(|r| (Some(r.id), r.tab_title())));
     Column(
         Modifier::empty()
             .fill_max_width()
@@ -256,7 +275,7 @@ fn FolderListSection(
                 text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
             Text(
-                "Restores automatically on restart when the folder is available.",
+                "This choice applies only to this device.",
                 Modifier::empty(),
                 text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
             );
@@ -298,16 +317,27 @@ fn FolderListSection(
         return;
     }
 
-    let order_ids: Vec<i32> = rules.iter().map(|r| r.id).collect();
-    let count = rules.len();
-    for (idx, rule) in rules.iter().enumerate() {
-        let id = rule.id;
-        let title = rule.tab_title();
-        let summary = rule_summary(rule);
-        let rule_edit = rule.clone();
+    let mut ordered: Vec<_> = rules.iter().map(Some).collect();
+    if let Some(position) = all_chats_position {
+        ordered.insert(position.min(ordered.len()), None);
+    }
+    let order_ids: Arc<[i32]> = ordered
+        .iter()
+        .map(|rule| rule.map_or(0, |r| r.id))
+        .collect();
+    let count = ordered.len();
+    for (idx, rule) in ordered.into_iter().enumerate() {
+        let id = order_ids[idx];
+        let (title, summary) = match rule {
+            Some(rule) => (rule.tab_title(), rule_summary(rule)),
+            None => (
+                "All Chats".to_owned(),
+                "Move this tab to change the order on all devices.".to_owned(),
+            ),
+        };
+        let rule_edit = rule.cloned();
         let edit_row = std::rc::Rc::clone(&edit_cb);
-        let order_up = order_ids.clone();
-        let order_down = order_ids.clone();
+        let ids = Arc::clone(&order_ids);
         key(id, || {
             Column(
                 Modifier::empty()
@@ -340,26 +370,26 @@ fn FolderListSection(
                     );
                     let edit_btn = std::rc::Rc::clone(&edit_row);
                     let rule_btn = rule_edit.clone();
-                    let up_ids = order_up.clone();
-                    let down_ids = order_down.clone();
+                    let order = Arc::clone(&ids);
                     FlowRow(
                         Modifier::empty().fill_max_width(),
                         FlowSpec::new()
                             .main_axis_spacing(6.0)
                             .cross_axis_spacing(6.0),
                         move || {
-                            let edit_click = std::rc::Rc::clone(&edit_btn);
-                            let rule_click = rule_btn.clone();
-                            PillButtonEnabled(
-                                "Edit".to_owned(),
-                                palette.reaction_bg,
-                                palette.accent_text,
-                                !busy,
-                                Modifier::empty().test_tag(format!("folder-edit-{id}")),
-                                move || edit_click(rule_click.clone()),
-                            );
+                            if let Some(rule_click) = rule_btn.clone() {
+                                let edit_click = std::rc::Rc::clone(&edit_btn);
+                                PillButtonEnabled(
+                                    "Edit".to_owned(),
+                                    palette.reaction_bg,
+                                    palette.accent_text,
+                                    !busy,
+                                    Modifier::empty().test_tag(format!("folder-edit-{id}")),
+                                    move || edit_click(rule_click.clone()),
+                                );
+                            }
                             if idx > 0 {
-                                let mut swapped = up_ids.clone();
+                                let mut swapped = order.to_vec();
                                 swapped.swap(idx, idx - 1);
                                 PillButtonEnabled(
                                     "Move up".to_owned(),
@@ -371,7 +401,7 @@ fn FolderListSection(
                                 );
                             }
                             if idx + 1 < count {
-                                let mut swapped = down_ids.clone();
+                                let mut swapped = order.to_vec();
                                 swapped.swap(idx, idx + 1);
                                 PillButtonEnabled(
                                     "Move down".to_owned(),
@@ -381,6 +411,9 @@ fn FolderListSection(
                                     Modifier::empty().test_tag(format!("folder-down-{id}")),
                                     move || vm.get().on_reorder_folders(swapped.clone()),
                                 );
+                            }
+                            if rule_btn.is_none() {
+                                return;
                             }
                             if confirm_delete_id.get() == Some(id) {
                                 PillButtonEnabled(

@@ -256,7 +256,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Manage folder invitation links | Tested | The shared folder panel handles sharing and revocation. | [UI](crates/crangram-ui/tests/shared_folders.rs) · [Client](crates/crangram-client/tests/transfers/shared_folders.rs) |
 | Review additions to a shared list | Tested | The banner offers updates and selective leave. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
 | Assign a folder icon and color | Tested | The editor adds, replaces or clears an emoji. Eligible accounts can enable [folder tags](https://core.telegram.org/api/folders#folder-tags) and choose a color or hide a label. The chat list shows confirmed folder memberships below the message preview. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
-| Choose the default folder at launch | Tested | Persists the chosen launch folder per account in Settings -> Chat folders, restores it automatically on startup once folders load, and falls back to All Chats if deleted. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
+| Choose the default folder at launch | Tested | CranGram keeps a launch choice per account on this device. Without an override it opens the first folder in [Telegram’s order](https://core.telegram.org/api/folders). Premium users can move All Chats in the editor. Unread updates keep its position. These changes have source checks only. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) |
 
 </details>
 
