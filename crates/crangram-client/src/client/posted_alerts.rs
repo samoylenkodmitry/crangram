@@ -9,6 +9,7 @@ use crate::{ChatId, NotificationLink, notification_link::Target};
 #[derive(Default)]
 pub(super) struct PostedAlerts {
     pub(super) waiting: Vec<Waiting>,
+    pub(super) actions: Vec<(NotificationLink, crate::NotificationQuickAction)>,
     pub(super) reactions: super::reaction_alerts::ReactionAlerts,
     messages: HashMap<ChatId, BTreeMap<i32, PostedMessage>>,
     secrets: HashMap<i32, NotificationLink>,
@@ -146,8 +147,23 @@ impl PostedAlerts {
         }
     }
 
+    pub(super) fn forget_actions(&mut self, deleted: impl Fn(ChatId, i64, Option<i32>) -> bool) {
+        self.actions.retain(|(link, _)| {
+            let Target::Message { chat, id, .. } = link.target else {
+                return true;
+            };
+            let date = self
+                .messages
+                .get(&chat)
+                .and_then(|alerts| alerts.get(&id))
+                .map(|alert| alert.date);
+            !deleted(chat, i64::from(id), date)
+        });
+    }
+
     pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
         self.reactions.forget(&deleted);
+
         self.waiting.retain(|event| {
             !matches!(*event, Waiting::Message {chat, id, date, ..}
             if deleted(chat, i64::from(id), date))
@@ -166,6 +182,7 @@ impl PostedAlerts {
 
     pub(super) fn clear(&mut self) {
         self.waiting.clear();
+        self.actions.clear();
         self.end_call();
         for (_, link) in self.secrets.drain() {
             cancel(link);

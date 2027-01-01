@@ -572,6 +572,11 @@ pub(super) fn apply_local_prune(
             HistoryDeleteScope::DateRange(dates) => within_max && dates.matches(date),
         }
     };
+    // A cold-start response can arrive without the original alert date.
+    // Discard it if a deletion could have removed the destination.
+    c.posted_alerts.forget_actions(|owner, id, date| {
+        owner == chat && date.map_or_else(|| max_id <= 0 || id <= max_i64, |date| matches(id, date))
+    });
     c.posted_alerts
         .forget(|owner, id, date| owner == chat && matches(id, date));
     super::interrupted_edits::forget(c, |owner, id, date| owner == chat && matches(id, date));

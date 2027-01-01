@@ -384,6 +384,7 @@ pub(crate) fn on_updates_state(c: &mut TelegramClient, body: &[u8]) {
         c.persist_sync();
     }
     c.connection = ConnectionStatus::Connected;
+    super::notifications::resume(c);
     c.mark_dirty();
 }
 

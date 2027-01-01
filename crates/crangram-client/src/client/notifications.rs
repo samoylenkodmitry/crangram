@@ -293,44 +293,9 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
     };
     // A restored session can be authorized before the first dialogs arrive.
     // Never manufacture a peer or use a missing access hash for a tap.
-    if c.dialogs
-        .get(&chat.stable_key())
-        .is_none_or(|dialog| dialog.id != chat)
-        || (matches!(chat, ChatId::Channel(_)) && c.access_hash_for(chat) == 0)
-    {
-        if c.dialogs_loading
-            || c.archived_dialogs_loading
-            || !matches!(c.connection, ConnectionStatus::Connected)
-        {
-            c.pending_notification = Some(link);
-        } else if let Some(peer) = c.input_peer_for(chat).filter(|_| match chat {
-            ChatId::User(id) => c.session.user_id == Some(id) || c.access_hash_for(chat) != 0,
-            ChatId::Group(id) => c.chats.get(&id).is_some_and(|g| !g.is_channel),
-            ChatId::Channel(_) => true,
-            ChatId::Secret(_) => false,
-        }) {
-            c.pending_notification = Some(link);
-            if c.pending_rpcs.values().any(
-                |rpc| matches!(rpc,super::PendingRpc::NotificationPeer(pending) if *pending==link),
-            ) {
-                return;
-            }
-            let query = functions::messages::GetPeerDialogs {
-                peers: vec![enums::InputDialogPeer::InputDialogPeer(
-                    types::InputDialogPeer { peer },
-                )],
-            };
-            if super::tracked_rpc(
-                &mut c.link,
-                &mut c.pending_rpcs,
-                &query,
-                super::PendingRpc::NotificationPeer(link),
-            )
-            .is_err()
-            {
-                unavailable(c);
-            }
-        } else {
+    if !has_dialog(c, chat) {
+        c.pending_notification = Some(link);
+        if !loading_dialogs(c) && !resolve_dialog(c, link, chat) {
             unavailable(c);
         }
         return;
@@ -338,6 +303,49 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
     chat_info::handle_close_chat_info(c);
     scheduled::close(c);
     social::open_destination(c, chat, destination);
+}
+
+fn has_dialog(c: &TelegramClient, chat: ChatId) -> bool {
+    c.dialogs
+        .get(&chat.stable_key())
+        .is_some_and(|dialog| dialog.id == chat)
+        && (!matches!(chat, ChatId::Channel(_)) || c.access_hash_for(chat) != 0)
+}
+
+fn loading_dialogs(c: &TelegramClient) -> bool {
+    c.dialogs_loading
+        || c.archived_dialogs_loading
+        || !matches!(c.connection, ConnectionStatus::Connected)
+}
+
+// The action and the body tap can share a peer request. Only the tap navigates.
+fn resolve_dialog(c: &mut TelegramClient, link: NotificationLink, chat: ChatId) -> bool {
+    if c.pending_rpcs
+        .values()
+        .any(|rpc| matches!(rpc,super::PendingRpc::NotificationPeer(pending) if *pending == link))
+    {
+        return true;
+    }
+    let Some(peer) = c.input_peer_for(chat).filter(|_| match chat {
+        ChatId::User(id) => c.session.user_id == Some(id) || c.access_hash_for(chat) != 0,
+        ChatId::Group(id) => c.chats.get(&id).is_some_and(|g| !g.is_channel),
+        ChatId::Channel(_) => c.access_hash_for(chat) != 0,
+        ChatId::Secret(_) => false,
+    }) else {
+        return false;
+    };
+    let query = functions::messages::GetPeerDialogs {
+        peers: vec![enums::InputDialogPeer::InputDialogPeer(
+            types::InputDialogPeer { peer },
+        )],
+    };
+    super::tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &query,
+        super::PendingRpc::NotificationPeer(link),
+    )
+    .is_ok()
 }
 
 fn unavailable(c: &mut TelegramClient) {
@@ -349,31 +357,57 @@ fn unavailable(c: &mut TelegramClient) {
 // A targeted read can restore a chat outside both initial pages. Do not follow
 // stale responses after a different tap, manual navigation or an account switch.
 pub(super) fn peer(c: &mut TelegramClient, link: NotificationLink, body: Option<&[u8]>) {
-    if c.pending_notification != Some(link)
+    let navigate = c.pending_notification == Some(link);
+    let pending = c
+        .posted_alerts
+        .actions
+        .iter()
+        .position(|(origin, _)| *origin == link);
+    if (!navigate && pending.is_none())
         || c.session.env != link.environment
         || c.session.user_id != Some(link.owner)
     {
         return;
     }
-    c.pending_notification = None;
-    let (Target::Message { chat, .. }, Some(bytes)) = (link.target, body) else {
-        return unavailable(c);
-    };
-    sync::on_peer_dialogs(c, bytes);
-    if c.dialogs
-        .get(&chat.stable_key())
-        .is_some_and(|dialog| dialog.id == chat)
-        && (!matches!(chat, ChatId::Channel(_)) || c.access_hash_for(chat) != 0)
-    {
-        open(c, link);
-    } else {
-        unavailable(c);
+    if navigate {
+        c.pending_notification = None;
     }
+    // on_peer_dialogs resumes the other queued destinations. Consume this one
+    // first so a missing dialog cannot trigger a second lookup for the same action.
+    let action = pending.map(|index| c.posted_alerts.actions.remove(index).1);
+    if let (Target::Message { chat, .. }, Some(bytes)) = (link.target, body) {
+        sync::on_peer_dialogs(c, bytes);
+        if has_dialog(c, chat) {
+            if let Some(action) = action {
+                handle_action(c, link, action);
+            }
+            if navigate {
+                open(c, link);
+            }
+            return;
+        }
+    }
+    if navigate {
+        unavailable(c);
+    } else {
+        action_unavailable(c);
+    }
+}
+
+fn action_unavailable(c: &mut TelegramClient) {
+    c.status_banner =
+        Some("Could not apply the notification action. Open the chat to try again.".into());
+    c.mark_dirty_slices(DirtySlices::BANNER);
 }
 
 pub(super) fn resume(c: &mut TelegramClient) {
     if let Some(link) = c.pending_notification.take() {
         open(c, link);
+    }
+    if c.link.is_ready() {
+        for (link, action) in std::mem::take(&mut c.posted_alerts.actions) {
+            handle_action(c, link, action);
+        }
     }
 }
 
@@ -392,7 +426,33 @@ pub(super) fn handle_action(
     if c.app_lock.hides_alerts() || !c.app_lock.admits_content() {
         return;
     }
-    if !c.link.is_ready() {
+    if !matches!(link.target, Target::Message { .. } | Target::Secret(_)) {
+        return;
+    }
+    if c.posted_alerts
+        .actions
+        .iter()
+        .any(|(origin, _)| *origin == link)
+    {
+        return;
+    }
+    // The OS can deliver a response before the authenticated connection and
+    // the first dialog page. Keep it only in this account's memory.
+    let defer = if !c.link.is_ready() {
+        true
+    } else if let Target::Message { chat, .. } = link.target
+        && !has_dialog(c, chat)
+    {
+        if !loading_dialogs(c) && !resolve_dialog(c, link, chat) {
+            action_unavailable(c);
+            return;
+        }
+        true
+    } else {
+        false
+    };
+    if defer {
+        c.posted_alerts.actions.push((link, action));
         return;
     }
     let tracked = c.posted_alerts.contains(link);
