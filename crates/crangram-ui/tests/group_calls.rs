@@ -382,6 +382,7 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     // A joined call uses the conference text command and keeps the field until confirmation.
     let room = conf_snap.group_call.room.as_mut().expect("room");
     room.joined = true;
+    conf_snap.group_call.conference_draft_visit = Some(42);
     conf_snap.group_call.conference = Some(crangram_client::ConferenceChat {
         visit: 42,
         call_ref: room.call_ref,
@@ -465,9 +466,51 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
         .as_mut()
         .expect("conference")
         .sent = Some(2);
-    updates.set(conf_snap);
+    updates.set(conf_snap.clone());
     joined.wait_for_motion();
     assert!(!joined.find_by_text(draft).exists());
+
+    let retry = "keep in the editor";
+    assert!(joined.find_by_tag("conference-message-input").click());
+    assert!(joined.shell_mut().on_paste(retry));
+    joined.wait_for_motion();
+    let before = conf_cmds.borrow().len();
+    let mut replacement = conf_snap.group_call.conference.take().expect("first visit");
+    conf_snap.group_call.busy = true;
+    conf_snap.group_call.room.as_mut().expect("room").joined = false;
+    updates.set(conf_snap.clone());
+    joined.wait_for_motion();
+    assert!(!joined.find_by_tag("conference-message-input").exists());
+    replacement.visit = 43;
+    replacement.sent = None;
+    conf_snap.group_call.busy = false;
+    conf_snap.group_call.room.as_mut().expect("room").joined = true;
+    conf_snap.group_call.conference = Some(replacement);
+    updates.set(conf_snap.clone());
+    joined.wait_for_motion();
+    joined.find_by_text(retry).assert_exists();
+    assert!(
+        !conf_cmds.borrow()[before..]
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendConferenceText { .. }))
+    );
+    scroll_to(&mut joined, "conference-message-send", 920.0);
+    assert!(joined.find_by_tag("conference-message-send").click());
+    assert!(conf_cmds.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SendConferenceText { visit: 43, text } if text == retry
+    )));
+
+    // A deliberate new visit to the same room cannot inherit this draft.
+    conf_snap.group_call.conference_draft_visit = Some(44);
+    conf_snap
+        .group_call
+        .conference
+        .as_mut()
+        .expect("same room")
+        .visit = 44;
+    updates.set(conf_snap);
+    joined.wait_for_motion();
+    assert!(!joined.find_by_text(retry).exists());
     drop(joined);
 
     // 3. Failed conference lookup state renders only the error with no stale room actions.

@@ -696,6 +696,9 @@ pub struct GroupCallState {
     pub audio: Option<GroupAudioState>,
     /// Selected conference cameras and screen shares in the order requested.
     pub conference_videos: Vec<ConferenceVideo>,
+    /// Original visit that owns the in-memory input field. An automatic rejoin
+    /// keeps this identity. Only `ConferenceChat::visit` authorizes a send.
+    pub conference_draft_visit: Option<u64>,
     /// Available only after Telegram confirms a signed conference join.
     pub conference: Option<ConferenceChat>,
     /// Whether the group call / livestream modal sheet is currently open.

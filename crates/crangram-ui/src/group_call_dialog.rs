@@ -578,7 +578,9 @@ fn ActiveRoomBody(
         }
     }
     if is_conference {
-        conference::ConferencePanel(state.conference, busy, vm, palette);
+        cranpose::prelude::key((call_ref, state.conference_draft_visit), || {
+            conference::ConferencePanel(state.conference, busy, vm, palette);
+        });
     } else {
         FlowRow(
             Modifier::empty().fill_max_width(),
