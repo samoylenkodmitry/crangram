@@ -117,9 +117,9 @@ fn QuoteEditor(
         text_style(18.0, FontWeight::BOLD, palette.text_primary),
         single_line_options(),
     );
-    if let Some(text) = vm.get().quote_text() {
+    if let Some(text) = vm.get().quote_preview() {
         TextWithOptions(
-            text.to_owned(),
+            text.into_owned(),
             crate::glass::panel(
                 Modifier::empty().fill_max_width(),
                 12.0,
@@ -212,7 +212,7 @@ fn ForwardContents(
     palette: CrangramPalette,
     close: impl Fn() + Copy + 'static,
 ) {
-    let quoting = vm.get().quote_text().is_some();
+    let quoting = vm.get().is_quoting();
     let search_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let comment_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let selected = rememberMutableStateOf(Vec::<ChatId>::new);

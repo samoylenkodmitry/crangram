@@ -585,7 +585,12 @@ fn channel_feed_loads_preferences_actions_and_falls_back_when_unavailable() {
                 message: "Rust 2026 release notes".into(),
                 media: None,
                 reply_markup: None,
-                entities: None,
+                entities: Some(vec![enums::MessageEntity::Spoiler(
+                    types::MessageEntitySpoiler {
+                        offset: 5,
+                        length: 4,
+                    },
+                )]),
                 views: Some(320),
                 forwards: Some(12),
                 replies: None,
@@ -656,6 +661,11 @@ fn channel_feed_loads_preferences_actions_and_falls_back_when_unavailable() {
         let cf = &c.snapshot_ref().channel_feed;
         cf.open && !cf.loading && cf.posts.len() == 1 && cf.categories.len() == 1
     }));
+
+    assert_eq!(
+        s.client.snapshot_ref().channel_feed.posts[0].text,
+        "Rust •••• release notes"
+    );
 
     s.client.dispatch(ClientCommand::SetFeedPostFeedback {
         chat: ChatId::Channel(chan_id),

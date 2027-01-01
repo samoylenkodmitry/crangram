@@ -175,7 +175,7 @@ pub(super) fn handle_send_text(
         let excerpt = if schedule.is_none() {
             quote
                 .as_ref()
-                .map(|q| q.text().to_owned())
+                .map(|q| q.preview().into_owned())
                 .or_else(|| reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id)))
                 .map(Into::into)
         } else {

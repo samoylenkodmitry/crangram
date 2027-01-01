@@ -1715,6 +1715,20 @@ pub fn extract_reply_to_id(reply_to: Option<&enums::MessageReplyHeader>) -> Opti
     })
 }
 
+pub(crate) fn wire_preview<'a>(
+    text: &'a str,
+    entities: Option<&[enums::MessageEntity]>,
+) -> std::borrow::Cow<'a, str> {
+    let entities = entities.unwrap_or_default();
+    if !entities
+        .iter()
+        .any(|entity| matches!(entity, enums::MessageEntity::Spoiler(_)))
+    {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    crate::rich_text::preview_text(text, &parse_entities(text, entities))
+}
+
 pub(crate) fn reply_fields(
     chat: ChatId,
     reply: Option<&enums::MessageReplyHeader>,
@@ -1724,7 +1738,12 @@ pub(crate) fn reply_fields(
     let Some(enums::MessageReplyHeader::MessageReplyHeader(header)) = reply else {
         return (None, None);
     };
-    let text = header.quote_text.as_deref().filter(|s| !s.is_empty());
+    let preview = header
+        .quote_text
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|text| wire_preview(text, header.quote_entities.as_deref()));
+    let text = preview.as_deref();
     let todo_item_id = header.todo_item_id.filter(|id| *id > 0);
     let Some(peer) = header
         .reply_to_peer_id
@@ -2224,7 +2243,8 @@ pub fn extract_typing_label(action: &enums::SendMessageAction) -> Option<String>
 /// Produces a single-line preview label for a dialog list row.
 #[must_use]
 pub fn message_preview(msg: &ChatMessage) -> String {
-    if let Some(line) = msg.text.lines().map(str::trim).find(|l| !l.is_empty()) {
+    let preview = crate::rich_text::preview_text(&msg.text, &msg.entities);
+    if let Some(line) = preview.lines().map(str::trim).find(|l| !l.is_empty()) {
         return preview_line(line);
     }
     let att = attachment_preview(&msg.attachment);

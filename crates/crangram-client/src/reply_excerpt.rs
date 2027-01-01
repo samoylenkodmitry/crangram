@@ -2,7 +2,21 @@
 
 use std::sync::Arc;
 
-use crate::ChatId;
+use crate::{ChatId, ChatMessage};
+
+impl ChatMessage {
+    /// One-line composer label for a reply to the whole message.
+    #[must_use]
+    pub fn reply_label(&self) -> String {
+        if self.protected {
+            return "Message".into();
+        }
+        if self.text.is_empty() {
+            return "Attachment".into();
+        }
+        crate::updates::message_preview(self)
+    }
+}
 
 /// Excerpt below the sender in a message bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]

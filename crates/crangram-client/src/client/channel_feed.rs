@@ -462,7 +462,7 @@ fn decode_feed_message(
         channel_title,
         msg_id: m.id,
         date: m.date,
-        text: m.message.clone(),
+        text: crate::updates::wire_preview(&m.message, m.entities.as_deref()).into_owned(),
         views: m.views.unwrap_or(0),
         feedback: FeedPostFeedback::None,
     })
@@ -495,7 +495,7 @@ fn populate_local_fallback(c: &mut TelegramClient, reason: &str) {
                         channel_title: dialog.title.clone(),
                         msg_id,
                         date: msg.date,
-                        text: msg.text.clone(),
+                        text: crate::rich_text::preview_text(&msg.text, &msg.entities).into_owned(),
                         views: msg.views.unwrap_or(0),
                         feedback: FeedPostFeedback::None,
                     });

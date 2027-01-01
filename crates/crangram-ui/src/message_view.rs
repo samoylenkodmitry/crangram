@@ -1577,11 +1577,7 @@ pub(crate) fn MessagePane(
                                                 && !msg.delivery.can_recover())
                                             .then(|| {
                                                 let reply_id = msg.id;
-                                                let preview_reply: String = if msg.text.is_empty() {
-                                                    "Attachment".to_owned()
-                                                } else {
-                                                    msg.text.chars().take(48).collect()
-                                                };
+                                                let preview_reply = msg.reply_label();
                                                 Callback::new(move || {
                                                     vm.get().on_set_composer_mode(
                                                         ComposerMode::Reply {
@@ -3831,11 +3827,7 @@ pub(crate) fn MessageActionsDialog(
     let can_check_read_by = outgoing_group_read_by_supported(chat_id, &msg);
     let msg_id = msg.id;
     let forward_id = msg.forward_id(chat_id);
-    let preview_reply = if msg.text.is_empty() {
-        "Attachment".to_string()
-    } else {
-        msg.text.chars().take(48).collect()
-    };
+    let preview_reply = msg.reply_label();
     let outgoing = msg.outgoing;
     let msg_is_pinned = msg.pinned;
 
@@ -5092,7 +5084,7 @@ pub(crate) fn ComposerArea(
                             || "Quoting another chat".to_owned(),
                             |dialog| format!("Quoting {}", dialog.title),
                         );
-                    Some(((title, selection.excerpt.text().to_owned()), None))
+                    Some(((title, selection.excerpt.preview().into_owned()), None))
                 }
                 ComposerMode::Reply { preview, .. } => Some((
                     match preview {
@@ -5100,7 +5092,7 @@ pub(crate) fn ComposerArea(
                             ("Replying".to_owned(), text)
                         }
                         crate::presentation::ReplyPreview::Quote(quote) => {
-                            ("Quoting".to_owned(), quote.text().to_owned())
+                            ("Quoting".to_owned(), quote.preview().into_owned())
                         }
                     },
                     None,

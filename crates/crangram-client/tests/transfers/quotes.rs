@@ -164,6 +164,70 @@ fn editing_and_sending_a_quote_keep_the_flag_on_the_outgoing_rpc() {
     assert!(app.tick_until(|_| sent.load(Ordering::SeqCst)));
 }
 
+#[test]
+fn spoiler_previews_hide_the_text_but_the_outgoing_quote_keeps_telegram_offsets() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use crangram_client::{ClientCommand, MessageQuote, SendDeliveryMode};
+
+    let sent = Arc::new(AtomicBool::new(false));
+    let outgoing = Arc::clone(&sent);
+    let mut app = SignedIn::new(move |request| {
+        if functions::messages::GetHistory::from_bytes(request).is_ok() {
+            let mut result = types::messages::Messages::from_bytes(&quoted_post(93)).expect("page");
+            let enums::Message::Message(post) = &mut result.messages[0] else {
+                panic!("post")
+            };
+            let Some(enums::MessageReplyHeader::MessageReplyHeader(reply)) = &mut post.reply_to
+            else {
+                panic!("quote")
+            };
+            let entities = vec![enums::MessageEntity::Spoiler(types::MessageEntitySpoiler {
+                offset: 3,
+                length: 4,
+            })];
+            post.message = "🦀 тайна".to_owned();
+            post.entities = Some(entities.clone());
+            reply.quote_text = Some(post.message.clone());
+            reply.quote_entities = Some(entities);
+            return Reply::Result(result.to_bytes());
+        }
+        if let Ok(send) = functions::messages::SendMessage::from_bytes(request) {
+            let Some(enums::InputReplyTo::Message(header)) = send.reply_to else {
+                panic!("reply")
+            };
+            assert_eq!(header.quote_text.as_deref(), Some("тайна"));
+            assert_eq!(header.quote_offset, Some(3));
+            assert!(
+                matches!(header.quote_entities.as_deref(), Some([enums::MessageEntity::Spoiler(s)]) if s.offset == 0 && s.length == 4)
+            );
+            outgoing.store(true, Ordering::Release);
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| !c.snapshot_ref().active_messages.is_empty()));
+    let row = &app.client.snapshot_ref().active_messages[0];
+    assert_eq!(row.text, "🦀 тайна");
+    assert_eq!(row.reply_preview.as_deref(), Some("🦀 ••••а"));
+    assert_eq!(crangram_client::updates::message_preview(row), "🦀 ••••а");
+    let quote = MessageQuote::selected(&row.text, &row.entities, "🦀 ".len(), row.text.len())
+        .expect("selection");
+    assert_eq!(quote.preview(), "••••а");
+    app.client.dispatch(ClientCommand::SendText {
+        preview: crangram_client::LinkPreview::Automatic,
+        chat: CHAT,
+        text: "reply".into(),
+        entities: vec![],
+        reply_to_id: Some(row.id),
+        quote: Some(quote),
+        delivery_mode: SendDeliveryMode::Normal,
+    });
+    assert!(app.tick_until(|_| sent.load(Ordering::Acquire)));
+}
+
 fn quoted_post(source: i64) -> Vec<u8> {
     quoted_message(enums::Peer::User(types::PeerUser { user_id: source }), 7)
 }

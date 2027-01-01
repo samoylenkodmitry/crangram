@@ -229,7 +229,7 @@ fn DraftText(
     let response = reply.map(|r| {
         r.quote().map_or_else(
             || "Reply to a message".to_owned(),
-            |quote| format!("Reply to “{}”", quote.text()),
+            |quote| format!("Reply to “{}”", quote.preview()),
         )
     });
     let position = match preview {

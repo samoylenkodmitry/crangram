@@ -1489,6 +1489,44 @@ fn a_remote_cross_chat_quote_never_targets_the_local_message_with_the_same_id() 
 }
 
 #[test]
+fn a_restored_spoiler_stays_hidden_in_the_reply_banner() {
+    let mut snap = conversation();
+    let text = "the answer";
+    let quote = crangram_client::MessageQuote::selected(
+        text,
+        &[crangram_client::TextSpan {
+            start: 4,
+            end: text.len(),
+            kind: crangram_client::TextStyleKind::Spoiler,
+        }],
+        0,
+        text.len(),
+    )
+    .expect("formatted selection");
+    snap.active_draft_reply = Some(crangram_client::AttachmentReply {
+        message_id: 1,
+        quote: Some(quote.clone()),
+    });
+    let sent = Rc::new(std::cell::Cell::new(false));
+    let result = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SendText {
+            quote: selection, ..
+        } = cmd
+        {
+            assert_eq!(selection.as_ref(), Some(&quote));
+            result.set(true);
+        }
+    });
+    robot.wait_for_motion();
+    robot.find_by_text("the ••••••").assert_exists();
+    assert!(!robot.find_by_text(text).exists());
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert!(sent.get());
+}
+
+#[test]
 fn a_restored_quote_survives_edit_mode_and_sends_the_original_excerpt() {
     let mut snap = conversation();
     snap.active_messages[0].text = "🦀 blue".into();

@@ -383,8 +383,7 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
             let chat_id = extracted.chat;
             let chat_msg = extracted.message;
             let mut dialog = summary(c, chat_id);
-            dialog.preview = chat_msg
-                .text
+            dialog.preview = crate::rich_text::preview_text(&chat_msg.text, &chat_msg.entities)
                 .lines()
                 .map(str::trim)
                 .find(|line| line.to_lowercase().contains(&needle))

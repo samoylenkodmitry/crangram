@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    ChatMessage, ChatPeekState, DialogSummary, MessageAttachment, TextSpan, TextStyleKind,
+    ChatMessage, ChatPeekState, DialogSummary, MessageAttachment, rich_text::preview_text,
     updates::message_preview,
 };
 use cranpose::{
@@ -29,24 +29,9 @@ use crate::{
     },
 };
 
-fn mask_text_spoilers(text: &str, entities: &[TextSpan]) -> String {
-    let mut masked = String::with_capacity(text.len());
-    for (idx, ch) in text.char_indices() {
-        let end = idx + ch.len_utf8();
-        let hidden = !ch.is_whitespace()
-            && entities.iter().any(|span| {
-                matches!(span.kind, TextStyleKind::Spoiler) && span.start < end && span.end > idx
-            });
-        masked.push(if hidden { '•' } else { ch });
-    }
-    masked
-}
-
 fn preview_body(msg: &ChatMessage) -> String {
     if !msg.text.trim().is_empty() {
-        return mask_text_spoilers(&msg.text, &msg.entities)
-            .trim()
-            .to_owned();
+        return preview_text(&msg.text, &msg.entities).trim().to_owned();
     }
     match &msg.attachment {
         Some(MessageAttachment::Photo { spoiler: true, .. }) => return "Hidden photo".to_owned(),

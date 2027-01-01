@@ -145,8 +145,12 @@ impl ForwardViewModel {
         }
     }
 
-    pub(crate) fn quote_text(&self) -> Option<&str> {
-        self.selection.as_ref().map(|q| q.excerpt.text())
+    pub(crate) fn is_quoting(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    pub(crate) fn quote_preview(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.selection.as_ref().map(|q| q.excerpt.preview())
     }
 
     pub(crate) fn can_compose_quote(&self) -> bool {

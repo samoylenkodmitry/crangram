@@ -100,6 +100,12 @@ impl MessageQuote {
         &self.text
     }
 
+    /// The selected passage with spoilers concealed for a reply or draft preview.
+    #[must_use]
+    pub fn preview(&self) -> std::borrow::Cow<'_, str> {
+        crate::rich_text::preview_text(&self.text, &self.spans)
+    }
+
     pub(crate) fn spans(&self) -> &[TextSpan] {
         &self.spans
     }
