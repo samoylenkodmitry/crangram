@@ -549,6 +549,121 @@ fn a_paid_album_needs_one_review_and_a_receipt_per_item() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
 
+fn scheduled_photos(at: i32, random_ids: impl Iterator<Item = i64>, attempt: usize) -> Reply {
+    let mut updates = Vec::new();
+    for (index, random_id) in random_ids.enumerate() {
+        let id = 91 + i32::try_from(index).expect("photo index");
+        if index == 1 && attempt == 0 {
+            continue;
+        }
+        updates.push(enums::Update::MessageId(types::UpdateMessageId {
+            random_id,
+            id: if attempt == 1 { id + 10 } else { id },
+        }));
+        let date = if attempt == 2 { at + 60 } else { at };
+        let mut message = super::forum::message(id, date, "Photo", None);
+        if let enums::Message::Message(m) = &mut message {
+            m.out = true;
+            m.peer_id = enums::Peer::User(types::PeerUser { user_id: 77 });
+            m.grouped_id = Some(87);
+        }
+        updates.push(enums::Update::NewScheduledMessage(
+            types::UpdateNewScheduledMessage { message },
+        ));
+    }
+    Reply::Result(
+        types::Updates {
+            updates,
+            users: vec![],
+            chats: vec![],
+            date: at,
+            seq: 0,
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn scheduled_paid_photos_bind_approval_to_the_time_and_all_returned_ids() {
+    use crangram_client::{ScheduleDate, schedule_now};
+    use crangram_tl::api::functions::{messages::SendMultiMedia, upload::SaveFilePart};
+    let at = i32::try_from(schedule_now() + 3600).expect("future");
+    let date = Some(ScheduleDate::At(at));
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let parts = Arc::clone(&uploads);
+    let mut attempt = 0;
+    let mut photo = 100;
+    let mut app = SignedIn::new(move |query| {
+        if GetHistory::from_bytes(query).is_ok() {
+            return page(recipient(Some(7), false));
+        }
+        if GetFullUser::from_bytes(query).is_ok() {
+            return full(77, recipient(Some(7), false), Some(7), false);
+        }
+        if SaveFilePart::from_bytes(query).is_ok() {
+            parts.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Ok(req) = SendMultiMedia::from_bytes(query) {
+            assert_eq!(req.schedule_date, Some(at));
+            assert_eq!(req.allow_paid_stars, Some(14));
+            assert_eq!(req.multi_media.len(), 2);
+            let receipt =
+                scheduled_photos(at, req.multi_media.iter().map(|m| m.random_id), attempt);
+            attempt += 1;
+            return receipt;
+        }
+        super::album_composer::album_upload(query, &mut photo)
+    });
+    let immediate = paid_photos(&mut app);
+    app.client.dispatch(ClientCommand::SetAlbumSchedule {
+        chat: CHAT,
+        date: Some(ScheduleDate::At(at - 7200)),
+    });
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(immediate.id));
+    app.client.dispatch(ClientCommand::SendAlbum);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().album_composer.payment.is_none());
+    app.client.dispatch(ClientCommand::SetAlbumSchedule {
+        chat: CHAT,
+        date: Some(ScheduleDate::At(at + 60)),
+    });
+    let old = review_photos(&mut app);
+    app.client
+        .dispatch(ClientCommand::SetAlbumSchedule { chat: CHAT, date });
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(old.id));
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().album_composer.sending);
+    assert_eq!(uploads.load(Ordering::SeqCst), 0);
+    for attempt in 0..4 {
+        let review = review_photos(&mut app);
+        assert_eq!(review.amount().as_deref(), Some("14 Stars"));
+        app.client
+            .dispatch(ClientCommand::ConfirmAlbumPayment(review.id));
+        app.client.tick();
+        assert!(app.tick_until(|c| !c.snapshot_ref().album_composer.sending));
+        let album = &app.client.snapshot_ref().album_composer;
+        assert!(album.payment.is_none());
+        if attempt < 3 {
+            assert!(
+                album
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("scheduled messages"))
+            );
+            assert_eq!(album.schedule, date);
+            assert_eq!(album.items.len(), 2);
+        } else {
+            assert!(album.items.is_empty());
+            assert_eq!(
+                album.status_message.as_deref(),
+                Some("Album scheduled (2 items).")
+            );
+        }
+    }
+}
+
 fn review_photos(app: &mut SignedIn) -> crangram_client::AlbumPayment {
     app.client.dispatch(ClientCommand::SendAlbum);
     app.client.tick();

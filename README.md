@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **755 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **756 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 593 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 594 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -1108,7 +1108,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>85 checks · E01–E03</summary>
+<summary>86 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1187,7 +1187,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Review [forwarding fees](https://core.telegram.org/method/messages.forwardMessages) | Tested | The review names each recipient and shows the price or free status. CranGram counts each album item once and removes duplicate destinations. | [UI](crates/crangram-ui/tests/forwarding.rs) · [Client](crates/crangram-client/tests/transfers/forwarding.rs) |
 | Include a comment in a paid forward | Tested | The review includes one extra fee for a comment. CranGram limits the two charges separately and warns if Telegram omits any paid receipt. | [Client](crates/crangram-client/tests/transfers/forwarding.rs) |
 | Cancel a paid forward | Tested | Cancel and chat changes invalidate approval. A second tap cannot repeat the payment. Free recipients receive no Stars charge. | [Client](crates/crangram-client/tests/transfers/forwarding.rs) · [UI](crates/crangram-ui/tests/forwarding.rs) |
-| Send a paid message | Partial | Private chats support text, immediate attachments and forwards. The channel inbox supports text. Scheduled paid media remain unavailable. Live billing needs an eligible account. | [Private text](crates/crangram-client/tests/transfers/contact_policy.rs) · [Inbox](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
+| Schedule attachments in a private chat with a per-message fee | Tested | The review shows delivery time and total Stars. A changed time invalidates approval. Missing or mismatched confirmations preserve the draft. Live billing and delivery need verification. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) · [Review](crates/crangram-ui/tests/album_composer.rs) |
+| Send a paid message | Partial | Private chats support text, attachments and forwards. The channel inbox supports text. Live billing needs an eligible account. | [Private text](crates/crangram-client/tests/transfers/contact_policy.rs) · [Inbox](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
 | Read a [Star reaction total](https://core.telegram.org/constructor/messageReactions) | Tested | A post shows the Stars total separately from the free star emoji. It shows your amount when Telegram supplies it. Free reactions leave that amount intact. | [Client](crates/crangram-client/tests/transfers/reactions.rs) · [UI](crates/crangram-ui/tests/reactions.rs) |
 | Review a [paid reaction](https://core.telegram.org/api/reactions#paid-reactions) | Tested | An eligible channel post offers a review of the amount and leaderboard identity. The client checks the remaining post limit and rejects stale or duplicate approvals. | [Client](crates/crangram-client/tests/transfers/reactions/star_review.rs) · [UI](crates/crangram-ui/tests/reactions/star_review.rs) |
 | Undo a Star reaction | Tested | The user can undo for five seconds after confirmation. Closing the dialog or losing the post cancels a pending contribution. | [Client](crates/crangram-client/tests/transfers/reactions/star_review.rs) · [UI](crates/crangram-ui/tests/reactions/star_review.rs) |

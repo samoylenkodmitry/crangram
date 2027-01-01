@@ -283,9 +283,17 @@ fn narrow_album_keeps_send_visible_and_gives_remove_a_full_touch_target() {
 
 #[test]
 fn an_album_date_uses_the_calendar_and_time_picker_without_implicitly_sending() {
+    let mut paid = paid_chat();
+    paid.album_composer = album().album_composer;
+    for snap in [private_album(), paid] {
+        choose_album_time(snap);
+    }
+}
+
+fn choose_album_time(snap: crangram_client::AppSnapshot) {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = Rc::clone(&seen);
-    let mut robot = render(private_album(), move |cmd| calls.borrow_mut().push(cmd));
+    let mut robot = render(snap, move |cmd| calls.borrow_mut().push(cmd));
     robot.set_viewport(320, 568);
     robot.wait_for_motion();
     for tag in [
@@ -420,6 +428,51 @@ fn a_paid_chat_opens_the_photo_picker_sheet_without_spending_or_losing_text() {
         c,
         ClientCommand::SendAlbum | ClientCommand::ConfirmPrivateText { .. }
     )));
+}
+
+#[test]
+fn a_scheduled_paid_album_names_the_delivery_and_amount_before_approval() {
+    let mut snap = paid_chat();
+    snap.album_composer = album().album_composer;
+    snap.album_composer.schedule = Some(crangram_client::ScheduleDate::WhenOnline);
+    snap.album_composer.payment = Some(crangram_client::AlbumPayment {
+        id: 94,
+        quote: snap.private_text.quote.expect("price"),
+        recipient: "Chat".into(),
+        count: 2,
+    });
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let calls = Rc::clone(&seen);
+    let mut robot = render(snap, move |cmd| calls.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Schedule delivery to Chat for 14 Stars?")
+        .assert_exists();
+    robot
+        .find_by_text("When online\n2 items at 7 Stars each\none.jpg\ntwo.mp4")
+        .assert_exists();
+    robot
+        .find_by_text("Pay 14 Stars and schedule")
+        .assert_exists();
+    assert!(!robot.find_by_text("Pay 14 Stars and send").exists());
+    assert!(!seen.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SendAlbum | ClientCommand::ConfirmAlbumPayment(_)
+    )));
+    assert!(robot.find_by_tag("paid-text-confirm").click());
+    robot.wait_for_motion();
+    assert!(matches!(
+        seen.borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::ConfirmAlbumPayment(id) => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [94]
+    ));
 }
 
 #[test]

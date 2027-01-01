@@ -48,6 +48,13 @@ fn label(timestamp: i64) -> String {
     )
 }
 
+pub(crate) fn schedule_label(date: crangram_client::ScheduleDate) -> String {
+    match date {
+        crangram_client::ScheduleDate::At(at) => delivery_label(at),
+        crangram_client::ScheduleDate::WhenOnline => "When online".to_owned(),
+    }
+}
+
 pub(crate) fn delivery_label(timestamp: i32) -> String {
     label(i64::from(timestamp))
 }
