@@ -1142,6 +1142,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         | enums::Update::DeleteQuickReply(_)
         | enums::Update::QuickReplyMessage(_)
         | enums::Update::DeleteQuickReplyMessages(_) => super::quick_replies::invalidate(c),
+        enums::Update::StarGiftAuctionState(update) => {
+            super::gift_shop::auction::changed(c, update);
+        }
+        enums::Update::StarGiftAuctionUserState(update) => {
+            super::gift_shop::auction::user_changed(c, update);
+        }
         enums::Update::StarsBalance(update) => super::stars_balance::changed(c, &update.balance),
         enums::Update::StarsRevenueStatus(update) => super::channel_revenue::changed(c, update),
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {

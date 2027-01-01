@@ -1,4 +1,5 @@
 //! Gift ordering follows the open full profile. A submitted payment outlives the sheet.
+pub(super) mod auction;
 mod purchase;
 mod transfer;
 use std::{
@@ -32,6 +33,7 @@ pub(super) struct State {
 #[derive(Clone, Copy)]
 pub(crate) enum Request {
     Transfer(transfer::Request),
+    Auction(u64, i64),
     Catalog(u64),
     Config(u64),
     Check(u64),
@@ -139,6 +141,8 @@ pub(super) fn act(c: &mut TelegramClient, action: GiftAction) {
         GiftAction::ReviewTransfer(id, gift) => transfer::review(c, id, gift),
         GiftAction::ConfirmTransfer(id) => transfer::confirm(c, id),
         GiftAction::Open(chat) => open(c, chat),
+        GiftAction::Auction(id, gift) => auction::open(c, id, gift),
+        GiftAction::ReviewBid(id, bid) => auction::review(c, id, bid),
         GiftAction::Review(id, draft) => purchase::review(c, id, draft),
         GiftAction::Confirm(id) => purchase::confirm(c, id),
         GiftAction::Close(id) => {
@@ -163,7 +167,13 @@ pub(super) fn act(c: &mut TelegramClient, action: GiftAction) {
                 s.session == id
                     && matches!(
                         s.step,
-                        GiftStep::Checking(_) | GiftStep::Confirm(_) | GiftStep::Error(_)
+                        GiftStep::Checking(_)
+                            | GiftStep::Confirm(_)
+                            | GiftStep::Error(_)
+                            | GiftStep::Auction(_)
+                            | GiftStep::ConfirmBid(_)
+                            | GiftStep::CheckingBid(_)
+                            | GiftStep::LoadingAuction(_)
                     )
             }) {
                 return;
@@ -185,13 +195,12 @@ fn design(gift: enums::StarGift, access: GiftAccess) -> Option<GiftDesign> {
         return None;
     };
     if g.sold_out
-        || g.auction
-        || g.stars <= 0
+        || (!g.auction && g.stars <= 0)
         || g.id == 0
-        || (g.limited && g.availability_remains.is_none_or(|n| n <= 0))
+        || (!g.auction && g.limited && g.availability_remains.is_none_or(|n| n <= 0))
         || (g.limited_per_user && g.per_user_remains.is_none_or(|n| n <= 0))
         || matches!(
-            (access, g.limited),
+            (access, g.limited || g.auction),
             (GiftAccess::Unlimited, true) | (GiftAccess::Limited, false)
         )
     {
@@ -212,7 +221,11 @@ fn design(gift: enums::StarGift, access: GiftAccess) -> Option<GiftDesign> {
             .or_else(emoji)
             .unwrap_or_else(|| "Star gift".into()),
         thumbnail: profile_gifts::thumbnail(&g.sticker),
-        stars: g.stars,
+        price: if g.auction {
+            crate::GiftPrice::Auction
+        } else {
+            crate::GiftPrice::Fixed(g.stars)
+        },
         upgrade: g
             .upgrade_stars
             .filter(|v| *v > 0 && g.stars.checked_add(*v).is_some()),
@@ -253,6 +266,7 @@ pub(super) fn receive(c: &mut TelegramClient, req: Request, body: &[u8], now_ms:
     match req {
         Request::Transfer(req) => transfer::receive(c, req, body, now_ms),
         Request::Catalog(id) => catalog(c, id, body),
+        Request::Auction(id, gift) => auction::receive(c, id, gift, body),
         Request::Config(id) => {
             if let Ok(types::help::AppConfig {
                 config: enums::JsonValue::JsonObject(object),
@@ -275,9 +289,10 @@ pub(super) fn fail(c: &mut TelegramClient, req: Request, error: &str) {
         Request::Transfer(req) => transfer::failed(c, req, error),
         Request::Config(_) => {}
         Request::Pay(chat, id) => purchase::failed(c, chat, id, error),
-        Request::Catalog(id) | Request::Check(id) | Request::Form(id) => {
+        Request::Auction(id, _) | Request::Catalog(id) | Request::Check(id) | Request::Form(id) => {
             let text = match error {
                 "OFFLINE" => "Reconnect to Telegram to load gifts.",
+                "STALE" => "Auction terms expired. Open the auction again.",
                 "STARGIFT_USAGE_LIMITED" | "STARGIFT_SOLD_OUT" => "This gift sold out.",
                 "PREMIUM_ACCOUNT_REQUIRED" => "This gift requires Telegram Premium.",
                 "STARGIFT_NOT_FOUND" | "STARGIFT_INVALID" => "This gift is unavailable.",
@@ -308,6 +323,10 @@ pub(super) fn disconnect(c: &mut TelegramClient) {
             GiftStep::Loading
             | GiftStep::Checking(_)
             | GiftStep::Confirm(_)
+            | GiftStep::LoadingAuction(_)
+            | GiftStep::Auction(_)
+            | GiftStep::CheckingBid(_)
+            | GiftStep::ConfirmBid(_)
             | GiftStep::CheckingTransfer(_)
             | GiftStep::ConfirmTransfer(_) => {
                 fail(c, Request::Form(id), "OFFLINE");
