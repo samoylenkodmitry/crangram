@@ -108,6 +108,14 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
+fn apply_reactions(c: &mut TelegramClient, next: ReactionsNotifyConfig) {
+    if c.notify_settings.reactions != next {
+        c.posted_alerts.reactions.forget(|_, _, _| true);
+    }
+    c.notify_settings.reactions = next;
+    c.notify_settings.reactions_loaded = true;
+}
+
 pub(crate) fn on_reactions_load_result(c: &mut TelegramClient, body: &[u8]) {
     c.notify_settings.reactions_loading = false;
     let Ok(raw) = types::ReactionsNotifySettings::from_bytes(body) else {
@@ -116,8 +124,7 @@ pub(crate) fn on_reactions_load_result(c: &mut TelegramClient, body: &[u8]) {
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     };
-    c.notify_settings.reactions = decode_reactions_settings(&raw);
-    c.notify_settings.reactions_loaded = true;
+    apply_reactions(c, decode_reactions_settings(&raw));
     c.notify_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
@@ -136,8 +143,7 @@ pub(crate) fn on_reactions_update_result(
     c.notify_settings.reactions_busy = false;
     let next = types::ReactionsNotifySettings::from_bytes(body)
         .map_or(fallback, |raw| decode_reactions_settings(&raw));
-    c.notify_settings.reactions = next;
-    c.notify_settings.reactions_loaded = true;
+    apply_reactions(c, next);
     c.notify_settings.error = None;
     c.notify_settings.status_message = Some("Reaction & poll vote alerts updated".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);

@@ -114,6 +114,7 @@ mod proxy_diagnostics;
 mod quick_replies;
 mod quote_jump;
 mod quoted_reply;
+mod reaction_alerts;
 mod reactions;
 mod reporting;
 mod revocation;

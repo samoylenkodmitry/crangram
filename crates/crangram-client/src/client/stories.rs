@@ -1336,7 +1336,15 @@ pub(crate) fn on_story_views_list(
                 user_id: v.user_id,
                 display_name,
                 viewed_at: v.date,
-                reaction: v.reaction.as_ref().and_then(reaction_to_emoji),
+                reaction: v.reaction.as_ref().and_then(|reaction| match reaction {
+                    enums::Reaction::CustomEmoji(custom) => c
+                        .custom_emoji_alts
+                        .get(&custom.document_id)
+                        .filter(|glyph| !glyph.is_empty())
+                        .cloned()
+                        .or_else(|| reaction_to_emoji(reaction)),
+                    _ => reaction_to_emoji(reaction),
+                }),
                 blocked: v.blocked,
             });
         }
@@ -1484,7 +1492,7 @@ fn extract_story_media(
 fn reaction_to_emoji(reaction: &enums::Reaction) -> Option<String> {
     match reaction {
         enums::Reaction::Emoji(e) => Some(e.emoticon.clone()),
-        enums::Reaction::CustomEmoji(c) => Some(format!("⭐{}", c.document_id)),
+        enums::Reaction::CustomEmoji(_) => Some(crate::CUSTOM_EMOJI_FALLBACK.to_owned()),
         enums::Reaction::Empty(_) | enums::Reaction::Paid(_) => None,
     }
 }
