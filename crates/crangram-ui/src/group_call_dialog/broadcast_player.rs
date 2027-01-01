@@ -5,19 +5,21 @@ use crangram_client::{
     GroupCallMediaMode,
 };
 use cranpose::{
-    LaunchedEffect,
+    DisposableEffect, LaunchedEffect, PlayerDisplayMode,
     prelude::{
-        BoxWithConstraints, BoxWithConstraintsScope, CollectEvents, ContentFrame, ContentScale,
-        GraphicsLayer, Modifier, Text, composable, key, rememberMutableStateOf, rememberPlayer,
-        rememberPlayerWith,
+        Alignment, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, CollectEvents, Color,
+        ContentFrame, ContentScale, GraphicsLayer, Modifier, MutableState, Text, composable, key,
+        rememberMutableStateOf, rememberPlayer, rememberPlayerWith,
     },
+    rememberCuesState, rememberPictureInPictureButtonState, rememberTracksState,
+    request_player_display_mode,
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::Handle;
 use cranpose_services::{
-    AudioRole, MediaItem, Player, PlayerEvent, PlayerState, rememberIsPlaying, rememberPlayerError,
-    rememberPlayerEvents, rememberPlayerState,
+    AudioRole, MediaItem, Player, PlayerEvent, PlayerState, TrackType, rememberIsPlaying,
+    rememberPlayerError, rememberPlayerEvents, rememberPlayerState,
 };
 
 use crate::{
@@ -26,21 +28,64 @@ use crate::{
     widgets::PillButton,
 };
 
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    requested: MutableState<bool>,
+    system: cranpose::PictureInPictureButtonState,
+}
+
+impl Window {
+    pub(super) fn active(self) -> bool {
+        self.requested.get() && self.system.is_in_picture_in_picture()
+    }
+}
+
+#[composable]
+pub(super) fn rememberWindow(playback: Option<&BroadcastPlayback>) -> Window {
+    let requested = rememberMutableStateOf(|| false);
+    let system = rememberPictureInPictureButtonState();
+    let active = system.is_in_picture_in_picture();
+    let watching = playback.is_some();
+    LaunchedEffect((active, watching), async move |_| {
+        if !active || !watching {
+            if active && requested.get_non_reactive() {
+                drop(request_player_display_mode(PlayerDisplayMode::Normal));
+            }
+            requested.set(false);
+        }
+    });
+    DisposableEffect((), move |scope| {
+        scope.on_dispose(move || {
+            if requested.get_non_reactive()
+                && cranpose::player_display_mode() == PlayerDisplayMode::PictureInPicture
+            {
+                drop(request_player_display_mode(PlayerDisplayMode::Normal));
+            }
+        });
+    });
+    Window { requested, system }
+}
+
 #[composable]
 pub(super) fn BroadcastPlayer(
     room: &ActiveGroupCall,
     playback: Option<BroadcastPlayback>,
+    window: Window,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
     if let Some(playback) = playback {
         let generation = playback.generation;
-        if room.media_mode == Some(GroupCallMediaMode::ParticipantStreams) {
+        let floating = window.active();
+        if !floating && room.media_mode == Some(GroupCallMediaMode::ParticipantStreams) {
             Sources(room, generation, playback.source, vm, palette);
         }
         key(generation, move || {
-            StreamFrame(playback.clone(), vm, palette);
+            StreamFrame(playback.clone(), window, vm, palette);
         });
+        if floating {
+            return;
+        }
         PillButton(
             "Stop watching".into(),
             palette.surface_elevated,
@@ -135,7 +180,7 @@ fn Listening(palette: CrangramPalette) {
 }
 
 #[composable]
-fn PublisherFrame(clock: Player, video: BroadcastVideo, palette: CrangramPalette) {
+fn PublisherFrame(clock: Player, video: BroadcastVideo, window: Window, palette: CrangramPalette) {
     let view = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted));
     let prepare = view.clone();
     LaunchedEffect(video.id, async move |_| {
@@ -157,12 +202,12 @@ fn PublisherFrame(clock: Player, video: BroadcastVideo, palette: CrangramPalette
     if rememberPlayerError(&view).read(Option::is_some) {
         Listening(palette);
     } else {
-        VideoFrame(view, video.rotation);
+        VideoFrame(view, video.rotation, window);
     }
 }
 
 #[composable]
-fn VideoFrame(player: Player, rotation: i32) {
+fn VideoFrame(player: Player, rotation: i32, window: Window) {
     let degrees = rotation as f32;
     let aspect = cranpose::rememberPresentationState(&player).aspect_ratio();
     // A quarter turn needs the full square to avoid clipping a rotated landscape frame.
@@ -170,20 +215,61 @@ fn VideoFrame(player: Player, rotation: i32) {
         (0 | 180, Some(ratio)) if ratio > 1.0 => ratio,
         _ => 1.0,
     };
-    let view = player;
-    BoxWithConstraints(Modifier::empty().fill_max_width(), move |scope| {
-        ContentFrame(
-            view.clone(),
+    let floating = window.active();
+    let cues = rememberCuesState(&player).cues();
+    let caption = cues
+        .cues
+        .iter()
+        .map(|cue| cue.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let bounds = if floating {
+        Modifier::empty().fill_max_size()
+    } else {
+        Modifier::empty().fill_max_width()
+    };
+    BoxWithConstraints(bounds, move |scope| {
+        let player = player.clone();
+        let caption = caption.clone();
+        let frame = if floating {
+            Modifier::empty().fill_max_size()
+        } else {
             Modifier::empty()
                 .fill_max_width()
                 .height(scope.max_width().0 / width_per_height)
-                .graphics_layer(move || GraphicsLayer {
-                    rotation_z: degrees,
-                    ..Default::default()
-                })
-                .test_tag("group-call-video"),
-            ContentScale::Fit,
-            || {},
+        };
+        Box(
+            frame,
+            BoxSpec::new().content_alignment(Alignment::CENTER),
+            move || {
+                ContentFrame(
+                    player.clone(),
+                    Modifier::empty()
+                        .fill_max_size()
+                        .graphics_layer(move || GraphicsLayer {
+                            rotation_z: degrees,
+                            ..Default::default()
+                        })
+                        .test_tag("group-call-video"),
+                    ContentScale::Fit,
+                    || {},
+                );
+                if !caption.trim().is_empty() {
+                    Text(
+                        caption.clone(),
+                        Modifier::empty()
+                            .align(Alignment::BOTTOM_CENTER)
+                            .background(Color::from_rgba_u8(0, 0, 0, 196))
+                            .padding(6.0)
+                            .test_tag("group-call-subtitle"),
+                        text_style(
+                            14.0,
+                            FontWeight::MEDIUM,
+                            Color::from_rgba_u8(255, 255, 255, 255),
+                        ),
+                    );
+                }
+            },
         );
     });
 }
@@ -195,6 +281,7 @@ fn item(part: &BroadcastPart) -> MediaItem {
 #[composable]
 fn StreamFrame(
     playback: BroadcastPlayback,
+    window: Window,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
@@ -226,7 +313,41 @@ fn StreamFrame(
     let playing = rememberIsPlaying(&player).value();
     let paused = rememberMutableStateOf(|| false);
     cranpose::KeepScreenOn(playing && !failed);
-    if playback.current.is_some() {
+    let tracks = rememberTracksState(&player);
+    if let Some(part) = &playback.current
+        && !window.active()
+    {
+        if window.system.is_enabled() && (part.video.is_some() || part.mime.starts_with("video/")) {
+            PillButton(
+                "Picture in picture".into(),
+                palette.surface_elevated,
+                palette.accent_text,
+                Modifier::empty().test_tag("group-call-pip"),
+                move || {
+                    if request_player_display_mode(PlayerDisplayMode::PictureInPicture).is_ok() {
+                        window.requested.set(true);
+                    }
+                },
+            );
+        }
+        if tracks.is_enabled() && tracks.tracks().contains_type(TrackType::Text) {
+            let off = tracks
+                .selection()
+                .disabled_track_types
+                .contains(&TrackType::Text);
+            PillButton(
+                if off {
+                    "Show captions"
+                } else {
+                    "Hide captions"
+                }
+                .into(),
+                palette.surface_elevated,
+                palette.accent_text,
+                Modifier::empty().test_tag("group-call-captions"),
+                move || tracks.set_subtitles_enabled(off),
+            );
+        }
         let control = player.clone();
         PillButton(
             if failed {
@@ -284,7 +405,7 @@ fn StreamFrame(
                                 Modifier::empty().weight(1.0),
                                 cranpose::prelude::BoxSpec::new(),
                                 move || {
-                                    PublisherFrame(audio.clone(), media.clone(), palette);
+                                    PublisherFrame(audio.clone(), media.clone(), window, palette);
                                 },
                             );
                         });
@@ -294,14 +415,14 @@ fn StreamFrame(
         } else if let Some(video) = current.video.take() {
             let clock = player.clone();
             key(video.id, move || {
-                PublisherFrame(clock.clone(), video.clone(), palette)
+                PublisherFrame(clock.clone(), video.clone(), window, palette)
             });
         } else if current.mime == "audio/ogg" {
             if !failed {
                 Listening(palette);
             }
         } else {
-            VideoFrame(player.clone(), current.rotation);
+            VideoFrame(player.clone(), current.rotation, window);
         }
         let next = playback.next;
         LaunchedEffect(
