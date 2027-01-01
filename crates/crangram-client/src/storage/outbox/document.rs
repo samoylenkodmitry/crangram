@@ -37,11 +37,7 @@ pub(crate) fn metadata<'a>(
     row.attachment.as_ref()?.local_upload()
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Kind {
-    Document(AttachmentKind),
-    Photo,
-}
+pub(crate) use crate::media::UploadKind as Kind;
 
 pub(crate) struct Document {
     pub(crate) stage: Stage,

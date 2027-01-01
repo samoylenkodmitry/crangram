@@ -6,7 +6,7 @@ use super::{DraftTarget, OutgoingState, TelegramClient};
 use crate::{
     ChatMessage, DirtySlices, SendDeliveryMode,
     client::send_as,
-    media::{NewUpload, UploadPayload},
+    media::{NewUpload, ResumableUpload, UploadPayload},
     storage::outbox::document::{self, Document, Kind, Stage},
 };
 
@@ -14,24 +14,14 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
     let Some((payload, position)) = c.media.upload_position(job_id) else {
         return;
     };
-    let (chat, random_id, reply_to, kind) = match payload {
-        UploadPayload::CloudDocument {
-            chat,
-            random_id,
-            reply_to,
-            kind,
-            ttl_seconds: None,
-            is_round_video: false,
-            ..
-        } => (chat, random_id, reply_to, Kind::Document(*kind)),
-        UploadPayload::CloudPhoto {
-            chat,
-            random_id,
-            reply_to,
-            ttl_seconds: None,
-            ..
-        } => (chat, random_id, reply_to, Kind::Photo),
-        _ => return,
+    let Some(ResumableUpload {
+        chat,
+        random_id,
+        reply_to,
+        kind,
+    }) = payload.resumable()
+    else {
+        return;
     };
     let Some(pending) = c
         .pending_random_ids
