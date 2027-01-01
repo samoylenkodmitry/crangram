@@ -20,6 +20,7 @@ pub(super) fn send(
         failed(c, chat, reason.into());
         return;
     }
+    let random_id = req.random_id();
     match req.submit(&mut c.link) {
         Ok((id, text)) => {
             let target = DraftTarget::active(c, chat);
@@ -30,8 +31,11 @@ pub(super) fn send(
             c.pending_rpcs.insert(
                 id,
                 PendingRpc::ScheduleText {
-                    target,
-                    delivery,
+                    request: super::scheduled::Submission {
+                        target,
+                        delivery,
+                        random_id,
+                    },
                     revision: owns_draft.then(|| target.revision(c)),
                 },
             );
@@ -57,13 +61,13 @@ pub(super) fn fail_for(c: &mut TelegramClient, target: DraftTarget, reason: Stri
 
 pub(super) fn on_result(
     c: &mut TelegramClient,
-    target: DraftTarget,
-    delivery: crate::SendDeliveryMode,
+    request: super::scheduled::Submission,
     revision: Option<u64>,
     body: &[u8],
     now_ms: u64,
 ) {
-    let receipt = super::scheduled::process_receipt(c, target, delivery, body, now_ms);
+    let target = request.target;
+    let receipt = super::scheduled::process_receipt(c, request, body, now_ms);
     let Some(receipt) = receipt else {
         fail_for(
             c,

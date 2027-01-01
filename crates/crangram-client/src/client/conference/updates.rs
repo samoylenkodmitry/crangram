@@ -12,14 +12,7 @@ const VERIFICATION: usize = 1;
 // https://core.telegram.org/api/end-to-end/group-calls#handling-updates
 const PAGE: i32 = 50;
 
-pub(super) fn items(value: &enums::Updates) -> &[enums::Update] {
-    match value {
-        enums::Updates::Updates(u) => &u.updates,
-        enums::Updates::Combined(u) => &u.updates,
-        enums::Updates::UpdateShort(u) => std::slice::from_ref(&u.update),
-        _ => &[],
-    }
-}
+pub(super) use crate::updates::receipts::items;
 
 fn pages(
     value: &enums::Updates,

@@ -83,6 +83,15 @@ impl ScheduleDate {
         }
     }
 
+    // The server may process the request after the scheduled time entered its immediate window.
+    pub(crate) fn permits_immediate_delivery(self, server_date: i32) -> bool {
+        server_date > 0
+            && match self {
+                Self::At(at) => i64::from(at) - i64::from(server_date) < IMMEDIATE_WINDOW_SECONDS,
+                Self::WhenOnline => true,
+            }
+    }
+
     /// The MTProto schedule_date field, including Telegram's presence condition.
     #[must_use]
     pub const fn wire_date(self) -> i32 {
@@ -507,43 +516,72 @@ pub(crate) fn receipt_for(
     chat: ChatId,
     topic_id: Option<i32>,
     updates: &enums::Updates,
-    expected: Option<crate::SendDeliveryMode>,
+    expected: Option<(crate::SendDeliveryMode, i64)>,
 ) -> Option<ScheduleReceipt> {
-    if let Some(crate::SendDeliveryMode::Recurring { at, every }) = expected {
-        // A one-time queue entry or an immediate send does not confirm a recurring schedule.
-        return deliveries(chat, updates).find_map(|(msg, receipt)| {
-            (receipt == ScheduleReceipt::Queued
-                && in_topic(topic_id, msg)
-                && matches!(msg, enums::Message::Message(m)
-                    if m.date == at && m.schedule_repeat_period == Some(every.seconds())))
-            .then_some(receipt)
-        });
+    use crate::updates::receipts::{has_mappings, receipt_ids};
+    let repeat = expected
+        .and_then(|(delivery, _)| delivery.repeat())
+        .map(crate::ScheduleRepeat::seconds);
+    if let enums::Updates::UpdateShortSentMessage(short) = updates {
+        return (short.out
+            && short.id > 0
+            && repeat.is_none()
+            && expected.is_none_or(|(mode, _)| {
+                mode.schedule_date()
+                    .is_some_and(|date| date.permits_immediate_delivery(short.date))
+            }))
+        .then_some(ScheduleReceipt::Sent);
     }
-    if matches!(updates, enums::Updates::UpdateShortSentMessage(_)) {
-        return Some(ScheduleReceipt::Sent);
-    }
-    let mut sent = None;
-    for (msg, receipt) in deliveries(chat, updates) {
-        if in_topic(topic_id, msg) {
-            if receipt == ScheduleReceipt::Queued {
-                return Some(receipt);
-            }
-            sent = Some(receipt);
+    let mapped = match expected {
+        Some((_, random_id)) if has_mappings(updates) => {
+            Some(*receipt_ids(&[random_id], updates)?.first()?)
         }
+        _ => None,
+    };
+    let mut matched = None;
+    for (message, receipt) in deliveries(chat, updates) {
+        let enums::Message::Message(row) = message else {
+            continue;
+        };
+        if !in_topic(topic_id, message) || mapped.is_some_and(|id| id != row.id) {
+            continue;
+        }
+        if let Some((delivery, _)) = expected {
+            match receipt {
+                ScheduleReceipt::Queued => {
+                    if delivery.schedule_date()?.wire_date() != row.date
+                        || row.schedule_repeat_period != repeat
+                    {
+                        continue;
+                    }
+                }
+                ScheduleReceipt::Sent
+                    if repeat.is_some()
+                        || !delivery
+                            .schedule_date()?
+                            .permits_immediate_delivery(row.date) =>
+                {
+                    continue;
+                }
+                ScheduleReceipt::Sent => {}
+            }
+            // Without a mapping, a batch of competing matches cannot identify this send.
+            if matched.is_some_and(|previous| previous != (row.id, receipt)) {
+                return None;
+            }
+        } else if receipt == ScheduleReceipt::Queued {
+            return Some(receipt);
+        }
+        matched = Some((row.id, receipt));
     }
-    sent
+    matched.map(|(_, receipt)| receipt)
 }
 
 pub(crate) fn deliveries(
     chat: ChatId,
     updates: &enums::Updates,
 ) -> impl Iterator<Item = (&enums::Message, ScheduleReceipt)> {
-    let entries = match updates {
-        enums::Updates::Updates(batch) => batch.updates.as_slice(),
-        enums::Updates::Combined(batch) => batch.updates.as_slice(),
-        enums::Updates::UpdateShort(single) => std::slice::from_ref(&single.update),
-        _ => &[],
-    };
+    let entries = crate::updates::receipts::items(updates);
     entries.iter().filter_map(move |entry| {
         let (msg, receipt) = match entry {
             enums::Update::NewScheduledMessage(u) => (&u.message, ScheduleReceipt::Queued),

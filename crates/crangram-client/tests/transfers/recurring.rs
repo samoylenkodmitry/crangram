@@ -121,6 +121,53 @@ fn weekly() -> (i32, SendDeliveryMode) {
 }
 
 #[test]
+fn scheduled_text_requires_the_requested_queue_id_time_and_repeat_condition() {
+    let (at, _) = weekly();
+    for (assigned, offset, period, expected) in [
+        (51, 0, None, ScheduledSend::Confirmed),
+        (52, 0, None, ScheduledSend::Failed),
+        (51, 60, None, ScheduledSend::Failed),
+        (51, 0, Some(WEEK), ScheduledSend::Failed),
+    ] {
+        let mut app = SignedIn::new(move |data| {
+            if GetDialogs::from_bytes(data).is_ok() {
+                return account(true);
+            }
+            let Ok(req) = SendMessage::from_bytes(data) else {
+                return Reply::Silence;
+            };
+            assert_eq!(req.schedule_date, Some(at));
+            Reply::Result(
+                types::Updates {
+                    updates: vec![
+                        enums::Update::MessageId(types::UpdateMessageId {
+                            random_id: req.random_id,
+                            id: assigned,
+                        }),
+                        enums::Update::NewScheduledMessage(types::UpdateNewScheduledMessage {
+                            message: queued_row(at + offset, period),
+                        }),
+                    ],
+                    users: vec![],
+                    chats: vec![],
+                    date: at,
+                    seq: 1,
+                }
+                .to_bytes(),
+            )
+        });
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .profile
+                .as_ref()
+                .is_some_and(|me| me.premium)
+        }));
+        app.client.dispatch(text(SendDeliveryMode::Scheduled(at)));
+        assert!(app.tick_until(|c| c.snapshot_ref().scheduled_send == expected));
+    }
+}
+
+#[test]
 fn recurring_text_requires_the_requested_interval_in_the_server_reply() {
     let (at, mode) = weekly();
     for ack in [None, Some(86_400), Some(WEEK)] {

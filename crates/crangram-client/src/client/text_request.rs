@@ -19,6 +19,13 @@ impl TextRequest {
         }
     }
 
+    pub(super) fn random_id(&self) -> i64 {
+        match self {
+            Self::Plain(req) => req.random_id,
+            Self::Preview(req) => req.random_id,
+        }
+    }
+
     pub(super) fn submit(self, link: &mut super::DcLink) -> Result<(i64, String), String> {
         let id = self.send(link)?;
         let body = match self {

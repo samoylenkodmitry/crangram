@@ -191,7 +191,7 @@ pub(super) fn confirmed(
     let (id, date) = match &updates {
         enums::Updates::UpdateShortSentMessage(v) if v.out => (v.id, v.date),
         _ => {
-            let Some(id) = super::contact_policy::receipt_ids(&[random_id], &updates)
+            let Some(id) = crate::updates::receipts::receipt_ids(&[random_id], &updates)
                 .and_then(|ids| ids.first().copied())
             else {
                 return;

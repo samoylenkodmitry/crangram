@@ -49,6 +49,12 @@ pub(super) fn validate_single(
     Ok(date)
 }
 
+pub(crate) struct Submission {
+    pub(super) target: DraftTarget,
+    pub(super) delivery: crate::SendDeliveryMode,
+    pub(super) random_id: i64,
+}
+
 pub(super) fn send_attachment(
     c: &mut TelegramClient,
     target: DraftTarget,
@@ -62,7 +68,11 @@ pub(super) fn send_attachment(
     };
     request.schedule_date = Some(date.wire_date());
     request.schedule_repeat_period = delivery.repeat().map(crate::ScheduleRepeat::seconds);
-    let pending = PendingRpc::ScheduleAttachment(target, delivery);
+    let pending = PendingRpc::ScheduleAttachment(Submission {
+        target,
+        delivery,
+        random_id: request.random_id,
+    });
     if let Err(reason) = super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending) {
         return super::DispatchFeedback::rejected(c, reason);
     }
@@ -73,15 +83,18 @@ pub(super) fn send_attachment(
 
 pub(super) fn process_receipt(
     c: &mut TelegramClient,
-    target: DraftTarget,
-    delivery: crate::SendDeliveryMode,
+    request: Submission,
     body: &[u8],
     now_ms: u64,
 ) -> Option<crate::ScheduleReceipt> {
-    let chat = target.chat;
+    let chat = request.target.chat;
     enums::Updates::from_bytes(body).ok().and_then(|updates| {
-        let receipt =
-            crate::scheduled::receipt_for(chat, target.topic_id, &updates, Some(delivery));
+        let receipt = crate::scheduled::receipt_for(
+            chat,
+            request.target.topic_id,
+            &updates,
+            Some((request.delivery, request.random_id)),
+        );
         if let enums::Updates::UpdateShortSentMessage(short) = updates {
             // The short reply lacks a message body. This send has no optimistic bubble.
             c.sync.apply_pts(short.pts);
@@ -96,12 +109,12 @@ pub(super) fn process_receipt(
 
 pub(super) fn on_attachment_result(
     c: &mut TelegramClient,
-    target: DraftTarget,
-    delivery: crate::SendDeliveryMode,
+    request: Submission,
     body: &[u8],
     now_ms: u64,
 ) {
-    let message = match process_receipt(c, target, delivery, body, now_ms) {
+    let target = request.target;
+    let message = match process_receipt(c, request, body, now_ms) {
         Some(crate::ScheduleReceipt::Queued)
             if target.chat.is_saved_messages(c.session.user_id) =>
         {
@@ -156,11 +169,9 @@ pub(super) fn close(c: &mut TelegramClient) {
 pub(super) fn switch_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
     close(c);
     let active = chat.map(|chat| DraftTarget::active(c, chat));
-    c.scheduled_send = if c
-        .pending_rpcs
-        .values()
-        .any(|p| matches!(p, PendingRpc::ScheduleText{target,..} if Some(*target) == active))
-    {
+    c.scheduled_send = if c.pending_rpcs.values().any(
+        |p| matches!(p, PendingRpc::ScheduleText{request,..} if Some(request.target) == active),
+    ) {
         ScheduledSend::Pending
     } else {
         ScheduledSend::Idle

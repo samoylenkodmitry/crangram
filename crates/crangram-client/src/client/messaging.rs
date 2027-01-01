@@ -1265,13 +1265,10 @@ pub(crate) fn mark_secret_chat_read(c: &mut TelegramClient, secret_id: i32) {
 
 // The server may include unrelated updates in a successful RPC response.
 pub(super) fn has_receipt(updates: &enums::Updates, random_id: i64) -> bool {
-    let entries = match updates {
-        enums::Updates::UpdateShortSentMessage(short) => return short.out && short.id > 0,
-        enums::Updates::Updates(batch) => batch.updates.as_slice(),
-        enums::Updates::Combined(batch) => batch.updates.as_slice(),
-        enums::Updates::UpdateShort(single) => std::slice::from_ref(&single.update),
-        _ => return false,
-    };
+    if let enums::Updates::UpdateShortSentMessage(short) = updates {
+        return short.out && short.id > 0;
+    }
+    let entries = crate::updates::receipts::items(updates);
     entries.iter().any(|entry| matches!(entry, enums::Update::MessageId(id) if id.random_id == random_id && id.id > 0))
 }
 

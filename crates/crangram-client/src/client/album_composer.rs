@@ -1115,12 +1115,27 @@ fn submit(
 // A partial acknowledgement must not discard the other photos or report the album as queued.
 fn album_receipt(batch: &InFlightAlbum, updates: &enums::Updates) -> Option<ScheduleReceipt> {
     let count = batch.ordered_item_ids.len();
+    let mapped = if batch.payment.is_some() || crate::updates::receipts::has_mappings(updates) {
+        let ids = crate::updates::receipts::receipt_ids(&batch.sent_ids, updates)?;
+        if ids.len() != count {
+            return None;
+        }
+        Some(ids)
+    } else {
+        None
+    };
     let mut ids = Vec::with_capacity(count);
     let mut group = None;
     for (message, receipt) in crate::scheduled::deliveries(batch.route.chat(), updates) {
         let enums::Message::Message(msg) = message else {
             continue;
         };
+        if mapped
+            .as_ref()
+            .is_some_and(|expected| !expected.contains(&msg.id))
+        {
+            continue;
+        }
         let matches_route = match batch.route {
             AlbumRoute::Chat(target) => target.topic_id.is_none_or(|id| crate::forum::topic_of(message) == id),
             AlbumRoute::Discussion(thread) => thread.upload_reply_ids(None).0.is_none_or(|root| {
@@ -1129,8 +1144,15 @@ fn album_receipt(batch: &InFlightAlbum, updates: &enums::Updates) -> Option<Sche
             }),
         };
         if receipt == ScheduleReceipt::Queued
-            && let Some(crate::ScheduleDate::At(expected)) = batch.schedule
-            && msg.date != expected
+            && (batch.schedule.map(crate::ScheduleDate::wire_date) != Some(msg.date)
+                || msg.schedule_repeat_period.is_some())
+        {
+            continue;
+        }
+        if receipt == ScheduleReceipt::Sent
+            && batch
+                .schedule
+                .is_some_and(|date| !date.permits_immediate_delivery(msg.date))
         {
             continue;
         }
@@ -1142,12 +1164,6 @@ fn album_receipt(batch: &InFlightAlbum, updates: &enums::Updates) -> Option<Sche
         }
         if !ids.contains(&msg.id) {
             ids.push(msg.id);
-        }
-    }
-    if batch.payment.is_some() {
-        let paid = super::contact_policy::receipt_ids(&batch.sent_ids, updates)?;
-        if paid.len() != count || paid.iter().any(|id| !ids.contains(id)) {
-            return None;
         }
     }
     group
