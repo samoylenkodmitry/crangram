@@ -5379,6 +5379,10 @@ pub enum ClientCommand {
     },
     /// Uploads all queued items via `messages.uploadMedia` and sends them as one album (`messages.sendMultiMedia`).
     SendAlbum,
+    /// Approve one current media review by its ID. Expired reviews cannot start an upload.
+    ConfirmAlbumPayment(i64),
+    /// Return to editing without uploading or clearing the selected items.
+    CancelAlbumPayment(i64),
     /// Opens a broadcast channel's direct-messages monoforum inbox and loads its threads (`G09`).
     OpenChannelDirectInbox {
         /// Target broadcast channel.

@@ -21,7 +21,8 @@ pub use ai_assist::{
 mod album_composer;
 pub use album_composer::{
     AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,
-    AlbumMoveDirection, AlbumSendSilence, AlbumSpoilerMode, AlbumUploadSpec, MAX_ALBUM_ITEMS,
+    AlbumMoveDirection, AlbumPayment, AlbumSendSilence, AlbumSpoilerMode, AlbumUploadSpec,
+    MAX_ALBUM_ITEMS,
 };
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};

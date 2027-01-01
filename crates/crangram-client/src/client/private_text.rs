@@ -19,6 +19,7 @@ pub(super) fn update(c: &mut TelegramClient) {
     let pending = c.pending_rpcs.values().any(
         |p| matches!(p, PendingRpc::PaidPrivateText(s) if Some(s.quote.recipient) == c.active_chat),
     );
+    c.album_store.state.payment = None;
     c.private_text.sending = pending;
     c.private_text.quote = if pending { None } else { current_price(c) };
     c.mark_dirty_slices(DirtySlices::MESSAGES);
@@ -37,23 +38,26 @@ fn current_price(c: &TelegramClient) -> Option<PrivateTextQuote> {
     })
 }
 
+pub(super) fn price(c: &TelegramClient, chat: ChatId, quote: PrivateTextQuote) -> Option<i64> {
+    let stars = i64::try_from(quote.stars.get()).ok()?;
+    (quote.recipient == chat
+        && c.active_chat == Some(chat)
+        && c.private_text.quote == Some(quote)
+        && !c.private_text.sending
+        && c.session.user_id.map(ChatId::User) == Some(quote.sender)
+        && contact_policy::policy(c, chat) == ContactPolicy::Stars(stars))
+    .then_some(stars)
+}
+
 pub(super) fn submit(
     c: &mut TelegramClient,
     quote: PrivateTextQuote,
     text: String,
 ) -> DispatchFeedback {
     let chat = quote.recipient;
-    let Ok(stars) = i64::try_from(quote.stars.get()) else {
-        return DispatchFeedback::KeepDraft;
-    };
-    if c.active_chat != Some(chat)
-        || c.private_text.quote != Some(quote)
-        || c.private_text.sending
-        || c.session.user_id.map(ChatId::User) != Some(quote.sender)
-        || contact_policy::policy(c, chat) != ContactPolicy::Stars(stars)
-    {
+    let Some(stars) = price(c, chat, quote) else {
         return DispatchFeedback::rejected(c, "Review the current price before sending.".into());
-    }
+    };
     let Some(peer) = c.input_peer_for(chat) else {
         return DispatchFeedback::KeepDraft;
     };

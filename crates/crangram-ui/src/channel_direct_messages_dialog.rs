@@ -64,7 +64,7 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
 
     if let (Some(quote), Some(body)) = (state.quote, review.get()) {
         let title = state.channel_title.clone();
-        crate::paid_text::PaidTextReview(
+        crate::paid_text::PaidMessageReview(
             title,
             quote.amount(),
             body,

@@ -122,11 +122,45 @@ pub struct AlbumUploadSpec {
     pub spoiler: AlbumSpoilerMode,
 }
 
+/// A single review of the price for all photos and videos in a private chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlbumPayment {
+    /// Unique to this review. Changing an item or cancelling invalidates it.
+    pub id: i64,
+    /// Name of the destination shown before approval.
+    pub recipient: String,
+    /// Account-specific maximum per message.
+    pub quote: crate::PrivateTextQuote,
+    /// Number of messages covered by this approval.
+    pub count: usize,
+}
+
+impl AlbumPayment {
+    /// Total approved for this batch within Telegram's signed integer range.
+    #[must_use]
+    pub fn total(&self) -> Option<i64> {
+        let count = i64::try_from(self.count).ok().filter(|n| *n > 0)?;
+        i64::try_from(self.quote.stars.get())
+            .ok()?
+            .checked_mul(count)
+    }
+
+    /// Display the same total as the request to Telegram.
+    #[must_use]
+    pub fn amount(&self) -> Option<String> {
+        Some(crate::invoice::stars_label(
+            u64::try_from(self.total()?).ok()?,
+        ))
+    }
+}
+
 /// Public snapshot slice for the active multi-photo/video album composer (`M01`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlbumComposerState {
     /// Destination chat while the album composer is open, or `None` when closed.
     pub chat: Option<ChatId>,
+    /// Confirmation required before the first upload. No Stars have been authorized yet.
+    pub payment: Option<AlbumPayment>,
     /// Ordered album items (at most [`MAX_ALBUM_ITEMS`]).
     pub items: Vec<AlbumComposerItem>,
     /// Original message or excerpt for this album.

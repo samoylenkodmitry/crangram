@@ -42,6 +42,28 @@ pub(crate) fn AlbumComposerSlot(
         return;
     };
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    if let Some(review) = &state.payment
+        && let Some(total) = review.amount()
+    {
+        let id = review.id;
+        let count = review.count;
+        let item = if count == 1 { "item" } else { "items" };
+        let names = state
+            .items
+            .iter()
+            .map(|media| media.file_name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        crate::paid_text::PaidMessageReview(
+            review.recipient.clone(),
+            total,
+            format!("{count} {item} at {} each\n{names}", review.quote.amount()),
+            palette,
+            crate::widgets::Callback::new(move || vm.get().on_cancel_payment(id)),
+            crate::widgets::Callback::new(move || vm.get().on_confirm_payment(id)),
+        );
+        return;
+    }
 
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -524,7 +546,19 @@ fn AlbumSendControls(
     } = actions;
     let can_send = !sending && count > 0;
     let scheduled = schedule.is_some();
-    if can_send {
+    let paid = services
+        .get()
+        .telegram
+        .messages()
+        .collectAsStateWithLifecycle()
+        .read(|state| {
+            state.source == Some(chat)
+                && matches!(
+                    state.active_contact_policy,
+                    crangram_client::ContactPolicy::Stars(_)
+                )
+        });
+    if can_send && (!paid || scheduled) {
         AlbumDelivery(chat, schedule, vm, palette);
     }
     let mut button = Modifier::empty()
@@ -558,6 +592,8 @@ fn AlbumSendControls(
     PillButtonEnabled(
         if sending {
             "Sending Album…".into()
+        } else if paid {
+            format!("Review cost ({count})")
         } else if scheduled {
             format!("Schedule Album ({count})")
         } else {
