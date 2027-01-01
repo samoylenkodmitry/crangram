@@ -135,6 +135,70 @@ fn auto_download_rules_load_save_per_network_and_gating_work() {
 }
 
 #[test]
+fn download_rules_survive_restart_and_wait_for_an_explicit_retry_after_rejection() {
+    use crangram_client::{DownloadRuleSync, TelegramClient};
+    let saves = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&saves);
+    let mut app = SignedIn::new(move |query| {
+        if GetAutoDownloadSettings::from_bytes(query).is_ok() {
+            let mut low = sample_tl_rules(false, 512_000, 0, 0, true);
+            low.video_upload_maxbitrate = 900_000;
+            low.large_queue_active_operations_max = 7;
+            return Reply::Result(
+                types::account::AutoDownloadSettings {
+                    low,
+                    medium: sample_tl_rules(false, 2_097_152, 5_242_880, 1_048_576, false),
+                    high: sample_tl_rules(false, 10_485_760, 52_428_800, 20_971_520, false),
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = SaveAutoDownloadSettings::from_bytes(query) {
+            let mut sent = lock(&recorded);
+            sent.push(req);
+            return Reply::Result((sent.len() > 1).to_bytes());
+        }
+        Reply::Silence
+    });
+    let network = NetworkKind::Roaming;
+    let rules = AutoDownloadRuleSet {
+        disabled: true,
+        ..AutoDownloadRuleSet::default_roaming()
+    };
+    // Save before the new connection has completed its handshake.
+    app.client = TelegramClient::new();
+    app.client
+        .dispatch(ClientCommand::SetActiveNetwork(network));
+    app.client
+        .dispatch(ClientCommand::SaveAutoDownloadRules { network, rules });
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|client| {
+        client.snapshot_ref().data_usage.rule_sync.get(&network) == Some(&DownloadRuleSync::Retry)
+    }));
+    let state = &app.client.snapshot_ref().data_usage;
+    assert_eq!(state.active_network, network);
+    assert_eq!(state.roaming, rules);
+    assert!(state.error.is_some());
+    assert!(state.status_message.is_none());
+
+    app.client = TelegramClient::new();
+    assert!(app.tick_until(|client| client.snapshot_ref().connection.can_submit_message()));
+    app.client.dispatch(ClientCommand::LoadAutoDownloadSettings);
+    assert!(app.tick_until(|client| client.snapshot_ref().data_usage.loaded_from_server));
+    assert_eq!(lock(&saves).len(), 1);
+    assert_eq!(app.client.snapshot_ref().data_usage.roaming, rules);
+    app.client
+        .dispatch(ClientCommand::SaveAutoDownloadRules { network, rules });
+    assert!(app.tick_until(|client| client.snapshot_ref().data_usage.rule_sync.is_empty()));
+    let sent = lock(&saves);
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|request| request.low
+        && request.settings.disabled
+        && request.settings.video_upload_maxbitrate == 900_000
+        && request.settings.large_queue_active_operations_max == 7));
+}
+
+#[test]
 fn data_usage_totals_encode_decode_format_and_reset_cleanly() {
     let mut totals = DataUsageTotals::default();
     totals.record(MediaUsageKind::Photos, TransferDirection::Received, 2048);

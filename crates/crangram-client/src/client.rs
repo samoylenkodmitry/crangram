@@ -6860,7 +6860,7 @@ impl TelegramClient {
                 data_usage::on_settings_loaded(self, seq, body);
             }
             PendingRpc::SaveAutoDownloadSettings { seq, network } => {
-                data_usage::on_rules_saved(self, seq, network);
+                data_usage::on_rules_saved(self, seq, network, body);
             }
             PendingRpc::GetNearestDcDiag { seq } => {
                 proxy_diagnostics::on_nearest_dc_diag(self, seq, body, now_ms);
@@ -8282,11 +8282,14 @@ impl TelegramClient {
                 emoji_suggestions::on_rpc_error(self, &error);
                 return;
             }
-            PendingRpc::GetAutoDownloadSettings { .. }
-            | PendingRpc::SaveAutoDownloadSettings { .. }
+            PendingRpc::GetAutoDownloadSettings { seq } if error.migrate_dc().is_none() => {
+                data_usage::on_load_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::SaveAutoDownloadSettings { seq, network }
                 if error.migrate_dc().is_none() =>
             {
-                data_usage::on_rpc_error(self, &error);
+                data_usage::on_save_error(self, seq, network, &error);
                 return;
             }
             PendingRpc::GetNearestDcDiag { .. } if error.migrate_dc().is_none() => {

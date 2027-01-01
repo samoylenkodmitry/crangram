@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::ChatId;
 
 /// Network class selecting which automatic download rules apply.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NetworkKind {
     /// Wi-Fi or wired desktop connection (maps to Telegram's `high` preset).
     #[default]
@@ -27,6 +27,15 @@ impl NetworkKind {
             Self::Roaming => "Roaming",
         }
     }
+}
+
+/// State of a local profile that Telegram has yet to confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadRuleSync {
+    /// Send when the connection is ready.
+    Queued,
+    /// Telegram rejected the update. Wait for explicit user action.
+    Retry,
 }
 
 /// Media category for automatic download gating and data usage accounting.
@@ -429,6 +438,8 @@ pub struct DataUsageSettingsState {
     pub cellular: AutoDownloadRuleSet,
     /// Auto-download rules for Roaming connections.
     pub roaming: AutoDownloadRuleSet,
+    /// Unconfirmed edits survive disconnects and account switches.
+    pub rule_sync: BTreeMap<NetworkKind, DownloadRuleSync>,
     /// Cumulative local data usage totals across media categories.
     pub usage: DataUsageTotals,
     /// Automatic age-based eviction policy for locally cached media blobs.
@@ -486,6 +497,7 @@ impl Default for DataUsageSettingsState {
             wifi: AutoDownloadRuleSet::default_wifi(),
             cellular: AutoDownloadRuleSet::default_cellular(),
             roaming: AutoDownloadRuleSet::default_roaming(),
+            rule_sync: BTreeMap::new(),
             usage: DataUsageTotals::default(),
             cache_retention: CacheRetention::default(),
             cache_exceptions: BTreeMap::new(),

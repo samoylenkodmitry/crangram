@@ -594,7 +594,12 @@ pub(crate) fn VideoAttachment(
                                 2.5,
                             );
                         } else {
-                            VectorIcon(IconKind::Play, Color::from_rgb_u8(255, 255, 255), 20.0);
+                            let icon = if data.is_gif && !downloaded {
+                                IconKind::Download
+                            } else {
+                                IconKind::Play
+                            };
+                            VectorIcon(icon, Color::from_rgb_u8(255, 255, 255), 20.0);
                         }
                     },
                 );

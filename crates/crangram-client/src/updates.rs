@@ -3808,12 +3808,8 @@ fn extract_document_media(
             file_name: display_name,
             mime_type: doc.mime_type.clone(),
         });
-        let auto_dl = if animated && doc.size > 0 && doc.size <= 4 * 1024 * 1024 {
-            deferred.clone()
-        } else {
-            doc_thumb_dl
-        };
-        return (Some(attachment), auto_dl, deferred);
+        // The client decides whether to fetch the full animation for this connection.
+        return (Some(attachment), doc_thumb_dl, deferred);
     }
     if let Some(audio) = audio_info {
         let track =

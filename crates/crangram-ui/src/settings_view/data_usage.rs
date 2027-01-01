@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crangram_client::{
     AutoDownloadRuleSet, CacheRetention, CacheScope, DataUsageCounters, DataUsageSettingsState,
-    FILE_LIMIT_PRESETS, NetworkKind, PHOTO_LIMIT_PRESETS, VIDEO_LIMIT_PRESETS, format_byte_size,
+    DownloadRuleSync, FILE_LIMIT_PRESETS, NetworkKind, PHOTO_LIMIT_PRESETS, VIDEO_LIMIT_PRESETS,
+    format_byte_size,
 };
 use cranpose::{
     liquid::LiquidTheme,
@@ -61,12 +62,19 @@ fn DataUsageDialogBody(
     let draft_wifi = rememberMutableStateOf(|| state.wifi);
     let draft_cellular = rememberMutableStateOf(|| state.cellular);
     let draft_roaming = rememberMutableStateOf(|| state.roaming);
-    let synced_from_server = rememberMutableStateOf(|| false);
-    if state.loaded_from_server && !synced_from_server.get() {
-        synced_from_server.set(true);
-        draft_wifi.set(state.wifi);
-        draft_cellular.set(state.cellular);
-        draft_roaming.set(state.roaming);
+    // A late server response must not replace an unfinished local edit.
+    for (draft, value) in [
+        (draft_wifi, state.wifi),
+        (draft_cellular, state.cellular),
+        (draft_roaming, state.roaming),
+    ] {
+        let previous = rememberMutableStateOf(|| value);
+        if previous.get() != value {
+            if draft.get_non_reactive() == previous.get_non_reactive() {
+                draft.set(value);
+            }
+            previous.set(value);
+        }
     }
     let page = rememberMutableStateOf(|| CachePage::Account);
     let close = Callback::new(move || match page.get_non_reactive() {
@@ -180,6 +188,23 @@ fn DataUsageDialogBody(
                                         NetworkKind::Cellular => draft_cellular,
                                         NetworkKind::Roaming => draft_roaming,
                                     };
+                                    if let Some(status) = st.rule_sync.get(&net) {
+                                        let (message, color) = match status {
+                                            DownloadRuleSync::Queued => (
+                                                "Saved on this device. Waiting for Telegram.",
+                                                palette.text_secondary,
+                                            ),
+                                            DownloadRuleSync::Retry => (
+                                                "Telegram did not confirm these rules. Save again to retry.",
+                                                palette.danger_red,
+                                            ),
+                                        };
+                                        Text(
+                                            message,
+                                            Modifier::empty().test_tag("data-autodl-pending"),
+                                            text_style(12.5, FontWeight::MEDIUM, color),
+                                        );
+                                    }
                                     AutoDownloadRulesSection(
                                         net,
                                         draft_state,
