@@ -4,12 +4,14 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[cfg(feature = "video")]
+#[path = "support/ready_player.rs"]
+mod ready_player;
 mod support;
 
 use crangram_client::{
     ChatMessage, ClientCommand, DeliveryState, EphemeralMediaKind, EphemeralMediaLifecycle,
     EphemeralMediaMode, EphemeralMediaSummary, EphemeralMediaViewer, MessageAttachment,
-    SharedBytes,
 };
 use support::{CHAT, conversation, render};
 
@@ -106,8 +108,86 @@ fn ephemeral_card_opens_viewer_and_expired_card_cannot_reopen() {
     assert_eq!(sent.borrow().len(), count_before);
 }
 
+#[cfg(feature = "video")]
 #[test]
-fn ephemeral_viewer_modal_dispatches_finish_playback_and_close() {
+fn one_time_playback_ends_on_the_player_event_and_has_no_manual_expiry_button() {
+    for kind in [
+        EphemeralMediaKind::VoiceNote,
+        EphemeralMediaKind::Video { is_round: true },
+        EphemeralMediaKind::Video { is_round: false },
+    ] {
+        let backend = ready_player::install();
+        let mut snap = conversation();
+        let video = matches!(kind, EphemeralMediaKind::Video { .. });
+        snap.ephemeral_viewer = Some(EphemeralMediaViewer {
+            chat: CHAT,
+            message_id: 22,
+            sender_name: "Alice".into(),
+            kind,
+            mode: EphemeralMediaMode::ViewOnce,
+            loading: false,
+            error: None,
+            media_bytes: Some(crangram_client::SharedBytes::from(vec![1, 2, 3, 4])),
+            mime_type: if video { "video/mp4" } else { "audio/ogg" }.into(),
+            duration_secs: 9,
+            waveform: Vec::new(),
+            remaining_secs: None,
+            caption: "Quick check-in".into(),
+            playback_progress: 0.0,
+        });
+
+        let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+        let record = Rc::clone(&sent);
+        let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+        robot.wait_for_motion();
+        robot
+            .find_by_tag("ephemeral-viewer-playback")
+            .assert_exists();
+        assert_eq!(robot.find_by_tag("ephemeral-video-frame").exists(), video);
+        assert!(!robot.find_by_tag("ephemeral-finish-playback").exists());
+        let finishes = || {
+            sent.borrow().iter().filter(|cmd| matches!(
+            cmd, ClientCommand::FinishEphemeralPlayback {chat, message_id: 22} if *chat == CHAT
+        )).count()
+        };
+        assert!(robot.find_by_tag("ephemeral-pause-resume").click());
+        robot.wait_for_idle();
+        robot.find_by_text("Resume").assert_exists();
+        assert!(robot.find_by_tag("ephemeral-pause-resume").click());
+        robot.wait_for_idle();
+        assert_eq!(finishes(), 0);
+        backend
+            .get()
+            .expect("one-time player")
+            .set_playback_state(cranpose_services::PlayerState::Ended);
+        robot.wait_for_idle();
+        assert_eq!(finishes(), 1);
+        assert!(!robot.find_by_tag("ephemeral-pause-resume").exists());
+    }
+}
+
+#[cfg(not(feature = "video"))]
+#[test]
+fn a_build_without_a_decoder_leaves_one_time_notes_unopened() {
+    let mut snap = conversation();
+    snap.active_messages = vec![ephemeral_message(
+        12,
+        false,
+        EphemeralMediaKind::VoiceNote,
+        EphemeralMediaMode::ViewOnce,
+        EphemeralMediaLifecycle::Unopened,
+    )];
+    let mut robot = render(snap, |cmd| {
+        assert!(!matches!(cmd, ClientCommand::OpenEphemeralMedia { .. }))
+    });
+    robot
+        .find_by_text("Playback unavailable in this build · Unopened")
+        .assert_exists();
+    robot.find_by_tag("ephemeral-card-12").click();
+}
+
+#[test]
+fn ephemeral_viewer_can_close_while_loading_without_finishing_playback() {
     let mut snap = conversation();
     snap.ephemeral_viewer = Some(EphemeralMediaViewer {
         chat: CHAT,
@@ -115,37 +195,31 @@ fn ephemeral_viewer_modal_dispatches_finish_playback_and_close() {
         sender_name: "Alice".into(),
         kind: EphemeralMediaKind::Video { is_round: true },
         mode: EphemeralMediaMode::TimedSecs(10),
-        loading: false,
+        loading: true,
         error: None,
-        media_bytes: Some(SharedBytes::from(vec![1, 2, 3, 4])),
+        media_bytes: None,
         mime_type: "video/mp4".into(),
         duration_secs: 9,
         waveform: Vec::new(),
         remaining_secs: Some(7),
         caption: "Quick check-in".into(),
-        playback_progress: 0.4,
+        playback_progress: 0.0,
     });
 
     let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let record = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
 
+    robot.wait_for_motion();
     robot.find_by_tag("ephemeral-viewer-modal").assert_exists();
     robot.find_by_tag("ephemeral-viewer-badge").assert_exists();
-    robot
-        .find_by_tag("ephemeral-viewer-playback")
-        .assert_exists();
-
-    robot.find_by_tag("ephemeral-finish-playback").click();
-    assert!(sent.borrow().iter().any(|c| matches!(
-        c,
-        ClientCommand::FinishEphemeralPlayback {
-            chat,
-            message_id: 22
-        } if *chat == CHAT
-    )));
-
-    robot.find_by_tag("ephemeral-viewer-close").click();
+    assert!(robot.find_by_tag("ephemeral-viewer-close").click());
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::FinishEphemeralPlayback { .. }))
+    );
     assert!(
         sent.borrow()
             .iter()
