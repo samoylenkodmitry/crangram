@@ -4,7 +4,7 @@ use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
 };
-use cranpose_services::{PushPlatform, push_token, unix_time_secs};
+use cranpose_services::unix_time_secs;
 
 use super::{
     PendingRpc, TelegramClient, auth, downloads,
@@ -88,14 +88,7 @@ pub(super) fn restore_foreground(c: &mut TelegramClient) {
     }) {
         super::folders::on_update_dialog_filters(c);
     }
-    if !c
-        .pending_rpcs
-        .values()
-        .any(|rpc| matches!(rpc, PendingRpc::RegisterDevice { .. }))
-    {
-        c.push_request = None;
-    }
-    maybe_register_push(c);
+    super::push::resume(c);
     super::privacy::resume(c);
     super::notify_settings::resume(c);
     super::notifications::resume(c);
@@ -105,7 +98,7 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
     if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
         return;
     }
-    maybe_register_push(c);
+    super::push::reconcile(c);
     super::notify_settings::load_missing(c);
     super::star_reaction::load_privacy(c);
     c.dialogs_loading = true;
@@ -359,7 +352,7 @@ pub(crate) fn on_updates_state(c: &mut TelegramClient, body: &[u8]) {
     let Ok(state) = types::updates::State::from_bytes(body) else {
         return;
     };
-    maybe_register_push(c);
+    super::push::reconcile(c);
     let has_cursor = c.sync.pts > 0 || c.sync.qts > 0 || c.sync.seq > 0;
     let behind = (c.sync.pts > 0 && state.pts > c.sync.pts)
         || (c.sync.qts > 0 && state.qts > c.sync.qts)
@@ -2423,100 +2416,6 @@ pub(crate) fn ingest_message(
         *count = count.saturating_add(1);
         c.mark_dirty_slices(DirtySlices::DIALOGS);
     }
-}
-
-fn push_type(platform: PushPlatform) -> Option<i32> {
-    match platform {
-        PushPlatform::Apns => Some(1),
-        PushPlatform::Fcm => Some(2),
-        PushPlatform::ApnsVoip => Some(9),
-        PushPlatform::WebPush => Some(10),
-        PushPlatform::LocalOnly => None,
-    }
-}
-
-fn other_push_accounts(c: &TelegramClient) -> Vec<i64> {
-    c.accounts
-        .accounts
-        .iter()
-        .map(|account| account.key)
-        .filter(|key| key.env == c.session.env && Some(key.user_id) != c.session.user_id)
-        .map(|key| key.user_id)
-        .collect()
-}
-
-pub(super) fn unregister_push(c: &mut TelegramClient) {
-    let Some(token) = c.registered_push_token.take() else {
-        return;
-    };
-    let Some(token_type) = push_type(token.platform) else {
-        return;
-    };
-    // Sign-out must still clear local data if the server cannot be reached.
-    let request = functions::account::UnregisterDevice {
-        token_type,
-        token: token.token,
-        other_uids: other_push_accounts(c),
-    };
-    if super::request_id(&mut c.link, &request).is_err() {
-        log::warn!("Could not send push removal before sign-out");
-    }
-}
-
-pub(super) fn accounts_changed(c: &mut TelegramClient) {
-    c.registered_push_token = None;
-    c.push_request = None;
-    maybe_register_push(c);
-}
-
-pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
-    if !matches!(c.auth_stage, AuthStage::Authorized) || !c.link.is_ready() {
-        return;
-    }
-    let Some(tok) = push_token() else {
-        return;
-    };
-    if tok.token.trim().is_empty()
-        || c.registered_push_token.as_ref() == Some(&tok)
-        || c.push_request.as_ref() == Some(&tok)
-        || c.pending_rpcs
-            .values()
-            .any(|rpc| matches!(rpc, PendingRpc::RegisterDevice { .. }))
-    {
-        return;
-    }
-    let Some(token_type) = push_type(tok.platform) else {
-        return;
-    };
-    let req = functions::account::RegisterDevice {
-        no_muted: false,
-        token_type,
-        token: tok.token.clone(),
-        app_sandbox: false,
-        secret: Vec::new(),
-        other_uids: other_push_accounts(c),
-    };
-    c.push_request = Some(tok.clone());
-    c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok });
-    c.mark_dirty_slices(DirtySlices::PROFILE);
-}
-
-pub(super) fn push_result(
-    c: &mut TelegramClient,
-    token: cranpose_services::PushToken,
-    response: Option<&[u8]>,
-) {
-    if c.push_request.as_ref() != Some(&token) {
-        // An account was removed while the server processed the old list.
-        maybe_register_push(c);
-        return;
-    }
-    if response.is_some_and(|body| bool::from_bytes(body).unwrap_or(false)) {
-        c.registered_push_token = Some(token);
-    }
-    // A rotation may have arrived while the previous request was outstanding.
-    maybe_register_push(c);
-    c.mark_dirty_slices(DirtySlices::PROFILE);
 }
 
 pub(super) fn display_name_for_peer(c: &TelegramClient, peer: ChatId) -> String {

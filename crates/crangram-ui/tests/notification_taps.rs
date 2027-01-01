@@ -230,7 +230,13 @@ fn settings_request_is_explicit_and_tracks_the_platform_answer() {
     let mut snapshot = conversation();
     snapshot.active_chat = None;
     snapshot.profile = Some(profile());
-    let mut robot = support::render(snapshot, |_| {});
+    let permissions = Rc::new(RefCell::new(Vec::new()));
+    let events = Rc::clone(&permissions);
+    let mut robot = support::render(snapshot, move |cmd| match cmd {
+        ClientCommand::NotificationPermissionGranted => events.borrow_mut().push(true),
+        ClientCommand::NotificationPermissionRevoked => events.borrow_mut().push(false),
+        _ => {}
+    });
     support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(!alerts.requested.load(Ordering::Relaxed));
@@ -248,6 +254,7 @@ fn settings_request_is_explicit_and_tracks_the_platform_answer() {
     publish_notification_permission();
     robot.wait_for_motion();
     robot.find_by_text("Allow notifications").assert_exists();
+    assert_eq!(permissions.borrow().as_slice(), [false, true, false]);
 }
 
 #[test]

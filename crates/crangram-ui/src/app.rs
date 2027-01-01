@@ -406,12 +406,12 @@ fn AuthorizedShell(
     crate::contacts_sync_effects::ContactsSyncEffects(services);
     let notifications_allowed = cranpose_services::rememberNotificationsAllowed().get();
     cranpose::LaunchedEffect(notifications_allowed, async move |_| {
-        if notifications_allowed {
-            services
-                .get()
-                .telegram
-                .dispatch(ClientCommand::NotificationPermissionGranted);
-        }
+        let permission = if notifications_allowed {
+            ClientCommand::NotificationPermissionGranted
+        } else {
+            ClientCommand::NotificationPermissionRevoked
+        };
+        services.get().telegram.dispatch(permission);
     });
     CollectEvents(
         cranpose_services::rememberCallUiEvents(),

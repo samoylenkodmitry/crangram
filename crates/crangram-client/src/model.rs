@@ -2758,6 +2758,8 @@ pub enum ClientCommand {
     TrimMemory(cranpose_services::MemoryPressure),
     /// Cranpose reported a change to granted OS notification access.
     NotificationPermissionGranted,
+    /// Cranpose reported that the OS no longer permits notifications.
+    NotificationPermissionRevoked,
     /// App lock was enabled. Withdraw existing OS previews and retire pending quick actions.
     ProtectNotificationPreviews,
     /// The app lost foreground access. Interrupt private work without sending anything.
