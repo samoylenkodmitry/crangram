@@ -18,7 +18,7 @@ use crate::{
     updates::{UserRecord, peer_to_chat_id},
 };
 
-const PARTICIPANTS_PAGE_LIMIT: i32 = 50;
+pub(super) const PARTICIPANTS_PAGE_LIMIT: i32 = 50;
 
 pub(crate) fn record_chat_call(
     c: &mut TelegramClient,
@@ -1437,7 +1437,7 @@ fn apply_tl_call_to_room(room: &mut ActiveGroupCall, gc: &types::GroupCall) {
     room.version = gc.version;
 }
 
-fn decode_participant(
+pub(super) fn decode_participant(
     c: &TelegramClient,
     raw: &types::GroupCallParticipant,
 ) -> GroupCallParticipantView {

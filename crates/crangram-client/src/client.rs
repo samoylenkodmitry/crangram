@@ -1344,6 +1344,7 @@ pub(crate) enum PendingRpc {
     GetGroupCallParticipants {
         call_id: i64,
     },
+    RoomSpeakers(u64),
     RoomMicrophone(room_audio::Request),
     EditGroupCallParticipant {
         call_id: i64,
@@ -6363,6 +6364,9 @@ impl TelegramClient {
             PendingRpc::GetGroupCallParticipants { call_id } => {
                 group_calls::on_load_more_participants_result(self, call_id, body);
             }
+            PendingRpc::RoomSpeakers(visit) => {
+                room_audio::sources::response(self, visit, Some(body))
+            }
             PendingRpc::RoomMicrophone(request) => {
                 room_audio::confirmed(self, request, body, now_ms)
             }
@@ -7344,6 +7348,10 @@ impl TelegramClient {
             }
             PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {
                 group_calls::on_sequenced_group_call_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::RoomSpeakers(visit) => {
+                room_audio::sources::response(self, visit, None);
                 return;
             }
             PendingRpc::RoomMicrophone(request) => {
