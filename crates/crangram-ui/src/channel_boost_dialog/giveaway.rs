@@ -1,11 +1,12 @@
 //! Pick the audience and time before reviewing an already paid prize.
 
 use crangram_client::{
-    BoostAction, GiveawayAction, GiveawayPrize, GiveawayStep, GiveawayTerms, PrepaidGiveaway,
-    schedule_now,
+    BoostAction, GiveawayAction, GiveawayOptions, GiveawayPrize, GiveawayStep, GiveawayTerms,
+    PrepaidGiveaway, schedule_now,
 };
 use cranpose::prelude::{Modifier, composable, key, rememberMutableStateOf};
 
+mod audience;
 use super::{Boosts, Note};
 use crate::{
     schedule_picker::{SchedulePicker, delivery_label},
@@ -50,8 +51,8 @@ pub(super) fn Content(step: &GiveawayStep, revision: i64, vm: Boosts, palette: C
                 );
             }
         }
-        GiveawayStep::Setup(prize, limit) => {
-            key(revision, || Setup(*prize, *limit, revision, vm, palette));
+        GiveawayStep::Setup(prize, options) => {
+            key(revision, || Setup(*prize, options, revision, vm, palette));
         }
         GiveawayStep::Review(review) => {
             Note(label(review.prepaid), palette);
@@ -77,6 +78,7 @@ pub(super) fn Content(step: &GiveawayStep, revision: i64, vm: Boosts, palette: C
                 .into(),
                 palette,
             );
+            audience::Summary(&review.terms, palette);
             Note(
                 "This uses the prepaid prize and publishes a post in this chat.".into(),
                 palette,
@@ -95,7 +97,14 @@ pub(super) fn Content(step: &GiveawayStep, revision: i64, vm: Boosts, palette: C
 }
 
 #[composable]
-fn Setup(prize: PrepaidGiveaway, limit: u32, revision: i64, vm: Boosts, palette: CrangramPalette) {
+fn Setup(
+    prize: PrepaidGiveaway,
+    options: &GiveawayOptions,
+    revision: i64,
+    vm: Boosts,
+    palette: CrangramPalette,
+) {
+    let limit = options.period;
     let end = rememberMutableStateOf(|| None::<i32>);
     let choosing = rememberMutableStateOf(|| false);
     let new_only = rememberMutableStateOf(|| false);
@@ -144,6 +153,7 @@ fn Setup(prize: PrepaidGiveaway, limit: u32, revision: i64, vm: Boosts, palette:
         palette,
         move |value| public.set(value),
     );
+    let audience = audience::Fields(options, palette);
     PillButtonEnabled(
         "Review giveaway".into(),
         palette.accent,
@@ -158,6 +168,12 @@ fn Setup(prize: PrepaidGiveaway, limit: u32, revision: i64, vm: Boosts, palette:
                     until,
                     new_members_only: new_only.get(),
                     show_winners: public.get(),
+                    countries: audience.countries.get(),
+                    channels: audience.channels.get(),
+                    prize_description: audience.description.with_text(|value| {
+                        let text = value.trim();
+                        (!text.is_empty()).then(|| text.to_owned())
+                    }),
                 };
                 vm.get().on_action(BoostAction::Giveaway(
                     revision,

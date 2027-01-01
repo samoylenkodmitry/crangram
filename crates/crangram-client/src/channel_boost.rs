@@ -60,7 +60,7 @@ pub struct ChannelBoost {
 }
 
 /// An intent scoped to the visible boost dialog.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum BoostAction {
     /// Act on a prepaid prize from this panel revision.
     Giveaway(i64, crate::GiveawayAction),

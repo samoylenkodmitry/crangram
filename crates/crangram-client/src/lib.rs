@@ -191,7 +191,8 @@ mod channel_revenue;
 pub use channel_revenue::{ChannelBalances, ChannelRevenue, RevenueAmount, RevenueUnit};
 mod prepaid_giveaway;
 pub use prepaid_giveaway::{
-    GiveawayAction, GiveawayPrize, GiveawayReview, GiveawayStep, GiveawayTerms, PrepaidGiveaway,
+    GiveawayAction, GiveawayChannel, GiveawayOptions, GiveawayPrize, GiveawayReview, GiveawayStep,
+    GiveawayTerms, PrepaidGiveaway,
 };
 mod channel_boost;
 pub use channel_boost::{BoostAction, BoostSlot, BoostStep, ChannelBoost};
@@ -276,6 +277,8 @@ pub use stars_history::{
     SubscriptionReview, SubscriptionStatus,
 };
 mod account_limits;
+mod countries;
+pub use countries::{COUNTRIES, Country};
 mod stars_balance;
 pub use account_limits::{AccountLimits, LimitPair};
 pub use stars_balance::{StarAmount, StarsBalance};

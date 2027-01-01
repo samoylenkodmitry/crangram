@@ -20,8 +20,30 @@ pub enum GiveawayPrize {
     Stars(i64),
 }
 
+/// A channel or supergroup that the participant must join in addition to the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GiveawayChannel {
+    /// Bare Telegram channel ID.
+    pub id: i64,
+    /// Name displayed at review time.
+    pub title: String,
+    /// Public address that participants can open.
+    pub username: String,
+}
+
+/// Telegram scheduling and audience options for this chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GiveawayOptions {
+    /// Maximum delay in seconds.
+    pub period: u32,
+    /// Maximum number of regional restrictions. Zero disables selection.
+    pub countries: u32,
+    /// Public chats other than the current host.
+    pub channels: Vec<GiveawayChannel>,
+}
+
 /// Choices to review before using a prepaid prize.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GiveawayTerms {
     /// End time in Unix seconds.
     pub until: i32,
@@ -29,10 +51,16 @@ pub struct GiveawayTerms {
     pub new_members_only: bool,
     /// Show the winners publicly.
     pub show_winners: bool,
+    /// Required public memberships beyond the host.
+    pub channels: Vec<GiveawayChannel>,
+    /// Eligible countries as ISO 3166-1 alpha-2 codes. Empty permits all.
+    pub countries: Vec<String>,
+    /// Extra prize offered by the host, separate from Telegram's award.
+    pub prize_description: Option<String>,
 }
 
 /// A channel owner must confirm the complete terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GiveawayReview {
     /// The selected prepaid prize.
     pub prepaid: PrepaidGiveaway,
@@ -48,7 +76,7 @@ pub enum GiveawayStep {
     /// Choose one of the prepaid prizes for this chat.
     Choose(Vec<PrepaidGiveaway>),
     /// Pick an end date within the maximum duration in seconds.
-    Setup(PrepaidGiveaway, u32),
+    Setup(PrepaidGiveaway, GiveawayOptions),
     /// Explicit review of the selected prize and its terms.
     Review(GiveawayReview),
     /// Revalidate the selected prize and launch once.
@@ -58,7 +86,7 @@ pub enum GiveawayStep {
 }
 
 /// Profile intents for a prepaid giveaway.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiveawayAction {
     /// Fetch this channel's prepaid prizes.
     Open,

@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **765 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **768 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 603 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 606 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -1209,7 +1209,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>50 checks · E04 E06</summary>
+<summary>53 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1253,8 +1253,11 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Retry a giveaway check | Tested | A failed check offers Retry. A pending check blocks duplicates. Leaving the conversation clears the private result. | [Client](crates/crangram-client/tests/transfers/giveaway.rs) · [UI](crates/crangram-ui/tests/giveaway.rs) |
 | Choose a [prepaid giveaway](https://core.telegram.org/api/giveaways) | Tested | Eligible channel and supergroup profiles list prepaid Premium and Stars prizes under Boost. Setup shows the winner count and prize. | [Client](crates/crangram-client/tests/transfers/channel_stories/prepaid.rs) · [Profile](crates/crangram-ui/tests/albums_and_info.rs) |
 | Choose the giveaway audience and end time | Tested | The calendar uses local time. Telegram supplies the maximum period. The review shows the new member rule and winner visibility. | [Review](crates/crangram-ui/tests/albums_and_info.rs) · [Limit](crates/crangram-client/tests/transfers/channel_stories/prepaid.rs) |
+| Require another public channel or group | Tested | Hosts can search their known public chats. Review identifies each required membership by name and username. The client rechecks the choices at launch. | [Client](crates/crangram-client/tests/transfers/channel_stories/prepaid.rs) · [Review](crates/crangram-ui/tests/albums_and_info.rs) |
+| Restrict a giveaway to selected countries | Tested | The country picker uses [Telegram’s limit](https://core.telegram.org/api/config#giveaway-countries-max). The client rejects duplicate codes and unknown countries. An empty list permits all countries. | [Client](crates/crangram-client/tests/transfers/channel_stories/prepaid.rs) · [Review](crates/crangram-ui/tests/albums_and_info.rs) |
+| Describe an extra prize | Tested | The host sees the additional prize before launch. A response with a different description cannot confirm a [Premium](https://core.telegram.org/constructor/inputStorePaymentPremiumGiveaway) or [Stars](https://core.telegram.org/constructor/inputStorePaymentStarsGiveaway) giveaway. | [Client](crates/crangram-client/tests/transfers/channel_stories/prepaid.rs) · [Review](crates/crangram-ui/tests/albums_and_info.rs) |
 | Confirm a [prepaid launch](https://core.telegram.org/method/payments.launchPrepaidGiveaway) once | Tested | The client checks for a changed prize and requires a matching post in the intended chat. An unrelated reply cannot confirm publication. | [Client](crates/crangram-client/tests/transfers/channel_stories/prepaid.rs) |
-| Verify a giveaway in an eligible channel | Eligibility | Verify permissions, live delivery and winner selection. Purchases, extra channels, country filters and custom prize text remain open. | — |
+| Verify a giveaway in an eligible channel | Eligibility | Verify permissions, live delivery and winner selection. Purchases and private channel requirements remain open. | — |
 | Identify a sponsored channel post or bot banner | Tested | A swipe past the last channel post reveals the card. A bot banner sits above history. The card distinguishes recommendations and shows the sponsor and additional terms on request. | [Cards](crates/crangram-ui/tests/reporting/sponsored.rs) |
 | Read spaced sponsored posts in a channel | Tested | The [server interval](https://core.telegram.org/constructor/messages.sponsoredMessages) counts ordinary posts. An album stays together. Loading older posts preserves existing positions. Each card has its own view and report actions. | [History](crates/crangram-ui/tests/reporting/sponsored.rs) · [Client](crates/crangram-client/tests/transfers/sponsored.rs) |
 | Open a sponsored destination | Tested | Telegram links use the app router. External links open the browser chooser. The client caches each conversation’s offers for five minutes and ignores duplicate views. | [Chooser](crates/crangram-ui/tests/reporting/sponsored.rs) · [Client](crates/crangram-client/tests/transfers/sponsored.rs) |
