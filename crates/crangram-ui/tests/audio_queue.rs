@@ -43,6 +43,18 @@ mod session {
             publish_media_command(command);
             robot.wait_for_idle();
             assert_eq!(playback_state(), expected, "after {command:?}");
+            let suffix = if expected == PlaybackState::Playing {
+                " · Playing"
+            } else {
+                " · Paused"
+            };
+            assert!(
+                robot
+                    .get_all_text()
+                    .iter()
+                    .any(|text| text.ends_with(suffix)),
+                "stale message card after {command:?}"
+            );
         }
         let position = Duration::from_secs(43);
         publish_media_command(MediaCommand::SeekTo(position));
@@ -96,7 +108,7 @@ fn audio_msg(id: i64, title: &str) -> ChatMessage {
 fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_screen_commands() {
     let _session = MEDIA_SESSION.lock().expect("system media session");
     #[cfg(feature = "video")]
-    ready_player::install();
+    let backend = ready_player::install();
     let mut snap = conversation();
     snap.active_chat = Some(CHAT);
     snap.active_messages = vec![
@@ -113,11 +125,11 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
 
     assert!(robot.find_by_tag("global-audio-bar").exists());
     assert!(!robot.find_by_tag("audio-queue-controls").exists());
+    #[cfg(feature = "video")]
+    session::check_transport(&mut robot);
     assert!(robot.find_by_tag("audio-bar-queue-btn").click());
     robot.wait_for_motion();
     robot.find_by_text("Queue (2)").assert_exists();
-    #[cfg(feature = "video")]
-    session::check_transport(&mut robot);
 
     assert!(robot.find_by_tag("audio-bar-shuffle-btn").click());
     robot.wait_for_motion();
@@ -145,6 +157,21 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
 
     #[cfg(feature = "video")]
     session::check_track("Second Nocturne");
+
+    #[cfg(feature = "video")]
+    {
+        // Repeat All wraps once. Reusing the previous item's Ended value skips the first track.
+        backend
+            .get()
+            .expect("music player")
+            .set_playback_state(cranpose_services::PlayerState::Ended);
+        robot.wait_for_idle();
+        session::check_track("First Symphony");
+        assert_eq!(
+            cranpose_services::playback_state(),
+            cranpose_services::PlaybackState::Playing
+        );
+    }
 
     // Lock-screen Stop dismisses the global audio bar cleanly.
     publish_media_command(MediaCommand::Stop);

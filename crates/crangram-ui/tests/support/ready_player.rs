@@ -1,11 +1,14 @@
 //! A backend that signals readiness through Cranpose when the media opens.
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock, Weak},
+    time::Duration,
+};
 
 use cranpose_services::{
     AudioRole, LoadControl, MediaItem, PlaybackParameters, PlayerBackend, PlayerBackendFactory,
     PlayerError, PlayerSink, PlayerState, TrackSelectionParameters, set_platform_player_factory,
 };
-struct Factory;
+struct Factory(Weak<OnceLock<PlayerSink>>);
 struct Output(PlayerSink);
 
 impl PlayerBackendFactory for Factory {
@@ -15,6 +18,9 @@ impl PlayerBackendFactory for Factory {
         _: LoadControl,
         _: AudioRole,
     ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
+        if let Some(first) = self.0.upgrade() {
+            let _ = first.set(sink.clone());
+        }
         Ok(Arc::new(Output(sink)))
     }
 }
@@ -35,6 +41,8 @@ impl PlayerBackend for Output {
     fn release(&self) {}
 }
 
-pub(super) fn install() {
-    set_platform_player_factory(Arc::new(Factory));
+pub(super) fn install() -> Arc<OnceLock<PlayerSink>> {
+    let first = Arc::new(OnceLock::new());
+    set_platform_player_factory(Arc::new(Factory(Arc::downgrade(&first))));
+    first
 }
