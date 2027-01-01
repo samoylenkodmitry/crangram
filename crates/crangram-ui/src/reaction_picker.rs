@@ -154,8 +154,10 @@ pub(crate) fn ReactionParticipantsPanel(
                                 .on_load_message_reactions(chat, message_id, None, None);
                         },
                     );
-                    for (idx, rx) in chips.iter().enumerate() {
-                        let kind = rx.reaction_kind();
+                    let filters = chips
+                        .iter()
+                        .filter_map(|rx| rx.reaction_kind().map(|kind| (rx, kind)));
+                    for (idx, (rx, kind)) in filters.enumerate() {
                         let selected = active_filter.as_ref() == Some(&kind);
                         let label = format!("{} {}", rx.emoji, rx.count);
                         key(kind.stable_key(), || {

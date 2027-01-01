@@ -1611,7 +1611,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
             let reactions = extract_reactions_with_alts(&u.reactions, &c.custom_emoji_alts);
-            let custom_ids: Vec<i64> = reactions.iter().filter_map(|r| r.custom_emoji_id).collect();
+            let custom_ids: Vec<i64> = reactions
+                .iter()
+                .filter_map(crate::MessageReaction::custom_emoji_id)
+                .collect();
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == i64::from(u.msg_id))
             {
@@ -2153,7 +2156,7 @@ pub(crate) fn ingest_message(
     }
     let mut missing_custom = Vec::new();
     for rx in &mut extracted.message.reactions {
-        if let Some(id) = rx.custom_emoji_id {
+        if let Some(id) = rx.custom_emoji_id() {
             if let Some(alt) = c.custom_emoji_alts.get(&id)
                 && !alt.is_empty()
             {

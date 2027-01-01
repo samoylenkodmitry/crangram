@@ -91,6 +91,66 @@ fn restricted_chat_quick_bar_and_expanded_picker_enforce_allowed_and_custom_emoj
 }
 
 #[test]
+fn paid_star_total_is_read_only_and_leaves_the_free_star_action_available() {
+    use crangram_client::ReactionSource;
+    let mut snap = conversation();
+    snap.active_messages[0].reactions = vec![
+        MessageReaction {
+            emoji: "⭐".into(),
+            source: ReactionSource::PaidStars {
+                mine: std::num::NonZeroU32::new(5),
+            },
+            count: 17,
+            chosen: true,
+        },
+        MessageReaction {
+            emoji: "⭐".into(),
+            source: ReactionSource::Emoji,
+            count: 2,
+            chosen: false,
+        },
+    ];
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.set_viewport(320, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    robot.find_by_text("⭐ 17 Stars · 5 yours").assert_exists();
+    let tree = cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("chat");
+    let nodes = tree.flatten();
+    let amount = nodes
+        .iter()
+        .find(|node| node.test_tag.as_deref() == Some("paid-star-total"))
+        .expect("Star total");
+    assert_eq!(amount.label.as_deref(), Some("17 Stars · 5 yours"));
+    assert!(!amount.clickable);
+    assert!(robot.find_by_text("⭐ 2").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|command| matches!(
+        command, ClientCommand::ToggleReaction { reaction: ReactionKind::Emoji(value), .. } if value == "⭐"
+    )));
+}
+
+#[test]
+fn paid_stars_alone_offer_no_free_participant_list() {
+    let mut snap = conversation();
+    snap.active_messages[0].reactions = vec![MessageReaction {
+        emoji: "⭐".into(),
+        source: crangram_client::ReactionSource::PaidStars { mine: None },
+        count: 1,
+        chosen: false,
+    }];
+    let mut robot = render(snap, |_| {});
+    robot.find_by_text("⭐ 1 Star").assert_exists();
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("reaction-quick-bar").assert_exists();
+    assert!(!robot.find_by_tag("msg-action-reactions").exists());
+}
+
+#[test]
 fn disabled_reactions_chat_hides_quick_bar() {
     let mut snap = conversation();
     snap.active_chat_reactions = AllowedReactions::None;
@@ -109,14 +169,20 @@ fn reaction_participants_panel_filters_paginates_and_opens_profile() {
     let mut snap = conversation();
     snap.active_messages[0].reactions = vec![
         MessageReaction {
+            emoji: "⭐".into(),
+            source: crangram_client::ReactionSource::PaidStars { mine: None },
+            count: 40,
+            chosen: false,
+        },
+        MessageReaction {
             emoji: "🔥".into(),
-            custom_emoji_id: None,
+            source: crangram_client::ReactionSource::Emoji,
             count: 2,
             chosen: true,
         },
         MessageReaction {
             emoji: "🚀".into(),
-            custom_emoji_id: Some(777_001),
+            source: crangram_client::ReactionSource::CustomEmoji(777_001),
             count: 1,
             chosen: false,
         },
@@ -150,6 +216,7 @@ fn reaction_participants_panel_filters_paginates_and_opens_profile() {
         .assert_exists();
     robot.find_by_text("Mila").assert_exists();
 
+    assert!(!robot.find_by_tag("reaction-filter-2").exists());
     // Filter by custom emoji pill.
     assert!(robot.find_by_tag("reaction-filter-1").click());
     robot.wait_for_motion();
