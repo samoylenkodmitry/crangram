@@ -394,7 +394,10 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
         sent: None,
     });
     let sink = Rc::clone(&conf_cmds);
-    let mut joined = render(conf_snap, move |cmd| sink.borrow_mut().push(cmd));
+    let updates = coroflow::MutableStateFlow::new(conf_snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut joined = support::render_commands(conf_snap.clone(), commands, None);
     joined.set_viewport(480, 960);
     joined.wait_for_motion();
     assert!(!joined.find_by_tag("fmt-code").exists());
@@ -418,7 +421,53 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     assert!(conf_cmds.borrow().iter().any(|cmd| matches!(cmd,
         ClientCommand::SendConferenceText { visit: 42, text } if text == "📄 <u>План</u>"
     )));
-    joined.find_by_text("📄 <u>План</u>").assert_exists();
+    let draft = "📄 <u>План</u>";
+    joined.find_by_text(draft).assert_exists();
+
+    // A recipient can get the first message while the sender rewrites the same words.
+    let chat = conf_snap
+        .group_call
+        .conference
+        .as_mut()
+        .expect("conference");
+    chat.sending = true;
+    updates.set(conf_snap.clone());
+    joined.wait_for_motion();
+    assert!(joined.find_by_tag("conference-message-input").click());
+    assert!(joined.shell_mut().on_ime_set_selection(0, draft.len()));
+    assert!(
+        joined
+            .shell_mut()
+            .on_key_event(&cranpose::prelude::KeyEvent::key_down(
+                cranpose::prelude::Key::Backspace,
+                "",
+            ))
+    );
+    joined.wait_for_motion();
+    assert!(joined.shell_mut().on_paste(draft));
+    joined.wait_for_motion();
+    let chat = conf_snap
+        .group_call
+        .conference
+        .as_mut()
+        .expect("conference");
+    chat.sending = false;
+    chat.sent = Some(1);
+    updates.set(conf_snap.clone());
+    joined.wait_for_motion();
+    joined.find_by_text(draft).assert_exists();
+
+    assert!(joined.find_by_tag("conference-message-send").click());
+    joined.wait_for_motion();
+    conf_snap
+        .group_call
+        .conference
+        .as_mut()
+        .expect("conference")
+        .sent = Some(2);
+    updates.set(conf_snap);
+    joined.wait_for_motion();
+    assert!(!joined.find_by_text(draft).exists());
     drop(joined);
 
     // 3. Failed conference lookup state renders only the error with no stale room actions.
