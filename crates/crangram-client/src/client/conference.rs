@@ -242,7 +242,8 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
         retry: None,
     });
     c.group_call.busy = false;
-    c.group_call.status_message = None;
+    c.group_call.status_message =
+        (visit.recovering && audio).then(|| "Rejoined with microphone and camera off".to_owned());
     c.group_call.error = None;
     let interrupted = visit.interrupted_broadcast.take();
     let audio_visit = audio.then_some(visit.id);
@@ -316,6 +317,52 @@ pub(super) fn response(c: &mut TelegramClient, req: Request, body: &[u8], now_ms
     }
 }
 
+// Telegram also reports lost membership on phone.editGroupCallParticipant.
+// https://core.telegram.org/api/end-to-end/group-calls#handling-updates
+pub(super) fn media_membership_lost(c: &mut TelegramClient, id: u64, error: &RpcErrorInfo) -> bool {
+    if error.message != "GROUPCALL_FORBIDDEN"
+        || !c.group_call.audio.is_some_and(|audio| audio.visit == id)
+        || !c
+            .conference
+            .as_ref()
+            .is_some_and(|v| v.id == id && v.mode == Mode::Audio && v.active.is_some())
+    {
+        return false;
+    }
+    recover(c, None);
+    true
+}
+
+fn recover(c: &mut TelegramClient, interrupted: Option<(i32, Vec<u8>)>) {
+    let Some(visit) = c.conference.as_ref() else {
+        return;
+    };
+    if c.group_call
+        .joined_conference()
+        .is_none_or(|chat| chat.visit != visit.id || chat.call_ref != visit.call)
+    {
+        clear(c);
+        return;
+    }
+    if visit.recovering {
+        abort(
+            c,
+            "Telegram could not restore membership. Reopen the conference to try again.",
+        );
+        return;
+    }
+    // Drop the old media session first. Never replay a request to start capture.
+    let mode = visit.mode;
+    clear(c);
+    join(c, mode);
+    if let Some(next) = &mut c.conference {
+        next.recovering = true;
+        next.interrupted_broadcast = interrupted;
+        c.group_call.status_message = Some("Restoring conference membership…".into());
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
+}
+
 pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInfo) {
     let Some(visit) = c.conference.as_mut().filter(|v| v.id == req.id) else {
         return;
@@ -335,32 +382,11 @@ pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInf
             Operation::Page(_) | Operation::Publish { .. }
         )
     {
-        if c.group_call
-            .joined_conference()
-            .is_none_or(|chat| chat.visit != id || chat.call_ref != call)
-        {
-            clear(c);
-            return;
-        }
-        if visit.recovering {
-            abort(
-                c,
-                "Telegram could not restore membership. Reopen the conference to try again.",
-            );
-            return;
-        }
         let interrupted = match req.operation {
             Operation::Publish { height, block } => Some((height, block)),
             _ => None,
         };
-        // A new membership and hash need a fresh key pair and nonce commitment.
-        let mode = visit.mode;
-        clear(c);
-        join(c, mode);
-        if let Some(next) = &mut c.conference {
-            next.recovering = true;
-            next.interrupted_broadcast = interrupted;
-        }
+        recover(c, interrupted);
         return;
     }
     match req.operation {

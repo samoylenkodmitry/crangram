@@ -1,6 +1,7 @@
 //! A camera belongs to one verified conference visit. An acknowledgement
 //! for a cancelled request can never open a camera on a later visit.
 use coroflow::{Capacity, Receiver, Sender, channel};
+use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
@@ -17,7 +18,7 @@ use cranpose_services::{
 use crate::{
     ConferenceCamera as State, DirtySlices,
     client::{
-        PendingRpc, TelegramClient,
+        PendingRpc, TelegramClient, conference, format_rpc_error,
         group_calls::input_group_call,
         random_i64, sync, tracked_rpc,
         voip::{CallVideoPipeline, format_camera_error},
@@ -274,6 +275,12 @@ fn pending(c: &TelegramClient, request: Request) -> bool {
     c.room_audio
         .as_ref()
         .is_some_and(|s| s.visit == request.visit && s.camera.pending == Some(request.id))
+}
+
+pub(in crate::client) fn rejected(c: &mut TelegramClient, request: Request, error: &RpcErrorInfo) {
+    if pending(c, request) && !conference::media_membership_lost(c, request.visit, error) {
+        response(c, request, Err(format_rpc_error(error)));
+    }
 }
 
 pub(in crate::client) fn response(
