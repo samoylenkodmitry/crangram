@@ -31,6 +31,7 @@ const ATTR_SOFTWARE: u16 = 0x8022;
 
 const TELEGRAM_SOFTWARE: &[u8] = b"Telegram ";
 const REQUESTED_UDP: [u8; 4] = [17, 0, 0, 0];
+const MAX_ALLOC_ATTEMPTS: u8 = 6;
 const ALLOC_RETRY_MS: u64 = 1_500;
 const ALLOC_REFRESH_MS: u64 = 240_000;
 const PERM_REFRESH_MS: u64 = 210_000;
@@ -103,7 +104,7 @@ impl TurnClient {
     }
 
     pub(super) fn start_allocate(&mut self, now_ms: u64, out_udp: &mut Vec<(SocketAddr, Vec<u8>)>) {
-        if self.relayed_addr.is_some() || self.alloc_attempts >= 6 {
+        if self.relayed_addr.is_some() || self.alloc_attempts >= MAX_ALLOC_ATTEMPTS {
             return;
         }
         self.alloc_attempts = self.alloc_attempts.saturating_add(1);
@@ -112,9 +113,28 @@ impl TurnClient {
         out_udp.push((self.server_addr, pkt));
     }
 
+    pub(super) fn deadline_ms(&self) -> Option<u64> {
+        if self.relayed_addr.is_none() {
+            return (self.alloc_attempts < MAX_ALLOC_ATTEMPTS)
+                .then(|| self.last_alloc_tx_ms.saturating_add(ALLOC_RETRY_MS));
+        }
+        let refresh = self.last_refresh_ms.saturating_add(ALLOC_REFRESH_MS);
+        self.permissions
+            .iter()
+            .map(|perm| {
+                perm.last_requested_ms.saturating_add(if perm.granted {
+                    PERM_REFRESH_MS
+                } else {
+                    ALLOC_RETRY_MS
+                })
+            })
+            .chain([refresh])
+            .min()
+    }
+
     pub(super) fn tick(&mut self, now_ms: u64, out_udp: &mut Vec<(SocketAddr, Vec<u8>)>) {
         if self.relayed_addr.is_none() {
-            if self.alloc_attempts < 6
+            if self.alloc_attempts < MAX_ALLOC_ATTEMPTS
                 && now_ms.saturating_sub(self.last_alloc_tx_ms) >= ALLOC_RETRY_MS
             {
                 self.start_allocate(now_ms, out_udp);

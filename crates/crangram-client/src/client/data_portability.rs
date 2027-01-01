@@ -472,6 +472,7 @@ fn update_export_progress(c: &mut TelegramClient, job: ActiveExportJob, label: &
     let completed = job.completed_steps;
     let total = job.total_steps;
     c.data_portability.active_export = Some(job);
+    let _ = c.wake.try_send(());
     c.data_portability.state.export_phase = ExportJobPhase::Running {
         completed,
         total,

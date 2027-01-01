@@ -57,6 +57,7 @@ impl Ids {
 #[derive(Default)]
 pub(crate) struct StreamQueue {
     jobs: Vec<StreamJob>,
+    pub(crate) wake: Option<coroflow::Sender<()>>,
 }
 
 struct StreamJob {
@@ -68,7 +69,7 @@ struct StreamJob {
     cdn: Option<CdnFile>,
     requests: Vec<Request>,
     retries: u8,
-    wait_until_ms: u64,
+    wait_until_ms: Option<u64>,
     reference: Reference,
 }
 
@@ -101,6 +102,16 @@ enum Question {
 }
 
 impl StreamQueue {
+    pub(crate) fn retry_ms(&self) -> Option<u64> {
+        self.jobs.iter().filter_map(|job| job.wait_until_ms).min()
+    }
+
+    pub(crate) fn resume_due(&mut self, now_ms: u64) {
+        for job in &mut self.jobs {
+            job.wait_until_ms.take_if(|at| *at <= now_ms);
+        }
+    }
+
     pub(crate) fn open(
         &mut self,
         id: u64,
@@ -120,13 +131,18 @@ impl StreamQueue {
             }
             return;
         }
-        let Some(demand) = media.take_demand() else {
+        let Some(mut demand) = media.take_demand() else {
             return;
         };
         // The parts of a file from a secret chat are encrypted, and a player cannot read them.
         if !matches!(target, DownloadTarget::CloudDocument { .. }) {
             demand.fail("the file has to load whole");
             return;
+        }
+        if let Some(signal) = self.wake.clone() {
+            demand.on_change(move || {
+                let _ = signal.try_send(());
+            });
         }
         let job = StreamJob {
             id,
@@ -137,7 +153,7 @@ impl StreamQueue {
             cdn: None,
             requests: Vec::new(),
             retries: 0,
-            wait_until_ms: 0,
+            wait_until_ms: None,
             reference: Reference::Valid,
         };
         match reader {
@@ -421,10 +437,10 @@ impl StreamQueue {
             return Some(job.dc_id);
         }
         if let Some(seconds) = error.flood_wait_secs() {
-            job.wait_until_ms = now_ms + u64::from(seconds) * 1_000;
+            job.wait_until_ms = Some(now_ms.saturating_add(u64::from(seconds) * 1_000));
         } else if (error.code >= 500 || error.code < 0) && job.retries < MOST_RETRIES {
             job.retries += 1;
-            job.wait_until_ms = now_ms + RETRY_AFTER_MS;
+            job.wait_until_ms = Some(now_ms.saturating_add(RETRY_AFTER_MS));
         } else if error.message.starts_with(EXPIRED_REFERENCE) && job.retries < MOST_RETRIES {
             job.retries += 1;
             job.requests.clear();
@@ -475,7 +491,7 @@ impl StreamJob {
     }
 
     fn next_part(&self, now_ms: u64) -> Option<u64> {
-        let waits = now_ms < self.wait_until_ms
+        let waits = self.wait_until_ms.is_some_and(|at| now_ms < at)
             || self.reference != Reference::Valid
             || self.cdn.as_ref().is_some_and(|cdn| cdn.question.is_some());
         if waits {

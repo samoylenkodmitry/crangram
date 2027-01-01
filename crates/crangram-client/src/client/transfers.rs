@@ -883,6 +883,7 @@ pub(crate) fn ensure_media_link(c: &mut TelegramClient, dc_id: i16) {
         connection: build_connection_config(c.session.api_id),
     };
     let mut link = DcLink::new(config, None);
+    link.set_wake(c.wake.clone());
     link.connect_now(unix_time_ms());
     c.media_links.insert(
         bare,
@@ -931,6 +932,7 @@ pub(crate) fn ensure_cdn_link(c: &mut TelegramClient, dc_id: i16) {
         connection: build_connection_config(c.session.api_id),
     };
     let mut link = DcLink::new_with_addr(config, None, custom_addr);
+    link.set_wake(c.wake.clone());
     link.connect_now(unix_time_ms());
     c.media_links.insert(
         bare,

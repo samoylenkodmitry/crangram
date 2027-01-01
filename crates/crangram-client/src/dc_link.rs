@@ -1,8 +1,15 @@
 //! Cooperative non-blocking MTProto data-center TCP link.
 
 use core::net::SocketAddr;
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
+use coroflow::Sender;
 use crangram_crypto::AuthKey;
 use crangram_mtproto::{
     AuthHandshake, ConnectionConfig, DcId, Environment, HandshakeStep, MtprotoSession,
@@ -138,13 +145,15 @@ enum LinkState {
     },
 }
 
-/// Non-blocking single-DC MTProto link pumped from the host frame loop.
+/// Non-blocking single-DC MTProto link.
 pub struct DcLink {
     config: DcLinkConfig,
     custom_addr: Option<SocketAddr>,
     saved_auth: Option<DcAuthState>,
     state: LinkState,
     backoff_attempt: u32,
+    wake: Option<Sender<()>>,
+    listener_failed: Option<Arc<AtomicBool>>,
 }
 
 impl DcLink {
@@ -167,6 +176,44 @@ impl DcLink {
             saved_auth,
             state: LinkState::Idle,
             backoff_attempt: 0,
+            wake: None,
+            listener_failed: None,
+        }
+    }
+
+    pub(crate) fn set_wake(&mut self, wake: Sender<()>) {
+        self.wake = Some(wake);
+    }
+
+    fn signal(&self) {
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(());
+        }
+    }
+
+    pub(crate) fn deadline_ms(&self) -> Option<u64> {
+        match &self.state {
+            LinkState::Idle => None,
+            LinkState::Backoff { retry_at_ms } => Some(*retry_at_ms),
+            LinkState::Connecting { started_ms, .. } => {
+                Some(started_ms.saturating_add(CONNECT_TIMEOUT_MS))
+            }
+            LinkState::Handshaking { last_io_ms, .. } => {
+                Some(last_io_ms.saturating_add(CONNECT_TIMEOUT_MS))
+            }
+            LinkState::Active {
+                session,
+                last_ping_ms,
+                last_ack_ms,
+                ..
+            } => {
+                let ping = last_ping_ms.saturating_add(KEEPALIVE_INTERVAL_MS);
+                Some(if session.has_pending_acks() {
+                    ping.min(last_ack_ms.saturating_add(ACK_FLUSH_INTERVAL_MS))
+                } else {
+                    ping
+                })
+            }
         }
     }
 
@@ -283,11 +330,27 @@ impl DcLink {
             }
         };
         match sockets().connect_tcp(addr) {
-            Ok(tcp) => {
+            Ok(mut tcp) => {
+                self.listener_failed = None;
+                if let Some(wake) = self.wake.clone() {
+                    let failed = Arc::new(AtomicBool::new(false));
+                    self.listener_failed = Some(Arc::clone(&failed));
+                    if let Err(error) = tcp.on_ready(move |result| {
+                        if result.is_err() {
+                            failed.store(true, Ordering::Release);
+                        }
+                        let _ = wake.try_send(());
+                    }) {
+                        log::warn!("Cannot subscribe to DC connection: {error}");
+                        self.schedule_backoff(now_ms);
+                        return;
+                    }
+                }
                 self.state = LinkState::Connecting {
                     tcp,
                     started_ms: now_ms,
                 };
+                self.signal();
             }
             Err(_) => self.schedule_backoff(now_ms),
         }
@@ -321,12 +384,27 @@ impl DcLink {
         };
         let framed = codec.encode_packet(&packet);
         tx_buf.extend(framed);
+        self.signal();
         Ok(msg_id)
     }
 
     /// Advances socket connect, handshake, I/O, keepalive, and ack flushing without blocking.
     pub fn tick(&mut self, now_ms: u64) -> Vec<DcEvent> {
         let mut events = Vec::new();
+        if self
+            .listener_failed
+            .as_ref()
+            .is_some_and(|failed| failed.swap(false, Ordering::AcqRel))
+            && matches!(
+                self.state,
+                LinkState::Connecting { .. }
+                    | LinkState::Handshaking { .. }
+                    | LinkState::Active { .. }
+            )
+        {
+            self.fail_link(None, now_ms, "TCP readiness listener stopped", &mut events);
+            return events;
+        }
         match core::mem::replace(&mut self.state, LinkState::Idle) {
             LinkState::Idle => {}
             waiting @ LinkState::Backoff { .. } => {
@@ -387,7 +465,7 @@ impl DcLink {
         now_ms: u64,
         events: &mut Vec<DcEvent>,
     ) {
-        if now_ms.saturating_sub(started_ms) > CONNECT_TIMEOUT_MS {
+        if now_ms.saturating_sub(started_ms) >= CONNECT_TIMEOUT_MS {
             self.fail_link(Some(&mut tcp), now_ms, "TCP connect timed out", events);
             return;
         }
@@ -397,6 +475,7 @@ impl DcLink {
             }
             Ok(true) => {
                 self.on_tcp_connected(tcp, now_ms, events);
+                self.signal();
             }
             Err(err) => {
                 self.fail_link(Some(&mut tcp), now_ms, &err.to_string(), events);
@@ -491,7 +570,7 @@ impl DcLink {
             return;
         }
         let mut read_buf = [0u8; READ_BUF_LEN];
-        match read_chunks(&mut tcp, &mut codec, &mut read_buf) {
+        match read_chunks(&mut tcp, &mut codec, &mut read_buf, self.wake.as_ref()) {
             Ok(read_any) => {
                 if read_any {
                     last_io_ms = now_ms;
@@ -502,7 +581,7 @@ impl DcLink {
                 return;
             }
         }
-        if now_ms.saturating_sub(last_io_ms) > CONNECT_TIMEOUT_MS {
+        if now_ms.saturating_sub(last_io_ms) >= CONNECT_TIMEOUT_MS {
             self.fail_link(Some(&mut tcp), now_ms, "auth handshake timed out", events);
             return;
         }
@@ -526,7 +605,10 @@ impl DcLink {
             match step {
                 Ok(HandshakeStep::Send(reply)) => {
                     tx_buf.extend(codec.encode_packet(&reply));
-                    let _ = flush_tx(&mut tcp, &mut tx_buf);
+                    if let Err(err) = flush_tx(&mut tcp, &mut tx_buf) {
+                        self.fail_link(Some(&mut tcp), now_ms, &err, events);
+                        return;
+                    }
                 }
                 Ok(HandshakeStep::Complete(result)) => {
                     let key_bytes = *result.auth_key.as_bytes();
@@ -554,6 +636,7 @@ impl DcLink {
                         server_salt: result.server_salt,
                         time_offset_secs: result.time_offset_secs,
                     });
+                    self.signal();
                     self.state = LinkState::Active {
                         tcp,
                         codec,
@@ -586,7 +669,7 @@ impl DcLink {
             return;
         }
         let mut read_buf = [0u8; READ_BUF_LEN];
-        if let Err(err) = read_chunks(&mut p.tcp, &mut p.codec, &mut read_buf) {
+        if let Err(err) = read_chunks(&mut p.tcp, &mut p.codec, &mut read_buf, self.wake.as_ref()) {
             self.fail_link(Some(&mut p.tcp), now_ms, &err, events);
             return;
         }
@@ -777,6 +860,7 @@ fn read_chunks(
     tcp: &mut TcpStreamHandle,
     codec: &mut TransportCodec,
     buf: &mut [u8; READ_BUF_LEN],
+    wake: Option<&Sender<()>>,
 ) -> Result<bool, String> {
     let mut read_any = false;
     for _ in 0..MAX_READS_PER_TICK {
@@ -786,9 +870,13 @@ fn read_chunks(
                 codec.feed_bytes(&buf[..n]);
                 read_any = true;
             }
-            Err(SocketError::WouldBlock) => break,
+            Err(SocketError::WouldBlock) => return Ok(read_any),
             Err(err) => return Err(err.to_string()),
         }
+    }
+    // Edge-triggered sockets may stay readable across the bounded batch.
+    if let Some(wake) = wake {
+        let _ = wake.try_send(());
     }
     Ok(read_any)
 }

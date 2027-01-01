@@ -59,6 +59,10 @@ impl Mutes {
         list
     }
 
+    pub(super) fn next_expiry(&self) -> Option<u64> {
+        self.next_expiry.map(|at| at.max(0) as u64)
+    }
+
     pub(super) fn has_due_expiry(&self, now: i32) -> bool {
         self.next_expiry.is_some_and(|deadline| deadline <= now)
     }

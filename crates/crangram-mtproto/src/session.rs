@@ -305,6 +305,12 @@ impl MtprotoSession {
         Ok((msg_id, packet))
     }
 
+    /// Returns whether the next acknowledgement deadline needs a wake-up.
+    #[must_use]
+    pub fn has_pending_acks(&self) -> bool {
+        !self.pending_acks.is_empty()
+    }
+
     /// Flushes all pending content-related server message IDs into an encrypted `msgs_ack` packet.
     pub fn build_acks(
         &mut self,

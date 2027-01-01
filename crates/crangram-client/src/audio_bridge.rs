@@ -86,6 +86,7 @@ impl CallAudioBridge {
             Arc::clone(&self.capture_ring),
             Arc::clone(&self.mic_level_bits),
             Arc::clone(&self.capture_active),
+            self.playback_demand.clone(),
         );
         match open_microphone(Box::new(recorder), preset) {
             Ok(source) => {
@@ -208,6 +209,7 @@ impl CallAudioBridge {
 }
 
 struct RingRecorder {
+    demand: Option<coroflow::Sender<()>>,
     ring: Arc<SampleRing>,
     level_bits: Arc<AtomicU32>,
     active: Arc<AtomicBool>,
@@ -218,11 +220,17 @@ struct RingRecorder {
 }
 
 impl RingRecorder {
-    fn new(ring: Arc<SampleRing>, level_bits: Arc<AtomicU32>, active: Arc<AtomicBool>) -> Self {
+    fn new(
+        ring: Arc<SampleRing>,
+        level_bits: Arc<AtomicU32>,
+        active: Arc<AtomicBool>,
+        demand: Option<coroflow::Sender<()>>,
+    ) -> Self {
         let nominal = OPUS_SAMPLE_RATE as f32;
         Self {
             ring,
             level_bits,
+            demand,
             active,
             resampler: MonoResampler::new(nominal, 1).ok(),
             last_rate_bits: nominal.to_bits(),
@@ -287,6 +295,11 @@ impl Recorder for RingRecorder {
         if counted > 0 {
             let rms = (energy / counted as f32).sqrt().clamp(0.0, 1.0);
             self.level_bits.store(rms.to_bits(), Ordering::Relaxed);
+            if let Some(wake) = &self.demand
+                && self.ring.len() >= FRAME_SAMPLES_20MS
+            {
+                let _ = wake.try_send(());
+            }
         }
     }
 }
@@ -402,6 +415,7 @@ impl Renderer for RingRenderer {
             return RenderStatus::Idle;
         }
 
+        let before = self.played_samples.load(Ordering::Relaxed);
         let rate_matches = (self.sample_rate - OPUS_SAMPLE_RATE as f32).abs() <= 1.0;
         if rate_matches {
             self.render_direct(out);
@@ -409,8 +423,11 @@ impl Renderer for RingRenderer {
             self.render_resampled(out);
         }
 
+        let after = self.played_samples.load(Ordering::Relaxed);
         if let Some(wake) = &self.demand
-            && self.ring.len() < FRAME_SAMPLES_20MS
+            && after != before
+            && (self.ring.len() < FRAME_SAMPLES_20MS
+                || after / FRAME_SAMPLES_20MS as u64 != before / FRAME_SAMPLES_20MS as u64)
         {
             let _ = wake.try_send(());
         }
