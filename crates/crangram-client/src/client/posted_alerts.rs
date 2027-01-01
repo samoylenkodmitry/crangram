@@ -159,33 +159,41 @@ impl PostedAlerts {
         }
     }
 
-    pub(super) fn forget_actions(&mut self, deleted: impl Fn(ChatId, i64, Option<i32>) -> bool) {
-        self.actions.retain(|(link, _)| {
-            let Target::Message { chat, id, .. } = link.target else {
-                return true;
-            };
-            let date = self
-                .messages
-                .get(&chat)
-                .and_then(|alerts| alerts.get(&id))
-                .map(|alert| alert.date);
-            !deleted(chat, i64::from(id), date)
-        });
+    pub(super) fn message_date(&self, chat: ChatId, id: i32) -> Option<i32> {
+        self.messages.get(&chat)?.get(&id).map(|alert| alert.date)
     }
 
-    pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
+    pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, Option<i32>) -> bool) {
         self.waiting.retain(|event| {
-            !matches!(*event, Waiting::Message {chat, id, date, ..}
-            if deleted(chat, i64::from(id), date))
+            let Waiting::Message {
+                chat,
+                id,
+                scope,
+                date,
+            } = *event
+            else {
+                return true;
+            };
+            let target = Target::Message { chat, id, scope };
+            !target.references_message(|peer, message| {
+                deleted(peer, i64::from(message), (message == id).then_some(date))
+            })
         });
-        self.reactions.forget(&deleted);
+        self.reactions
+            .forget(|chat, id, date| deleted(chat, id, Some(date)));
         self.forget_delivered(deleted);
     }
 
-    fn forget_delivered(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
-        self.messages.retain(|&chat, alerts| {
+    fn forget_delivered(&mut self, deleted: impl Fn(ChatId, i64, Option<i32>) -> bool) {
+        self.messages.retain(|_, alerts| {
             alerts.retain(|&id, alert| {
-                if deleted(chat, i64::from(id), alert.date) {
+                if alert.link.target.references_message(|peer, message| {
+                    deleted(
+                        peer,
+                        i64::from(message),
+                        (message == id).then_some(alert.date),
+                    )
+                }) {
                     cancel(alert.link);
                     return false;
                 }

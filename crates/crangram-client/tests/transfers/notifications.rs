@@ -291,6 +291,82 @@ fn a_live_general_mute_supersedes_an_older_topic_read() {
 }
 
 #[test]
+fn a_deleted_root_cancels_only_its_queued_reply_before_dialogs_arrive() {
+    use crangram_client::NotificationQuickAction;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let replies = Arc::clone(&sent);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let deleted = types::UpdateShort {
+                    update: enums::Update::DeleteChannelMessages(
+                        types::UpdateDeleteChannelMessages {
+                            channel_id: FORUM,
+                            messages: vec![18],
+                            pts: 1,
+                            pts_count: 1,
+                        }
+                        .into(),
+                    ),
+                    date: 1,
+                };
+                return Reply::UpdateAndResult(deleted.to_bytes(), forum_dialogs().to_bytes());
+            }
+            return Reply::Result(
+                types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::SendMessage::from_bytes(query) {
+            let Some(enums::InputReplyTo::Message(parent)) = req.reply_to else {
+                panic!("reply lost its parent");
+            };
+            lock(&replies).push((parent.reply_to_msg_id, parent.top_msg_id));
+        }
+        Reply::Silence
+    });
+    let reply = |id, root| {
+        let link = NotificationLink::parse(&format!(
+            "crangram://notification/production/{ACCOUNT}/channel/{FORUM}/{id}/reply/{root}"
+        ))
+        .expect("comment");
+        ClientCommand::HandleNotificationAction {
+            link,
+            action: NotificationQuickAction::InlineReply("From the notification".into()),
+        }
+    };
+    assert!(app.client.snapshot().dialogs.is_empty());
+    app.client.dispatch(reply(46, 18));
+    app.client.dispatch(reply(47, 19));
+    assert!(app.tick_until(|_| !lock(&sent).is_empty()));
+    assert_eq!(&*lock(&sent), &[(47, Some(19))]);
+
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::ChannelAvailableMessages(
+                types::UpdateChannelAvailableMessages {
+                    channel_id: FORUM,
+                    available_min_id: 21,
+                }
+                .into(),
+            ),
+            date: 2,
+        }
+        .to_bytes(),
+    );
+    app.client.dispatch(reply(48, 21));
+    app.client.dispatch(reply(49, 22));
+    assert!(app.tick_until(|_| lock(&sent).len() >= 2));
+    assert_eq!(&*lock(&sent), &[(47, Some(19)), (49, Some(22))]);
+}
+
+#[test]
 fn cold_tap_waits_for_archived_forum_and_live_tap_opens_general() {
     let mut incoming = [
         topic_message(41, Some(9)),

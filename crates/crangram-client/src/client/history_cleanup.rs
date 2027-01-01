@@ -614,11 +614,9 @@ pub(super) fn apply_local_prune(
     };
     // A cold-start response can arrive without the original alert date.
     // Discard it if a deletion could have removed the destination.
-    c.posted_alerts.forget_actions(|owner, id, date| {
+    super::notifications::cancel_deleted(c, |owner, id, date| {
         owner == chat && date.map_or_else(|| max_id <= 0 || id <= max_i64, |date| matches(id, date))
     });
-    c.posted_alerts
-        .forget(|owner, id, date| owner == chat && matches(id, date));
     super::device_locations::forget(c, |owner, id, date| owner == key && matches(id, date));
     super::interrupted_edits::forget(c, |owner, id, date| owner == chat && matches(id, date));
     let cloud_empty = if let Some(list) = c.messages.get_mut(&key) {
@@ -639,6 +637,17 @@ pub(super) fn apply_local_prune(
     } else {
         true
     };
+    // The comment date says nothing about the date of the discussion root.
+    c.posted_alerts.forget(|owner, id, date| {
+        owner == chat
+            && match date {
+                Some(date) => matches(id, date),
+                None if matches!(scope, HistoryDeleteScope::All) && max_date.is_none() => {
+                    max_id <= 0 || id <= max_i64
+                }
+                None => removed_ids.contains(&id),
+            }
+    });
     if cloud_empty && matches!(scope, HistoryDeleteScope::All) {
         if let Some(dialog) = c.dialogs.get_mut(&key) {
             dialog.unread_count = 0;
