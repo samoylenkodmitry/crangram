@@ -1,16 +1,17 @@
 //! Live camera capture helpers for circular round video notes (`README.md:642`)
 //! and live / dual-camera stories (`README.md:928`).
 //!
-//! Uses Cranpose's hardware `VideoEncoder` when available and falls back to
-//! `BaselineH264Encoder` + `mp4-track` ISO-BMFF muxing in pure safe Rust so
-//! capture works identically on desktop, iOS, Android, Web, and CranOS.
+//! Cranpose supplies upright frames. The pure-Rust baseline encoder writes
+//! the H.264 track through the ISO-BMFF muxer.
 
+mod round_video;
 use std::io::Cursor;
 
 use crangram_voip::tgcalls::BaselineH264Encoder;
 use mp4_track::{
     AvcConfig, Codec, FourCc, Mp4Writer, SampleInput, TrackConfig, TrackKind, WriterConfig,
 };
+pub use round_video::RoundVideoCapture;
 use thiserror::Error;
 
 use crate::media_editor::{RgbaImage, encode_png};
@@ -130,7 +131,12 @@ pub fn encode_round_video_mp4(
     edge_px: u32,
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
     let aligned_edge = (edge_px.clamp(64, 384) / 16) * 16;
-    encode_h264_mp4(frames, aligned_edge, aligned_edge)
+    encode_h264_mp4(
+        frames,
+        aligned_edge,
+        aligned_edge,
+        Some(RoundVideoCapture::LIMIT),
+    )
 }
 
 /// Encodes captured camera frames into an H.264 MP4 suitable for live or
@@ -142,7 +148,7 @@ pub fn encode_story_video_mp4(
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
     let aligned_w = (target_w.clamp(64, 384) / 16) * 16;
     let aligned_h = (target_h.clamp(64, 384) / 16) * 16;
-    encode_h264_mp4(frames, aligned_w, aligned_h)
+    encode_h264_mp4(frames, aligned_w, aligned_h, None)
 }
 
 /// Composites a primary camera frame with an optional secondary (front/back) PiP
@@ -261,6 +267,7 @@ fn encode_h264_mp4(
     frames: &[CapturedRgbaFrame],
     target_w: u32,
     target_h: u32,
+    limit: Option<std::time::Duration>,
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
     if frames.is_empty() {
         return Err(CameraCaptureError::NoFrames);
@@ -272,7 +279,8 @@ fn encode_h264_mp4(
     let mut pps: Option<Vec<u8>> = None;
     let mut samples: Vec<(Vec<u8>, u32, bool)> = Vec::with_capacity(capped.len());
 
-    let default_step_ms = 100u64;
+    // The last frame has no successor. Repeat the last observed interval.
+    let mut previous_step_ms = 100u64;
     let mut total_ms = 0u64;
 
     for (idx, frame) in capped.iter().enumerate() {
@@ -313,12 +321,22 @@ fn encode_h264_mp4(
         if avcc_sample.is_empty() {
             continue;
         }
-        let step_ms = capped
+        let mut step_ms = capped
             .get(idx + 1)
             .map(|next| next.timestamp_ms.saturating_sub(frame.timestamp_ms))
             .filter(|&delta| delta > 0)
-            .unwrap_or(default_step_ms)
+            .unwrap_or(previous_step_ms)
             .clamp(16, 2_000);
+        if let Some(limit) = limit {
+            let remaining = u64::try_from(limit.as_millis())
+                .unwrap_or(u64::MAX)
+                .saturating_sub(total_ms);
+            if remaining == 0 {
+                break;
+            }
+            step_ms = step_ms.min(remaining);
+        }
+        previous_step_ms = step_ms;
         total_ms = total_ms.saturating_add(step_ms);
         let dur_ticks = u32::try_from((step_ms * u64::from(VIDEO_TIMESCALE)) / 1_000)
             .unwrap_or(9_000)

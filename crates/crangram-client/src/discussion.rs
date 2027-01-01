@@ -106,6 +106,8 @@ pub enum DiscussionAction {
         /// Optional caption text.
         caption: String,
     },
+    /// Send a circular video to the resolved discussion group or post thread.
+    SendRoundVideo(Box<crate::RoundVideoUpload>),
     /// Finish active voice recording and upload it as a voice note into the thread.
     SendVoice {
         /// Optional specific comment ID to reply to within the thread.

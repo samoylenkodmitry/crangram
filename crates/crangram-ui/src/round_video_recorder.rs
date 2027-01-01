@@ -2,12 +2,11 @@
 // camera service (`rememberCameraFrames`, `rememberCameraLenses`, `start_camera`)
 // and pure-Rust H.264 MP4 muxing (`encode_round_video_mp4`) (`README.md:642`).
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, time::Duration};
 
 use coroflow::{Dispatchers, with_context};
 use crangram_client::{
-    CapturedRgbaFrame, EncodedCameraVideo, MAX_CAPTURED_VIDEO_FRAMES, ROUND_VIDEO_EDGE_PX,
-    encode_round_video_mp4, model::ChatId,
+    ROUND_VIDEO_EDGE_PX, camera_capture::RoundVideoCapture, encode_round_video_mp4, model::ChatId,
 };
 use cranpose::{
     prelude::{
@@ -18,10 +17,10 @@ use cranpose::{
     },
     text::FontWeight,
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{Handle, StateFlowCollect, rememberHandle};
 use cranpose_services::{
-    CameraFrame, CameraState, LensFacing, camera, camera_state, rememberCameraFrames,
-    rememberCameraLenses, rememberCameraState, start_camera, stop_camera, unix_time_ms,
+    CameraState, LensFacing, camera, camera_state, monotonic_nanos, rememberCameraFrames,
+    rememberCameraLenses, rememberCameraState, start_camera, stop_camera,
 };
 
 use crate::{
@@ -32,8 +31,7 @@ use crate::{
     widgets::{Callback, PillButtonEnabled, format_duration},
 };
 
-const MAX_ROUND_SECS: u32 = 60;
-const MIN_CAPTURE_STEP_MS: u64 = 100;
+const MAX_ROUND_SECS: u32 = RoundVideoCapture::LIMIT.as_secs() as u32;
 
 fn select_default_front_lens() {
     let Some(cam) = camera() else {
@@ -64,11 +62,6 @@ fn cycle_camera_lens() -> Option<String> {
     cam.use_lens(&next.id).then(|| next.id.clone())
 }
 
-fn capture_frame(frame: &CameraFrame, elapsed_ms: u64) -> Option<CapturedRgbaFrame> {
-    let upright = frame.upright_rgba8();
-    CapturedRgbaFrame::new(upright.width, upright.height, upright.rgba, elapsed_ms).ok()
-}
-
 #[composable]
 pub(crate) fn RoundVideoRecorderBar(
     chat_id: ChatId,
@@ -79,10 +72,12 @@ pub(crate) fn RoundVideoRecorderBar(
     let cam_state = rememberCameraState().get();
     let lenses_state = rememberCameraLenses().get();
     let paused = rememberMutableStateOf(|| false);
-    let encoding = rememberMutableStateOf(|| false);
-    let encode_trigger = rememberMutableStateOf(|| 0u64);
+    let pending = rememberMutableStateOf(|| None);
+    let request = pending.get();
+    let is_encoding = request.is_some();
+    let cancelled = rememberMutableStateOf(|| false);
     let error_msg = rememberMutableStateOf(|| None::<String>);
-    let frame_count = rememberMutableStateOf(|| 0usize);
+    let has_frames = rememberMutableStateOf(|| false);
     let elapsed_secs = rememberMutableStateOf(|| 0u32);
     let visits = vm.get().foreground_visits();
     let (generation, foreground) = visits
@@ -90,9 +85,7 @@ pub(crate) fn RoundVideoRecorderBar(
         .map_or((0, true), |flow| flow.collectAsState().get());
     let opened = remember(|| generation).with(|v| *v);
     let current_visit = rememberMutableStateOf(|| opened);
-    let last_capture_ms = rememberMutableStateOf(|| 0u64);
-    let captured =
-        remember(|| Rc::new(RefCell::new(Vec::<CapturedRgbaFrame>::new()))).with(Rc::clone);
+    let captured = rememberHandle(|| RefCell::new(RoundVideoCapture::default()));
     let preview = rememberMutableStateOf(|| None::<(u64, ImageBitmap)>);
 
     let active_facing = lenses_state
@@ -107,7 +100,7 @@ pub(crate) fn RoundVideoRecorderBar(
     };
 
     let interrupted = generation != current_visit.get() || !foreground;
-    let capturing = !interrupted && !paused.get() && !encoding.get();
+    let capturing = !interrupted && !paused.get() && !is_encoding && !cancelled.get();
     let owns_camera = rememberMutableStateOf(|| false);
     DisposableEffect(capturing, move |_| {
         let started_here = capturing && !camera_state().is_active() && {
@@ -123,14 +116,14 @@ pub(crate) fn RoundVideoRecorderBar(
         })
     });
 
-    let captured_on_frame = Rc::clone(&captured);
     CollectEvents(
         rememberCameraFrames(),
-        (capturing, generation),
+        (capturing, generation, active_facing),
         move |frame| {
             if !capturing
                 || !owns_camera.get_non_reactive()
-                || encoding.get_non_reactive()
+                || pending.get_non_reactive().is_some()
+                || cancelled.get_non_reactive()
                 || paused.get_non_reactive()
                 || visits
                     .as_ref()
@@ -143,67 +136,58 @@ pub(crate) fn RoundVideoRecorderBar(
             {
                 preview.set(Some((frame.sequence, bmp)));
             }
-            let now_ms = unix_time_ms();
-            let mut buf = captured_on_frame.borrow_mut();
-            if buf.len() >= MAX_CAPTURED_VIDEO_FRAMES {
+            let recording = captured.get();
+            let mut note = recording.borrow_mut();
+            if let Err(err) = note.record(&frame, Duration::from_nanos(monotonic_nanos())) {
+                error_msg.set(Some(err.to_string()));
+                paused.set(true);
                 return;
             }
-            if buf.is_empty()
-                || now_ms.saturating_sub(last_capture_ms.get_non_reactive()) >= MIN_CAPTURE_STEP_MS
-            {
-                let elapsed = buf.last().map_or(0, |last| {
-                    last.timestamp_ms
-                        .saturating_add(now_ms.saturating_sub(last_capture_ms.get_non_reactive()))
-                });
-                let seconds = u32::try_from(elapsed / 1000).unwrap_or(u32::MAX);
-                if seconds >= MAX_ROUND_SECS {
-                    elapsed_secs.set(MAX_ROUND_SECS);
-                    paused.set(true);
-                    return;
-                }
-                if let Some(rgba_frame) = capture_frame(&frame, elapsed) {
-                    elapsed_secs.set(seconds);
-                    buf.push(rgba_frame);
-                    last_capture_ms.set(now_ms);
-                    frame_count.set(buf.len());
-                    if buf.len() >= MAX_CAPTURED_VIDEO_FRAMES {
-                        paused.set(true);
-                    }
-                }
+            has_frames.set(note.has_frames());
+            elapsed_secs.set(u32::try_from(note.elapsed().as_secs()).unwrap_or(MAX_ROUND_SECS));
+            if note.elapsed() >= RoundVideoCapture::LIMIT {
+                paused.set(true);
             }
         },
     );
 
-    let seq = encode_trigger.get();
-    let captured_for_encode = Rc::clone(&captured);
+    let send_visits = vm.get().foreground_visits();
     let close_after_send = on_close.clone();
-    LaunchedEffect(seq, move |_| async move {
-        if seq == 0 {
+    LaunchedEffect(is_encoding, move |_| async move {
+        let Some((visit, destination)) = request else {
             return;
-        }
-        let frames = {
-            let mut buf = captured_for_encode.borrow_mut();
-            frame_count.set(0);
-            elapsed_secs.set(0);
-            std::mem::take(&mut *buf)
         };
-        if frames.is_empty() {
-            encoding.set(false);
-            error_msg.set(Some(
-                "No camera frames captured yet. Wait for the live preview or check camera permissions."
-                    .to_owned(),
-            ));
-            return;
-        }
+        let frames = captured.get().borrow().snapshot();
         let outcome = with_context(&Dispatchers::default_pool(), async move {
             encode_round_video_mp4(&frames, ROUND_VIDEO_EDGE_PX)
         })
         .await;
-        encoding.set(false);
+        if cancelled.get_non_reactive() {
+            return;
+        }
+        pending.set(None);
+        if send_visits
+            .as_ref()
+            .is_some_and(|v| v.value() != (visit, true))
+        {
+            error_msg.set(Some(
+                "Recording paused. Tap Send again to confirm.".to_owned(),
+            ));
+            return;
+        }
         match outcome {
             Ok(Ok(video)) => {
-                dispatch_recorded_round_video(vm, chat_id, video);
-                close_after_send.call();
+                if vm
+                    .get()
+                    .on_send_recorded_round_video(chat_id, destination, video)
+                {
+                    close_after_send.call();
+                } else {
+                    error_msg.set(Some(
+                        "The destination or reply changed. Check it before sending again."
+                            .to_owned(),
+                    ));
+                }
             }
             Ok(Err(err)) => error_msg.set(Some(err.to_string())),
             Err(_) => error_msg.set(Some("Round video encoding cancelled.".to_owned())),
@@ -219,9 +203,9 @@ pub(crate) fn RoundVideoRecorderBar(
     let preview_bmp = preview.get().map(|(_, bmp)| bmp);
     let progress = (elapsed_secs.get() as f32 / MAX_ROUND_SECS as f32).clamp(0.0, 1.0);
     let is_paused = paused.get() || interrupted;
-    let is_encoding = encoding.get();
-    let frames_now = frame_count.get();
-    let cam_unavailable = matches!(cam_state, CameraState::Failed(_));
+    let can_flip = has_multiple_lenses && capturing && owns_camera.get();
+    let cam_unavailable =
+        capturing && (!owns_camera.get() || matches!(cam_state, CameraState::Failed(_)));
 
     Column(
         Modifier::empty()
@@ -267,7 +251,7 @@ pub(crate) fn RoundVideoRecorderBar(
                                 text_style(13.0, FontWeight::BOLD, palette.text_primary),
                             );
                             Text(
-                                format!("{lens_label} camera · {frames_now} frame(s) captured"),
+                                format!("{lens_label} camera · Video only"),
                                 Modifier::empty().test_tag("round-video-lens-status"),
                                 text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
                             );
@@ -293,7 +277,7 @@ pub(crate) fn RoundVideoRecorderBar(
                         IconButtonSpec::round(palette.danger_soft, palette.danger_red, 36.0),
                         Modifier::empty().test_tag("round-video-cancel-btn"),
                         move || {
-                            stop_camera();
+                            cancelled.set(true);
                             close_btn.call();
                         },
                     );
@@ -310,7 +294,7 @@ pub(crate) fn RoundVideoRecorderBar(
                         format!("Flip ({lens_label})"),
                         palette.surface,
                         palette.text_primary,
-                        has_multiple_lenses && capturing,
+                        can_flip,
                         Modifier::empty().test_tag("round-video-flip-camera-btn"),
                         move || {
                             let _ = cycle_camera_lens();
@@ -320,15 +304,13 @@ pub(crate) fn RoundVideoRecorderBar(
                         if is_paused { "Resume" } else { "Pause" }.to_owned(),
                         palette.surface,
                         palette.text_primary,
-                        !is_encoding
-                            && foreground
-                            && frames_now < MAX_CAPTURED_VIDEO_FRAMES
-                            && elapsed_secs.get() < MAX_ROUND_SECS,
+                        !is_encoding && foreground && elapsed_secs.get() < MAX_ROUND_SECS,
                         Modifier::empty().test_tag("round-video-pause-btn"),
                         move || {
                             if is_paused {
                                 current_visit.set(generation);
-                                last_capture_ms.set(unix_time_ms());
+                                captured.get().borrow_mut().resume();
+                                error_msg.set(None);
                             }
                             paused.set(!is_paused);
                         },
@@ -342,14 +324,20 @@ pub(crate) fn RoundVideoRecorderBar(
                         .to_owned(),
                         palette.accent,
                         palette.text_on_accent,
-                        !is_encoding && foreground && frames_now > 0,
+                        !is_encoding && foreground && has_frames.get(),
                         Modifier::empty()
                             .weight(1.0)
                             .test_tag("round-video-send-btn"),
                         move || {
                             error_msg.set(None);
-                            encoding.set(true);
-                            encode_trigger.set(encode_trigger.get_non_reactive().wrapping_add(1));
+                            if pending.get_non_reactive().is_some() || cancelled.get_non_reactive()
+                            {
+                                return;
+                            }
+                            if let Some(destination) = vm.get().round_video_destination(chat_id) {
+                                paused.set(true);
+                                pending.set(Some((generation, destination)));
+                            }
                         },
                     );
                 },
@@ -409,12 +397,4 @@ fn CircularCameraPreview(
             });
         },
     );
-}
-
-fn dispatch_recorded_round_video(
-    vm: Handle<ChatViewModel>,
-    chat_id: ChatId,
-    video: EncodedCameraVideo,
-) {
-    vm.get().on_send_recorded_round_video(chat_id, video);
 }
