@@ -112,7 +112,7 @@ fn QueueList(
                         "Play a song in a chat to start a queue.",
                         Modifier::empty().test_tag("audio-queue-empty"),
                         text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
-                    )
+                    );
                 });
                 return;
             }

@@ -28,7 +28,7 @@ use crate::{
     widgets::PillButton,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Window {
     requested: MutableState<bool>,
     system: cranpose::PictureInPictureButtonState,
@@ -61,7 +61,7 @@ pub(super) fn rememberWindow(playback: Option<&BroadcastPlayback>) -> Window {
             {
                 drop(request_player_display_mode(PlayerDisplayMode::Normal));
             }
-        });
+        })
     });
     Window { requested, system }
 }
@@ -527,13 +527,9 @@ fn StreamFrame(
                         key(track.id, move || {
                             let media = track.clone();
                             let audio = master.clone();
-                            cranpose::prelude::Box(
-                                Modifier::empty().weight(1.0),
-                                cranpose::prelude::BoxSpec::new(),
-                                move || {
-                                    PublisherFrame(audio.clone(), media.clone(), window, palette);
-                                },
-                            );
+                            Box(Modifier::empty().weight(1.0), BoxSpec::new(), move || {
+                                PublisherFrame(audio.clone(), media.clone(), window, palette);
+                            });
                         });
                     }
                 },
