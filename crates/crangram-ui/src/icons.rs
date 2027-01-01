@@ -327,12 +327,13 @@ pub(crate) fn AccentIconButtonEnabled(
 ) {
     let size = spec.visual_size;
     let fill = animateColorAsState(spec.bg, colour_shift(), "button fill").get();
-    let mut surface = accent_circle(modifier, size, fill)
+    let labeled = Modifier::empty()
         .content_description(kind.label())
-        .semantics(move |config| {
-            config.role = Some(cranpose::SemanticsWidgetRole::Button);
-            config.enabled = enabled;
-        });
+        .then(modifier);
+    let mut surface = accent_circle(labeled, size, fill).semantics(move |config| {
+        config.role = Some(cranpose::SemanticsWidgetRole::Button);
+        config.enabled = enabled;
+    });
     if enabled {
         surface = surface.clickable(move |_: Point| on_click());
     }

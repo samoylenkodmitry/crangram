@@ -148,6 +148,10 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_start(c: &mut TelegramClient) {
+    // A repeated press must never replace an active or paused recording.
+    if c.voice_recorder.phase.is_active() || !c.app_lock.visible() {
+        return;
+    }
     if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
         c.status_banner = Some("Cannot record a voice note during a call".to_owned());
         c.mark_dirty();
@@ -209,10 +213,12 @@ pub(crate) fn handle_pause(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_resume(c: &mut TelegramClient) {
-    if !matches!(
-        c.voice_recorder.phase,
-        VoiceRecordingPhase::Paused | VoiceRecordingPhase::PreviewPlaying
-    ) {
+    if !c.app_lock.visible()
+        || !matches!(
+            c.voice_recorder.phase,
+            VoiceRecordingPhase::Paused | VoiceRecordingPhase::PreviewPlaying
+        )
+    {
         return;
     }
     if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
@@ -220,8 +226,9 @@ pub(crate) fn handle_resume(c: &mut TelegramClient) {
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    if c.voice_player.is_preview() {
-        c.voice_player.stop(&mut c.audio);
+    if c.voice_recorder.phase == VoiceRecordingPhase::PreviewPlaying {
+        // Preserve the paused preview if the input device fails to open.
+        handle_pause(c);
     }
     match c.audio.start_capture(AudioMode::VoiceNote) {
         Ok(()) => {
