@@ -3151,7 +3151,7 @@ impl TelegramClient {
                 group_calls::handle_toggle_scheduled_reminder(self, action);
             }
             ClientCommand::LoadGroupCallStreamChannels => {
-                broadcast::load(self);
+                broadcast::refresh(self);
             }
             ClientCommand::SeekGroupCallReplay(ts) => {
                 group_calls::handle_seek_replay(self, ts);

@@ -32,6 +32,19 @@ pub(super) fn cancel(c: &mut TelegramClient) {
     c.group_call.stream_channels_loading = false;
 }
 
+pub(super) fn refresh(c: &mut TelegramClient) {
+    if c.group_call.open
+        && !c.group_call.loading
+        && let Some(room) = &c.group_call.room
+    {
+        if room.stream_dc_id.is_none() {
+            super::group_calls::handle_load_room(c, room.chat, room.call_ref);
+        } else {
+            load(c);
+        }
+    }
+}
+
 pub(super) fn load(c: &mut TelegramClient) {
     let Some(room) = c.group_call.room.as_ref() else {
         return;
@@ -67,6 +80,10 @@ pub(super) fn load(c: &mut TelegramClient) {
             fail(c, id, reason);
         }
     } else {
+        if crangram_mtproto::dc_endpoint(c.session.env, crangram_mtproto::DcId(dc)).is_none() {
+            fail(c, id, "The broadcast data center is unavailable.".into());
+            return;
+        }
         transfers::ensure_media_link(c, dc);
         media_ready(c, dc);
     }

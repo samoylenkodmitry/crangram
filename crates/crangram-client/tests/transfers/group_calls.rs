@@ -556,7 +556,10 @@ fn group_call_scheduled_room_participants_raise_hand_moderation_and_invites() {
 fn open_broadcast() -> ClientCommand {
     ClientCommand::LoadGroupCall {
         chat: Some(ChatId::Channel(CHANNEL_ID)),
-        call_ref: GroupCallRef { id: CALL_ID, access_hash: CALL_HASH },
+        call_ref: GroupCallRef {
+            id: CALL_ID,
+            access_hash: CALL_HASH,
+        },
     }
 }
 
@@ -565,24 +568,33 @@ fn broadcast_at(dc: Option<i32>) -> Reply {
     if let enums::GroupCall::GroupCall(gc) = &mut call {
         gc.stream_dc_id = dc;
     }
-    Reply::Result(types::phone::GroupCall {
-        call, participants: Vec::new(), participants_next_offset: String::new(),
-        chats: Vec::new(), users: Vec::new(),
-    }.to_bytes())
+    Reply::Result(
+        types::phone::GroupCall {
+            call,
+            participants: Vec::new(),
+            participants_next_offset: String::new(),
+            chats: Vec::new(),
+            users: Vec::new(),
+        }
+        .to_bytes(),
+    )
 }
 
 #[test]
 fn a_stream_on_another_dc_never_sends_discovery_to_the_home_connection() {
     use crangram_mtproto::{DcId, Environment, dc_endpoint};
     let mut app = SignedIn::new(|data| {
-        assert!(GetGroupCallStreamChannels::from_bytes(data).is_err(), "wrong data center");
+        assert!(
+            GetGroupCallStreamChannels::from_bytes(data).is_err(),
+            "wrong data center"
+        );
         if GetGroupCall::from_bytes(data).is_ok() {
             return broadcast_at(Some(4));
         }
         Reply::Silence
     });
     let dc = dc_endpoint(Environment::Production, DcId(4)).expect("media DC");
-    let address = std::net::SocketAddr::from((dc.ipv4,dc.port));
+    let address = std::net::SocketAddr::from((dc.ipv4, dc.port));
     assert!(!lock(&app.destinations).contains(&address));
     app.client.dispatch(open_broadcast());
     assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
@@ -590,7 +602,7 @@ fn a_stream_on_another_dc_never_sends_discovery_to_the_home_connection() {
     let state = &app.client.snapshot_ref().group_call;
     assert!(state.stream_channels_loading);
     let room = state.room.as_ref().expect("room");
-    assert_eq!(room.stream_dc_id,Some(4));
+    assert_eq!(room.stream_dc_id, Some(4));
     assert!(room.stream_channels.is_empty());
 }
 
@@ -606,11 +618,72 @@ fn no_route_or_invalid_stream_dc_never_falls_back_to_home() {
         });
         app.client.dispatch(open_broadcast());
         assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
-        app.client.dispatch(ClientCommand::SeekGroupCallReplay(Some(1000)));
+        app.client
+            .dispatch(ClientCommand::SeekGroupCallReplay(Some(1000)));
         app.client.tick();
         let state = &app.client.snapshot_ref().group_call;
         assert!(!state.stream_channels_loading && state.error.is_some());
-        assert!(state.room.as_ref().expect("room").replay_timestamp_ms.is_none());
+        assert!(
+            state
+                .room
+                .as_ref()
+                .expect("room")
+                .replay_timestamp_ms
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn refresh_fetches_the_room_again_when_the_stream_becomes_available() {
+    let mut route = None;
+    let mut app = SignedIn::new(move |data| {
+        if GetGroupCall::from_bytes(data).is_ok() {
+            return broadcast_at(route.replace(2));
+        }
+        if GetGroupCallStreamChannels::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::phone::GroupCallStreamChannels {
+                    channels: vec![types::GroupCallStreamChannel {
+                        channel: 1,
+                        scale: 0,
+                        last_timestamp_ms: 240_000,
+                    }],
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(open_broadcast());
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.error.is_some()));
+    app.client
+        .dispatch(ClientCommand::LoadGroupCallStreamChannels);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .and_then(crangram_client::ActiveGroupCall::live_edge_ms)
+            == Some(240_000)
+    }));
+    for (seek, expected) in [
+        (Some(120_000), Some(120_000)),
+        (Some(-1), Some(120_000)),
+        (Some(240_000), None),
+        (Some(250_000), None),
+        (Some(0), Some(0)),
+        (None, None),
+    ] {
+        app.client
+            .dispatch(ClientCommand::SeekGroupCallReplay(seek));
+        app.client.tick();
+        let state = &app.client.snapshot_ref().group_call;
+        assert!(state.error.is_none());
+        assert_eq!(
+            state.room.as_ref().expect("broadcast").replay_timestamp_ms,
+            expected
+        );
     }
 }
 
@@ -625,7 +698,11 @@ fn a_late_discovery_error_cannot_finish_another_visit_to_the_same_room() {
         if GetGroupCallStreamChannels::from_bytes(data).is_ok() {
             let mut count = lock(&seen);
             *count += 1;
-            return if *count == 1 { Reply::Hold } else { Reply::FlushOldestHeldError(400, "GROUPCALL_FORBIDDEN".into()) };
+            return if *count == 1 {
+                Reply::Hold
+            } else {
+                Reply::FlushOldestHeldError(400, "GROUPCALL_FORBIDDEN".into())
+            };
         }
         Reply::Silence
     });

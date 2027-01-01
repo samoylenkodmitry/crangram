@@ -1115,7 +1115,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     for (next_dc, kind) in migrate_dcs {
         match kind {
             MediaRpcKind::GetFile | MediaRpcKind::WebPart | MediaRpcKind::StreamChannels => {
-                ensure_media_link(c, next_dc)
+                ensure_media_link(c, next_dc);
             }
             MediaRpcKind::GetCdnFile => ensure_cdn_link(c, next_dc),
         }
