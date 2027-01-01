@@ -73,11 +73,48 @@ pub enum LockFailure {
     WrongPin,
 }
 
+// Keep a lease across suspension. A composition can stop before it draws the lock screen.
+#[derive(Default)]
+struct LockCapture(std::sync::Mutex<Option<cranpose_services::ScreenProtectionLease>>);
+
+impl LockCapture {
+    fn lock(&self, gate: &MutableStateFlow<LockState>) {
+        if gate.value() != LockState::Open {
+            return;
+        }
+        let lease = cranpose_services::acquire_screen_protection();
+        if gate.compare_and_set(&LockState::Open, LockState::Locked) {
+            let previous = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(lease);
+            drop(previous);
+            // A synchronous state observer may already have reopened the gate.
+            self.release_if_open(gate);
+        }
+    }
+
+    fn release_if_open(&self, gate: &MutableStateFlow<LockState>) {
+        let mut active = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if gate.value().admits_content() {
+            let lease = active.take();
+            drop(active);
+            // The platform can dispatch another lifecycle event during release.
+            drop(lease);
+        }
+    }
+}
+
 /// Shared local access state for the UI and local notifications.
 #[derive(Clone)]
 pub struct AppLock {
     state: MutableStateFlow<LockState>,
     pin_configured: MutableStateFlow<bool>,
+    capture: Arc<LockCapture>,
     _observer: Arc<LifecycleObserver>,
 }
 
@@ -87,6 +124,8 @@ impl AppLock {
         let (initial_state, has_pin) = LockState::load_pair();
         let state = MutableStateFlow::new(initial_state);
         let pin_configured = MutableStateFlow::new(has_pin);
+        let capture = Arc::new(LockCapture::default());
+        let privacy = Arc::clone(&capture);
         let gate = state.clone();
         // Capture the edge even when the renderer suspends before the next frame.
         let observer = observe_lifecycle(move |event| {
@@ -94,12 +133,13 @@ impl AppLock {
                 event.to,
                 LifecycleState::Paused | LifecycleState::Stopped | LifecycleState::Destroyed
             ) {
-                gate.compare_and_set(&LockState::Open, LockState::Locked);
+                privacy.lock(&gate);
             }
         });
         Self {
             state,
             pin_configured,
+            capture,
             _observer: Arc::new(observer),
         }
     }
@@ -131,8 +171,7 @@ impl AppLock {
 
     /// Locks immediately if the owner has enabled app lock.
     pub fn lock_now(&self) {
-        self.state
-            .compare_and_set(&LockState::Open, LockState::Locked);
+        self.capture.lock(&self.state);
     }
 
     /// Configures or changes the app-only local passcode PIN (PBKDF2-HMAC-SHA256).
@@ -162,6 +201,7 @@ impl AppLock {
             .map_err(|_| LockFailure::Storage)?;
         self.pin_configured.set(true);
         self.state.set(LockState::Open);
+        self.capture.release_if_open(&self.state);
         Ok(())
     }
 
@@ -181,6 +221,7 @@ impl AppLock {
         }
         self.state
             .compare_and_set(&LockState::Locked, LockState::Open);
+        self.capture.release_if_open(&self.state);
         Ok(())
     }
 
@@ -199,6 +240,7 @@ impl AppLock {
         storage::save_app_lock_record(&AppLockRecord::Off).map_err(|_| LockFailure::Storage)?;
         self.pin_configured.set(false);
         self.state.set(LockState::Disabled);
+        self.capture.release_if_open(&self.state);
         Ok(())
     }
 
@@ -244,6 +286,7 @@ impl AppLock {
                 });
             }
         }
+        self.capture.release_if_open(&self.state);
         Ok(())
     }
 
