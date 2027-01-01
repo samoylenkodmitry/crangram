@@ -101,6 +101,7 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
     super::push::reconcile(c);
     super::notify_settings::load_missing(c);
     super::star_reaction::load_privacy(c);
+    super::data_usage::resume(c);
     c.dialogs_loading = true;
     c.dialogs_offset_date = 0;
     c.dialogs_offset_id = 0;
@@ -2078,9 +2079,25 @@ pub(crate) fn register_extracted_media(
         extracted.chat.stable_key(),
         extracted.message.id
     );
-    if let Some(target) = extracted.auto_download.take()
-        && !downloads::preload_animation(c, &target, extracted.chat, &extracted.message)
+    let mut automatic = extracted.auto_download.take();
+    if let Some(target) = extracted.deferred_download.as_ref()
+        && let Some(crate::MessageAttachment::Video {
+            is_gif: true,
+            size_bytes,
+            ..
+        }) = extracted.message.attachment.as_ref()
+        && let Ok(bytes) = u64::try_from(*size_bytes)
+        && bytes > 0
+        && !extracted.message.protected
+        && extracted.message.ttl_seconds == 0
+        && super::data_usage::allows_transfer(c, crate::MediaUsageKind::Videos, bytes)
+        && !downloads::preload_animation(c, target, extracted.chat, &extracted.message)
+        && usize::try_from(bytes).is_ok_and(|size| size <= crate::media::MAX_FILE_BYTES)
     {
+        // Whole-file GIFs need the same document reference for manual playback.
+        automatic = Some(target.clone());
+    }
+    if let Some(target) = automatic {
         let dl_key = match target {
             crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
                 crate::storage::cloud_thumb_cache_key(

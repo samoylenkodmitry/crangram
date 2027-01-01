@@ -558,6 +558,27 @@ fn a_gif_plays_and_exports_from_the_same_parts_before_the_last_byte_arrives() {
 }
 
 #[test]
+fn roaming_skips_animation_parts_but_the_download_action_still_works() {
+    let size = 11 * PART;
+    let (asked, mut answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(history(&[(FILM, gif(size))]));
+        }
+        answer(query)
+    });
+    app.client.dispatch(ClientCommand::SetActiveNetwork(
+        crangram_client::NetworkKind::Roaming,
+    ));
+    wait_for_film(&mut app);
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    assert!(lock(&asked).is_empty());
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+    assert_each_part_once(&asked, size);
+}
+
+#[test]
 fn a_caption_edit_leaves_a_gif_paused_until_the_next_tap() {
     let bytes = history(&[(FILM, gif(11 * PART))]);
     let mut page = types::messages::Messages::from_bytes(&bytes).expect("history");
