@@ -121,6 +121,8 @@ pub struct InvoiceReview {
     pub title: String,
     /// Seller name from the payment form.
     pub seller: String,
+    /// Public payment provider identity from Telegram, when available.
+    pub provider: Option<String>,
     /// Charges and discounts.
     pub lines: Vec<PriceLine>,
     /// Price before variable shipping.

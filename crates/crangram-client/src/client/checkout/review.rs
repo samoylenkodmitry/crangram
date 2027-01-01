@@ -81,21 +81,51 @@ pub(in crate::client) fn gift_form(
     (total == expected && total > 0).then_some(form.form_id)
 }
 
+fn bot_name(users: &[enums::User], id: i64) -> Option<String> {
+    if id <= 0 {
+        return None;
+    }
+    users.iter().find_map(|user| {
+        let enums::User::User(u) = user else {
+            return None;
+        };
+        if u.id != id || !u.bot || u.deleted || u.fake || u.scam {
+            return None;
+        }
+        u.username
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("@{s}"))
+            .or_else(|| {
+                u.first_name
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                    .cloned()
+            })
+    })
+}
+
 pub(super) fn form(
     bytes: &[u8],
     offer: &InvoiceOffer,
     post: Option<super::Publisher<'_>>,
 ) -> Option<(InvoiceReview, Option<i64>)> {
     use enums::payments::PaymentForm;
-    let (invoice, title, bot, users, mut form_id) = match PaymentForm::from_bytes(bytes).ok()? {
-        PaymentForm::PaymentForm(f) if f.invoice.currency != "XTR" => {
-            (f.invoice, f.title, f.bot_id, f.users, None)
-        }
-        PaymentForm::Stars(f) if f.invoice.currency == "XTR" => {
-            (f.invoice, f.title, f.bot_id, f.users, Some(f.form_id))
-        }
-        _ => return None,
-    };
+    let (invoice, title, bot, users, provider_id, mut form_id) =
+        match PaymentForm::from_bytes(bytes).ok()? {
+            PaymentForm::PaymentForm(f) if f.invoice.currency != "XTR" => (
+                f.invoice,
+                f.title,
+                f.bot_id,
+                f.users,
+                Some(f.provider_id),
+                None,
+            ),
+            PaymentForm::Stars(f) if f.invoice.currency == "XTR" => {
+                (f.invoice, f.title, f.bot_id, f.users, None, Some(f.form_id))
+            }
+            _ => return None,
+        };
     let channel = match post {
         Some(super::Publisher::Channel(name)) => Some(name),
         Some(super::Publisher::Bot(id)) if id != bot => return None,
@@ -115,24 +145,8 @@ pub(super) fn form(
     if total != offer.amount || total <= 0 {
         return None;
     }
-    let seller = users.iter().find_map(|user| {
-        let enums::User::User(u) = user else {
-            return None;
-        };
-        if u.id != bot || !u.bot || u.deleted || u.fake || u.scam {
-            return None;
-        }
-        u.username
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| format!("@{s}"))
-            .or_else(|| {
-                u.first_name
-                    .as_ref()
-                    .filter(|s| !s.trim().is_empty())
-                    .cloned()
-            })
-    });
+    let seller = bot_name(&users, bot);
+    let provider = provider_id.and_then(|id| bot_name(&users, id));
     let seller = channel.map(str::to_owned).or(seller);
     let title = if post.is_some() && title.trim().is_empty() {
         "Paid media".into()
@@ -162,6 +176,7 @@ pub(super) fn form(
             offer: offer.clone(),
             title,
             seller: seller.unwrap_or_else(|| format!("Bot {bot}")),
+            provider,
             lines,
             subtotal: price(&offer.currency, total)?,
             fields,

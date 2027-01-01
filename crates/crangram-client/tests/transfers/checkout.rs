@@ -57,6 +57,13 @@ fn line(label: &str, amount: i64) -> types::LabeledPrice {
 }
 
 fn form(amount: i64) -> Reply {
+    form_with_provider(
+        amount,
+        sample_bot_user(909, 9009, "Payments", "payments_bot"),
+    )
+}
+
+fn form_with_provider(amount: i64, provider: enums::User) -> Reply {
     let mut invoice = sample_invoice("USD");
     invoice.prices = vec![line("Book", amount), line("Discount", -25)];
     invoice.email_requested = true;
@@ -88,7 +95,10 @@ fn form(amount: i64) -> Reply {
                 id: "secret-card".into(),
                 title: "Saved card".into(),
             }]),
-            users: vec![sample_bot_user(901, 9001, "Book store", "books_bot")],
+            users: vec![
+                provider,
+                sample_bot_user(901, 9001, "Book store", "books_bot"),
+            ],
         }
         .to_bytes(),
     )
@@ -147,6 +157,44 @@ fn validate(app: &mut SignedIn, session: u64, country: &str) {
     assert!(!format!("{command:?}").contains("delivery@example"));
     app.client.dispatch(command);
     app.client.tick();
+}
+
+#[test]
+fn a_different_or_flagged_account_cannot_name_the_payment_provider() {
+    let mut flagged = sample_bot_user(909, 9009, "Payments", "flagged_bot");
+    if let enums::User::User(user) = &mut flagged {
+        user.scam = true;
+    }
+    for provider in [
+        flagged,
+        sample_bot_user(908, 9008, "Other", "unrelated_bot"),
+    ] {
+        let mut form = Some(form_with_provider(150, provider));
+        let mut app = SignedIn::new(move |query| {
+            if messages::GetHistory::from_bytes(query).is_ok() {
+                return Reply::Result(offer("USD"));
+            }
+            if payments::GetPaymentForm::from_bytes(query).is_ok() {
+                return form.take().expect("one form");
+            }
+            assert!(payments::ValidateRequestedInfo::from_bytes(query).is_err());
+            assert!(payments::SendPaymentForm::from_bytes(query).is_err());
+            Reply::Silence
+        });
+        assert!(app.tick_until(|c| !c.snapshot_ref().bot_inline_keyboards.is_empty()));
+        open(&mut app);
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .bot_chat
+                .checkout
+                .as_ref()
+                .is_some_and(|v| matches!(v.status, CheckoutStatus::Review(_)))
+        }));
+        let review = ready(&app);
+        assert_eq!(review.seller, "@books_bot");
+        assert_eq!(review.provider, None);
+        assert_eq!(review.provider_fields, [ContactField::Email]);
+    }
 }
 
 #[test]
@@ -226,6 +274,7 @@ fn a_shipping_quote_is_scoped_to_the_current_invoice_and_consent() {
         .session;
     let review = ready(&app);
     assert_eq!(review.seller, "@books_bot");
+    assert_eq!(review.provider.as_deref(), Some("@payments_bot"));
     assert_eq!(review.subtotal, "1.25 USD");
     assert_eq!(review.lines[1].price, "-0.25 USD");
     assert_eq!(review.provider_fields, [ContactField::Email]);

@@ -104,6 +104,9 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
         }
         CheckoutStatus::Review(order) => {
             Detail(format!("{} · {}", order.title, order.seller), palette);
+            if let Some(provider) = &order.provider {
+                Detail(format!("Payment provider · {provider}"), palette);
+            }
             if order.recurring {
                 Detail("Recurring payment".into(), palette);
             }
@@ -218,7 +221,8 @@ fn Delivery(
                 for field in &order.provider_fields {
                     Detail(
                         format!(
-                            "The payment provider may receive your {}.",
+                            "{} may receive your {}.",
+                            order.provider.as_deref().unwrap_or("The payment provider"),
                             field_spec(*field).0.to_lowercase()
                         ),
                         palette,
