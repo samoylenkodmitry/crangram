@@ -54,8 +54,17 @@ pub(crate) struct ActiveVideo {
     pub(crate) duration_secs: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AudioTransport {
+    Loading,
+    Playing,
+    Paused,
+    Failed,
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct ActiveAudio {
+    pub(crate) transport: AudioTransport,
     pub(crate) stream: MediaStream,
     pub(crate) title: String,
     pub(crate) performer: Option<String>,
@@ -731,7 +740,9 @@ impl MediaPlayerViewModel {
         let mut next = self.state.value();
         next.pending = None;
         let active = next.active_audio.as_ref();
-        if active.is_some_and(|audio| audio.stream.is_of(chat, message_id)) {
+        if active.is_some_and(|audio| {
+            audio.stream.is_of(chat, message_id) && audio.transport != AudioTransport::Failed
+        }) {
             next.audio_toggle_nonce = next.audio_toggle_nonce.wrapping_add(1);
             self.state.set(next);
             return;
@@ -739,19 +750,21 @@ impl MediaPlayerViewModel {
         let mime_type = playable_mime(&req.mime_type, &req.title);
         next.active_round = None;
         if mime_type != OGG_MIME {
-            let playlist = self.collect_chat_audio_tracks(chat, &req, &mime_type);
-            let seed = (message_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 1;
-            next.audio_queue
-                .load_playlist(playlist, chat, message_id, seed);
-            self.persist_audio_queue(&next.audio_queue);
-            next.audio_toggle_nonce = 0;
-            next.active_audio = Some(ActiveAudio {
-                stream: self.stream(chat, message_id, req.size_bytes),
+            let track = AudioQueueTrack {
+                chat,
+                message_id,
                 title: req.title,
                 performer: req.performer,
                 mime_type,
+                size_bytes: req.size_bytes,
                 duration_secs: req.duration_secs,
-            });
+            };
+            // A voice note or a restart can leave only part of the saved playlist on screen.
+            if next.audio_queue.current() != Some(&track) {
+                let playlist = self.collect_chat_audio_tracks(&track);
+                next.audio_queue.start_playlist(playlist, chat, message_id);
+            }
+            self.activate_queue_track(&mut next, track);
         } else if req.downloaded {
             next.active_audio = None;
             toggle_voice(&self.telegram, chat, message_id);
@@ -789,6 +802,31 @@ impl MediaPlayerViewModel {
         }
         self.telegram
             .dispatch(ClientCommand::OpenAudioSource { chat, message_id });
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_audio_transport(&self, stream: &MediaStream, transport: AudioTransport) {
+        let mut next = self.state.value();
+        if let Some(active) = &mut next.active_audio
+            && active.stream == *stream
+            && active.transport != transport
+        {
+            active.transport = transport;
+            self.state.set(next);
+        }
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_audio_ended(&self, stream: &MediaStream) {
+        if self
+            .state
+            .value()
+            .active_audio
+            .as_ref()
+            .is_some_and(|active| active.stream == *stream)
+        {
+            self.on_audio_next(AudioStepTrigger::AutoEnd);
+        }
     }
 
     pub(crate) fn on_audio_next(&self, trigger: AudioStepTrigger) {
@@ -902,6 +940,7 @@ impl MediaPlayerViewModel {
             duration_secs: track.duration_secs,
         });
         next.active_audio = Some(ActiveAudio {
+            transport: AudioTransport::Loading,
             stream,
             title: track.title,
             performer: track.performer,
@@ -910,53 +949,54 @@ impl MediaPlayerViewModel {
         });
     }
 
-    fn collect_chat_audio_tracks(
-        &self,
-        chat: ChatId,
-        clicked: &AudioPlayRequest,
-        clicked_mime: &str,
-    ) -> Vec<AudioQueueTrack> {
-        let mut tracks = Vec::new();
+    fn collect_chat_audio_tracks(&self, clicked: &AudioQueueTrack) -> Vec<AudioQueueTrack> {
+        let chat = clicked.chat;
         let messages = self.telegram.messages().value();
-        if messages.source == Some(chat) {
-            for msg in messages.active_messages.iter() {
-                if let Some(MessageAttachment::Audio {
-                    title,
-                    performer,
-                    mime_type,
-                    duration_secs,
-                    size_bytes,
-                    ..
-                }) = &msg.attachment
-                {
-                    let mime = playable_mime(mime_type, title);
-                    if mime != OGG_MIME {
-                        tracks.push(AudioQueueTrack {
-                            chat,
-                            message_id: msg.id,
-                            title: title.clone(),
-                            performer: performer.clone(),
-                            mime_type: mime,
-                            size_bytes: *size_bytes,
-                            duration_secs: *duration_secs,
-                        });
-                    }
+        let discussion = self.telegram.discussion().value();
+        let rows: &[ChatMessage] = if let Some(thread) = discussion.as_deref().filter(|thread| {
+            thread.group_chat == Some(chat)
+                && thread
+                    .messages
+                    .iter()
+                    .any(|msg| msg.id == clicked.message_id)
+        }) {
+            &thread.messages
+        } else if messages.source == Some(chat) {
+            &messages.active_messages
+        } else {
+            &[]
+        };
+        let mut tracks = Vec::new();
+        for msg in rows {
+            if msg.id == clicked.message_id {
+                tracks.push(clicked.clone());
+                continue;
+            }
+            if let Some(MessageAttachment::Audio {
+                title,
+                performer,
+                mime_type,
+                duration_secs,
+                size_bytes,
+                ..
+            }) = &msg.attachment
+            {
+                let mime = playable_mime(mime_type, title);
+                if mime != OGG_MIME {
+                    tracks.push(AudioQueueTrack {
+                        chat,
+                        message_id: msg.id,
+                        title: title.clone(),
+                        performer: performer.clone(),
+                        mime_type: mime,
+                        size_bytes: *size_bytes,
+                        duration_secs: *duration_secs,
+                    });
                 }
             }
         }
-        if !tracks
-            .iter()
-            .any(|t| t.chat == chat && t.message_id == clicked.message_id)
-        {
-            tracks.push(AudioQueueTrack {
-                chat,
-                message_id: clicked.message_id,
-                title: clicked.title.clone(),
-                performer: clicked.performer.clone(),
-                mime_type: clicked_mime.to_owned(),
-                size_bytes: clicked.size_bytes,
-                duration_secs: clicked.duration_secs,
-            });
+        if !tracks.iter().any(|t| t.message_id == clicked.message_id) {
+            tracks.push(clicked.clone());
         }
         tracks
     }

@@ -30,7 +30,9 @@ use crate::{
     icons::{IconButtonSpec, IconKind, MorphingIcon, VectorIcon, VectorIconButton},
     media_player::{InlineGifSurface, InlineRoundVideoSurface, NOTE_SIZE},
     motion::colour_shift,
-    presentation::{AudioPlayRequest, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
+    presentation::{
+        AudioPlayRequest, AudioTransport, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest,
+    },
     theme::{CrangramPalette, link_style, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, InputFieldSpec, PillButton, StyledTextField,
@@ -691,10 +693,16 @@ pub(crate) fn AudioAttachment(
     } else {
         None
     };
-    let is_active = media_state
+    let transport = media_state
         .active_audio
         .as_ref()
-        .is_some_and(|audio| audio.stream.is_of(chat, message_id));
+        .filter(|audio| audio.stream.is_of(chat, message_id))
+        .map(|audio| audio.transport);
+    let is_active = transport.is_some();
+    let show_pause = matches!(
+        transport,
+        Some(AudioTransport::Playing | AudioTransport::Loading)
+    );
 
     let card_bg = if data.outgoing {
         palette.bubble_out_doc_bg
@@ -711,12 +719,25 @@ pub(crate) fn AudioAttachment(
     let status_suffix = match percent {
         Some(percent) => format!(" · {percent} %"),
         None if busy || data.downloading => " · Loading…".to_owned(),
-        None if is_active => " · Playing".to_owned(),
-        None => String::new(),
+        None => match transport {
+            Some(AudioTransport::Playing) => " · Playing",
+            Some(AudioTransport::Paused) => " · Paused",
+            Some(AudioTransport::Loading) => " · Loading…",
+            Some(AudioTransport::Failed) => " · Tap to retry",
+            None => "",
+        }
+        .to_owned(),
     };
     let sub = match data.performer.as_deref() {
         Some(artist) => format!("{artist} · {dur_str} · {size_str}{status_suffix}"),
         None => format!("{dur_str} · {size_str}{status_suffix}"),
+    };
+    let action = match transport {
+        Some(AudioTransport::Playing | AudioTransport::Loading) => "Pause",
+        Some(AudioTransport::Failed) => "Retry",
+        Some(AudioTransport::Paused) => "Resume",
+        None if busy => "Loading",
+        None => "Play",
     };
     let tap_req = AudioPlayRequest {
         chat,
@@ -735,6 +756,7 @@ pub(crate) fn AudioAttachment(
             .background(card_bg)
             .rounded_corners(10.0)
             .test_tag(format!("audio-card-{message_id}"))
+            .content_description(format!("{action} {}", data.title))
             .clickable(move |_: Point| {
                 if !busy {
                     media_vm.get().on_play_audio(tap_req.clone());
@@ -760,7 +782,7 @@ pub(crate) fn AudioAttachment(
                         );
                     } else {
                         MorphingIcon(
-                            if is_active {
+                            if show_pause {
                                 IconKind::Pause
                             } else {
                                 IconKind::Play

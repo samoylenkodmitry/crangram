@@ -138,8 +138,8 @@ pub(crate) use media_editor_view_model::{
     summary_badge as media_editor_summary_badge,
 };
 pub(crate) use media_player_view_model::{
-    ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
-    VideoDisplayMode, VideoPlayRequest, VideoRotation,
+    ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, AudioTransport,
+    MediaPlayerViewModel, VideoDisplayMode, VideoPlayRequest, VideoRotation,
 };
 #[cfg(feature = "video")]
 pub(crate) use media_player_view_model::{VideoCursor, VideoQualityChoice};

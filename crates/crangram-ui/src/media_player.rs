@@ -42,8 +42,8 @@ use cranpose::{
 use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
 use cranpose_services::{
-    AudioRole, MediaItem, PlayerState, TrackSelectionParameters, TrackType, rememberPlayerError,
-    rememberPlayerState,
+    AudioRole, MediaItem, Player, PlayerEvent, PlayerState, TrackSelectionParameters, TrackType,
+    rememberPlayerError, rememberPlayerEvents, rememberPlayerState,
 };
 use cranpose_services::{
     MediaArtwork, MediaCommand, MediaMetadata, acquire_background_work, rememberMediaCommands,
@@ -52,7 +52,7 @@ use cranpose_services::{
 pub(crate) use round_video::{InlineRoundVideoSurface, NOTE_SIZE, RoundVideoHost};
 
 #[cfg(feature = "video")]
-use crate::presentation::{VideoCursor, VideoQualityChoice};
+use crate::presentation::{AudioTransport, VideoCursor, VideoQualityChoice};
 #[cfg(not(feature = "video"))]
 use crate::{icons::VectorIcon, widgets::format_duration};
 use crate::{
@@ -162,10 +162,11 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
     let Some(audio) = state.active_audio else {
         return;
     };
-    let embedded_artwork = rememberMutableStateOf(|| Option::<MediaArtwork>::None);
+    let embedded_artwork = rememberKeyed(audio.stream.clone(), |_| {
+        mutableStateOf(None::<MediaArtwork>)
+    });
     let probe_audio = audio.clone();
     LaunchedEffect(audio.stream.clone(), async move |_| {
-        embedded_artwork.set(None);
         let fallback =
             build_audio_metadata(&probe_audio, crate::audio_artwork::default_audio_artwork());
         set_media_metadata(fallback);
@@ -216,11 +217,9 @@ fn GlobalAudioBarContent(
     let duration = seconds(audio.duration_secs);
     let initial_metadata =
         build_audio_metadata(&audio, crate::audio_artwork::default_audio_artwork());
-    PlayMedia(
-        player.clone(),
-        rememberStreamItem(&audio.stream, &audio.mime_type).with_metadata(initial_metadata),
-        MediaPlayback::Once,
-    );
+    let item = rememberStreamItem(&audio.stream, &audio.mime_type).with_metadata(initial_metadata);
+    ObserveAudioTransport(player.clone(), &audio, &item, media_vm);
+    PlayMedia(player.clone(), item, MediaPlayback::Once);
     let play_pause = rememberPlayPauseButtonState(&player);
     let playback_state = rememberPlayerState(&player).value();
     // Re-publish embedded artwork once the player opens so PlayMedia's initial fallback
@@ -243,11 +242,6 @@ fn GlobalAudioBarContent(
             play_pause.on_click();
         }
     });
-    LaunchedEffect((audio.stream.clone(), playback_state), async move |_| {
-        if playback_state == PlayerState::Ended {
-            media_vm.get().on_audio_next(AudioStepTrigger::AutoEnd);
-        }
-    });
     Column(
         audio_bar_modifier(&audio, media_vm, palette),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
@@ -264,6 +258,50 @@ fn GlobalAudioBarContent(
             );
         },
     );
+}
+
+#[cfg(feature = "video")]
+#[composable]
+fn ObserveAudioTransport(
+    player: Player,
+    audio: &ActiveAudio,
+    item: &MediaItem,
+    media_vm: Handle<MediaPlayerViewModel>,
+) {
+    let stream = audio.stream.clone();
+    let source = item.source.clone();
+    let events = rememberPlayerEvents(&player);
+    // The same player serves consecutive tracks. An old Ended snapshot must never
+    // advance a new source, including a replay of the same Telegram message.
+    CollectEvents(events, (player.id(), stream.clone()), move |event| {
+        if !matches!(
+            event,
+            PlayerEvent::PlaybackStateChanged(_)
+                | PlayerEvent::IsPlayingChanged(_)
+                | PlayerEvent::PlayWhenReadyChanged(_)
+                | PlayerEvent::Error(_)
+        ) || player.current_media_item().and_then(|it| it.source) != source
+        {
+            return;
+        }
+        let state = player.playback_state();
+        if state == PlayerState::Ended {
+            if matches!(event, PlayerEvent::PlaybackStateChanged(PlayerState::Ended)) {
+                media_vm.get().on_audio_ended(&stream);
+            }
+            return;
+        }
+        let transport = if player.player_error().is_some() {
+            AudioTransport::Failed
+        } else if player.is_playing() {
+            AudioTransport::Playing
+        } else if player.play_when_ready() {
+            AudioTransport::Loading
+        } else {
+            AudioTransport::Paused
+        };
+        media_vm.get().on_audio_transport(&stream, transport);
+    });
 }
 
 fn audio_bar_modifier(

@@ -260,7 +260,7 @@ fn shared_track_uses_a_readable_label_and_requests_playback() {
     robot.find_by_text("Learning Rust").assert_exists();
     assert!(robot.find_by_tag("shared-item-1").click());
     robot.wait_for_idle();
-    let plays = |command: &ClientCommand| matches!(command, ClientCommand::StreamMedia(stream) if stream.is_of(CHAT, 1));
+    let plays = |command: &ClientCommand| matches!(command, ClientCommand::PlayQueueTrack { stream, .. } if stream.is_of(CHAT, 1));
     assert!(commands.borrow().iter().any(plays));
 }
 

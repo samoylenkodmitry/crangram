@@ -120,6 +120,10 @@ pub(in crate::client) fn play(
     stream: crate::MediaStream,
     duration_secs: i32,
 ) {
+    if c.voice_player.state().is_some() {
+        c.voice_player.stop(&mut c.audio);
+        c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
+    }
     let chat = stream.chat();
     let id = stream.message_id();
     if chat.is_secret() || id <= 0 || cloud_message(c, chat, id).is_some() {

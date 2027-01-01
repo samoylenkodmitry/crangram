@@ -479,7 +479,7 @@ fn comment_media_cards_render_and_play_files_and_reply() {
     disc.messages.push(audio_comment);
 
     let mut robot = render(snapshot, move |cmd| match cmd {
-        ClientCommand::StreamMedia(stream) => {
+        ClientCommand::PlayQueueTrack { stream, .. } => {
             play_sink
                 .borrow_mut()
                 .push((stream.chat(), stream.message_id()));

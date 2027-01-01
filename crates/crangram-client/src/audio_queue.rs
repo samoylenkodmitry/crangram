@@ -150,6 +150,12 @@ impl AudioQueueState {
             .collect()
     }
 
+    /// Starts a new playlist with a fresh order if shuffle is enabled.
+    pub fn start_playlist(&mut self, tracks: Vec<AudioQueueTrack>, chat: ChatId, message_id: i64) {
+        let seed = self.shuffle_seed(self.shuffle);
+        self.load_playlist(tracks, chat, message_id, seed);
+    }
+
     /// Replaces the queue with `tracks` (capped and deduplicated) and selects `(chat, message_id)`.
     pub fn load_playlist(
         &mut self,
@@ -265,13 +271,16 @@ impl AudioQueueState {
 
     /// Toggle shuffle with a fresh permutation each time it is enabled.
     pub fn change_shuffle(&mut self) {
+        self.toggle_shuffle(self.shuffle_seed(!self.shuffle));
+    }
+
+    fn shuffle_seed(&self, randomize: bool) -> u64 {
         let mut bytes = [0_u8; size_of::<u64>()];
-        let seed = if !self.shuffle && cranpose_services::fill_random(&mut bytes).is_ok() {
+        if randomize && cranpose_services::fill_random(&mut bytes).is_ok() {
             u64::from_ne_bytes(bytes)
         } else {
             account_seed(self)
-        };
-        self.toggle_shuffle(seed);
+        }
     }
 
     /// Toggles shuffle mode and computes a deterministic permutation keeping the active track first.
