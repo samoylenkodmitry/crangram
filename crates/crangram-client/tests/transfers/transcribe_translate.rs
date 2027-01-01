@@ -1021,7 +1021,11 @@ fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
         chat: private_chat,
         text: "Shared to Bob".into(),
     });
-    assert!(app.tick_until(|_| lock(&sent_messages).len() == 2));
+    app.client.dispatch(ClientCommand::SendSharedText {
+        chat: ChatId::User(crate::support::ACCOUNT),
+        text: "Shared to myself".into(),
+    });
+    assert!(app.tick_until(|_| lock(&sent_messages).len() == 3));
 
     let sent = lock(&sent_messages).clone();
     let sent_forum = &sent[0];
@@ -1036,6 +1040,12 @@ fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
         sent_forum.reply_to
     );
     assert!(sent_forum.effect.is_none());
+
+    let saved = &sent[2];
+    assert!(matches!(saved.peer, enums::InputPeer::Self_(_)));
+    assert_eq!(saved.message, "Shared to myself");
+    assert!(!saved.clear_draft);
+    assert!(saved.reply_to.is_none());
 
     let sent_private = &sent[1];
     assert_eq!(sent_private.message, "Shared to Bob");

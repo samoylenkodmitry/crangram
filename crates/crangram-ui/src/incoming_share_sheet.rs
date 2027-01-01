@@ -1,11 +1,14 @@
 //! Native shares require a recipient review before dispatch.
+use std::sync::Arc;
+
 use crangram_client::{ChatId, DialogSummary};
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, CollectEvents, Column, ColumnSpec, LinearArrangement, Modifier,
-        Point, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, remember,
+        Alignment, Box, BoxSpec, CollectEvents, Column, ColumnSpec, LaunchedEffect, LazyColumn,
+        LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Point, Row, RowSpec,
+        ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        remember, rememberLazyListState,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -17,12 +20,16 @@ use crate::{
     data::{AppServices, SharedItem},
     drop_handler::DropDispatchGate,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
-    presentation::{IncomingShareViewModel, ShareReview, share_available},
+    presentation::{
+        IncomingShareViewModel, ShareReview, share_available, share_recipient_label,
+        share_saved_chat,
+    },
     quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec,
-        PillButton, StyledTextField, glass_modal_modifier, single_line_options,
+        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, GlassHairline,
+        InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField, glass_modal_modifier,
+        single_line_options,
     },
 };
 
@@ -46,6 +53,10 @@ pub(crate) fn IncomingShareSlot(
         if count == 0 {
             return;
         }
+        if let Some(text) = review.editing_text() {
+            EditSharedText(vm, text, palette);
+            return;
+        }
         if review.destination.is_some() {
             ReviewDialog(vm, review, palette);
             return;
@@ -59,7 +70,10 @@ pub(crate) fn IncomingShareSlot(
                 .map(SharedItem::label)
                 .unwrap_or_default()
         };
-        DestinationPicker(services, vm, palette, summary);
+        let changing = review.changing_recipient();
+        cranpose::prelude::key(changing, || {
+            DestinationPicker(services, vm, palette, summary, changing)
+        });
     });
 }
 
@@ -69,6 +83,7 @@ fn DestinationPicker(
     vm: Handle<IncomingShareViewModel>,
     palette: CrangramPalette,
     summary: String,
+    changing: bool,
 ) {
     let dialogs = services
         .get()
@@ -76,44 +91,44 @@ fn DestinationPicker(
         .dialogs()
         .collectAsStateWithLifecycle()
         .get();
+    let owner = services
+        .get()
+        .telegram
+        .accounts()
+        .collectAsStateWithLifecycle()
+        .read(|a| a.active_account);
     let self_id = services
         .get()
         .telegram
         .profile()
         .collectAsStateWithLifecycle()
-        .read(|p| p.as_ref().map(|me| ChatId::User(me.user_id)));
-
-    let mut targets: Vec<DialogSummary> = dialogs
-        .dialogs
-        .iter()
-        .filter(|d| share_available(d))
-        .cloned()
-        .collect();
-    if let Some(me) = self_id {
-        targets.sort_by_key(|d| i32::from(d.id != me));
-    }
-
+        .read(|profile| share_saved_chat(owner, profile.as_ref()));
+    let targets = Arc::clone(&dialogs.dialogs);
     let on_close = Callback::new(move || vm.get().on_cancel());
     let query = remember(|| TextFieldState::new("")).with(|s| *s);
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
-
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let targets = targets.clone();
         let summary = summary.clone();
         let on_close = on_close.clone();
         LiquidTheme(palette.liquid_theme(), move || {
             let filter = query.text().trim().trim_start_matches('@').to_lowercase();
-            let filtered: Vec<DialogSummary> = targets
+            let saved = self_id.filter(|&chat| {
+                DialogSummary::SAVED.to_lowercase().contains(&filter)
+                    || targets
+                        .iter()
+                        .any(|d| d.id == chat && matches_query(d, &filter))
+            });
+            let filtered: Arc<[usize]> = targets
                 .iter()
-                .filter(|d| {
-                    filter.is_empty()
-                        || d.title.to_lowercase().contains(&filter)
-                        || d.username
-                            .as_deref()
-                            .is_some_and(|u| u.to_lowercase().contains(&filter))
+                .enumerate()
+                .filter_map(|(index, dialog)| {
+                    (Some(dialog.id) != self_id
+                        && share_available(dialog)
+                        && matches_query(dialog, &filter))
+                    .then_some(index)
                 })
-                .cloned()
                 .collect();
+            let targets = Arc::clone(&targets);
             let close_hdr = on_close.clone();
             let close_cancel = on_close.clone();
             let summary_hdr = summary.clone();
@@ -140,7 +155,7 @@ fn DestinationPicker(
                             let c = close_btn.clone();
                             Text(
                                 "Share to CranGram",
-                                Modifier::empty(),
+                                Modifier::empty().weight(1.0).heading(),
                                 text_style(16.0, FontWeight::BOLD, palette.text_primary),
                             );
                             VectorIconButtonWithModifier(
@@ -161,108 +176,28 @@ fn DestinationPicker(
                         text_style(12.5, FontWeight::MEDIUM, palette.accent_text),
                         single_line_options(),
                     );
+                    let focus = remember(FocusRef::new).with(Clone::clone);
                     StyledTextField(
                         query,
-                        InputFieldSpec::single_line("Search destination chat…"),
+                        InputFieldSpec::single_line("Search destination chat…")
+                            .with_focus(focus.clone()),
                         Modifier::empty()
                             .fill_max_width()
                             .test_tag("incoming-share-search"),
                         palette,
                     );
+                    if changing {
+                        LaunchedEffect((), async move |_| {
+                            focus.request_focus();
+                        });
+                    }
                     GlassHairline(palette, 0.0, 0.0);
 
-                    let rows = filtered.clone();
-                    Box(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .weight(1.0)
-                            .clip_to_bounds(),
-                        BoxSpec::new(),
-                        move || {
-                            let rows_col = rows.clone();
-                            Column(
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .vertical_scroll(scroll, false)
-                                    .padding_each(0.0, 0.0, 10.0, 0.0),
-                                ColumnSpec::new()
-                                    .vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
-                                move || {
-                                    if rows_col.is_empty() {
-                                        Text(
-                                            "No writable chats match your search.",
-                                            Modifier::empty().padding_symmetric(6.0, 12.0),
-                                            text_style(
-                                                13.0,
-                                                FontWeight::NORMAL,
-                                                palette.text_muted,
-                                            ),
-                                        );
-                                    }
-                                    for chat in &rows_col {
-                                        let chat_id = chat.id;
-                                        let title = chat.title.clone();
-                                        let avatar_bytes = chat.avatar_bytes.clone();
-                                        let color_idx = chat.avatar_color;
-                                        Row(
-                                            Modifier::empty()
-                                                .fill_max_width()
-                                                .background(palette.surface)
-                                                .rounded_corners(14.0)
-                                                .clickable(move |_: Point| {
-                                                    vm.get().on_select(chat_id);
-                                                })
-                                                .padding_symmetric(10.0, 8.0)
-                                                .test_tag(format!(
-                                                    "incoming-share-target-{}",
-                                                    chat_id.stable_key()
-                                                )),
-                                            RowSpec::new()
-                                                .horizontal_arrangement(
-                                                    LinearArrangement::SpacedBy(10.0),
-                                                )
-                                                .vertical_alignment(
-                                                    VerticalAlignment::CenterVertically,
-                                                ),
-                                            move || {
-                                                Avatar(
-                                                    title.clone(),
-                                                    AvatarSpec {
-                                                        color_index: color_idx,
-                                                        size: 36.0,
-                                                        online: false,
-                                                        is_secret: chat_id.is_secret(),
-                                                        ring_color: palette.surface,
-                                                        cache_key: Some(format!(
-                                                            "avatar-share-{}",
-                                                            chat_id.stable_key()
-                                                        )),
-                                                        image_bytes: avatar_bytes.clone(),
-                                                    },
-                                                    palette,
-                                                );
-                                                TextWithOptions(
-                                                    title.clone(),
-                                                    Modifier::empty().weight(1.0),
-                                                    text_style(
-                                                        14.0,
-                                                        FontWeight::SEMI_BOLD,
-                                                        palette.text_primary,
-                                                    ),
-                                                    single_line_options(),
-                                                );
-                                            },
-                                        );
-                                    }
-                                },
-                            );
-                            CrangramVerticalScrollbar(
-                                scroll,
-                                palette,
-                                Modifier::empty().align(Alignment::CENTER_END),
-                            );
-                        },
-                    );
+                    let rows = Arc::clone(&filtered);
+                    let dialogs = Arc::clone(&targets);
+                    cranpose::prelude::key(filter.as_str(), || {
+                        RecipientList(dialogs, rows, saved, vm, palette);
+                    });
                     let cancel_row = close_cancel.clone();
                     Row(
                         Modifier::empty().fill_max_width(),
@@ -310,14 +245,29 @@ fn ReviewDialog(vm: Handle<IncomingShareViewModel>, review: ShareReview, palette
                 .test_tag("incoming-share-review"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                 move || {
-                    TextWithOptions(
+                    let focus = remember(FocusRef::new).with(Clone::clone);
+                    Text(
                         title.clone(),
                         Modifier::empty()
                             .fill_max_width()
-                            .test_tag("incoming-share-recipient"),
+                            .heading()
+                            .test_tag("incoming-share-recipient")
+                            .focus_requester(focus.as_requester())
+                            .focusable(),
                         text_style(17.0, FontWeight::BOLD, palette.text_primary),
-                        single_line_options(),
                     );
+                    LaunchedEffect((), async move |_| {
+                        focus.request_focus();
+                    });
+                    if review.waiting_count() > 0 {
+                        Text(
+                            "New items will open in a separate review.",
+                            Modifier::empty()
+                                .test_tag("incoming-share-waiting")
+                                .live_region(cranpose::LiveRegionMode::Polite),
+                            text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                        );
+                    }
                     let rows = review.clone();
                     Column(
                         Modifier::empty()
@@ -331,12 +281,65 @@ fn ReviewDialog(vm: Handle<IncomingShareViewModel>, review: ShareReview, palette
                                 if index > 0 {
                                     GlassHairline(palette, 0.0, 0.0);
                                 }
-                                Text(
-                                    item.label(),
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag(format!("incoming-share-item-{index}")),
-                                    text_style(14.0, FontWeight::NORMAL, palette.text_primary),
+                                let can_edit = !rows.sending && matches!(item, SharedItem::Text(_));
+                                let rows_failed = rows.error.is_some();
+                                let can_remove = !rows.sending && rows.items().len() > 1;
+                                let label = item.label();
+                                Row(
+                                    Modifier::empty().fill_max_width(),
+                                    RowSpec::new()
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        Text(
+                                            label.clone(),
+                                            Modifier::empty()
+                                                .weight(1.0)
+                                                .test_tag(format!("incoming-share-item-{index}")),
+                                            text_style(
+                                                14.0,
+                                                FontWeight::NORMAL,
+                                                palette.text_primary,
+                                            ),
+                                        );
+                                        if can_edit {
+                                            VectorIconButtonWithModifier(
+                                                IconKind::Edit,
+                                                IconButtonSpec::round(
+                                                    palette.surface,
+                                                    palette.accent_text,
+                                                    36.0,
+                                                ),
+                                                Modifier::empty()
+                                                    .test_tag(format!(
+                                                        "incoming-share-edit-{index}"
+                                                    ))
+                                                    .content_description(format!(
+                                                        "Edit shared text {}",
+                                                        index + 1
+                                                    )),
+                                                move || vm.get().on_edit(index),
+                                            );
+                                        }
+                                        if can_remove && !(index == 0 && rows_failed) {
+                                            VectorIconButtonWithModifier(
+                                                IconKind::Close,
+                                                IconButtonSpec::round(
+                                                    palette.surface,
+                                                    palette.text_secondary,
+                                                    36.0,
+                                                ),
+                                                Modifier::empty()
+                                                    .test_tag(format!(
+                                                        "incoming-share-drop-{index}"
+                                                    ))
+                                                    .content_description(format!(
+                                                        "Remove item {}",
+                                                        index + 1
+                                                    )),
+                                                move || vm.get().on_remove(index),
+                                            );
+                                        }
+                                    },
                                 );
                             }
                         },
@@ -388,7 +391,7 @@ fn ReviewDialog(vm: Handle<IncomingShareViewModel>, review: ShareReview, palette
                                         palette.surface,
                                         palette.danger_red,
                                         Modifier::empty().test_tag("incoming-share-remove"),
-                                        move || vm.get().on_remove_failed(),
+                                        move || vm.get().on_remove(0),
                                     );
                                 }
                                 PillButton(
@@ -409,4 +412,196 @@ fn ReviewDialog(vm: Handle<IncomingShareViewModel>, review: ShareReview, palette
             );
         });
     });
+}
+
+#[composable]
+fn EditSharedText(vm: Handle<IncomingShareViewModel>, text: &str, palette: CrangramPalette) {
+    let field = remember(|| TextFieldState::new(text.to_owned())).with(|state| *state);
+    let cancel = Callback::new(move || vm.get().on_finish_edit(None));
+    let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+    crate::list_actions::ActionDialog(cancel.clone(), move |place| {
+        let close = cancel.clone();
+        LiquidTheme(palette.liquid_theme(), move || {
+            let close = close.clone();
+            Column(
+                glass_modal_modifier(
+                    place.padding(10.0).width_in(0.0, 440.0).fill_max_width(),
+                    22.0,
+                    palette,
+                )
+                .keep_taps()
+                .vertical_scroll(scroll, false)
+                .padding(16.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                move || {
+                    Text(
+                        "Edit shared text",
+                        Modifier::empty().heading(),
+                        text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    let focus = remember(FocusRef::new).with(Clone::clone);
+                    StyledTextField(
+                        field,
+                        InputFieldSpec::multiline("Shared text", 6).with_focus(focus.clone()),
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag("incoming-share-text"),
+                        palette,
+                    );
+                    LaunchedEffect((), async move |_| {
+                        focus.request_focus();
+                    });
+                    let close = close.clone();
+                    FlowRow(
+                        Modifier::empty().fill_max_width(),
+                        FlowSpec::new()
+                            .main_axis_spacing(6.0)
+                            .cross_axis_spacing(6.0),
+                        move || {
+                            let close = close.clone();
+                            PillButton(
+                                "Cancel".into(),
+                                palette.surface,
+                                palette.text_secondary,
+                                Modifier::empty().test_tag("incoming-share-edit-cancel"),
+                                move || close.call(),
+                            );
+                            PillButtonEnabled(
+                                "Done".into(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                !field.text().trim().is_empty(),
+                                Modifier::empty().test_tag("incoming-share-edit-save"),
+                                move || vm.get().on_finish_edit(Some(field.text().to_string())),
+                            );
+                        },
+                    );
+                },
+            );
+        });
+    });
+}
+
+fn matches_query(dialog: &DialogSummary, filter: &str) -> bool {
+    filter.is_empty()
+        || dialog.title.to_lowercase().contains(filter)
+        || dialog
+            .username
+            .as_deref()
+            .is_some_and(|u| u.to_lowercase().contains(filter))
+}
+
+#[composable]
+fn RecipientList(
+    dialogs: Arc<[DialogSummary]>,
+    rows: Arc<[usize]>,
+    saved: Option<ChatId>,
+    vm: Handle<IncomingShareViewModel>,
+    palette: CrangramPalette,
+) {
+    let list = rememberLazyListState();
+    Box(
+        Modifier::empty()
+            .fill_max_width()
+            .weight(1.0)
+            .clip_to_bounds(),
+        BoxSpec::new(),
+        move || {
+            let targets = Arc::clone(&dialogs);
+            let indices = Arc::clone(&rows);
+            LazyColumn(
+                Modifier::empty().fill_max_size(),
+                list,
+                LazyColumnSpec::new(),
+                move |scope| {
+                    if let Some(chat) = saved {
+                        scope.item(move || {
+                            PillButton(
+                                DialogSummary::SAVED.to_owned(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty().fill_max_width().test_tag(format!(
+                                    "incoming-share-target-{}",
+                                    chat.stable_key()
+                                )),
+                                move || vm.get().on_select(chat),
+                            );
+                        });
+                    } else if indices.is_empty() {
+                        scope.item(move || {
+                            Text(
+                                "No writable chats match your search.",
+                                Modifier::empty().padding_symmetric(6.0, 12.0),
+                                text_style(13.0, FontWeight::NORMAL, palette.text_muted),
+                            );
+                        });
+                    }
+                    let keys = Arc::clone(&indices);
+                    let owners = Arc::clone(&targets);
+                    let items = Arc::clone(&indices);
+                    let recipients = Arc::clone(&targets);
+                    scope.items(
+                        LazyItems::new(indices.len())
+                            .key(move |i| owners[keys[i]].id.stable_key() as u64),
+                        move |i| {
+                            RecipientRow(&recipients[items[i]], vm, palette);
+                        },
+                    );
+                },
+            );
+            CrangramVerticalScrollbar(
+                list,
+                palette,
+                Modifier::empty().align(Alignment::CENTER_END),
+            );
+        },
+    );
+}
+
+#[composable]
+fn RecipientRow(
+    chat: &DialogSummary,
+    vm: Handle<IncomingShareViewModel>,
+    palette: CrangramPalette,
+) {
+    let chat_id = chat.id;
+    let title = share_recipient_label(chat);
+    let avatar_bytes = chat.avatar_bytes.clone();
+    let color_idx = chat.avatar_color;
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(0.0, 3.0)
+            .background(palette.surface)
+            .rounded_corners(14.0)
+            .clickable(move |_: Point| {
+                vm.get().on_select(chat_id);
+            })
+            .padding_symmetric(10.0, 8.0)
+            .test_tag(format!("incoming-share-target-{}", chat_id.stable_key())),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Avatar(
+                title.clone(),
+                AvatarSpec {
+                    color_index: color_idx,
+                    size: 36.0,
+                    online: false,
+                    is_secret: chat_id.is_secret(),
+                    ring_color: palette.surface,
+                    cache_key: Some(format!("avatar-share-{}", chat_id.stable_key())),
+                    image_bytes: avatar_bytes.clone(),
+                },
+                palette,
+            );
+            TextWithOptions(
+                title.clone(),
+                Modifier::empty().weight(1.0),
+                text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                single_line_options(),
+            );
+        },
+    );
 }

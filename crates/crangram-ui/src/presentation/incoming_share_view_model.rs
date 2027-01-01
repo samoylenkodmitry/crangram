@@ -3,7 +3,7 @@ use std::{cell::Cell, collections::VecDeque};
 
 use coroflow::{Job, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
-    AccountKey, AttachmentOptions, ChatId, ClientCommand, DialogSummary,
+    AccountKey, AccountProfile, AttachmentOptions, ChatId, ClientCommand, DialogSummary,
     client::{DispatchFeedback, DraftTarget},
 };
 
@@ -15,12 +15,15 @@ pub(crate) struct Destination {
     pub(crate) chat: ChatId,
     pub(crate) title: String,
     owner: Option<AccountKey>,
-    remaining: usize,
+    saved: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct ShareReview {
     items: VecDeque<SharedItem>,
+    // The first selection freezes this batch even if the sender goes back to search.
+    waiting: Option<VecDeque<SharedItem>>,
+    editing: Option<usize>,
     pub(crate) destination: Option<Destination>,
     pub(crate) error: Option<&'static str>,
     pub(crate) sending: bool,
@@ -28,11 +31,44 @@ pub(crate) struct ShareReview {
 
 impl ShareReview {
     pub(crate) fn items(&self) -> impl ExactSizeIterator<Item = &SharedItem> {
-        self.items.iter().take(
-            self.destination
-                .as_ref()
-                .map_or(self.items.len(), |d| d.remaining),
-        )
+        self.items.iter()
+    }
+
+    pub(crate) fn editing_text(&self) -> Option<&str> {
+        match self.items.get(self.editing?)? {
+            SharedItem::Text(text) => Some(text),
+            SharedItem::File(_) => None,
+        }
+    }
+
+    fn can_edit(&self) -> bool {
+        !self.sending && self.destination.is_some() && self.editing.is_none()
+    }
+
+    pub(crate) fn changing_recipient(&self) -> bool {
+        self.waiting.is_some() && self.destination.is_none()
+    }
+
+    pub(crate) fn waiting_count(&self) -> usize {
+        self.waiting.as_ref().map_or(0, VecDeque::len)
+    }
+
+    fn advance(&mut self) {
+        self.items = self.waiting.take().unwrap_or_default();
+        self.editing = None;
+        self.sending = false;
+        self.error = None;
+        self.destination = None;
+    }
+
+    fn remove(&mut self, index: usize) {
+        self.items.remove(index);
+        if index == 0 {
+            self.error = None;
+        }
+        if self.items.is_empty() {
+            self.advance();
+        }
     }
 }
 
@@ -59,7 +95,11 @@ impl IncomingShareViewModel {
 
     pub(crate) fn on_item(&self, item: SharedItem) {
         let mut review = self.review.value();
-        review.items.push_back(item);
+        if let Some(waiting) = &mut review.waiting {
+            waiting.push_back(item);
+        } else {
+            review.items.push_back(item);
+        }
         self.review.set(review);
     }
 
@@ -68,22 +108,30 @@ impl IncomingShareViewModel {
         if review.destination.is_some() || review.items.is_empty() {
             return;
         }
-        let dialogs = self.telegram.dialogs().value();
-        let Some(dialog) = dialogs.find_dialog(chat).filter(|d| available(d)) else {
-            return;
+        let owner = self.telegram.accounts().value().active_account;
+        let saved = saved_chat(owner, self.telegram.profile().value().as_ref()) == Some(chat);
+        let title = if saved {
+            DialogSummary::SAVED.into()
+        } else {
+            let dialogs = self.telegram.dialogs().value();
+            let Some(dialog) = dialogs.find_dialog(chat).filter(|d| available(d)) else {
+                return;
+            };
+            recipient_label(dialog)
         };
+        review.waiting.get_or_insert_with(VecDeque::new);
         review.destination = Some(Destination {
             chat,
-            title: recipient_label(dialog),
-            owner: self.telegram.accounts().value().active_account,
-            remaining: review.items.len(),
+            title,
+            owner,
+            saved,
         });
         self.review.set(review);
     }
 
     pub(crate) fn on_change(&self) {
         let mut review = self.review.value();
-        if !review.sending {
+        if review.can_edit() {
             review.destination = None;
             review.error = None;
             self.review.set(review);
@@ -95,31 +143,49 @@ impl IncomingShareViewModel {
             job.cancel();
         }
         let mut review = self.review.value();
-        let count = review.items().len();
-        review.items.drain(..count);
-        review.sending = false;
-        review.error = None;
-        review.destination = None;
+        review.advance();
         self.review.set(review);
     }
 
-    pub(crate) fn on_remove_failed(&self) {
+    pub(crate) fn on_remove(&self, index: usize) {
         let mut review = self.review.value();
-        if review.error.take().is_some()
-            && let Some(target) = &mut review.destination
-        {
-            review.items.pop_front();
-            target.remaining -= 1;
-            if target.remaining == 0 {
-                review.destination = None;
-            }
+        if review.can_edit() && index < review.items.len() {
+            review.remove(index);
             self.review.set(review);
         }
     }
 
+    pub(crate) fn on_edit(&self, index: usize) {
+        let mut review = self.review.value();
+        if review.can_edit() && matches!(review.items.get(index), Some(SharedItem::Text(_))) {
+            review.editing = Some(index);
+            self.review.set(review);
+        }
+    }
+
+    pub(crate) fn on_finish_edit(&self, text: Option<String>) {
+        let mut review = self.review.value();
+        let Some(index) = review.editing.take() else {
+            return;
+        };
+        if let Some(text) = text {
+            let Some(SharedItem::Text(original)) = review.items.get_mut(index) else {
+                return;
+            };
+            if text.trim().is_empty() {
+                return;
+            }
+            *original = text.trim().into();
+            if index == 0 {
+                review.error = None;
+            }
+        }
+        self.review.set(review);
+    }
+
     pub(crate) fn on_confirm(&self) {
         let mut review = self.review.value();
-        if review.sending || review.destination.is_none() {
+        if !review.can_edit() {
             return;
         }
         review.sending = true;
@@ -132,7 +198,10 @@ impl IncomingShareViewModel {
                 let Some(item) = state.value().items.pop_front() else {
                     return;
                 };
-                let prepared = prepare(target.chat, item).await;
+                let prepared = match validate(&telegram, &target) {
+                    Ok(()) => prepare(target.chat, item).await,
+                    Err(reason) => Err(reason),
+                };
                 let mut current = state.value();
                 if !current.sending || current.destination.as_ref() != Some(&target) {
                     return;
@@ -144,18 +213,12 @@ impl IncomingShareViewModel {
                     return;
                 }
                 // Remove only accepted items. A retry must never duplicate the first file.
-                current.items.pop_front();
-                if target.remaining == 1 {
-                    current.destination = None;
-                    current.sending = false;
+                current.remove(0);
+                if current.destination.is_none() {
                     state.set(current);
                     telegram.dispatch(ClientCommand::OpenChat(Some(target.chat)));
                     return;
                 }
-                current.destination = Some(Destination {
-                    remaining: target.remaining - 1,
-                    ..target
-                });
                 state.set(current);
             }
         });
@@ -163,7 +226,18 @@ impl IncomingShareViewModel {
     }
 }
 
-fn recipient_label(dialog: &DialogSummary) -> String {
+pub(crate) fn saved_chat(
+    owner: Option<AccountKey>,
+    profile: Option<&AccountProfile>,
+) -> Option<ChatId> {
+    owner
+        .map(|key| key.user_id)
+        .or_else(|| profile.map(|me| me.user_id))
+        .filter(|id| *id > 0)
+        .map(ChatId::User)
+}
+
+pub(crate) fn recipient_label(dialog: &DialogSummary) -> String {
     if dialog.id.is_secret() {
         return format!("{} (Secret Chat)", dialog.title);
     }
@@ -199,13 +273,14 @@ async fn prepare(chat: ChatId, item: SharedItem) -> Result<ClientCommand, &'stat
     })
 }
 
-fn deliver(
-    telegram: &TelegramRepository,
-    destination: &Destination,
-    command: ClientCommand,
-) -> Result<(), &'static str> {
-    if telegram.accounts().value().active_account != destination.owner {
+fn validate(telegram: &TelegramRepository, destination: &Destination) -> Result<(), &'static str> {
+    let owner = telegram.accounts().value().active_account;
+    let saved = saved_chat(owner, telegram.profile().value().as_ref()) == Some(destination.chat);
+    if owner != destination.owner || saved != destination.saved {
         return Err("The account changed. Select a recipient again.");
+    }
+    if saved {
+        return Ok(());
     }
     let dialogs = telegram.dialogs().value();
     let Some(dialog) = dialogs
@@ -217,6 +292,15 @@ fn deliver(
     if recipient_label(dialog) != destination.title {
         return Err("The chat name changed. Select the recipient again.");
     }
+    Ok(())
+}
+
+fn deliver(
+    telegram: &TelegramRepository,
+    destination: &Destination,
+    command: ClientCommand,
+) -> Result<(), &'static str> {
+    validate(telegram, destination)?;
     match telegram.dispatch_with_feedback(command) {
         DispatchFeedback::Handled => Ok(()),
         DispatchFeedback::KeepDraft => {
