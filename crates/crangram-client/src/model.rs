@@ -2469,6 +2469,8 @@ pub struct AppSnapshot {
     pub stale_paid_previews: Vec<i64>,
     /// Link preview choice of the active chat or forum topic draft.
     pub active_draft_preview: crate::DraftPreviewPreference,
+    /// Unsynchronized local draft when no write is currently in flight.
+    pub retry_draft: Option<crate::client::DraftTarget>,
     /// Live metadata for the selected link in the active cloud composer.
     pub composer_card: Option<crate::ComposerCard>,
     /// Same-chat reply or selected excerpt in the open composer.
@@ -2708,6 +2710,13 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Retry an offline draft only if the current field still matches the saved version.
+    RetryDraft {
+        /// Chat and optional topic shown in the composer.
+        target: crate::client::DraftTarget,
+        /// Current editor contents, including a pending deletion.
+        text: String,
+    },
     /// Reclaim temporary memory in response to a platform pressure signal.
     TrimMemory(cranpose_services::MemoryPressure),
     /// Cranpose reported a change to granted OS notification access.

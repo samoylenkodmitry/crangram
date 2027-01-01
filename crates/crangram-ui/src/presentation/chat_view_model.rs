@@ -2311,6 +2311,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::MarkRead { chat, max_id });
     }
 
+    pub(crate) fn on_retry_draft(&self, target: DraftTarget, text: String) {
+        self.telegram
+            .dispatch(ClientCommand::RetryDraft { target, text });
+    }
+
     pub(crate) fn on_save_draft(&self, target: DraftTarget, text: String) {
         self.telegram.dispatch(target.command(text));
     }

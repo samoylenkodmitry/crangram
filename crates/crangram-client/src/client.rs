@@ -3032,6 +3032,7 @@ impl TelegramClient {
             ClientCommand::MarkRead { chat, max_id } => {
                 messaging::handle_mark_read(self, chat, Some(max_id));
             }
+            ClientCommand::RetryDraft { target, text } => target.retry(self, &text),
             ClientCommand::SaveDraft { chat, text } => {
                 DraftTarget {
                     chat,
@@ -8365,6 +8366,10 @@ impl TelegramClient {
                 Some(crate::DraftReply::External(selection)) => (None, Some(selection.clone())),
                 None => (None, None),
             };
+            self.cached_snapshot.retry_draft = self
+                .active_chat
+                .map(|chat| DraftTarget::active(self, chat))
+                .filter(|target| target.needs_sync(self));
             self.cached_snapshot.active_draft_preview = self
                 .active_chat
                 .map_or(DraftPreviewPreference::Automatic, |chat| {
@@ -8822,6 +8827,7 @@ fn empty_snapshot() -> AppSnapshot {
         stale_paid_previews: Vec::new(),
         active_messages: Vec::new(),
         active_draft_preview: DraftPreviewPreference::Automatic,
+        retry_draft: None,
         composer_card: None,
         active_draft_reply: None,
         active_draft_external: None,
