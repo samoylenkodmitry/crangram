@@ -2705,6 +2705,9 @@ impl TelegramClient {
                 reaction,
             } => reactions::handle_toggle_reaction(self, chat, message_id, reaction),
             ClientCommand::StarReaction(action) => star_reaction::act(self, action),
+            ClientCommand::LoadReactionCatalog if self.group_call.conference.is_some() => {
+                reactions::load_account_catalog(self)
+            }
             ClientCommand::LoadReactionCatalog => reactions::handle_load_catalog(self),
             ClientCommand::SetDefaultReaction(reaction) => {
                 reactions::handle_set_default_reaction(self, reaction);
@@ -3184,6 +3187,9 @@ impl TelegramClient {
             ClientCommand::RefreshConference(visit) => conference::refresh(self, visit),
             ClientCommand::SendConferenceText { visit, text } => {
                 conference::send(self, visit, text)
+            }
+            ClientCommand::SendConferenceReaction { visit, reaction } => {
+                conference::react(self, visit, reaction)
             }
             ClientCommand::CreateConferenceCall => group_calls::handle_create_conference(self),
             ClientCommand::OpenConferenceCallLink(link) => {

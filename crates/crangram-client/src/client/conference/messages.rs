@@ -10,7 +10,7 @@ use super::{
     input_group_call, now, request, set_error,
 };
 use crate::{
-    ChatId, TextSpan, TextStyleKind,
+    ChatId, ReactionKind, ReactionOption, TextSpan, TextStyleKind,
     client::{group_call_stream::MAX_LIVE_COMMENTS, group_calls::resolve_chat_title, random_i64},
     updates::peer_to_chat_id,
 };
@@ -129,7 +129,65 @@ pub(in crate::client) fn incoming(
     }
 }
 
+// Do not fetch documents identified by incoming encrypted text. The picker uses
+// Telegram's public catalogue and the account's already resolved recent emoji.
+pub(in crate::client) fn refresh_reactions(c: &mut TelegramClient) {
+    let Some(chat) = &mut c.group_call.conference else {
+        return;
+    };
+    let mut options = Vec::new();
+    for reaction in &c.recent_reactions {
+        if let ReactionKind::CustomEmoji(id) = reaction
+            && let Some(alt) = c.custom_emoji_alts.get(id)
+            && !alt.trim().is_empty()
+        {
+            options.push(ReactionOption {
+                reaction: reaction.clone(),
+                label: alt.clone(),
+                title: alt.clone(),
+                available_free: false,
+            });
+        }
+    }
+    options.extend_from_slice(&c.available_reactions);
+    if *chat.reactions != options {
+        chat.reactions = std::sync::Arc::new(options);
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Draft,
+    Reaction,
+}
+
+pub(in crate::client) fn react(c: &mut TelegramClient, id: u64, reaction: ReactionKind) {
+    let Some(chat) = c
+        .group_call
+        .conference
+        .as_ref()
+        .filter(|chat| chat.visit == id)
+    else {
+        return;
+    };
+    let Some(choice) = chat
+        .reactions
+        .iter()
+        .find(|item| item.reaction == reaction && (item.available_free || c.is_premium()))
+    else {
+        set_error(c, "This reaction is no longer available.");
+        return;
+    };
+    let label = choice.label.clone();
+    publish(c, id, label, reaction.custom_emoji_id(), Origin::Reaction);
+}
+
 pub(in crate::client) fn send(c: &mut TelegramClient, id: u64, text: String) {
+    publish(c, id, text, None, Origin::Draft);
+}
+
+fn publish(c: &mut TelegramClient, id: u64, text: String, custom: Option<i64>, origin: Origin) {
     let text = text.trim();
     let Some(chat) = c
         .group_call
@@ -163,10 +221,24 @@ pub(in crate::client) fn send(c: &mut TelegramClient, id: u64, text: String) {
         set_error(c, "Could not generate a message identifier. Try again.");
         return;
     }
+    let mut content = json!({"_":"textWithEntities","text":text,"entities":[]});
+    let mut entities = Vec::new();
+    if let Some(document_id) = custom {
+        content["entities"] = json!([{
+            "_":"messageEntityCustomEmoji",
+            "document_id":document_id.to_string(),
+            "offset":0,"length":text.encode_utf16().count()
+        }]);
+        entities.push(TextSpan {
+            start: 0,
+            end: text.len(),
+            kind: TextStyleKind::CustomEmoji { document_id },
+        });
+    }
     let json = Zeroizing::new(
         json!({
             "_":"groupCallMessage","random_id":random_id.to_string(),
-            "message":{"_":"textWithEntities","text":text,"entities":[]}
+            "message":content
         })
         .to_string(),
     );
@@ -193,10 +265,10 @@ pub(in crate::client) fn send(c: &mut TelegramClient, id: u64, text: String) {
         random_id,
         name: "You".into(),
         text: text.to_owned(),
-        entities: Vec::new(),
+        entities,
         received_at: unix_time_secs() as i64,
     };
-    if let Err(reason) = request(c, id, &method, Operation::Send(message)) {
+    if let Err(reason) = request(c, id, &method, Operation::Send(message, origin)) {
         set_error(c, &reason);
         return;
     }
@@ -207,10 +279,16 @@ pub(in crate::client) fn send(c: &mut TelegramClient, id: u64, text: String) {
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
-pub(super) fn confirmed(c: &mut TelegramClient, message: Option<ConferenceMessage>) {
+pub(super) fn confirmed(
+    c: &mut TelegramClient,
+    message: Option<ConferenceMessage>,
+    origin: Origin,
+) {
     if let Some(chat) = &mut c.group_call.conference {
         chat.sending = false;
-        if let Some(message) = &message {
+        if origin == Origin::Draft
+            && let Some(message) = &message
+        {
             chat.sent = Some(message.random_id);
         }
     }
@@ -219,7 +297,10 @@ pub(super) fn confirmed(c: &mut TelegramClient, message: Option<ConferenceMessag
     } else {
         set_error(
             c,
-            "Telegram did not confirm this message. Your draft is still here.",
+            match origin {
+                Origin::Draft => "Telegram did not confirm this message. Your draft is still here.",
+                Origin::Reaction => "Telegram did not confirm this reaction.",
+            },
         );
     }
     c.mark_dirty_slices(DirtySlices::CALL);

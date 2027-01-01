@@ -161,6 +161,7 @@ pub(crate) fn on_custom_emoji_documents(c: &mut TelegramClient, ids: &[i64], bod
     }
     if updated {
         refresh_custom_emoji_labels(c);
+        super::conference::refresh_reactions(c);
         super::emoji_status::refresh_labels(c);
         c.mark_dirty_slices(
             DirtySlices::REACTIONS
@@ -286,7 +287,7 @@ pub(crate) fn on_send_reaction_error(c: &mut TelegramClient, err: &RpcErrorInfo)
     c.mark_dirty();
 }
 
-pub(crate) fn handle_load_catalog(c: &mut TelegramClient) {
+pub(super) fn load_account_catalog(c: &mut TelegramClient) {
     if !c.link.is_ready() {
         c.reaction_catalog_loading = false;
         c.reaction_catalog_error = Some("Reconnect to load reactions".into());
@@ -307,7 +308,13 @@ pub(crate) fn handle_load_catalog(c: &mut TelegramClient) {
         hash: c.recent_reactions_hash,
     };
     c.send_rpc_tracked(&recent_req, PendingRpc::GetRecentReactions);
+}
 
+pub(crate) fn handle_load_catalog(c: &mut TelegramClient) {
+    load_account_catalog(c);
+    if !c.link.is_ready() {
+        return;
+    }
     // Ensure the active group/channel's allowed reactions policy is loaded even before ChatInfo opens.
     if let Some(chat) = c.active_chat
         && !c.chat_reactions.contains_key(&chat.stable_key())
@@ -356,6 +363,7 @@ pub(crate) fn on_available_reactions(c: &mut TelegramClient, body: &[u8]) {
             })
             .collect();
     }
+    super::conference::refresh_reactions(c);
     c.reaction_catalog_error = None;
     c.mark_dirty_slices(DirtySlices::REACTIONS);
 }
@@ -383,6 +391,7 @@ pub(crate) fn on_recent_reactions(c: &mut TelegramClient, body: &[u8]) {
         }
         c.recent_reactions = parsed;
         request_missing_custom_emojis(c, custom_ids);
+        super::conference::refresh_reactions(c);
     }
     c.reaction_catalog_error = None;
     c.mark_dirty_slices(DirtySlices::REACTIONS);

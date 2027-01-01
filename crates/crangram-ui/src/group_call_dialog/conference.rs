@@ -1,4 +1,6 @@
 //! Standalone conferences have a separate, visit-scoped encrypted conversation.
+mod reactions;
+
 use crangram_client::{ConferenceChat, ConferenceMessage, TextStyleKind};
 use cranpose::{
     LaunchedEffect, TextFieldBuffer,
@@ -8,7 +10,7 @@ use cranpose::{
     },
     text::{AnnotatedString, FontWeight},
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     presentation::GroupCallViewModel,
@@ -75,9 +77,17 @@ pub(super) fn ConferencePanel(
             Modifier::empty().test_tag("group-call-leave"),
             move || vm.get().on_leave(),
         );
-        for message in chat.messages.iter() {
-            ConferenceLine(message, palette);
+        let art = vm.get().emoji_media().collectAsStateWithLifecycle().get();
+        for (index, message) in chat.messages.iter().enumerate() {
+            if let Some(reaction) = message.reaction(&chat.reactions) {
+                // Earlier reactions retain their glyph without running a decoder per row.
+                let media = (index + 1 == chat.messages.len()).then_some(art.as_ref());
+                reactions::Effect(message, reaction, media, palette);
+            } else {
+                ConferenceLine(message, palette);
+            }
         }
+        reactions::Picker(&chat, art, busy, vm, palette);
         Composer(&chat, busy, vm, palette);
     });
 }

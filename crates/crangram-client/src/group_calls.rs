@@ -527,6 +527,29 @@ pub struct ConferenceMessage {
     pub received_at: i64,
 }
 
+impl ConferenceMessage {
+    /// Telegram encodes reactions as one available glyph or a single full-span custom emoji.
+    #[must_use]
+    pub fn reaction(&self, available: &[crate::ReactionOption]) -> Option<crate::ReactionKind> {
+        match self.entities.as_slice() {
+            [] => available
+                .iter()
+                .find(|option| option.reaction.as_emoji() == Some(self.text.as_str()))
+                .map(|option| option.reaction.clone()),
+            [
+                crate::TextSpan {
+                    start: 0,
+                    end,
+                    kind: crate::TextStyleKind::CustomEmoji { document_id },
+                },
+            ] if *end == self.text.len() && *document_id != 0 => {
+                Some(crate::ReactionKind::CustomEmoji(*document_id))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl std::fmt::Debug for ConferenceMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConferenceMessage").finish_non_exhaustive()
@@ -542,11 +565,13 @@ pub struct ConferenceChat {
     pub participants: usize,
     /// The symbols to compare with participants after every membership change.
     pub emojis: Option<[&'static str; 4]>,
+    /// Active Telegram reactions and resolved recent custom emoji.
+    pub reactions: std::sync::Arc<Vec<crate::ReactionOption>>,
     /// Recent authenticated messages in arrival order.
     pub messages: std::sync::Arc<Vec<ConferenceMessage>>,
     /// Whether a send awaits confirmation.
     pub sending: bool,
-    /// The ID of the most recently confirmed local send.
+    /// The ID of the most recently confirmed draft. Reactions never acknowledge drafts.
     pub sent: Option<i64>,
 }
 
