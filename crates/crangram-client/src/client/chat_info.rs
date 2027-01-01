@@ -389,6 +389,7 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
     c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
     super::reactions::record_chat_reactions(c, chat, full.available_reactions.as_ref());
     super::bot_interactions::ingest_group_bot_infos(c, chat, &full.bot_info);
+    super::star_reaction::record(c, chat, &full);
     let linked_id = full.linked_chat_id.filter(|&id| id > 0);
     let linked_title = linked_id.and_then(|id| c.chats.get(&id).map(|r| r.title.clone()));
     let can_view_participants = full.can_view_participants;

@@ -115,6 +115,7 @@ mod ringtones;
 mod scheduled;
 mod scheduled_edits;
 mod sponsored;
+mod star_reaction;
 mod stars_balance;
 mod stars_history;
 mod subscription_change;
@@ -451,6 +452,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
     },
     GiftShop(gift_shop::Request),
+    StarReaction(star_reaction::Request),
     ProfileGifts(u64),
     GiftCollections(u64),
     GetCommonChats {
@@ -1770,6 +1772,7 @@ pub struct TelegramClient {
     checked_gift: Option<crate::GiftCode>,
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
     gift_state: gift_shop::State,
+    star_reaction: star_reaction::State,
     profile_gifts_seq: u64,
     gift_collections_seq: u64,
     common_chats_seq: u64,
@@ -2251,6 +2254,7 @@ impl TelegramClient {
             checked_gift: None,
             deep_link_preview: crate::DeepLinkPreviewState::default(),
             gift_state: Default::default(),
+            star_reaction: Default::default(),
             profile_gifts_seq: 0,
             gift_collections_seq: 0,
             common_chats_seq: 0,
@@ -2633,6 +2637,7 @@ impl TelegramClient {
                 message_id,
                 reaction,
             } => reactions::handle_toggle_reaction(self, chat, message_id, reaction),
+            ClientCommand::StarReaction(action) => star_reaction::act(self, action),
             ClientCommand::LoadReactionCatalog => reactions::handle_load_catalog(self),
             ClientCommand::SetDefaultReaction(reaction) => {
                 reactions::handle_set_default_reaction(self, reaction);
@@ -4987,6 +4992,7 @@ impl TelegramClient {
                 archive_snooze::on_disconnect(self);
                 member_actions::on_disconnect(self);
                 reactions::on_disconnect(self);
+                star_reaction::disconnect(self);
                 paid_album::cancel(self);
                 paid_recovery::disconnect(self);
                 contact_policy::disconnect(self);
@@ -5330,6 +5336,7 @@ impl TelegramClient {
             PendingRpc::StarsSubscriptions(seq) => {
                 stars_history::receive_subscriptions(self, seq, body);
             }
+            PendingRpc::StarReaction(req) => star_reaction::receive(self, req, body, now_ms),
             PendingRpc::GiftShop(req) => gift_shop::receive(self, req, body, now_ms),
             PendingRpc::ProfileGifts(seq) => profile_gifts::receive(self, seq, body),
             PendingRpc::GiftCollections(seq) => profile_gifts::collections(self, seq, body),
@@ -6777,6 +6784,10 @@ impl TelegramClient {
                 if let Some(target_dc) = error.migrate_dc() {
                     auth::handle_migration_error(self, &pending, target_dc);
                 }
+                return;
+            }
+            PendingRpc::StarReaction(req) => {
+                star_reaction::fail(self, req, &error.message);
                 return;
             }
             PendingRpc::GiftShop(req) => {
@@ -8606,6 +8617,7 @@ impl TelegramClient {
                 .union(DirtySlices::ACTIVE_CHAT)
                 .union(DirtySlices::MESSAGES),
         ) {
+            self.cached_snapshot.star_reactions = star_reaction::snapshot(self);
             self.cached_snapshot.active_chat_reactions =
                 self.active_chat.map_or_else(Default::default, |chat| {
                     reactions::allowed_for_chat(self, chat)
@@ -8779,6 +8791,7 @@ fn empty_snapshot() -> AppSnapshot {
         downloads: Arc::default(),
         dark_theme_override: None,
         active_chat_reactions: Default::default(),
+        star_reactions: Default::default(),
         reaction_catalog: Default::default(),
         ephemeral_viewer: None,
         effects_dice_emoji: crate::EffectsDiceEmojiState::default(),

@@ -2005,6 +2005,7 @@ pub(crate) fn MessagePane(
         );
     }
 
+    crate::star_reaction::ReviewSlot(chat_id, vm, palette);
     crate::forward_dialog::QuotePickerSlot(vm, services, palette);
     if let Some(MessageSelection::Forward(_, ids)) = selection {
         crate::forward_dialog::ForwardDialog(chat_id, ids, services, palette, move || {
@@ -3807,6 +3808,15 @@ pub(crate) fn MessageActionsDialog(
     } else {
         reactions_slice.active_chat_reactions.clone()
     };
+    let star_post = matches!(chat_id, ChatId::Channel(_)) && msg_id > 0 && !msg.is_service;
+    LaunchedEffect((chat_id, msg_id), async move |_| {
+        if star_post {
+            vm.get()
+                .star_approval
+                .act(crangram_client::StarAction::Check(chat_id));
+        }
+    });
+    let can_send_stars = star_post && reactions_slice.stars.available == Some(chat_id);
     let reaction_catalog = reactions_slice.catalog.clone();
     let quick_options = reaction_catalog.quick_bar_for(&allowed_reactions, 6);
     let participants_view = reactions_slice
@@ -3916,6 +3926,20 @@ pub(crate) fn MessageActionsDialog(
                                                     16.0,
                                                 );
                                             },
+                                        );
+                                    },
+                                );
+                            }
+                            if can_send_stars {
+                                PillButton(
+                                    "Star reaction".into(),
+                                    palette.accent_soft,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag("star-reaction-open"),
+                                    move || {
+                                        selected_msg.set(None);
+                                        vm.get().star_approval.act(
+                                            crangram_client::StarAction::Open(chat_id, msg_id),
                                         );
                                     },
                                 );

@@ -188,6 +188,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         downloads: Default::default(),
         dark_theme_override: None,
         active_chat_reactions: Default::default(),
+        star_reactions: Default::default(),
         reaction_catalog: Default::default(),
         message_reactions: None,
         has_more_dialogs: false,
