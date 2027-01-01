@@ -318,10 +318,13 @@ fn locking_the_app_revokes_the_queue_and_the_open_picker() {
     let lock = app.client.app_lock();
     lock.set_pin(None, "321098").expect("enable local test PIN");
     assert!(app.client.can_export(&retained));
+    let picked = lock.content_access().expect("authorized file picker");
     lock.lock_now();
+    assert!(lock.content_access().is_none());
     assert!(!app.client.can_export(&retained));
     // No repository step separates the lock from the next unlock.
     lock.unlock_with_pin("321098").expect("unlock");
+    assert_ne!(lock.content_access().expect("new visit"), picked);
     assert!(!app.client.can_export(&retained));
     app.client.tick();
     assert!(app.client.snapshot_ref().pending_export.is_none());

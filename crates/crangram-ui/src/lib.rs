@@ -8,6 +8,7 @@ mod ai_assist_dialog;
 mod album_composer_dialog;
 mod app;
 mod arrivals;
+mod attachment_picker;
 mod audio_artwork;
 mod audio_queue_sheet;
 mod auth_view;

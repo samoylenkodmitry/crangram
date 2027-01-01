@@ -4,7 +4,7 @@ use coroflow::MainScope;
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 use crangram_client::{
-    AttachmentOptions, DiscussionAction,
+    DiscussionAction,
     model::{AuthStage, ChatId, ClientCommand},
 };
 use cranpose::{
@@ -12,17 +12,16 @@ use cranpose::{
     liquid::LiquidTheme,
     prelude::{
         Alignment, AppBadgeCount, BackGesture, BackHandler, Box, BoxSpec, CollectEvents, Column,
-        ColumnSpec, CompositionLocalProvider, DragAndDropTarget, DroppedData, EdgeInsets,
-        FileFilter, FilePickerOptions, Key, KeyEvent, KeyEventType, Modifier,
-        PredictiveBackHandler, ProtectScreenCapture, Row, RowSpec, Size, UnhandledKeyEvents,
-        composable, derivedStateOf, key, local_indication, local_safe_area_insets,
-        rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher, window_insets,
+        ColumnSpec, CompositionLocalProvider, DragAndDropTarget, DroppedData, EdgeInsets, Key,
+        KeyEvent, KeyEventType, Modifier, PredictiveBackHandler, ProtectScreenCapture, Row,
+        RowSpec, Size, UnhandledKeyEvents, composable, derivedStateOf, key, local_indication,
+        local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf, window_insets,
     },
     widgets::DialogSpec,
 };
 use cranpose_coroflow::{
-    CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, rememberCoroutineScope,
-    rememberHandle, snapshotFlow, viewModel,
+    CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, rememberHandle, snapshotFlow,
+    viewModel,
 };
 use cranpose_navigation::{
     NavController, NavHostWithTransitions, NavOptions, NavTransitions, SwipeBackArea,
@@ -50,8 +49,8 @@ use crate::{
     motion::{screen_fade, screen_push},
     poll_dialogs::PollVotersSlot,
     presentation::{
-        AppEvent, AppMessages, AttachmentKind, AttachmentTarget, CallPresentation, CallViewModel,
-        GlassPanel, GlassViewModel, IncomingShareViewModel, MediaPlayerViewModel,
+        AppEvent, AppMessages, CallPresentation, CallViewModel, GlassPanel, GlassViewModel,
+        IncomingShareViewModel, MediaPlayerViewModel,
     },
     report_dialog::ReportSlot,
     save_files::SaveExportedFiles,
@@ -325,7 +324,9 @@ fn AuthorizedShell(
     initial_overlays: InitialOverlays,
     colors: CrangramPalette,
 ) {
-    let messages = viewModel((), |_| AppMessages::default());
+    let messages = viewModel((), move |_| {
+        AppMessages::new(services.get().telegram.clone())
+    });
     let media_editor_vm = viewModel((), move |_| {
         crate::presentation::MediaEditorViewModel::new(services.get().telegram.clone())
     });
@@ -365,7 +366,10 @@ fn AuthorizedShell(
         .collectAsStateWithLifecycle()
         .read(|state| state.active_account);
     cranpose::DisposableEffect(share_owner, move |scope| {
-        scope.on_dispose(move || incoming.get().on_leave_session(share_owner))
+        scope.on_dispose(move || {
+            incoming.get().on_leave_session(share_owner);
+            media_editor_vm.get().on_close();
+        })
     });
     let shell_size = rememberMutableStateOf(|| Size {
         width: 0.0,
@@ -448,7 +452,6 @@ fn AuthorizedShell(
                 .dispatch(ClientCommand::HandleCallUiEvent(event));
         },
     );
-    let file_scope = rememberCoroutineScope();
     // Positioned drops go to exactly one hit-tested target. Hosts without a
     // position cannot select a recipient, so the sender reviews those drops.
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
@@ -456,193 +459,21 @@ fn AuthorizedShell(
             review_drop(incoming, None, &dropped);
         }
     });
-    // A layout change can briefly mount two chat panes. Keep the picker and its
-    // original destination alive across the transition.
-    let pick_target = rememberMutableStateOf(|| None::<(AttachmentTarget, AttachmentOptions)>);
-    let attachment = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
-        let target = pick_target.get_non_reactive();
-        pick_target.set(None);
-        let (Some((dest, options)), Ok(Some(handle))) = (target, picked) else {
-            return;
-        };
-        let repo = services.get().telegram.clone();
-        file_scope.get().launch(async move {
-            let meta = handle.metadata();
-            let (name, mime) = match options.kind {
-                _ if matches!(
-                    &dest,
-                    AttachmentTarget::ProfileVideo(_) | AttachmentTarget::RoundVideo(_)
-                ) =>
-                {
-                    ("video_note.mp4", "video/mp4")
-                }
-                AttachmentKind::Media => ("photo.jpg", "image/jpeg"),
-                AttachmentKind::File => ("attachment", "application/octet-stream"),
-            };
-            let file_name = if meta.name.is_empty() {
-                name.into()
-            } else {
-                meta.name
-            };
-            let mime_type = meta.mime_type.unwrap_or_else(|| mime.into());
-            match handle.read_all().await {
-                Ok(bytes) => {
-                    if let AttachmentTarget::MediaEditor(target) = dest {
-                        media_editor_vm
-                            .get()
-                            .on_open(target, file_name, mime_type, bytes);
-                    } else {
-                        let valid_target = !matches!(
-                            &dest,
-                            AttachmentTarget::ReplaceMessageMedia {
-                                chat, message_id, ..
-                            } if !can_replace_media_target(&repo, *chat, *message_id)
-                        );
-                        if valid_target {
-                            repo.dispatch(dest.send(options, file_name, mime_type, bytes));
-                        }
-                    }
-                }
-                Err(err) => log::warn!("failed to read picked attachment: {err}"),
-            }
-        });
-    });
+    let pick = crate::attachment_picker::rememberAttachmentPicker(services, media_editor_vm);
     CollectFlow((), messages.get().events(), move |event| match event {
-        AppEvent::PickAttachment(destination, options) => {
-            if attachment.is_in_flight() {
-                return;
+        AppEvent::PickAttachment {
+            access,
+            target,
+            options,
+        } => pick(access, target, options),
+        AppEvent::EditGif {
+            access,
+            target,
+            gif,
+        } => {
+            if access.current(&services.get().telegram) {
+                media_editor_vm.get().on_open_gif_editor(target, gif);
             }
-            let kind = options.kind;
-            let editing = matches!(destination, AttachmentTarget::MediaEditor(_));
-            let private_photo = matches!(destination, AttachmentTarget::Disappearing(..));
-            let replacing = matches!(destination, AttachmentTarget::ReplaceMessageMedia { .. });
-            pick_target.set(Some((destination, options)));
-            let picker = FilePickerOptions::default();
-            attachment.launch(match kind {
-                AttachmentKind::Media if editing => picker
-                    .with_title("Edit photo before sending")
-                    .with_filter(FileFilter::new(
-                        "Images",
-                        &["jpg", "jpeg", "png", "webp", "bmp"],
-                    )),
-                AttachmentKind::Media if private_photo => picker
-                    .with_title("Choose disappearing photo")
-                    .with_filter(FileFilter::new("Photos", &["jpg", "jpeg", "png", "webp"])),
-                AttachmentKind::Media if replacing => picker
-                    .with_title("Choose replacement photo or video")
-                    .with_filter(FileFilter::new(
-                        "Photos & Videos",
-                        &[
-                            "jpg", "jpeg", "png", "webp", "gif", "bmp", "mp4", "mov", "webm",
-                        ],
-                    )),
-                AttachmentKind::Media => {
-                    picker
-                        .with_title("Choose photo")
-                        .with_filter(FileFilter::new(
-                            "Images",
-                            &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
-                        ))
-                }
-                AttachmentKind::File => picker.with_title(if replacing {
-                    "Choose replacement media"
-                } else {
-                    "Choose file"
-                }),
-            });
-        }
-        AppEvent::EditGif { target, gif } => {
-            media_editor_vm.get().on_open_gif_editor(target, gif);
-        }
-        AppEvent::PickRoundVideo(draft_target, options) => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((AttachmentTarget::RoundVideo(draft_target), options)));
-            attachment.launch(
-                FilePickerOptions::default()
-                    .with_title("Choose round video note")
-                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
-            );
-        }
-        AppEvent::PickContactPhoto { user_id, action } => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((
-                AttachmentTarget::ContactPhoto { user_id, action },
-                AttachmentOptions::default(),
-            )));
-            attachment.launch(
-                FilePickerOptions::default()
-                    .with_title("Choose contact photo")
-                    .with_filter(FileFilter::new(
-                        "Images",
-                        &["jpg", "jpeg", "png", "webp", "bmp"],
-                    )),
-            );
-        }
-        AppEvent::PickProfilePhoto { visibility } => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((
-                AttachmentTarget::ProfilePhoto(visibility),
-                AttachmentOptions::default(),
-            )));
-            attachment.launch(
-                FilePickerOptions::default()
-                    .with_title("Choose profile photo")
-                    .with_filter(FileFilter::new("Images", &["jpg", "jpeg", "png", "webp"])),
-            );
-        }
-        AppEvent::PickProfileVideo { visibility } => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((
-                AttachmentTarget::ProfileVideo(visibility),
-                AttachmentOptions::default(),
-            )));
-            attachment.launch(
-                FilePickerOptions::default()
-                    .with_title("Choose profile video")
-                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
-            );
-        }
-        AppEvent::PickRingtone => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((
-                AttachmentTarget::Ringtone,
-                AttachmentOptions::default(),
-            )));
-            attachment.launch(
-                FilePickerOptions::default()
-                    .with_title("Choose notification sound")
-                    .with_filter(FileFilter::new(
-                        "Audio",
-                        &["mp3", "ogg", "m4a", "wav", "opus", "aac"],
-                    )),
-            );
-        }
-        AppEvent::PickAlbumMedia(chat) => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((
-                AttachmentTarget::Album(chat),
-                AttachmentOptions::default(),
-            )));
-            attachment.launch(
-                FilePickerOptions::default()
-                    .with_title("Add photo or video to album")
-                    .with_filter(FileFilter::new(
-                        "Photos & Videos",
-                        &["jpg", "jpeg", "png", "webp", "mp4", "mov", "webm"],
-                    )),
-            );
         }
         AppEvent::OpenAudioQueue => media_vm.get().on_audio_queue_panel(true),
         AppEvent::OpenSettings(page) => show_settings.set(Some(page)),
@@ -1287,30 +1118,4 @@ pub(crate) fn AppPage(palette: CrangramPalette, content: impl Fn() + 'static) {
             content();
         },
     );
-}
-
-fn can_replace_media_target(repo: &TelegramRepository, chat: ChatId, message_id: i64) -> bool {
-    let can_post = repo
-        .dialogs()
-        .value()
-        .find_dialog(chat)
-        .is_none_or(|d| d.can_post);
-    let messages = repo.messages().value();
-    let active_hit = (repo.active_chat().value() == Some(chat))
-        .then(|| messages.active_messages.iter().find(|m| m.id == message_id))
-        .flatten();
-    let found = active_hit.cloned().or_else(|| {
-        let disc = repo.discussion().value()?;
-        if disc.group_chat == Some(chat) {
-            disc.messages.iter().find(|m| m.id == message_id).cloned()
-        } else if disc.root_chat == Some(chat) {
-            disc.root_messages
-                .iter()
-                .find(|m| m.id == message_id)
-                .cloned()
-        } else {
-            None
-        }
-    });
-    can_post && found.is_some_and(|msg| msg.can_replace_media(chat))
 }

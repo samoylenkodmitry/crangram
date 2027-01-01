@@ -1186,8 +1186,7 @@ impl ChatViewModel {
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
         // The launcher can outlive this pane. Capture expiry before it suspends.
         let (target, options) = self.picked_attachment(chat, kind);
-        self.messages
-            .send(AppEvent::PickAttachment(target, options));
+        self.messages.pick(target, options);
     }
 
     pub(crate) fn on_replace_message_media(
@@ -1208,7 +1207,7 @@ impl ChatViewModel {
                 crangram_client::MessageAttachment::replacement_kind,
             )
         });
-        self.messages.send(AppEvent::PickAttachment(
+        self.messages.pick(
             AttachmentTarget::ReplaceMessageMedia {
                 chat,
                 message_id,
@@ -1218,7 +1217,7 @@ impl ChatViewModel {
                 kind: resolved_kind,
                 ..crangram_client::AttachmentOptions::default()
             },
-        ));
+        );
     }
 
     fn editor_target(
@@ -1256,10 +1255,8 @@ impl ChatViewModel {
         let Some((editor, options)) = self.editor_target(chat) else {
             return;
         };
-        self.messages.send(AppEvent::PickAttachment(
-            AttachmentTarget::MediaEditor(editor),
-            options,
-        ));
+        self.messages
+            .pick(AttachmentTarget::MediaEditor(editor), options);
     }
 
     pub(crate) fn can_edit_gif(&self, chat: ChatId) -> bool {
@@ -1270,7 +1267,7 @@ impl ChatViewModel {
         if self.can_edit_gif(chat)
             && let Some((target, _)) = self.editor_target(chat)
         {
-            self.messages.send(AppEvent::EditGif { target, gif });
+            self.messages.edit_gif(target, gif);
         }
     }
 
@@ -1297,7 +1294,7 @@ impl ChatViewModel {
     pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
         if let Some((target, options)) = self.round_video_destination(chat) {
             self.messages
-                .send(AppEvent::PickRoundVideo(target, options));
+                .pick(AttachmentTarget::RoundVideo(target), options);
         }
     }
 

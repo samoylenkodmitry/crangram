@@ -4046,7 +4046,7 @@ pub enum ClientCommand {
     },
     /// Sets an explicit dark/light override (`None` = follow OS theme).
     SetThemeOverride(Option<bool>),
-    /// Reports a rejected local clipboard or drop operation in the chat banner.
+    /// Reports a rejected local clipboard, picker or drop operation in the chat banner.
     IncomingFileError(&'static str),
     /// Dismisses the current transient status banner.
     DismissBanner,

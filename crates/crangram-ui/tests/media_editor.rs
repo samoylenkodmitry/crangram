@@ -169,8 +169,15 @@ struct NamedPicker {
 impl FilePicker for NamedPicker {
     fn pick_file(
         &self,
-        _: FilePickerOptions,
+        options: FilePickerOptions,
     ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+        assert!(
+            options
+                .filters
+                .iter()
+                .any(|filter| filter.extensions.iter().any(|ext| ext == "mp4"))
+        );
+        assert!(options.mime_types().iter().any(|mime| mime == "video/mp4"));
         let name = self.name.clone();
         let mime = self.mime.clone();
         let bytes = self.bytes.clone();
@@ -269,7 +276,7 @@ fn media_editor_freeform_crop_adjustments_and_movable_overlays_dispatch_and_bake
 fn media_editor_video_offers_mute_as_gif_toggle_and_dispatches_muted_gif() {
     set_platform_file_picker(Rc::new(NamedPicker {
         name: "demo.mp4".to_owned(),
-        mime: "video/mp4".to_owned(),
+        mime: "application/octet-stream".to_owned(),
         bytes: include_bytes!("../../crangram-client/tests/support/tone.mp4").to_vec(),
     }));
     let _guard = PickerGuard;

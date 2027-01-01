@@ -10,7 +10,7 @@ use crangram_client::{
 };
 
 use super::app_messages::EditorTarget;
-use crate::data::TelegramRepository;
+use crate::data::{PickerAccess, TelegramRepository};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EditorSource {
@@ -26,6 +26,8 @@ enum EditorSource {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MediaEditorSession {
+    pub(crate) id: u64,
+    access: PickerAccess,
     pub(crate) target: EditorTarget,
     pub(crate) send_error: Option<String>,
     source: EditorSource,
@@ -84,6 +86,7 @@ impl MediaEditorSession {
 }
 
 pub(crate) struct MediaEditorViewModel {
+    generation: std::cell::Cell<u64>,
     telegram: TelegramRepository,
     session: MutableStateFlow<Option<MediaEditorSession>>,
     effect_id: MutableStateFlow<Option<i64>>,
@@ -92,6 +95,7 @@ pub(crate) struct MediaEditorViewModel {
 impl MediaEditorViewModel {
     pub(crate) fn new(telegram: TelegramRepository) -> Self {
         Self {
+            generation: std::cell::Cell::default(),
             telegram,
             session: MutableStateFlow::new(None),
             effect_id: MutableStateFlow::new(None),
@@ -169,8 +173,15 @@ impl MediaEditorViewModel {
         decoded_rgba: Option<RgbaImage>,
         video_probe: Option<VideoProbe>,
     ) {
+        let Some(access) = PickerAccess::capture(&self.telegram) else {
+            return;
+        };
+        let id = self.generation.get().wrapping_add(1);
+        self.generation.set(id);
         self.effect_id.set(None);
         let session = MediaEditorSession {
+            id,
+            access,
             target,
             send_error: None,
             source,
@@ -472,10 +483,32 @@ impl MediaEditorViewModel {
         });
     }
 
-    pub(crate) fn on_set_video_cover_image(&self, bytes: Vec<u8>) {
-        if bytes.is_empty() {
+    pub(crate) fn accepts(&self, session: &MediaEditorSession) -> bool {
+        session.id == self.generation.get() && session.access.current(&self.telegram)
+    }
+
+    pub(crate) fn on_cover_result(&self, id: u64, result: Result<Vec<u8>, &'static str>) {
+        if !self
+            .session
+            .value()
+            .is_some_and(|s| s.id == id && self.accepts(&s))
+        {
             return;
         }
+        let bytes = match result {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            Ok(_) => {
+                self.telegram.dispatch(ClientCommand::IncomingFileError(
+                    "This cover image is empty.",
+                ));
+                return;
+            }
+            Err(error) => {
+                self.telegram
+                    .dispatch(ClientCommand::IncomingFileError(error));
+                return;
+            }
+        };
         self.mutate_spec(|session| {
             let ts = session.spec.video_cover.timestamp_ms();
             session.spec.video_cover = VideoCoverSelection::CustomImage {
@@ -589,10 +622,13 @@ impl MediaEditorViewModel {
         pick
     }
 
-    pub(crate) fn on_motion_result(&self, result: Result<Option<Vec<u8>>, &'static str>) {
+    pub(crate) fn on_motion_result(&self, id: u64, result: Result<Option<Vec<u8>>, &'static str>) {
         let Some(mut session) = self.session.value() else {
             return;
         };
+        if session.id != id || !self.accepts(&session) {
+            return;
+        }
         let Some(mode) = session.picking_motion.take() else {
             return;
         };
@@ -648,6 +684,10 @@ impl MediaEditorViewModel {
         let Some(session) = self.session.value() else {
             return;
         };
+        if !self.accepts(&session) {
+            self.on_close();
+            return;
+        }
         if !session.can_send() {
             return;
         }

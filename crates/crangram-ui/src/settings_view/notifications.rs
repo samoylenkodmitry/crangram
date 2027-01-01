@@ -18,7 +18,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 use crate::{
     data::AppServices,
     icons::{IconKind, VectorIcon},
-    presentation::{AppEvent, AppMessages, NotifySettingsViewModel},
+    presentation::{AppMessages, AttachmentTarget, NotifySettingsViewModel},
     switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
     tab_lens::Segment,
     theme::{CrangramPalette, text_style},
@@ -302,7 +302,11 @@ fn RingtonesSubsection(
                                 palette.text_on_accent,
                                 !uploading && !resetting && busy_id.is_none(),
                                 Modifier::empty().test_tag("settings-ringtones-upload"),
-                                move || messages.get().send(AppEvent::PickRingtone),
+                                move || {
+                                    messages
+                                        .get()
+                                        .pick(AttachmentTarget::Ringtone, Default::default())
+                                },
                             );
                         },
                     );

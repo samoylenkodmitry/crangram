@@ -400,31 +400,38 @@ pub(crate) fn OverlaysTool(
 }
 
 #[composable]
-pub(crate) fn motion_clip_picker(editor_vm: Handle<MediaEditorViewModel>) -> Callback {
-    let scope = rememberCoroutineScope();
-    let picker = rememberOpenFileLauncher("crangram.motion-clip", move |picked| match picked {
-        Ok(Some(handle)) => {
-            scope.get().launch(async move {
-                let result = crate::upload_content::read(
-                    handle,
-                    "The motion clip exceeds the upload limit.",
-                    "Could not read the motion clip.",
-                )
-                .await
-                .map(Some);
-                editor_vm.get().on_motion_result(result);
-            });
+pub(crate) fn motion_clip_picker(editor_vm: Handle<MediaEditorViewModel>, id: u64) -> Callback {
+    let scope = std::rc::Rc::downgrade(&rememberCoroutineScope().get());
+    let picker = rememberOpenFileLauncher("crangram.motion-clip", move |picked| {
+        let Some(scope) = scope.upgrade() else {
+            return;
+        };
+        match picked {
+            Ok(Some(handle)) => {
+                scope.launch(async move {
+                    let result = crate::upload_content::read(
+                        handle,
+                        "The motion clip exceeds the upload limit.",
+                        "Could not read the motion clip.",
+                    )
+                    .await
+                    .map(Some);
+                    editor_vm.get().on_motion_result(id, result);
+                });
+            }
+            Ok(None) => editor_vm.get().on_motion_result(id, Ok(None)),
+            Err(_) => editor_vm
+                .get()
+                .on_motion_result(id, Err("Could not open the motion clip.")),
         }
-        Ok(None) => editor_vm.get().on_motion_result(Ok(None)),
-        Err(_) => editor_vm
-            .get()
-            .on_motion_result(Err("Could not open the motion clip.")),
     });
     Callback::new(move || {
         picker.launch(
             FilePickerOptions::default()
                 .with_title("Choose motion clip")
-                .with_filter(FileFilter::new("MP4 video", &["mp4"])),
+                .with_filter(
+                    FileFilter::new("MP4 video", &["mp4"]).with_mime_types(&["video/mp4"]),
+                ),
         );
     })
 }
@@ -435,17 +442,30 @@ pub(crate) fn VideoEditTool(
     session: MediaEditorSession,
     palette: CrangramPalette,
 ) {
-    let scope = rememberCoroutineScope();
+    let scope = std::rc::Rc::downgrade(&rememberCoroutineScope().get());
+    let id = session.id;
     let cover_picker = rememberOpenFileLauncher("crangram.video-cover-image", move |picked| {
-        let Ok(Some(handle)) = picked else {
+        let Some(scope) = scope.upgrade() else {
             return;
         };
-        scope.get().launch(async move {
-            if let Ok(bytes) = handle.read_all().await
-                && !bytes.is_empty()
-            {
-                editor_vm.get().on_set_video_cover_image(bytes);
+        let handle = match picked {
+            Ok(Some(handle)) => handle,
+            Ok(None) => return,
+            Err(_) => {
+                editor_vm
+                    .get()
+                    .on_cover_result(id, Err("Could not open the cover image."));
+                return;
             }
+        };
+        scope.launch(async move {
+            let result = crate::upload_content::read(
+                handle,
+                "The cover image exceeds the upload limit.",
+                "Could not read the cover image.",
+            )
+            .await;
+            editor_vm.get().on_cover_result(id, result);
         });
     });
 
@@ -630,10 +650,10 @@ pub(crate) fn VideoEditTool(
                                 launcher.launch(
                                     FilePickerOptions::default()
                                         .with_title("Choose Video Cover Image")
-                                        .with_filter(FileFilter::new(
-                                            "Images",
-                                            &["png", "jpg", "jpeg"],
-                                        )),
+                                        .with_filter(
+                                            FileFilter::new("Images", &["png", "jpg", "jpeg"])
+                                                .with_mime_types(&["image/png", "image/jpeg"]),
+                                        ),
                                 );
                             }
                         },

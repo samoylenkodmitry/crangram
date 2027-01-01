@@ -8,7 +8,7 @@ use crangram_client::{
 };
 
 use super::CallViewModel;
-use crate::data::TelegramRepository;
+use crate::data::{PickerAccess, TelegramRepository};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NewChatStart {
@@ -223,24 +223,16 @@ impl AttachmentTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     OpenAudioQueue,
-    PickAttachment(AttachmentTarget, AttachmentOptions),
+    PickAttachment {
+        access: PickerAccess,
+        target: AttachmentTarget,
+        options: AttachmentOptions,
+    },
     EditGif {
+        access: PickerAccess,
         target: EditorTarget,
         gif: GifPreview,
     },
-    PickRoundVideo(RoundVideoTarget, AttachmentOptions),
-    PickContactPhoto {
-        user_id: i64,
-        action: ContactPhotoAction,
-    },
-    PickProfilePhoto {
-        visibility: ProfilePhotoVisibility,
-    },
-    PickProfileVideo {
-        visibility: ProfilePhotoVisibility,
-    },
-    PickRingtone,
-    PickAlbumMedia(ChatId),
     OpenSettings(crangram_client::SettingsLink),
     OpenNewChat(NewChatStart),
     OpenSecretSheet,
@@ -269,18 +261,38 @@ pub(crate) enum AppEvent {
 }
 
 pub(crate) struct AppMessages {
+    telegram: TelegramRepository,
     events: MutableSharedFlow<AppEvent>,
 }
 
-impl Default for AppMessages {
-    fn default() -> Self {
+impl AppMessages {
+    pub(crate) fn new(telegram: TelegramRepository) -> Self {
         Self {
+            telegram,
             events: MutableSharedFlow::new(0, EVENT_BUFFER),
         }
     }
-}
 
-impl AppMessages {
+    pub(crate) fn pick(&self, target: AttachmentTarget, options: AttachmentOptions) {
+        if let Some(access) = PickerAccess::capture(&self.telegram) {
+            self.send(AppEvent::PickAttachment {
+                access,
+                target,
+                options,
+            });
+        }
+    }
+
+    pub(crate) fn edit_gif(&self, target: EditorTarget, gif: GifPreview) {
+        if let Some(access) = PickerAccess::capture(&self.telegram) {
+            self.send(AppEvent::EditGif {
+                access,
+                target,
+                gif,
+            });
+        }
+    }
+
     pub(crate) fn events(&self) -> SharedFlow<AppEvent> {
         self.events.as_shared_flow()
     }

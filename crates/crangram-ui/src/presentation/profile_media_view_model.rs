@@ -7,7 +7,7 @@ use crangram_client::{ClientCommand, ProfileMediaState, ProfilePhotoVisibility};
 
 use crate::{
     data::{AppServices, TelegramRepository},
-    presentation::{AppEvent, AppMessages},
+    presentation::{AppMessages, AttachmentTarget},
 };
 
 pub(crate) struct ProfileMediaViewModel {
@@ -69,13 +69,17 @@ impl ProfileMediaViewModel {
     }
 
     pub(crate) fn on_pick_profile_photo(&self, visibility: ProfilePhotoVisibility) {
-        self.messages
-            .send(AppEvent::PickProfilePhoto { visibility });
+        self.messages.pick(
+            AttachmentTarget::ProfilePhoto(visibility),
+            Default::default(),
+        );
     }
 
     pub(crate) fn on_pick_profile_video(&self, visibility: ProfilePhotoVisibility) {
-        self.messages
-            .send(AppEvent::PickProfileVideo { visibility });
+        self.messages.pick(
+            AttachmentTarget::ProfileVideo(visibility),
+            Default::default(),
+        );
     }
 
     pub(crate) fn on_set_active_photo(&self, photo_id: i64, visibility: ProfilePhotoVisibility) {

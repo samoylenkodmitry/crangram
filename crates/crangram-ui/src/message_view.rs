@@ -5313,7 +5313,7 @@ pub(crate) fn ComposerArea(
                                     move || {
                                         AttachmentAction(
                                             IconKind::Edit,
-                                            "Edit Photo",
+                                            "Edit photo or video",
                                             palette,
                                             move || {
                                                 show_attach.set(false);

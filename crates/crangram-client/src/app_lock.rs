@@ -81,10 +81,16 @@ pub enum LockFailure {
     WrongPin,
 }
 
-// Opening a system picker can suspend an unlocked app. Only a lock or the end
-// of the signed-in session should revoke a request from that picker.
-#[derive(Clone, Debug, Default, Eq)]
-pub(crate) struct ContentAccess(Arc<()>);
+/// Identifies an unlocked session across a system picker's normal suspension.
+/// A lock or the end of the signed-in session invalidates every prior grant.
+#[derive(Clone, Debug, Eq)]
+pub struct ContentAccess(Arc<()>);
+
+impl ContentAccess {
+    fn new() -> Self {
+        Self(Arc::new(()))
+    }
+}
 
 impl PartialEq for ContentAccess {
     fn eq(&self, other: &Self) -> bool {
@@ -107,7 +113,7 @@ impl LockCapture {
         // Invalidate prior requests before a synchronous observer can unlock.
         self.access.set(None);
         let locked = gate.compare_and_set(&LockState::Open, LockState::Locked);
-        self.access.set(Some(ContentAccess::default()));
+        self.access.set(Some(ContentAccess::new()));
         if locked {
             let previous = self
                 .lease
@@ -155,7 +161,7 @@ impl AppLock {
         let pin_configured = MutableStateFlow::new(has_pin);
         let capture = Arc::new(LockCapture {
             lease: std::sync::Mutex::default(),
-            access: MutableStateFlow::new(Some(ContentAccess::default())),
+            access: MutableStateFlow::new(Some(ContentAccess::new())),
         });
         let privacy = Arc::clone(&capture);
         let gate = state.clone();
@@ -194,13 +200,16 @@ impl AppLock {
         self.visits.as_state_flow()
     }
 
-    pub(crate) fn content_access(&self) -> Option<ContentAccess> {
+    /// Captures the current permission for a deferred file operation. Compare
+    /// it again after each asynchronous result, even if the screen is unlocked.
+    #[must_use]
+    pub fn content_access(&self) -> Option<ContentAccess> {
         let access = self.capture.access.value()?;
         self.admits_content().then_some(access)
     }
 
     pub(crate) fn revoke_access(&self) {
-        self.capture.access.set(Some(ContentAccess::default()));
+        self.capture.access.set(Some(ContentAccess::new()));
     }
 
     pub(crate) fn visible(&self) -> bool {

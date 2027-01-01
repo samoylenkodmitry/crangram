@@ -27,7 +27,7 @@ pub use album_composer::{
 mod idle_lock;
 pub use idle_lock::IdleLock;
 mod app_lock;
-pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
+pub use app_lock::{AppLock, ContentAccess, LockAction, LockFailure, LockState};
 mod appearance_prefs;
 pub use appearance_prefs::{
     AppearanceAccent, AppearancePrefsState, AppearancePrefsUpdate, ChatWallpaperAction,
