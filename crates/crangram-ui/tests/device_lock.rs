@@ -86,6 +86,8 @@ fn launch_with(gate: AppLock, time: Option<Rc<coroflow::TestScheduler>>) -> Robo
 
 fn verify_foreground_timeout(gate: AppLock) {
     let time = Rc::new(coroflow::TestScheduler::new());
+    let visits = gate.visits();
+    let before = visits.value().0;
     let mut robot = launch_with(gate.clone(), Some(Rc::clone(&time)));
     time.run_current();
     time.advance_time_by(Duration::from_secs(45));
@@ -97,6 +99,7 @@ fn verify_foreground_timeout(gate: AppLock) {
     time.run_current();
     robot.wait_for_motion();
     assert_eq!(gate.state().value(), LockState::Locked);
+    assert_eq!(visits.value(), (before + 1, true));
     assert!(cranpose_services::is_screen_capture_protected());
     robot.find_by_tag("app-locked").assert_exists();
 }

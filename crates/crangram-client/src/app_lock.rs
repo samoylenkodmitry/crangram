@@ -38,6 +38,11 @@ impl LockState {
         matches!(self, Self::Disabled | Self::Open)
     }
 
+    /// Alerts can outlive an unlocked visit, so the policy also covers an open gate.
+    pub fn hides_alerts(self) -> bool {
+        self != Self::Disabled
+    }
+
     fn load_pair() -> (Self, bool) {
         match storage::load_app_lock_record() {
             Ok(AppLockRecord::Off) => (Self::Disabled, false),
@@ -81,9 +86,9 @@ pub enum LockFailure {
 struct LockCapture(std::sync::Mutex<Option<cranpose_services::ScreenProtectionLease>>);
 
 impl LockCapture {
-    fn lock(&self, gate: &MutableStateFlow<LockState>) {
+    fn lock(&self, gate: &MutableStateFlow<LockState>) -> bool {
         if gate.value() != LockState::Open {
-            return;
+            return false;
         }
         let lease = cranpose_services::acquire_screen_protection();
         if gate.compare_and_set(&LockState::Open, LockState::Locked) {
@@ -95,7 +100,9 @@ impl LockCapture {
             drop(previous);
             // A synchronous state observer may already have reopened the gate.
             self.release_if_open(gate);
+            return true;
         }
+        false
     }
 
     fn release_if_open(&self, gate: &MutableStateFlow<LockState>) {
@@ -142,12 +149,11 @@ impl AppLock {
                 LifecycleState::Paused | LifecycleState::Stopped | LifecycleState::Destroyed
             ) {
                 privacy.lock(&gate);
-                let (generation, visible) = events.value();
-                if visible {
-                    events.set((generation.wrapping_add(1), false));
-                }
+                events.update(|&(generation, visible)| {
+                    (generation.wrapping_add(u64::from(visible)), false)
+                });
             } else if event.to == LifecycleState::Resumed {
-                events.set((events.value().0, true));
+                events.update(|&(generation, _)| (generation, true));
             }
         });
         Self {
@@ -162,8 +168,8 @@ impl AppLock {
         }
     }
 
-    /// Each suspension advances the generation even if rendering resumes before collection.
-    /// The second value indicates whether the app has returned to the foreground.
+    /// Every suspension or foreground lock ends the current visit, even across a fast unlock.
+    /// The second value describes the host lifecycle independently of the lock.
     pub fn visits(&self) -> StateFlow<(u64, bool)> {
         self.visits.as_state_flow()
     }
@@ -216,7 +222,13 @@ impl AppLock {
 
     /// Locks immediately if the owner has enabled app lock.
     pub fn lock_now(&self) {
-        self.capture.lock(&self.state);
+        if self.capture.lock(&self.state) {
+            // A foreground lock has no OS pause event. Interrupt work for this visit
+            // without pretending the host is paused or waiting for another resume.
+            self.visits.update(|&(generation, visible)| {
+                (generation.wrapping_add(u64::from(visible)), visible)
+            });
+        }
     }
 
     /// Configures or changes the app-only local passcode PIN (PBKDF2-HMAC-SHA256).
@@ -340,7 +352,7 @@ impl AppLock {
     }
 
     pub(crate) fn hides_alerts(&self) -> bool {
-        self.state.value() != LockState::Disabled
+        self.state.value().hides_alerts()
     }
 }
 

@@ -167,7 +167,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Report a message | Tested | The form follows server reasons and requests required comments. | [UI](crates/crangram-ui/tests/reporting.rs) |
 | Report spam or an entire peer | Tested | The profile offers a separate report path. | [UI](crates/crangram-ui/tests/reporting.rs) · [Client](crates/crangram-client/tests/transfers/reporting.rs) |
 | Require local unlock on resume | Tested | The app checks ownership after loss of focus and restart. | [UI](crates/crangram-ui/tests/device_lock.rs) |
-| Unlock with a device credential and set an idle timeout | Device | App lock offers Off, 1 or 5 minutes, 1 or 5 hours. [Cranpose #4155](https://github.com/samoylenkodmitry/Cranpose/pull/4155) reports input across windows. Pause still locks immediately. Check device authentication, cancellation and expiry on hardware. | [UI](crates/crangram-ui/tests/device_lock.rs) |
+| Unlock with a device credential and set an idle timeout | Device | Enabling the lock withdraws tracked notification previews. A foreground lock interrupts recording and closes view-once media. App lock offers Off, 1 or 5 minutes, 1 or 5 hours. [Cranpose #4155](https://github.com/samoylenkodmitry/Cranpose/pull/4155) reports input across windows. Pause still locks immediately. Check device authentication, cancellation and expiry on hardware. | [UI](crates/crangram-ui/tests/device_lock.rs) |
 | Set an application-only passcode | Tested | A local PIN works without device biometrics. The app restores the lock after restart. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) |
 | Request capture protection as soon as an enabled app lock engages | Tested | A pause or manual lock acquires Cranpose screen protection before the next frame. An unsuccessful unlock leaves it active. Another protected surface can keep its own lease after unlock. | [Client](crates/crangram-client/tests/transfers/notifications.rs) · [UI](crates/crangram-ui/tests/device_lock.rs) |
 | Protect the app switcher and clipboard | Device | Check background snapshots and copied text after lock. | [UI](crates/crangram-ui/tests/device_lock.rs) |
@@ -670,7 +670,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Jump to a voice timestamp in a reply | Tested | The action waits for the original note and seeks once. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/media_time.rs) |
 | Cancel a pending timestamp jump | Tested | Leaving the chat cancels a delayed seek. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Request a transcript | Tested | The client handles pending results, rating and exhausted quota. | [UI](crates/crangram-ui/tests/transcribe_translate.rs) · [Client](crates/crangram-client/tests/transfers/transcribe_translate.rs) |
-| Record on a real microphone | Device | Verify permission denial, headset changes and interruptions. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
+| Record on a real microphone | Device | Manual and idle locks trigger the same pause as a background interruption. Check permission denial, headset changes and capture after unlock. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
 
 </details>
 
