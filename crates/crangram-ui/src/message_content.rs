@@ -1389,6 +1389,7 @@ pub(crate) fn AttachmentView(
             description,
             photo_bytes,
             has_instant_view,
+            ..
         } => {
             let iv_url = url.clone();
             let on_instant_view = has_instant_view.then(|| {

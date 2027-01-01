@@ -299,12 +299,7 @@ fn AuthorizedShell(
         crate::presentation::MediaEditorViewModel::new(services.get().telegram.clone())
     });
     let media_vm = viewModel((), move |scope| {
-        MediaPlayerViewModel::new(
-            scope,
-            services.get().telegram.clone(),
-            #[cfg(feature = "video")]
-            messages.get(),
-        )
+        MediaPlayerViewModel::new(scope, services.get().telegram.clone(), messages.get())
     });
     cranpose::DisposableEffect((), move |scope| {
         scope.on_dispose(move || media_vm.get().on_leave_session())

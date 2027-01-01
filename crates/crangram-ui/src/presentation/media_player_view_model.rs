@@ -13,7 +13,7 @@ use crangram_client::{
     storage::{OGG_MIME, playable_mime},
 };
 
-use super::media_target::{Completion, MediaTarget, PendingClip, find_message};
+use super::media_target::{Completion, MediaTarget, PendingClip, TimedPreview, find_message};
 use crate::data::TelegramRepository;
 
 #[derive(Clone, PartialEq)]
@@ -146,7 +146,7 @@ pub(crate) struct MediaPlaybackState {
     pub(crate) active_video: Option<ActiveVideo>,
     pub(crate) active_audio: Option<ActiveAudio>,
     pub(crate) active_round: Option<ActiveRoundVideo>,
-    // The Ogg file that plays as a voice note as soon as all of it is here.
+    // A requested seek can precede either the media bytes or the resolved web card.
     pending: Option<PendingClip>,
     pub(crate) audio_toggle_nonce: u64,
     // Persistent audio playlist queue, shuffle, and repeat settings (`C04`).
@@ -214,6 +214,7 @@ pub(crate) struct MediaPlayerViewModel {
     state: MutableStateFlow<MediaPlaybackState>,
     save_actions: StateFlow<SaveActions>,
     comment_jumps: MutableSharedFlow<(ChatId, i64)>,
+    messages: std::rc::Rc<super::AppMessages>,
     _scope: MainScope,
 }
 
@@ -221,7 +222,7 @@ impl MediaPlayerViewModel {
     pub(crate) fn new(
         scope: MainScope,
         telegram: TelegramRepository,
-        #[cfg(feature = "video")] messages: std::rc::Rc<super::AppMessages>,
+        messages: std::rc::Rc<super::AppMessages>,
     ) -> Self {
         let state = MutableStateFlow::new(MediaPlaybackState::default());
 
@@ -305,6 +306,7 @@ impl MediaPlayerViewModel {
         let pending = state.clone();
         let waiting = state.as_state_flow();
         let updates = telegram.clone();
+        let preview_events = std::rc::Rc::clone(&messages);
         scope.launch(async move {
             updates
                 .messages()
@@ -335,6 +337,10 @@ impl MediaPlayerViewModel {
                     next.pending = None;
                     match action {
                         Completion::Dismiss => pending.set(next),
+                        Completion::Preview(preview) => {
+                            pending.set(next);
+                            preview.open(&updates, &preview_events);
+                        }
                         Completion::Play(command) => {
                             pending.set(next.into_voice(None));
                             updates.dispatch(command);
@@ -349,8 +355,9 @@ impl MediaPlayerViewModel {
             sponsorship: super::video_sponsorship::VideoSponsorship::new(
                 &scope,
                 telegram.clone(),
-                messages,
+                std::rc::Rc::clone(&messages),
             ),
+            messages,
             positions,
             queue_owner,
             save_actions,
@@ -400,13 +407,30 @@ impl MediaPlayerViewModel {
         {
             return;
         }
-        if let Some(target) = page
+        let Some(row) = page
             .active_messages
             .iter()
             .find(|row| row.id == message)
             .filter(|row| row.ttl_seconds == 0 && row.ttl_remaining_secs.is_none())
-            .and_then(|row| MediaTarget::from_message(chat, row))
+        else {
+            return;
+        };
+        if let Some(MessageAttachment::WebPage {
+            page_id,
+            video: crangram_client::PreviewVideo::Pending,
+            ..
+        }) = &row.attachment
         {
+            let mut next = self.state.value();
+            next.pending = Some(PendingClip::Preview {
+                chat,
+                topic: page.active_forum_topic_id,
+                message,
+                page: *page_id,
+                position: at,
+            });
+            self.state.set(next);
+        } else if let Some(target) = MediaTarget::from_message(chat, row) {
             self.on_timestamp(target, at);
         }
     }
@@ -432,7 +456,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_timestamp(&self, target: MediaTarget, position: Duration) {
-        if position >= target.duration {
+        if target.duration.is_some_and(|end| position >= end) {
             return;
         }
         let chat = target.chat;
@@ -442,6 +466,9 @@ impl MediaPlayerViewModel {
                 return None;
             }
             match message.attachment.as_ref()? {
+                MessageAttachment::WebPage { .. } => {
+                    TimedPreview::at(chat, message, position)?.open(&self.telegram, &self.messages);
+                }
                 MessageAttachment::Video {
                     file_name,
                     mime_type,
