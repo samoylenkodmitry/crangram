@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     BotStartScope, ChatId, ClientCommand, ConnectionStatus, DeepLinkPreview, StickerPackKind,
-    deep_link_preview::{GiftDecision, GiftOffer, GiftStage},
+    deep_link_preview::{
+        GiftDecision, GiftOffer, GiftStage, InviteAccess, SubscriptionDecision, SubscriptionOffer,
+    },
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -182,7 +184,7 @@ fn sample_dialog(peer: enums::Peer) -> enums::Dialog {
 }
 
 #[test]
-fn private_invite_previews_before_join_handles_already_and_blocks_paid_subscription() {
+fn private_invite_previews_before_join_handles_existing_members_and_blocks_unreviewed_payment() {
     let imported = Arc::new(Mutex::new(Vec::<String>::new()));
     let imported_srv = Arc::clone(&imported);
 
@@ -220,29 +222,7 @@ fn private_invite_previews_before_join_handles_already_and_blocks_paid_subscript
                     subscription_form_id: None,
                     bot_verification: None,
                 })),
-                "PaidInvite" => enums::ChatInvite::ChatInvite(Box::new(types::ChatInvite {
-                    channel: true,
-                    broadcast: true,
-                    public: false,
-                    megagroup: false,
-                    request_needed: false,
-                    verified: false,
-                    scam: false,
-                    fake: false,
-                    can_refulfill_subscription: false,
-                    title: "Paid Club".into(),
-                    about: None,
-                    photo: enums::Photo::Empty(types::PhotoEmpty { id: 0 }),
-                    participants_count: 10,
-                    participants: None,
-                    color: 1,
-                    subscription_pricing: Some(types::StarsSubscriptionPricing {
-                        period: 2_592_000,
-                        amount: 500,
-                    }),
-                    subscription_form_id: Some(777),
-                    bot_verification: None,
-                })),
+                "PaidInvite" => channel_invite(false, Some(777)),
                 "AlreadyInvite" => enums::ChatInvite::Already(types::ChatInviteAlready {
                     chat: sample_channel(9001, 90010, "Existing News", Some("existing_news")),
                 }),
@@ -286,7 +266,7 @@ fn private_invite_previews_before_join_handles_already_and_blocks_paid_subscript
         sample_participants,
         request_needed,
         verified,
-        paid_subscription_required,
+        access,
         ..
     }) = app.client.snapshot_ref().deep_link_preview.preview.clone()
     else {
@@ -298,7 +278,7 @@ fn private_invite_previews_before_join_handles_already_and_blocks_paid_subscript
     assert_eq!(sample_participants, vec!["Alice"]);
     assert!(request_needed);
     assert!(verified);
-    assert!(!paid_subscription_required);
+    assert_eq!(access, InviteAccess::Free);
 
     // 2. Explicit ConfirmPrivateInviteJoin triggers messages.importChatInvite.
     app.client
@@ -330,7 +310,7 @@ fn private_invite_previews_before_join_handles_already_and_blocks_paid_subscript
         matches!(
             c.snapshot_ref().deep_link_preview.preview,
             Some(DeepLinkPreview::PrivateInvite {
-                paid_subscription_required: true,
+                access: InviteAccess::Subscription(_),
                 ..
             })
         )
@@ -1352,4 +1332,244 @@ fn closing_a_business_preview_discards_late_resolution() {
         app.client.snapshot_ref().active_chat,
         Some(super::support::CHAT)
     );
+}
+
+fn channel_invite(rejoin: bool, form: Option<i64>) -> enums::ChatInvite {
+    enums::ChatInvite::ChatInvite(Box::new(types::ChatInvite {
+        channel: true,
+        broadcast: true,
+        public: false,
+        megagroup: false,
+        request_needed: false,
+        verified: false,
+        scam: false,
+        fake: false,
+        can_refulfill_subscription: rejoin,
+        title: "Paid Club".into(),
+        about: None,
+        photo: enums::Photo::Empty(types::PhotoEmpty { id: 0 }),
+        participants_count: 10,
+        participants: None,
+        color: 1,
+        subscription_pricing: Some(types::StarsSubscriptionPricing {
+            period: 2_592_000,
+            amount: 500,
+        }),
+        subscription_form_id: form,
+        bot_verification: None,
+    }))
+}
+
+#[test]
+fn a_subscriber_can_rejoin_without_a_second_charge() {
+    use crangram_tl::api::functions::payments::SendStarsForm;
+    let joins = Arc::new(Mutex::new(Vec::new()));
+    let server = Arc::clone(&joins);
+    let mut app = SignedIn::new(move |query| {
+        if CheckChatInvite::from_bytes(query).is_ok() {
+            return Reply::Result(channel_invite(true, None).to_bytes());
+        }
+        assert!(
+            SendStarsForm::from_bytes(query).is_err(),
+            "an existing subscription needs no new charge"
+        );
+        if let Ok(req) = ImportChatInvite::from_bytes(query) {
+            lock(&server).push(req.hash);
+            return Reply::Result(subscription_updates().to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/+RejoinInvite".into(),
+    ));
+    assert!(app.tick_until(|c| matches!(
+        c.snapshot_ref().deep_link_preview.preview,
+        Some(DeepLinkPreview::PrivateInvite { .. })
+    )));
+    assert!(lock(&joins).is_empty());
+    for hash in ["StaleInvite", "RejoinInvite", "RejoinInvite"] {
+        app.client
+            .dispatch(ClientCommand::ConfirmPrivateInviteJoin { hash: hash.into() });
+    }
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().active_chat == Some(ChatId::Channel(9003))),
+        "rejoin should open the channel"
+    );
+    assert_eq!(*lock(&joins), ["RejoinInvite"]);
+}
+
+fn subscription_updates() -> enums::Updates {
+    enums::Updates::Updates(Box::new(types::Updates {
+        updates: vec![],
+        users: vec![],
+        chats: vec![sample_channel(9003, 90030, "Paid Club", None)],
+        date: 1_700_000_010,
+        seq: 1,
+    }))
+}
+
+fn current_subscription(app: &SignedIn) -> SubscriptionOffer {
+    let Some(DeepLinkPreview::PrivateInvite {
+        access: InviteAccess::Subscription(offer),
+        ..
+    }) = &app.client.snapshot_ref().deep_link_preview.preview
+    else {
+        panic!("expected a current subscription offer");
+    };
+    *offer
+}
+
+fn subscription_app(mut answer: impl FnMut() -> Reply + Send + 'static) -> SignedIn {
+    let mut app = SignedIn::new(move |body| {
+        use crangram_tl::api::functions::payments::SendStarsForm;
+        if let Ok(req) = CheckChatInvite::from_bytes(body) {
+            assert_eq!(req.hash, "PaidInvite");
+            return Reply::Result(channel_invite(false, Some(777)).to_bytes());
+        }
+        assert!(
+            ImportChatInvite::from_bytes(body).is_err(),
+            "a subscription joins via its payment result"
+        );
+        if let Ok(req) = SendStarsForm::from_bytes(body) {
+            assert_eq!(req.form_id, 777);
+            let enums::InputInvoice::ChatInviteSubscription(invoice) = req.invoice else {
+                panic!("wrong invoice")
+            };
+            assert_eq!(invoice.hash, "PaidInvite");
+            return answer();
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/+PaidInvite".into(),
+    ));
+    assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.preview.is_some()));
+    app
+}
+
+fn act_on_offer(app: &mut SignedIn, offer: SubscriptionOffer, decision: SubscriptionDecision) {
+    app.client
+        .dispatch(ClientCommand::DecideSubscription { offer, decision });
+    app.client.tick();
+}
+
+#[test]
+fn a_paid_join_needs_the_current_review_and_opens_the_paid_channel_once() {
+    use SubscriptionDecision::{Cancel, Review, Subscribe};
+    let calls = Arc::new(Mutex::new(0));
+    let server = Arc::clone(&calls);
+    let mut app = subscription_app(move || {
+        *lock(&server) += 1;
+        Reply::Result(
+            types::payments::PaymentResult {
+                updates: subscription_updates(),
+            }
+            .to_bytes(),
+        )
+    });
+    let start = current_subscription(&app);
+    assert_eq!(start.price(), "500 Stars");
+    assert_eq!(start.period.as_secs(), 2_592_000);
+    assert!(!start.reviewing);
+    act_on_offer(&mut app, start, Subscribe);
+    act_on_offer(&mut app, start, Review);
+    let old = current_subscription(&app);
+    assert!(old.reviewing);
+    act_on_offer(&mut app, old, Cancel);
+    let returned = current_subscription(&app);
+    assert!(!returned.reviewing);
+    act_on_offer(&mut app, returned, Review);
+    let current = current_subscription(&app);
+    assert_ne!(current, old);
+    for stale in [
+        old,
+        SubscriptionOffer {
+            account: current.account + 1,
+            ..current
+        },
+        SubscriptionOffer {
+            period: std::time::Duration::from_secs(1),
+            ..current
+        },
+    ] {
+        act_on_offer(&mut app, stale, Subscribe);
+    }
+    assert_eq!(*lock(&calls), 0);
+    act_on_offer(&mut app, current, Subscribe);
+    act_on_offer(&mut app, current, Subscribe);
+    assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(ChatId::Channel(9003))));
+    assert_eq!(*lock(&calls), 1);
+    assert!(!app.client.snapshot_ref().deep_link_preview.is_open());
+}
+
+#[test]
+fn a_failed_or_uncertain_subscription_requires_a_fresh_invite_check() {
+    use SubscriptionDecision::{Review, Subscribe};
+    for (reply, expected) in [
+        (
+            Reply::Error(400, "STARS_FORM_AMOUNT_MISMATCH".into()),
+            "current subscription price",
+        ),
+        (Reply::Error(400, "BALANCE_TOO_LOW".into()), "more Stars"),
+        (Reply::Result(vec![]), "before paying again"),
+        (Reply::Disconnect, "before paying again"),
+    ] {
+        let mut answer = Some(reply);
+        let mut app = subscription_app(move || answer.take().expect("one attempt per form"));
+        let offer = current_subscription(&app);
+        act_on_offer(&mut app, offer, Review);
+        let review = current_subscription(&app);
+        act_on_offer(&mut app, review, Subscribe);
+        assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.error.is_some()));
+        let preview = &app.client.snapshot_ref().deep_link_preview;
+        assert!(
+            preview
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains(expected)),
+            "{:?}",
+            preview.error
+        );
+        assert!(!preview.busy);
+        assert!(matches!(
+            preview.preview,
+            Some(DeepLinkPreview::PrivateInvite {
+                access: InviteAccess::Unavailable,
+                ..
+            })
+        ));
+        act_on_offer(&mut app, review, Subscribe);
+        assert_ne!(
+            app.client.snapshot_ref().active_chat,
+            Some(ChatId::Channel(9003))
+        );
+    }
+}
+
+#[test]
+fn an_incomplete_subscription_form_never_becomes_a_free_invite() {
+    let mut app = SignedIn::new(|body| {
+        assert!(ImportChatInvite::from_bytes(body).is_err());
+        assert!(crangram_tl::api::functions::payments::SendStarsForm::from_bytes(body).is_err());
+        if CheckChatInvite::from_bytes(body).is_ok() {
+            return Reply::Result(channel_invite(false, None).to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/+IncompleteInvite".into(),
+    ));
+    assert!(app.tick_until(|c| c.snapshot_ref().deep_link_preview.preview.is_some()));
+    app.client
+        .dispatch(ClientCommand::ConfirmPrivateInviteJoin {
+            hash: "IncompleteInvite".into(),
+        });
+    app.client.tick();
+    assert!(matches!(
+        app.client.snapshot_ref().deep_link_preview.preview,
+        Some(DeepLinkPreview::PrivateInvite {
+            access: InviteAccess::Unavailable,
+            ..
+        })
+    ));
 }

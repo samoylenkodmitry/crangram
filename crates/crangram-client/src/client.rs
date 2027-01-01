@@ -80,6 +80,7 @@ mod inactivity;
 mod instant_view;
 mod interrupted_edits;
 mod invite_links;
+mod invite_payment;
 mod jump_date;
 mod localization;
 mod location_contact;
@@ -544,6 +545,10 @@ pub(crate) enum PendingRpc {
     CreateChat,
     ResolveUsername {
         destination: social::LinkDestination,
+    },
+    InvitePayment {
+        seq: u64,
+        account: i64,
     },
     ImportChatInvite {
         seq: u64,
@@ -1755,6 +1760,7 @@ pub struct TelegramClient {
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
     deep_link_seq: u64,
+    checked_invite_form: Option<i64>,
     checked_gift: Option<crate::GiftCode>,
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
     gift_state: gift_shop::State,
@@ -2235,6 +2241,7 @@ impl TelegramClient {
             poll_voters: None,
             poll_voters_request_seq: 0,
             deep_link_seq: 0,
+            checked_invite_form: None,
             checked_gift: None,
             deep_link_preview: crate::DeepLinkPreviewState::default(),
             gift_state: Default::default(),
@@ -3224,6 +3231,9 @@ impl TelegramClient {
                 message_id,
                 action,
             } => location_contact::handle_update_live_location(self, chat, message_id, action),
+            ClientCommand::DecideSubscription { offer, decision } => {
+                invite_payment::decide(self, offer, decision);
+            }
             ClientCommand::ConfirmPrivateInviteJoin { hash } => {
                 deep_link_preview::handle_confirm_private_invite(self, hash);
             }
@@ -5282,6 +5292,9 @@ impl TelegramClient {
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
             }
+            PendingRpc::InvitePayment { seq, account } => {
+                invite_payment::receive(self, seq, account, body, now_ms);
+            }
             PendingRpc::ImportChatInvite { seq } => {
                 social::on_invite_imported(self, seq, body, now_ms);
             }
@@ -6849,6 +6862,10 @@ impl TelegramClient {
                     self.status_banner = Some(format_rpc_error(&error));
                     self.mark_dirty();
                 }
+                return;
+            }
+            PendingRpc::InvitePayment { seq, .. } => {
+                invite_payment::failed(self, seq, &error.message);
                 return;
             }
             PendingRpc::CheckGiftCode { seq } if error.migrate_dc().is_none() => {

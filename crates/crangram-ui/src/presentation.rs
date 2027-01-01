@@ -8,6 +8,8 @@ mod album_composer_view_model;
 mod app_messages;
 mod appearance_prefs_view_model;
 mod archive_settings_view_model;
+mod billing_interval;
+pub(crate) use billing_interval::billing_interval;
 mod auth_view_model;
 mod bot_extensions_view_model;
 mod bot_management_view_model;

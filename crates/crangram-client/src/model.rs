@@ -3688,6 +3688,13 @@ pub enum ClientCommand {
         /// Coordinate update or immediate stop.
         action: crate::LiveLocationAction,
     },
+    /// Review or authorize the displayed channel membership.
+    DecideSubscription {
+        /// One step, bound to the signed-in account and the recurring price.
+        offer: crate::deep_link_preview::SubscriptionOffer,
+        /// Action from the invitation sheet.
+        decision: crate::deep_link_preview::SubscriptionDecision,
+    },
     /// Confirms joining a previewed private invitation (`messages.importChatInvite`, `D09`).
     ConfirmPrivateInviteJoin {
         /// Private invitation hash previously inspected via `messages.checkChatInvite`.

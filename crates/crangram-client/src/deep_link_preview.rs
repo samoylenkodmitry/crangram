@@ -42,8 +42,8 @@ pub enum DeepLinkPreview {
         request_needed: bool,
         /// Set when the account is already a member (`chatInviteAlready` or `chatInvitePeek`).
         already_joined_chat: Option<ChatId>,
-        /// True when joining requires a paid Telegram Stars subscription (disabled in CranGram).
-        paid_subscription_required: bool,
+        /// Membership and pricing from the checked invitation.
+        access: InviteAccess,
         /// Optional inline thumbnail bytes for the chat photo.
         photo_bytes: Option<SharedBytes>,
     },
@@ -231,4 +231,53 @@ pub enum GiftRecipient {
     CurrentAccount,
     /// A different user. Telegram may omit the display name.
     Other(Option<String>),
+}
+
+/// Server-checked access to a private invite. Only the review step accepts payment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteAccess {
+    /// Ordinary invite or membership already held by this account.
+    Free,
+    /// A paid period is still active. Joining again costs nothing.
+    Rejoin,
+    /// Telegram omitted a required field or rejected the offer.
+    Unavailable,
+    /// A recurring price, bound to one account and one preview step.
+    Subscription(SubscriptionOffer),
+    /// The client consumed the form and awaits Telegram's answer.
+    Submitting,
+}
+
+/// The information needed for one review of a recurring channel charge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubscriptionOffer {
+    /// Account to charge.
+    pub account: i64,
+    /// Identity of this step. Stale decisions have no effect.
+    pub sequence: u64,
+    /// Price for one billing period.
+    pub amount: std::num::NonZeroU64,
+    /// Interval from the checked invite.
+    pub period: std::time::Duration,
+    /// True only when the user requested a final confirmation.
+    pub reviewing: bool,
+}
+
+/// Explicit actions on a recurring channel subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubscriptionDecision {
+    /// Read the renewal terms before paying.
+    Review,
+    /// Return to the preview and invalidate the prior confirmation.
+    Cancel,
+    /// Pay once for this form and authorize the stated renewals.
+    Subscribe,
+}
+
+impl SubscriptionOffer {
+    /// One period at the checked price.
+    #[must_use]
+    pub fn price(self) -> String {
+        crate::invoice::stars_label(self.amount.get())
+    }
 }
