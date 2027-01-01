@@ -260,10 +260,7 @@ impl TgCallsSession {
         let mut dtls = Dtls::new_12(dtls_config, cert, base_instant);
         dtls.set_active(config.is_outgoing);
 
-        let local_creds = IceCreds {
-            ufrag: derive_ice_token(&config.entropy, b"crangram-ice-ufrag", 16),
-            pass: derive_ice_token(&config.entropy, b"crangram-ice-pwd", 24),
-        };
+        let local_creds = local_credentials(&config.entropy);
         let mut ice = IceAgent::with_hmac(local_creds, &HMAC_SHA1_PROVIDER);
         ice.set_controlling(config.is_outgoing);
         ice.set_control_tie_breaker(derive_tie_breaker(&config.entropy));
@@ -1893,6 +1890,13 @@ fn parse_stun_mapped_address(data: &[u8]) -> Option<SocketAddr> {
     fallback
 }
 
+pub(super) fn local_credentials(entropy: &[u8; 32]) -> IceCreds {
+    IceCreds {
+        ufrag: derive_ice_token(entropy, b"crangram-ice-ufrag", 16),
+        pass: derive_ice_token(entropy, b"crangram-ice-pwd", 24),
+    }
+}
+
 fn derive_ice_token(entropy: &[u8; 32], domain: &[u8], len: usize) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut input = Vec::with_capacity(domain.len() + entropy.len());
@@ -1916,7 +1920,7 @@ fn derive_tie_breaker(entropy: &[u8; 32]) -> u64 {
     ])
 }
 
-fn derive_u32(entropy: &[u8; 32], domain: &[u8; 17]) -> u32 {
+pub(super) fn derive_u32(entropy: &[u8; 32], domain: &[u8; 17]) -> u32 {
     let mut input = [0u8; 17 + 32];
     input[..17].copy_from_slice(domain);
     input[17..].copy_from_slice(entropy);

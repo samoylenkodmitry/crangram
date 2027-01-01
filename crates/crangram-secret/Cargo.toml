@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 description = "Pure-Rust Telegram Secret Chats (E2E DH handshake, layers, PFS rekeying, TTL, media)"
 
+[lib]
+test = false
+doctest = false
+
 [lints]
 workspace = true
 

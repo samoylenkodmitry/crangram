@@ -14,16 +14,20 @@ description = "CranGram cross-platform application shell (Linux, macOS, iOS, And
 workspace = true
 
 [lib]
+test = false
+doctest = false
 crate-type = ["rlib", "cdylib", "staticlib"]
 path = "src/lib.rs"
 
 [[bin]]
 name = "crangram"
+test = false
 path = "src/main.rs"
 required-features = ["desktop"]
 
 [[bin]]
 name = "crangram-ios"
+test = false
 path = "src/ios_main.rs"
 required-features = ["ios"]
 

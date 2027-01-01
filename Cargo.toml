@@ -9,6 +9,7 @@ members = [
     "crates/crangram-ui",
     "apps/crangram-app",
 ]
+default-members = ["apps/crangram-app"]
 resolver = "2"
 
 [workspace.package]

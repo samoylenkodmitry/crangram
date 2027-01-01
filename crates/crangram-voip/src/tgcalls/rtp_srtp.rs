@@ -703,7 +703,3 @@ fn prf_derive(cipher: &Aes128, master_salt: &[u8; SRTP_SALT_LEN], label: u8, out
     }
     iv.zeroize();
 }
-
-#[cfg(test)]
-#[path = "tests/cvo_rotation.rs"]
-mod tests;

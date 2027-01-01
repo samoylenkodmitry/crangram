@@ -1,7 +1,7 @@
 //! Telegram's unified broadcast wraps a muxed media file in one stream event.
 //! https://core.telegram.org/api/group-calls describes the wire clock and request sizes.
 use crangram_tl::{
-    TlDeserialize, TlReader,
+    TlReader,
     api::{enums, functions, types},
 };
 
@@ -31,13 +31,10 @@ pub(super) fn request(call: GroupCallRef, at_ms: i64) -> functions::upload::GetF
 }
 
 pub(super) fn decode(body: &[u8], id: u64, at_ms: i64) -> Option<BroadcastPart> {
-    let enums::upload::File::File(file) = enums::upload::File::from_bytes(body).ok()? else {
-        return None;
-    };
-    if file.bytes.len() > MAX_BYTES as usize {
+    if body.len() > MAX_BYTES as usize {
         return None;
     }
-    let mut r = TlReader::new(&file.bytes);
+    let mut r = TlReader::new(body);
     if r.read_u32().ok()? != STREAM_INFO {
         return None;
     }
@@ -57,7 +54,7 @@ pub(super) fn decode(body: &[u8], id: u64, at_ms: i64) -> Option<BroadcastPart> 
     let rotation = r.read_i32().ok()?;
     let _extra = r.read_i32().ok()?;
     let start = r.position().checked_add(offset)?;
-    if start >= file.bytes.len() || !matches!(rotation, 0 | 90 | 180 | 270) {
+    if start >= body.len() || !matches!(rotation, 0 | 90 | 180 | 270) {
         return None;
     }
     Some(BroadcastPart {
@@ -65,6 +62,6 @@ pub(super) fn decode(body: &[u8], id: u64, at_ms: i64) -> Option<BroadcastPart> 
         at_ms,
         mime,
         rotation,
-        media: SharedBytes::new(&file.bytes[start..]),
+        media: SharedBytes::new(&body[start..]),
     })
 }

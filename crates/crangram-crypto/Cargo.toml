@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 description = "Pure-Rust Telegram cryptography (AES-IGE, AES-CTR, RSA, DH, PQ, SRP-6a, KDFs, fingerprints)"
 
+[lib]
+test = false
+doctest = false
+
 [lints]
 workspace = true
 

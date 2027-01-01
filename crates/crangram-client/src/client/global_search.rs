@@ -65,14 +65,20 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
         return;
     }
     let lower = c.dialog_search.query.to_lowercase();
+    let saved = saved_match(c, &lower, filters);
+    let saved_id = saved.as_ref().map(|row| row.id);
+    c.search_results.extend(saved);
     c.search_results.extend(
         c.dialogs
             .values()
-            .filter(|d| filters.includes_dialog(d) && d.matches_search(&lower))
+            .filter(|d| {
+                Some(d.id) != saved_id && filters.includes_dialog(d) && d.matches_search(&lower)
+            })
             .cloned(),
     );
     c.search_results.sort_by_key(|d| {
         (
+            Some(d.id) != saved_id,
             core::cmp::Reverse(d.pinned),
             core::cmp::Reverse(d.last_date),
             d.id.stable_key(),
@@ -84,7 +90,8 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
     if peers && matches!(filters.peers, SearchPeers::All | SearchPeers::People) {
         for contact in &c.contacts {
             let id = ChatId::User(contact.user_id);
-            if !c.dialogs.contains_key(&id.stable_key())
+            if Some(id) != saved_id
+                && !c.dialogs.contains_key(&id.stable_key())
                 && (contact.name.to_lowercase().contains(&lower)
                     || contact.username.as_deref().is_some_and(|name| {
                         name.to_lowercase().contains(lower.trim_start_matches('@'))
@@ -118,6 +125,32 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
             let _ = sync::send_directory_search(c, &ad_request, PendingRpc::SearchPlacements);
         }
     }
+}
+
+// Telegram does not return the account itself from contacts.search. Its
+// chat can also be outside the loaded dialog pages, especially after sign-in.
+fn saved_match(c: &TelegramClient, term: &str, filters: GlobalFilters) -> Option<DialogSummary> {
+    if !DialogSummary::SAVED
+        .get(..term.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(term))
+    {
+        return None;
+    }
+    let chat = ChatId::User(c.session.user_id?);
+    let mut row = match c.dialogs.get(&chat.stable_key()) {
+        Some(dialog) => dialog.clone(),
+        // The account's archive membership is unknown until its dialog arrives.
+        None if filters.folder_id().is_some() => return None,
+        None => summary(c, chat),
+    };
+    if !filters.includes_dialog(&row) {
+        return None;
+    }
+    row.title = DialogSummary::SAVED.to_owned();
+    row.status_subtitle = DialogSummary::SAVED.to_owned();
+    row.supports_calls = false;
+    row.online = false;
+    Some(row)
 }
 
 fn directory_query(search: &GlobalSearch) -> Option<&str> {

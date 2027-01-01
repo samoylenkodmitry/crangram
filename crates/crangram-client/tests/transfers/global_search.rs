@@ -16,6 +16,38 @@ use crate::support::{CHAT, Reply, SignedIn, history, photo};
 
 const DATE: i32 = 1_780_000_000;
 
+#[test]
+fn saved_messages_opens_the_account_before_its_dialog_page_arrives() {
+    let mut app = SignedIn::new(|_| Reply::Silence);
+    let me = ChatId::User(crate::support::ACCOUNT);
+    app.client.dispatch(ClientCommand::SearchScoped {
+        query: "Saved Messages".into(),
+        filters: GlobalFilters {
+            peers: SearchPeers::Channels,
+            ..GlobalFilters::default()
+        },
+    });
+    app.client.tick();
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .search_results
+            .iter()
+            .any(|d| d.id == me)
+    );
+    app.client
+        .dispatch(ClientCommand::Search("  sAvEd Messages ".into()));
+    app.client.tick();
+    let results = &app.client.snapshot_ref().search_results;
+    assert_eq!(results.iter().filter(|d| d.id == me).count(), 1);
+    let saved = results.first().expect("self chat");
+    assert_eq!(saved.id, me);
+    assert!(saved.is_saved_messages() && !saved.supports_calls);
+    app.client.dispatch(ClientCommand::OpenSearchChat(me));
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(me));
+}
+
 fn page(rows: &[(i64, i32)], next_rate: Option<i32>, count: i32) -> Reply {
     let mut messages = Vec::new();
     for &(user_id, id) in rows {
