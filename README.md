@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **739 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **741 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 577 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 579 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 434 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 435 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1198,7 +1198,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>35 checks · E04 E06</summary>
+<summary>37 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1222,7 +1222,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Place a first bid | Tested | A bid can include a note and hide the sender on the profile. The payment form must match the requested Stars. Only confirmation submits the bid. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) |
 | Raise a bid | Tested | The recipient stays fixed. The review shows the new total and the additional charge. A full second charge fails verification. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Recheck a bid after an auction update | Tested | A new round price or returned bid invalidates pending consent. Older public updates cannot replace newer terms. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) |
-| Verify live auctions | Eligibility | Verify charges, delivery and refunds with an eligible account. Active auction badges and a won gifts list remain open. | — |
+| View gifts won at auction | Tested | The list shows each recipient and edition with the winning price and rank. It includes any note and sender privacy setting. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Retry an award history request | Tested | A failed request offers Retry. Back returns to the selected auction and requests fresh terms. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Verify live auctions | Eligibility | Verify charges, delivery and refunds with an eligible account. Active auction badges and direct auction links remain open. | — |
 | Choose a [collectible](https://core.telegram.org/api/gifts) for a user or channel | Tested | Users control collectible permissions separately. A [broadcast channel](https://core.telegram.org/constructor/channelFull) must allow gifts. The owner can page through eligible gifts. The picker skips refunded, hosted and time-locked items. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/transfer.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Review a [free gift transfer](https://core.telegram.org/method/payments.transferStarGift) | Tested | CranGram rechecks the saved gift before confirmation. The recipient gains ownership. Closing the review cancels the action. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/transfer.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Confirm a [transfer fee](https://core.telegram.org/constructor/inputInvoiceStarGiftTransfer) in Stars | Tested | A new fee or mismatched invoice cancels the review. Only the current confirmation can submit once. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/transfer.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |

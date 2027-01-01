@@ -1079,13 +1079,17 @@ fn shared_collectible_artwork_keeps_the_chosen_edition_until_explicit_save() {
     assert_eq!(*commands.borrow(), [(52, 9, None)]);
 }
 
-#[test]
-fn an_auction_raise_shows_the_total_and_the_smaller_debit_before_consent() {
+type AuctionActions = Rc<RefCell<Vec<crangram_client::GiftAction>>>;
+fn auction_view() -> (
+    support::Robot,
+    AuctionActions,
+    impl FnMut(u64, crangram_client::GiftStep),
+    std::sync::Arc<crangram_client::GiftAuction>,
+) {
     use std::sync::Arc;
 
     use crangram_client::{
-        AuctionBid, AuctionRound, BidReview, GiftAccess, GiftAction, GiftAuction, GiftDesign,
-        GiftPrice, GiftShop, GiftStep, StandingBid,
+        AuctionRound, GiftAccess, GiftAuction, GiftDesign, GiftPrice, GiftShop, StandingBid,
     };
     let mut snap = peer_profile();
     let profile = snap.chat_info.as_mut().expect("profile");
@@ -1107,7 +1111,7 @@ fn an_auction_raise_shows_the_total_and_the_smaller_debit_before_consent() {
     let mut robot = support::render_commands(snap.clone(), commands, None);
     robot.set_viewport(320, 568);
     robot.shell_mut().set_font_scale(1.3);
-    let mut show = |session, step| {
+    let show = move |session, step| {
         snap.chat_info.as_mut().expect("profile").extended.gift_shop = Some(Arc::new(GiftShop {
             session,
             step,
@@ -1126,12 +1130,6 @@ fn an_auction_raise_shows_the_total_and_the_smaller_debit_before_consent() {
         }));
         updates.set(snap.clone());
     };
-    show(1, GiftStep::Choose);
-    robot.wait_for_motion();
-    robot.find_by_text("Daisy · Auction").assert_exists();
-    assert!(robot.find_by_tag("gift-design-42").click());
-    robot.wait_for_motion();
-    assert_eq!(*calls.borrow(), [GiftAction::Auction(1, 42)]);
     let auction = Arc::new(GiftAuction {
         gift_id: 42,
         version: Some(8),
@@ -1151,6 +1149,21 @@ fn an_auction_raise_shows_the_total_and_the_smaller_debit_before_consent() {
         acquired: 1,
         expires: i64::from(i32::MAX),
     });
+    (robot, calls, show, auction)
+}
+
+#[test]
+fn an_auction_raise_shows_the_total_and_the_smaller_debit_before_consent() {
+    use std::sync::Arc;
+
+    use crangram_client::{AuctionBid, BidReview, GiftAction, GiftStep};
+    let (mut robot, calls, mut show, auction) = auction_view();
+    show(1, GiftStep::Choose);
+    robot.wait_for_motion();
+    robot.find_by_text("Daisy · Auction").assert_exists();
+    assert!(robot.find_by_tag("gift-design-42").click());
+    robot.wait_for_motion();
+    assert_eq!(*calls.borrow(), [GiftAction::Auction(1, 42)]);
     show(2, GiftStep::Auction(Arc::clone(&auction)));
     robot.wait_for_motion();
     robot.find_by_text("Round 2 of 8 · 14 left").assert_exists();
@@ -1194,4 +1207,52 @@ fn an_auction_raise_shows_the_total_and_the_smaller_debit_before_consent() {
     assert!(robot.find_by_tag("auction-confirm").click());
     robot.wait_for_motion();
     assert_eq!(calls.borrow().last(), Some(&GiftAction::Confirm(4)));
+}
+#[test]
+fn awards_have_a_retry_and_a_return_to_the_same_auction() {
+    use std::sync::Arc;
+
+    use crangram_client::{AuctionWin, AuctionWins, GiftAction, GiftStep};
+    let (mut robot, calls, mut show, auction) = auction_view();
+    show(5, GiftStep::Auction(auction));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("auction-wins-open").click());
+    robot.wait_for_motion();
+    assert_eq!(*calls.borrow(), [GiftAction::Wins(5)]);
+    show(6, GiftStep::Wins(42, AuctionWins::Loading));
+    robot.wait_for_motion();
+    robot.find_by_text("Daisy · Gifts won").assert_exists();
+    assert!(!robot.find_by_tag("auction-amount").exists());
+    assert!(!robot.find_by_tag("auction-wins-retry").exists());
+    show(6, GiftStep::Wins(42, AuctionWins::Failed));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("auction-wins-retry").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.borrow().last(), Some(&GiftAction::Wins(6)));
+    let win = AuctionWin {
+        recipient: "Nora".into(),
+        amount: 75,
+        round: 3,
+        position: 2,
+        number: Some(17),
+        date: 42,
+        message: Some("Congrats".into()),
+        hidden: true,
+    };
+    show(
+        7,
+        GiftStep::Wins(42, AuctionWins::Ready(Arc::new(vec![win]))),
+    );
+    robot.wait_for_motion();
+    for text in [
+        "#17 · Nora",
+        "Round 3 · Place 2 · 75 Stars",
+        "Congrats",
+        "Your name is hidden on the profile.",
+    ] {
+        robot.find_by_text(text).assert_exists();
+    }
+    assert!(robot.find_by_tag("auction-wins-back").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.borrow().last(), Some(&GiftAction::Auction(7, 42)));
 }

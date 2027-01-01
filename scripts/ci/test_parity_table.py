@@ -28,7 +28,7 @@ class ParityTable(unittest.TestCase):
         )
         referenced = details.split("without a source reference")[0]
         payments = referenced.split("**payments**")[1].split("**")[0]
-        for operation in ("getStarGifts", "checkCanSendGift", "getStarGiftAuctionState"):
+        for operation in ("getStarGifts", "checkCanSendGift", "getStarGiftAuctionState", "getStarGiftAuctionAcquiredGifts"):
             self.assertRegex(payments, rf"\b{operation}\b")
 
     def test_readme(self):

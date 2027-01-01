@@ -191,9 +191,43 @@ impl TransferGift {
     }
 }
 
+/// One collectible awarded by a Telegram auction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuctionWin {
+    /// Name of the final recipient.
+    pub recipient: String,
+    /// Winning bid in Stars.
+    pub amount: i64,
+    /// Round in which Telegram accepted the bid.
+    pub round: i32,
+    /// Ranking within this round.
+    pub position: i32,
+    /// Assigned edition number, once available.
+    pub number: Option<i32>,
+    /// Award time in Unix seconds.
+    pub date: i32,
+    /// Original message on the gift.
+    pub message: Option<String>,
+    /// The recipient can see the sender even when the profile hides the name.
+    pub hidden: bool,
+}
+
+/// Per-auction delivery history, separate from whether a bid is still active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuctionWins {
+    /// The history request is in flight.
+    Loading,
+    /// The request failed. The reader can retry.
+    Failed,
+    /// The server returned the account's history.
+    Ready(Arc<Vec<AuctionWin>>),
+}
+
 /// Current stage of a single gift order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiftStep {
+    /// Auction ID and its award history.
+    Wins(i64, AuctionWins),
     /// Waiting for the selected gift's auction.
     LoadingAuction(i64),
     /// A price may be entered when bidding is open.
@@ -242,6 +276,8 @@ pub struct GiftShop {
 /// Profile and order intents. A price request cannot authorize payment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiftAction {
+    /// Request the account's prizes for the displayed auction or retry a failed request.
+    Wins(u64),
     /// Open an auction or refresh the current one.
     Auction(u64, i64),
     /// Verify the requested bid without authorizing a payment.
