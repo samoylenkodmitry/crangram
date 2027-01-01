@@ -146,6 +146,16 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
                 .dispatch(ClientCommand::TrimMemory(level));
         },
     );
+    // A loss followed by a gain can happen before the next frame. Keep both events.
+    let voice_focus = cranpose::prelude::rememberEventStream((), |sender| {
+        cranpose_services::observe_audio_focus(move |focus| sender.send(focus))
+    });
+    CollectEvents(voice_focus, (), move |focus| {
+        services
+            .get()
+            .telegram
+            .dispatch(ClientCommand::VoiceAudioFocus(focus));
+    });
     let _driver = viewModel((), move |scope| {
         AppDriver::start(scope, &services.get().telegram)
     });

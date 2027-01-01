@@ -348,6 +348,7 @@ pub(crate) fn AccentIconButtonEnabled(
 #[composable]
 pub(crate) fn PlayButton(
     kind: IconKind,
+    description: &'static str,
     size: f32,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
@@ -357,7 +358,7 @@ pub(crate) fn PlayButton(
         touch
             .lift(Modifier::empty(), 0.13)
             .size_points(size, size)
-            .content_description(kind.label()),
+            .content_description(description),
         size * 0.5,
         palette.accent,
         ACCENT_RIM,

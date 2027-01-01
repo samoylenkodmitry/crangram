@@ -627,22 +627,41 @@ pub(crate) fn handle_vote_poll(
     c.send_rpc_tracked(&req, PendingRpc::VotePoll);
 }
 
+pub(super) fn handle_voice_focus(c: &mut TelegramClient, focus: cranpose_services::AudioFocus) {
+    let preview = c.voice_player.is_preview();
+    let target = c.voice_player.state();
+    if !preview && target.is_none() {
+        return;
+    }
+    // Never resume content removed while the platform owned the audio device.
+    if focus == cranpose_services::AudioFocus::Gained
+        && target.is_some_and(|(chat, id, _)| {
+            !matches!(
+                super::downloads::media_message(c, chat, id)
+                    .and_then(|msg| msg.attachment.as_ref()),
+                Some(MessageAttachment::VoiceNote { .. } | MessageAttachment::Audio { .. })
+            )
+        })
+    {
+        c.voice_player.stop(&mut c.audio);
+    } else if let Err(error) = c.voice_player.on_audio_focus(focus, &mut c.audio) {
+        c.status_banner = Some(error.to_string());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+    c.mark_dirty_slices(if preview {
+        DirtySlices::RECORDING
+    } else {
+        DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION)
+    });
+}
+
 pub(crate) fn handle_voice_playback(
     c: &mut TelegramClient,
     chat: ChatId,
     message_id: i64,
     position: Option<std::time::Duration>,
 ) {
-    let msg_opt = if let ChatId::Secret(secret_id) = chat {
-        c.secret_messages
-            .get(&secret_id)
-            .and_then(|list| list.iter().find(|msg| msg.id == message_id))
-    } else {
-        c.messages
-            .get(&chat.stable_key())
-            .and_then(|list| list.iter().find(|msg| msg.id == message_id))
-            .or_else(|| super::discussion::find_message(c, chat, message_id))
-    };
+    let msg_opt = super::downloads::media_message(c, chat, message_id);
     let ogg_opt = match msg_opt.and_then(|msg| msg.attachment.as_ref()) {
         Some(MessageAttachment::VoiceNote {
             ogg_bytes,

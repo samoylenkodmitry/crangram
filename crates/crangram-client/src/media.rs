@@ -12,7 +12,7 @@ use crangram_tl::{
 use crangram_voip::audio::{
     OPUS_SAMPLE_RATE, VoiceNoteEncoded, decode_voice_note, encode_voice_note,
 };
-use cranpose_services::{ProgressiveMedia, fill_random, unix_time_ms};
+use cranpose_services::{AudioFocus, ProgressiveMedia, fill_random, unix_time_ms};
 use zeroize::Zeroize;
 
 pub use crate::stream_queue::PartsFor;
@@ -1978,9 +1978,16 @@ enum VoicePlaybackTarget {
     RecordingPreview,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VoicePause {
+    Manual,
+    Interruption,
+}
+
 /// Live `.ogg` Opus voice-note playback controller writing progressively into [`CallAudioBridge`].
 pub struct VoicePlayer {
     active: Option<VoicePlaybackTarget>,
+    paused: Option<VoicePause>,
     pcm_48k: Vec<f32>,
     base_src_pos: f64,
     src_cursor: f64,
@@ -2001,6 +2008,7 @@ impl VoicePlayer {
     pub const fn new() -> Self {
         Self {
             active: None,
+            paused: None,
             pcm_48k: Vec::new(),
             base_src_pos: 0.0,
             src_cursor: 0.0,
@@ -2022,25 +2030,61 @@ impl VoicePlayer {
         if (normalized - self.speed).abs() < 0.01 {
             return false;
         }
-        if self.active.is_some() && !self.pcm_48k.is_empty() {
+        if self.is_playing() {
+            self.played_samples = bridge.playback_played_samples();
             let current_src = self.current_source_pos();
             self.speed = normalized;
-            self.base_src_pos = current_src;
-            self.src_cursor = current_src;
-            self.played_samples = 0;
-            self.last_reported_samples = 0;
-            bridge.clear_playback();
-            if let Err(err) = bridge.start_playback() {
+            if let Err(err) = self.restart_at(current_src, bridge) {
                 log::warn!("failed to restart playback after speed change: {err}");
             }
-            self.pump(bridge);
         } else {
             self.speed = normalized;
         }
         true
     }
 
-    /// Starts, restarts, or stops playback of the given `.ogg` Opus voice note.
+    /// Reports whether the selected clip is feeding the audio output.
+    #[must_use]
+    pub fn is_playing(&self) -> bool {
+        self.active.is_some() && self.paused.is_none()
+    }
+
+    fn pause(&mut self, reason: VoicePause, bridge: &mut CallAudioBridge) {
+        // The ring may contain seconds of audio ahead of the listener.
+        self.played_samples = bridge.playback_played_samples();
+        self.position_at(self.current_source_pos());
+        self.paused = Some(reason);
+        bridge.stop_playback();
+    }
+
+    /// Applies a Cranpose audio interruption to the current note or local preview.
+    /// A user pause always survives a later gain of focus.
+    pub fn on_audio_focus(
+        &mut self,
+        focus: AudioFocus,
+        bridge: &mut CallAudioBridge,
+    ) -> Result<(), ClientError> {
+        if self.active.is_none() {
+            return Ok(());
+        }
+        match focus {
+            AudioFocus::Lost => self.stop(bridge),
+            AudioFocus::LostTransient if self.is_preview() => self.stop(bridge),
+            AudioFocus::LostTransient if self.is_playing() => {
+                self.pause(VoicePause::Interruption, bridge)
+            }
+            AudioFocus::Gained if self.paused == Some(VoicePause::Interruption) => {
+                self.restart_at(self.base_src_pos, bridge)?;
+            }
+            AudioFocus::Ducked | AudioFocus::Gained if self.is_playing() => {
+                bridge.duck_voice(focus == AudioFocus::Ducked);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Starts, pauses or resumes the given `.ogg` Opus voice note.
     ///
     /// Returns `Ok(true)` if playback is now active, or `Ok(false)` if toggled off.
     pub fn toggle(
@@ -2051,7 +2095,11 @@ impl VoicePlayer {
         bridge: &mut CallAudioBridge,
     ) -> Result<bool, ClientError> {
         if self.active == Some(VoicePlaybackTarget::Message(chat, message_id)) {
-            self.stop(bridge);
+            if self.paused.is_some() {
+                self.restart_at(self.base_src_pos, bridge)?;
+                return Ok(true);
+            }
+            self.pause(VoicePause::Manual, bridge);
             return Ok(false);
         }
         self.play_from(
@@ -2146,21 +2194,27 @@ impl VoicePlayer {
         })
     }
 
-    fn restart_at(&mut self, sample: f64, bridge: &mut CallAudioBridge) -> Result<(), ClientError> {
+    fn position_at(&mut self, sample: f64) {
         self.base_src_pos = sample;
         self.src_cursor = sample;
         self.played_samples = 0;
         self.last_reported_samples = 0;
+    }
+
+    fn restart_at(&mut self, sample: f64, bridge: &mut CallAudioBridge) -> Result<(), ClientError> {
+        self.position_at(sample);
+        self.paused = None;
         bridge.clear_playback();
         if let Err(error) = bridge.start_playback() {
             self.stop(bridge);
             return Err(error);
         }
+        bridge.duck_voice(cranpose_services::audio_focus() == AudioFocus::Ducked);
         self.pump(bridge);
         Ok(())
     }
 
-    /// Seeks the currently playing voice note to `fraction` (`0.0..=1.0`).
+    /// Seeks the selected voice note to `fraction` (`0.0..=1.0`).
     pub fn seek(
         &mut self,
         chat: ChatId,
@@ -2179,7 +2233,9 @@ impl VoicePlayer {
             0.0
         };
         let target = f64::from(clamped) * self.pcm_48k.len().saturating_sub(1) as f64;
-        if let Err(err) = self.restart_at(target, bridge) {
+        if self.paused.is_some() {
+            self.position_at(target);
+        } else if let Err(err) = self.restart_at(target, bridge) {
             log::warn!("failed to restart playback after seek: {err}");
         }
         true
@@ -2187,9 +2243,9 @@ impl VoicePlayer {
 
     /// Feeds pending decoded samples into `bridge` and reports whether playback state changed.
     pub fn pump(&mut self, bridge: &mut CallAudioBridge) -> bool {
-        let Some(_active) = self.active else {
+        if !self.is_playing() {
             return false;
-        };
+        }
         let src_len = self.pcm_48k.len();
         let mut written = 0usize;
         if (self.src_cursor as usize) < src_len {
@@ -2242,6 +2298,7 @@ impl VoicePlayer {
     pub fn stop(&mut self, bridge: &mut CallAudioBridge) {
         if self.active.is_some() {
             self.active = None;
+            self.paused = None;
             self.pcm_48k.clear();
             self.base_src_pos = 0.0;
             self.src_cursor = 0.0;
@@ -2251,7 +2308,7 @@ impl VoicePlayer {
         }
     }
 
-    /// Returns `(chat, message_id, progress)` while a voice note is playing.
+    /// Returns the selected message and its heard fraction during playback or pause.
     #[must_use]
     pub fn state(&self) -> Option<(ChatId, i64, f32)> {
         let VoicePlaybackTarget::Message(chat, msg_id) = self.active? else {
