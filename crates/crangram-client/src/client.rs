@@ -119,6 +119,7 @@ mod reactions;
 mod reporting;
 mod revocation;
 mod rich_documents;
+mod ringtone_files;
 mod ringtones;
 mod scheduled;
 mod scheduled_edits;
@@ -959,6 +960,7 @@ pub(crate) enum PendingRpc {
     GetReactionsNotifySettings,
     SetReactionsNotifySettings(Box<crate::ReactionsNotifyConfig>),
     GetSavedRingtones,
+    RingtoneLimits,
     UploadRingtone,
     SaveRingtone {
         id: i64,
@@ -1657,6 +1659,7 @@ pub struct TelegramClient {
     pub(crate) notify_peer_seq: u64,
     pub(crate) notify_exceptions_seq: u64,
     pub(crate) ringtones_hash: i64,
+    ringtone_files: ringtone_files::Files,
     pub(crate) archive_settings: crate::ArchiveSettingsState,
     pub(crate) raw_global_privacy: Option<types::GlobalPrivacySettings>,
     pub(crate) dialog_unread_mentions: HashMap<i64, u32>,
@@ -2140,6 +2143,7 @@ impl TelegramClient {
             notify_peer_seq: 0,
             notify_exceptions_seq: 0,
             ringtones_hash: 0,
+            ringtone_files: ringtone_files::Files::default(),
             profile_media: crate::ProfileMediaState::default(),
             archive_settings: crate::ArchiveSettingsState::default(),
             raw_global_privacy: None,
@@ -3794,7 +3798,12 @@ impl TelegramClient {
             ClientCommand::UpdateReactionsNotifySettings(config) => {
                 notify_settings::handle_update_reactions(self, config);
             }
+            ClientCommand::InstallRingtone(id) => ringtone_files::install(self, id),
+            ClientCommand::RingtoneFinished { job, result } => {
+                ringtone_files::finished(self, job, result)
+            }
             ClientCommand::LoadSavedRingtones => {
+                ringtones::limits(self);
                 ringtones::handle_load_ringtones(self);
             }
             ClientCommand::UploadRingtone {
@@ -5888,6 +5897,7 @@ impl TelegramClient {
             PendingRpc::SetReactionsNotifySettings(config) => {
                 notify_settings::on_reactions_update_result(self, *config, body);
             }
+            PendingRpc::RingtoneLimits => ringtones::on_limits(self, body),
             PendingRpc::GetSavedRingtones => {
                 ringtones::on_load_ringtones_result(self, body);
             }
@@ -7271,6 +7281,7 @@ impl TelegramClient {
                 notify_settings::on_reactions_update_error(self, &error);
                 return;
             }
+            PendingRpc::RingtoneLimits => return,
             PendingRpc::GetSavedRingtones => {
                 ringtones::on_load_ringtones_error(self, &error);
                 return;

@@ -153,6 +153,21 @@ pub enum DownloadTarget {
         /// Whether the decrypted blob is a voice note.
         is_voice: bool,
     },
+    /// A Telegram sound sent to the device notification service.
+    Ringtone {
+        /// Account and document specific destination.
+        clip: cranpose_services::NotificationClip,
+        /// Saved or converted document.
+        doc_id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Current file reference.
+        file_reference: Vec<u8>,
+        /// Source data center.
+        dc_id: i16,
+        /// Expected length of the encoded recording.
+        size: usize,
+    },
     /// Animated sticker for a message effect in the catalog.
     EffectSticker {
         /// Which resource of this document to download.
@@ -287,7 +302,8 @@ impl DownloadTarget {
                 message_id,
                 ..
             } => Some((ChatId::Secret(chat_id), message_id)),
-            Self::EffectSticker { .. }
+            Self::Ringtone { .. }
+            | Self::EffectSticker { .. }
             | Self::CustomEmojiAsset { .. }
             | Self::PeerAvatar { .. } => None,
         }
@@ -318,6 +334,7 @@ impl DownloadTarget {
         match self {
             Self::CloudPhoto { dc_id, .. }
             | Self::CloudDocument { dc_id, .. }
+            | Self::Ringtone { dc_id, .. }
             | Self::EffectSticker { dc_id, .. }
             | Self::CustomEmojiAsset { dc_id, .. }
             | Self::CloudDocumentThumb { dc_id, .. }
@@ -358,6 +375,7 @@ impl DownloadTarget {
                 kind: CloudDocKind::Motion { size },
                 ..
             }
+            | Self::Ringtone { size, .. }
             | Self::EffectSticker { size, .. }
             | Self::CustomEmojiAsset { size, .. } => (*size).min(MAX_FILE_BYTES),
             _ => MAX_FILE_BYTES,
@@ -365,7 +383,7 @@ impl DownloadTarget {
     }
 
     fn complete_size(&self, len: usize) -> bool {
-        !matches!(self, Self::EffectSticker { size, .. } | Self::CloudDocument { kind: CloudDocKind::Motion { size }, .. } if len != *size)
+        !matches!(self, Self::Ringtone { size, .. } | Self::EffectSticker { size, .. } | Self::CloudDocument { kind: CloudDocKind::Motion { size }, .. } if len != *size)
     }
 
     pub(crate) fn to_location(&self) -> enums::InputFileLocation {
@@ -384,7 +402,13 @@ impl DownloadTarget {
                     thumb_size: thumb_size.clone(),
                 },
             )),
-            Self::EffectSticker {
+            Self::Ringtone {
+                doc_id,
+                access_hash,
+                file_reference,
+                ..
+            }
+            | Self::EffectSticker {
                 doc_id,
                 access_hash,
                 file_reference,
@@ -1645,6 +1669,7 @@ impl MediaQueue {
             DownloadTarget::CloudPhoto { .. }
             | DownloadTarget::CloudDocument { .. }
             | DownloadTarget::CloudDocumentThumb { .. }
+            | DownloadTarget::Ringtone { .. }
             | DownloadTarget::EffectSticker { .. }
             | DownloadTarget::CustomEmojiAsset { .. }
             | DownloadTarget::PeerAvatar { .. } => finished.data,

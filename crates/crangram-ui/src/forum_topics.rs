@@ -1,5 +1,7 @@
 // The page of a forum: its topics from top to bottom, under the header of the chat.
 
+mod alerts;
+
 use std::sync::Arc;
 
 use crangram_client::{
@@ -58,6 +60,20 @@ pub(crate) fn ForumTopicsPage(
         layout,
     } = model;
     let menu = rememberMutableStateOf(|| None::<(ChatId, i32)>);
+    let alerts = rememberMutableStateOf(|| None::<(ChatId, i32)>);
+    if let Some((owner, id)) = alerts.get()
+        && owner == chat_id
+        && let Some(row) = topics.iter().find(|row| row.id == id)
+    {
+        alerts::TopicAlertMenu(
+            chat_id,
+            id,
+            row.title.clone(),
+            palette,
+            vm,
+            Callback::new(move || alerts.set(None)),
+        );
+    }
     let editor = rememberMutableStateOf(|| None::<(ChatId, TopicEditorMode)>);
     let delete_confirm = rememberMutableStateOf(|| None::<(ChatId, i32, String)>);
     let pinned_ids: Vec<i32> = topics.iter().filter(|r| r.pinned).map(|r| r.id).collect();
@@ -67,7 +83,9 @@ pub(crate) fn ForumTopicsPage(
     {
         let unread = row.unread_count > 0;
         let muted = row.muted;
-        let mute_override = row.mute_override;
+        let alerts_state = vm.get().topic_alerts().collectAsStateWithLifecycle().get();
+        let mute_override =
+            row.mute_override || alerts_state.topic_alerts.contains_key(&(chat_id, id));
         let snooze_until = row.snooze_until;
         let pinned = row.pinned;
         let closed = row.closed;
@@ -112,6 +130,16 @@ pub(crate) fn ForumTopicsPage(
                         run(TopicAction::MarkRead);
                     });
                 }
+                QuickMenuItem(
+                    IconKind::Speaker,
+                    "Sound and previews",
+                    palette,
+                    move || {
+                        menu.set(None);
+                        vm.get().on_open_topic_alerts();
+                        alerts.set(Some((chat_id, id)));
+                    },
+                );
                 if mute_override {
                     QuickMenuItem(
                         IconKind::Refresh,

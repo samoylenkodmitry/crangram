@@ -141,7 +141,10 @@ pub(in crate::client) fn incoming(c: &mut TelegramClient, update: &types::Update
     };
     notifier.notify(
         NotifyRequest::new(&tag, "CranGram", text)
-            .with_sound(super::super::notify_settings::system_sound(&settings.sound))
+            .with_sound(super::super::notify_settings::system_sound(
+                c,
+                &settings.sound,
+            ))
             .with_deeplink(destination),
     );
     c.stories.reaction_alerts.insert((publisher, id), tag);

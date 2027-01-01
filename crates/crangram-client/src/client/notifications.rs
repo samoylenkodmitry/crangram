@@ -185,7 +185,7 @@ pub(super) fn secret(c: &mut TelegramClient, id: i32, peer: &str, body: &str) {
         && !waiting(c, Waiting::Secret(id))
         && !notify_settings::effective_muted(c, chat, None, unix_time_secs() as i32)
     {
-        let body = if notify_settings::effective_show_previews(c, chat) {
+        let body = if notify_settings::effective_show_previews(c, chat, None) {
             body
         } else {
             ""
@@ -217,7 +217,7 @@ pub(super) fn message(
             },
         )
     {
-        let body = if notify_settings::effective_show_previews(c, chat) {
+        let body = if notify_settings::effective_show_previews(c, chat, topic) {
             body
         } else {
             ""
@@ -518,7 +518,7 @@ fn apply_cloud_mute_action(
     let now_secs = unix_time_secs() as i32;
     let until = preset.mute_until(now_secs);
     if let Some(topic_id) = topic {
-        let req = c.mutes.topic_request(chat, topic_id, peer, Some(until));
+        let req = super::mutes::topic_request(c, chat, topic_id, peer, Some(until), None);
         if let Err(err) = c.link.send_rpc(&req) {
             log::debug!("failed to mute topic from notification: {err}");
             return false;

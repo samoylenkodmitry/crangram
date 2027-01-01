@@ -2237,6 +2237,19 @@ pub struct MessageReadByState {
     pub readers: Vec<ReadReceiptParticipant>,
 }
 
+/// A sound selection for a single forum topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicSound {
+    /// Follow future changes to the group's sound.
+    Inherit,
+    /// Use the system notification sound.
+    System,
+    /// Deliver alerts without audio.
+    Silent,
+    /// Play the given saved Telegram ringtone.
+    Ringtone(i64),
+}
+
 /// Actions that target one row on the forum page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopicAction {
@@ -2248,6 +2261,10 @@ pub enum TopicAction {
     Snooze(crate::SnoozeDuration),
     /// Receive alerts even when the parent chat is muted.
     Unmute,
+    /// Set a topic preview preference or restore inheritance.
+    Previews(Option<bool>),
+    /// Choose the sound for this topic without changing its mute timer.
+    Sound(TopicSound),
     /// Remove the topic exception and follow future changes to the parent chat.
     UseGroupSettings,
 }
@@ -4494,6 +4511,15 @@ pub enum ClientCommand {
     UpdateReactionsNotifySettings(crate::ReactionsNotifyConfig),
     /// Loads saved custom notification sounds (`account.getSavedRingtones`, `C10`).
     LoadSavedRingtones,
+    /// Request installation or a retry for a saved sound.
+    InstallRingtone(i64),
+    /// Return a device result to the session that requested it.
+    RingtoneFinished {
+        /// Original request.
+        job: crate::notify_settings::RingtoneJob,
+        /// Outcome from the platform.
+        result: crate::notify_settings::RingtoneResult,
+    },
     /// Uploads an audio clip as a custom Telegram notification sound (`account.uploadRingtone`, `C10`).
     UploadRingtone {
         /// Source audio filename.

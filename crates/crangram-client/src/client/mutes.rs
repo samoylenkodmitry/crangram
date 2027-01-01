@@ -4,14 +4,15 @@ use std::collections::HashMap;
 
 use crangram_tl::api::{enums, functions, types};
 
-use super::TelegramClient;
-use crate::{ChatId, DirtySlices, updates::peer_to_chat_id};
+use super::{
+    TelegramClient,
+    notify_settings::{AlertKind, configured_sound, decode_sound, encode_sound},
+};
+use crate::{ChatId, DirtySlices, notify_settings::TopicAlerts, updates::peer_to_chat_id};
 
 #[derive(Default)]
 pub(super) struct Mutes {
     deadlines: HashMap<(ChatId, Option<i32>), i32>,
-    // Telegram replaces these flags together. Keep unrelated topic preferences intact.
-    preferences: HashMap<(ChatId, i32), types::InputPeerNotifySettings>,
     next_expiry: Option<i32>,
 }
 
@@ -28,68 +29,6 @@ impl Mutes {
 
     pub(super) fn has_override(&self, chat: ChatId, topic_id: i32) -> bool {
         self.deadlines.contains_key(&(chat, Some(topic_id)))
-    }
-
-    fn observe_topic(&mut self, chat: ChatId, id: i32, value: &types::PeerNotifySettings) {
-        self.set(chat, Some(id), value.mute_until);
-        let preferences = types::InputPeerNotifySettings {
-            show_previews: value.show_previews,
-            silent: value.silent,
-            mute_until: None,
-            sound: super::notify_settings::configured_sound(
-                value,
-                super::notify_settings::AlertKind::Message,
-            )
-            .cloned(),
-            stories_muted: value.stories_muted,
-            stories_hide_sender: value.stories_hide_sender,
-            stories_sound: value.stories_other_sound.clone(),
-        };
-        if preferences == defaults() {
-            self.preferences.remove(&(chat, id));
-        } else {
-            self.preferences.insert((chat, id), preferences);
-        }
-    }
-
-    pub(super) fn topic_sound(&self, chat: ChatId, id: i32) -> Option<&enums::NotificationSound> {
-        self.preferences.get(&(chat, id))?.sound.as_ref()
-    }
-
-    pub(super) fn topic_request(
-        &self,
-        chat: ChatId,
-        id: i32,
-        peer: enums::InputPeer,
-        until: Option<i32>,
-    ) -> functions::account::UpdateNotifySettings {
-        let mut settings = self
-            .preferences
-            .get(&(chat, id))
-            .cloned()
-            .unwrap_or_else(defaults);
-        settings.mute_until = until;
-        functions::account::UpdateNotifySettings {
-            peer: enums::InputNotifyPeer::InputNotifyForumTopic(types::InputNotifyForumTopic {
-                peer,
-                top_msg_id: id,
-            }),
-            settings,
-        }
-    }
-
-    pub(super) fn observe_topics(&mut self, topics: &[enums::ForumTopic]) {
-        for topic in topics {
-            if let enums::ForumTopic::ForumTopic(topic) = topic
-                && !topic.short
-            {
-                self.observe_topic(
-                    peer_to_chat_id(&topic.peer),
-                    topic.id,
-                    &topic.notify_settings,
-                );
-            }
-        }
     }
 
     pub(super) fn topic_deadline(&self, chat: ChatId, topic_id: i32) -> Option<i32> {
@@ -155,6 +94,83 @@ impl Mutes {
     }
 }
 
+pub(super) fn observe_topics(c: &mut TelegramClient, topics: &[enums::ForumTopic]) {
+    for topic in topics {
+        if let enums::ForumTopic::ForumTopic(topic) = topic
+            && !topic.short
+        {
+            observe_topic(
+                c,
+                peer_to_chat_id(&topic.peer),
+                topic.id,
+                &topic.notify_settings,
+            );
+        }
+    }
+}
+
+fn observe_topic(c: &mut TelegramClient, chat: ChatId, id: i32, value: &types::PeerNotifySettings) {
+    c.mutes.set(chat, Some(id), value.mute_until);
+    super::ringtone_files::observe_settings(c, value);
+    record_alerts(
+        c,
+        chat,
+        id,
+        TopicAlerts {
+            show_previews: value.show_previews,
+            silent: value.silent,
+            sound: configured_sound(value, AlertKind::Message).map(decode_sound),
+            stories_muted: value.stories_muted,
+            stories_hide_sender: value.stories_hide_sender,
+            stories_sound: configured_sound(value, AlertKind::Story).map(decode_sound),
+        },
+    );
+}
+
+pub(super) fn record_alerts(c: &mut TelegramClient, chat: ChatId, id: i32, alerts: TopicAlerts) {
+    let key = (chat, id);
+    let topics = &mut c.notify_settings.topic_alerts;
+    let clear = alerts == TopicAlerts::default();
+    if topics.get(&key) == Some(&alerts) || (clear && !topics.contains_key(&key)) {
+        return;
+    }
+    if clear {
+        std::sync::Arc::make_mut(topics).remove(&key);
+    } else {
+        std::sync::Arc::make_mut(topics).insert(key, alerts);
+    }
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+// Telegram replaces the whole topic record. A change to one option must
+// retain every other option, including the deadline for a temporary mute.
+pub(super) fn topic_request(
+    c: &TelegramClient,
+    chat: ChatId,
+    id: i32,
+    peer: enums::InputPeer,
+    until: Option<i32>,
+    replacement: Option<&TopicAlerts>,
+) -> functions::account::UpdateNotifySettings {
+    let mut settings = defaults();
+    if let Some(alerts) = replacement.or_else(|| c.notify_settings.topic_alerts.get(&(chat, id))) {
+        settings.show_previews = alerts.show_previews;
+        settings.silent = alerts.silent;
+        settings.sound = alerts.sound.as_ref().map(encode_sound);
+        settings.stories_muted = alerts.stories_muted;
+        settings.stories_hide_sender = alerts.stories_hide_sender;
+        settings.stories_sound = alerts.stories_sound.as_ref().map(encode_sound);
+    }
+    settings.mute_until = until;
+    functions::account::UpdateNotifySettings {
+        peer: enums::InputNotifyPeer::InputNotifyForumTopic(types::InputNotifyForumTopic {
+            peer,
+            top_msg_id: id,
+        }),
+        settings,
+    }
+}
+
 pub(super) fn tick_expired(c: &mut TelegramClient, now: i32) {
     if !c.mutes.has_due_expiry(now) {
         return;
@@ -177,11 +193,13 @@ pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySett
             c.mutes.set(chat, None, until);
         }
         enums::NotifyPeer::NotifyForumTopic(peer) => {
-            c.mutes.observe_topic(
-                peer_to_chat_id(&peer.peer),
-                peer.top_msg_id,
-                &update.notify_settings,
-            );
+            let key = (peer_to_chat_id(&peer.peer), peer.top_msg_id);
+            // A newer server preference supersedes an outstanding local change.
+            c.pending_rpcs.retain(|_, rpc| {
+                !matches!(rpc, super::PendingRpc::TopicAction(request)
+                if request.changes_alerts(Some(key)))
+            });
+            observe_topic(c, key.0, key.1, &update.notify_settings);
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
         _ => {}

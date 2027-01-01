@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **794 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **795 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -62,7 +62,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | --- | ---: | --- |
 | Tested | 625 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 36 | CranGram implements part of the workflow. The row names the remaining check. |
-| Device | 39 | Verification requires a platform service, a device or live delivery. |
+| Device | 40 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
@@ -820,7 +820,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Search after switching topics | Tested | The old result set cannot replace the new scope. | [Client](crates/crangram-client/tests/transfers/search_filters.rs) · [Client](crates/crangram-client/tests/transfers/search_dates.rs) |
 | Schedule inside one topic | Tested | Changing topics clears an obsolete confirmation. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
 | Mute one forum topic temporarily | Partial | The topic menu offers one hour, eight hours or two days. It shows the remaining interval. A rejected change preserves the previous deadline. Device delivery still needs verification. | [Menu](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
-| Override topic notification settings | Partial | The topic list follows the same alert rules as notification delivery. Reset restores inherited settings. Device delivery still needs verification. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
+| Override topic notification settings | Partial | The [topic menu](crates/crangram-ui/src/forum_topics/alerts.rs) controls message previews and sound separately. A saved tone, silent delivery or the system sound can override the group. Changes preserve timed mutes. Reset restores group settings. Check notification text, reaction privacy and sound on a device. | [Client](crates/crangram-client/tests/transfers/topic_actions.rs) |
 | Choose alternate topic tab layouts | Tested | List opens the vertical topic list. Top and Bottom add scrollable rows for all loaded topics. The gradient blur follows the measured controls at large text sizes. | [Client](crates/crangram-client/tests/transfers/parity_wave3a.rs), [UI](crates/crangram-ui/tests/parity_wave3a.rs) · [Narrow layouts](crates/crangram-ui/tests/forum_topics.rs) |
 | Read combined topic updates | Tested | A single service message preserves the new name, reopened state and visibility when they change together. | [Client](crates/crangram-client/tests/media_playback.rs) |
 
@@ -1006,7 +1006,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Notifications and background delivery
 
 <details>
-<summary>15 checks · C09–C11 A11</summary>
+<summary>16 checks · C09–C11 A11</summary>
 
 [Push updates](https://core.telegram.org/api/push-updates) · [Ringtones](https://core.telegram.org/api/ringtones) · [Notification sounds](https://telegram.org/blog/notifications-bots)
 
@@ -1016,7 +1016,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Set a timed mute | Tested | Per-chat preferences override the category default. | [UI](crates/crangram-ui/tests/notify_settings.rs) |
 | Hide notification text | Tested | The delivery path applies preview redaction. The client now hides message text if Telegram returns no preview policy. | [Client](crates/crangram-client/tests/transfers/notify_settings.rs) |
 | Manage exceptions and reset settings | Tested | The panel confirms reset and handles individual overrides. | [UI](crates/crangram-ui/tests/notify_settings.rs) |
-| Upload and assign a ringtone | Tested | The client covers selection, removal and live updates. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
+| Assign and remove a saved ringtone | Tested | The client covers selection, removal and live updates. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
+| Install a Telegram notification sound | Device | Settings shows [Telegram’s limits](https://core.telegram.org/api/ringtones) and local installation status. Upload requests a save. Selecting a saved sound starts installation. Install and Retry use the account’s current file reference. [Cranpose #4129](https://github.com/samoylenkodmitry/Cranpose/pull/4129) with [#4131](https://github.com/samoylenkodmitry/Cranpose/pull/4131) supports clips on Android, iOS, Linux and macOS. Check playback after restart, remote deletion and sign-out. Windows custom sounds remain open. | [Transfer](crates/crangram-client/src/client/ringtone_files.rs) · [Device queue](crates/crangram-ui/src/data/notification_clips.rs) |
 | Request notification permission | Tested | The UI waits for explicit input and records the platform answer. | [UI](crates/crangram-ui/tests/notification_taps.rs) |
 | Open an alert for another account | Tested | The route waits for sign-in and checks account identity. | [UI](crates/crangram-ui/tests/notification_taps.rs) · [UI](crates/crangram-ui/tests/multi_account.rs) |
 | Route a cold tap into a forum | Tested | The client distinguishes General and archived forum destinations. | [Client](crates/crangram-client/tests/transfers/notifications.rs) |
@@ -1026,7 +1027,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Refresh tokens after permission changes | Device | [Registration](crates/crangram-client/src/client/sync.rs) includes other accounts in the same Telegram environment and checks for a replacement token after the response. Active sign-out requests [removal](https://core.telegram.org/method/account.unregisterDevice) before logout. Verify delivery and rotation on devices. | [UI](crates/crangram-ui/tests/notification_taps.rs) |
 | Use native notification buttons | Partial | [Cranpose #4123](https://github.com/samoylenkodmitry/Cranpose/pull/4123) supplies Android and iOS actions. [CranGram](crates/crangram-client/src/notification_controls.rs) offers Mark read and Mute for 1 hour. Writable conversations offer Reply when the app lock is disabled. Check cold starts and native delivery on each OS. The client now uses the alert’s destination even when a different topic is open. | [Client](crates/crangram-client/src/client/notifications.rs) |
 | Receive story alerts | Device | Live updates apply the [story mute and sender settings](https://core.telegram.org/constructor/peerNotifySettings). A read or deletion dismisses the matching alert. Check background delivery and account switching. | [Updates](crates/crangram-client/src/client/stories/live.rs) · [Routing](crates/crangram-client/src/client/notifications.rs) |
-| Choose reaction alerts by sender | Partial | Settings supports [sender and preview choices](https://core.telegram.org/constructor/reactionsNotifySettings). The [client](crates/crangram-client/src/client/reaction_alerts.rs) handles unread reactions on cached outgoing messages after preferences load. A [story reaction](crates/crangram-client/src/client/stories/reactions.rs) links to the author’s story. Silent alerts request visible delivery without sound. Named sounds require a local resource. Telegram ringtone documents still need installation. Verify delivery and filtering on a device. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
+| Choose reaction alerts by sender | Partial | Settings supports [sender and preview choices](https://core.telegram.org/constructor/reactionsNotifySettings). The [client](crates/crangram-client/src/client/reaction_alerts.rs) handles unread reactions on cached outgoing messages after preferences load. A [story reaction](crates/crangram-client/src/client/stories/reactions.rs) links to the author’s story. Silent alerts request visible delivery without sound. Installed Telegram tones use the same device clip as message and story alerts. Verify delivery and filtering on a device. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>
 

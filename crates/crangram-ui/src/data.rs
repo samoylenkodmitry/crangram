@@ -4,6 +4,7 @@ mod appearance;
 mod folder_tags;
 mod glass_style;
 mod glass_tuning;
+mod notification_clips;
 mod saved_text;
 mod telegram_repository;
 

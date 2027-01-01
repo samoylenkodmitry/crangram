@@ -545,8 +545,7 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
             return;
         }
     };
-    c.mutes
-        .observe_topics(topics.as_deref().unwrap_or_default());
+    super::mutes::observe_topics(c, topics.as_deref().unwrap_or_default());
     let (ingested_count, last_cursor, pinned_in_page) =
         ingest_dialog_entries(c, &dialogs, &messages, &chats, &users, archived);
     if matches!(

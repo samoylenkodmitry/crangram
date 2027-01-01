@@ -131,7 +131,7 @@ pub(super) fn incoming(
     let tag = format!("reaction:{destination}");
     let request = if c.app_lock.hides_alerts()
         || !settings.show_previews
-        || !notify_settings::effective_show_previews(c, chat)
+        || !notify_settings::effective_show_previews(c, chat, topic)
     {
         NotifyRequest::new(&tag, "CranGram", "New reaction")
     } else {
@@ -151,7 +151,7 @@ pub(super) fn incoming(
     };
     notifier.notify(
         request
-            .with_sound(notify_settings::system_sound(&settings.sound))
+            .with_sound(notify_settings::system_sound(c, &settings.sound))
             .with_deeplink(destination),
     );
     c.posted_alerts.reactions.0.insert(
