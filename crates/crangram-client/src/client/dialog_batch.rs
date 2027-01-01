@@ -437,7 +437,7 @@ pub(crate) fn handle_batch_dialogs(
                 };
                 let target =
                     enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer });
-                let req = super::mutes::request(target, until);
+                let req = super::mutes::request(c, chat, target, until);
                 match tracked_rpc(
                     &mut c.link,
                     &mut c.pending_rpcs,
@@ -995,7 +995,7 @@ fn record_item_failure(c: &mut TelegramClient, batch_id: u64, chat: ChatId, reas
 }
 
 fn apply_local_mute(c: &mut TelegramClient, chat: ChatId, muted: bool, until: i32) {
-    c.mutes.set(chat, None, Some(until));
+    super::notify_settings::record_quick_mute(c, chat, until);
     if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
         dialog.muted = muted;
     }

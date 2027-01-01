@@ -212,15 +212,14 @@ pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySett
 }
 
 pub(super) fn request(
+    c: &TelegramClient,
+    chat: ChatId,
     peer: enums::InputNotifyPeer,
     until: i32,
 ) -> functions::account::UpdateNotifySettings {
     functions::account::UpdateNotifySettings {
         peer,
-        settings: types::InputPeerNotifySettings {
-            mute_until: Some(until),
-            ..defaults()
-        },
+        settings: super::notify_settings::build_quick_mute_settings(c, chat, until),
     }
 }
 

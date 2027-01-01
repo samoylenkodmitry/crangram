@@ -1024,7 +1024,7 @@ pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: Mu
         && let Some(peer) = c.input_peer_for(chat)
     {
         let target = enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer });
-        let req = super::mutes::request(target, until);
+        let req = super::mutes::request(c, chat, target, until);
         if let Err(err) = c.link.send_rpc(&req) {
             log::debug!("failed to update notify settings: {err}");
         }

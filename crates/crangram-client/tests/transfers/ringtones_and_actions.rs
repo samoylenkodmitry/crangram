@@ -577,8 +577,9 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
                 enums::InputNotifyPeer::InputNotifyPeer(_) => "peer".to_owned(),
                 _ => "other".to_owned(),
             };
+            let accepted = req.settings.mute_until != Some(i32::MAX);
             lock(&mute_dc).push((kind, req.settings.mute_until));
-            return Reply::Result(true.to_bytes());
+            return Reply::Result(accepted.to_bytes());
         }
         Reply::Silence
     });
@@ -742,6 +743,33 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
     );
     assert!(lock(&alerts.cancelled).contains(&dm_link.to_string()));
 
+    // A negative acknowledgement must leave both settings unchanged and allow a retry.
+    for (link, reason) in [(dm_link, "mute duration"), (topic_link, "topic")] {
+        app.client
+            .dispatch(ClientCommand::HandleNotificationAction {
+                link,
+                action: NotificationQuickAction::Mute(NotifyMutePreset::Forever),
+            });
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .status_banner
+                .as_deref()
+                .is_some_and(|text| text.contains(reason))
+        }));
+        let snapshot = app.client.snapshot_ref();
+        assert!(
+            !snapshot
+                .dialogs
+                .iter()
+                .find(|d| d.id == CHAT)
+                .expect("DM")
+                .muted
+        );
+        assert!(snapshot.active_chat.is_none());
+    }
+    assert_eq!(lock(&mute_updates).len(), 2);
+    lock(&mute_updates).clear();
+
     // 5. Mute(EightHours) on DM and topic sends UpdateNotifySettings, marks DM muted, and suppresses follow-up alerts.
     let before = unix_time_secs() as i32;
     app.client
@@ -754,7 +782,13 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             link: topic_link,
             action: NotificationQuickAction::Mute(NotifyMutePreset::OneHour),
         });
-    app.client.tick();
+    assert!(app.tick_until(|c| {
+        lock(&mute_updates).len() == 2
+            && c.snapshot_ref()
+                .dialogs
+                .iter()
+                .any(|d| d.id == CHAT && d.muted)
+    }));
     {
         let mutes = lock(&mute_updates);
         assert_eq!(mutes.len(), 2);

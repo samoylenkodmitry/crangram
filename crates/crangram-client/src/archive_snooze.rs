@@ -18,6 +18,19 @@ pub enum SnoozeDuration {
     Forever,
 }
 
+impl From<crate::NotifyMutePreset> for SnoozeDuration {
+    fn from(preset: crate::NotifyMutePreset) -> Self {
+        use crate::NotifyMutePreset;
+        match preset {
+            NotifyMutePreset::Unmuted => Self::Off,
+            NotifyMutePreset::OneHour => Self::OneHour,
+            NotifyMutePreset::EightHours => Self::EightHours,
+            NotifyMutePreset::TwoDays => Self::TwoDays,
+            NotifyMutePreset::Forever => Self::Forever,
+        }
+    }
+}
+
 impl SnoozeDuration {
     /// Computes the Telegram `mute_until` Unix timestamp for this duration.
     #[must_use]
