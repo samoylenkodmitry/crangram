@@ -304,6 +304,21 @@ impl ScheduledMessage {
     }
 }
 
+/// A local attachment whose upload stopped before submission to Telegram.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledUpload {
+    /// Local request ID. This is never a scheduled message ID.
+    pub random_id: i64,
+    /// The original topic, if any.
+    pub topic_id: Option<i32>,
+    /// Original file name from the attachment picker.
+    pub file_name: String,
+    /// Delivery instant or presence condition from the composer.
+    pub date: ScheduleDate,
+    /// Interval requested for a recurring delivery.
+    pub repeat: Option<ScheduleRepeat>,
+}
+
 /// An intent addressed to a specific chat's scheduled messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScheduledAction {
@@ -313,6 +328,15 @@ pub enum ScheduledAction {
     Refresh,
     /// Dismiss the queue.
     Close,
+    /// Continue an interrupted upload. A new time preserves its repeat interval.
+    ResumeUpload {
+        /// The exact local row shown at the time of selection.
+        original: ScheduledUpload,
+        /// Optional replacement delivery time in UTC Unix seconds.
+        at: Option<i32>,
+    },
+    /// Remove only the interrupted local upload after confirmation.
+    DiscardUpload(ScheduledUpload),
     /// Deliver the item now.
     SendNow(ScheduledId),
     /// Remove the item from Telegram's queue.
@@ -359,6 +383,10 @@ pub struct ScheduledOutbox {
     pub topic_id: Option<i32>,
     /// Current network status.
     pub status: OutboxStatus,
+    /// Local interruptions. The server history cannot confirm these uploads.
+    pub uploads: Vec<ScheduledUpload>,
+    /// A failed local recovery leaves the server history usable.
+    pub upload_error: Option<String>,
     /// Earliest delivery first.
     pub messages: Vec<ScheduledMessage>,
 }
@@ -380,6 +408,8 @@ impl ScheduledOutbox {
             chat,
             topic_id,
             status: OutboxStatus::Loading,
+            uploads: Vec::new(),
+            upload_error: None,
             messages: Vec::new(),
         })
     }

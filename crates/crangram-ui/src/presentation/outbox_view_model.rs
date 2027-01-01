@@ -3,7 +3,7 @@
 use coroflow::{MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
     ClientCommand, OutboxStatus, ScheduleRepeat, ScheduledAction, ScheduledMessage,
-    client::DraftTarget,
+    ScheduledUpload, client::DraftTarget,
 };
 
 use crate::data::TelegramRepository;
@@ -38,6 +38,7 @@ pub(crate) struct OutboxViewModel {
     target: DraftTarget,
     telegram: TelegramRepository,
     selection: MutableStateFlow<Option<Selection>>,
+    retiming: MutableStateFlow<Option<ScheduledUpload>>,
 }
 
 impl OutboxViewModel {
@@ -47,6 +48,7 @@ impl OutboxViewModel {
             target,
             telegram,
             selection: MutableStateFlow::new(None),
+            retiming: MutableStateFlow::new(None),
         }
     }
 
@@ -60,6 +62,33 @@ impl OutboxViewModel {
 
     pub(crate) fn on_select(&self, selection: Option<Selection>) {
         self.selection.set(selection);
+    }
+
+    pub(crate) fn retiming(&self) -> StateFlow<Option<ScheduledUpload>> {
+        self.retiming.as_state_flow()
+    }
+
+    pub(crate) fn on_retime_upload(&self, original: Option<ScheduledUpload>) {
+        self.selection.set(None);
+        self.retiming.set(original);
+    }
+
+    pub(crate) fn on_pick_upload_time(&self, at: i32) {
+        if let Some(original) = self.retiming.value() {
+            self.retiming.set(None);
+            self.dispatch(ScheduledAction::ResumeUpload {
+                original,
+                at: Some(at),
+            });
+        }
+    }
+
+    pub(crate) fn on_resume_upload(&self, original: ScheduledUpload) {
+        self.dispatch(ScheduledAction::ResumeUpload { original, at: None });
+    }
+
+    pub(crate) fn on_discard_upload(&self, original: ScheduledUpload) {
+        self.dispatch(ScheduledAction::DiscardUpload(original));
     }
 
     pub(crate) fn on_close(&self) {

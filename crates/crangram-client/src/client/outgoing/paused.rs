@@ -4,7 +4,7 @@ use crangram_tl::api::enums::InputReplyTo;
 
 use super::{DraftTarget, OutgoingState, TelegramClient};
 use crate::{
-    ChatMessage, DirtySlices, SendDeliveryMode,
+    ChatMessage, DirtySlices,
     client::send_as,
     media::{NewUpload, ResumableUpload, UploadPayload},
     storage::outbox::document::{self, Document, Kind, Stage},
@@ -43,19 +43,19 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
         chat: *chat,
         topic_id: pending.topic_id,
     };
-    let Some(row) = c
-        .messages
-        .get(&chat.stable_key())
-        .and_then(|rows| rows.iter().find(|row| row.id == *random_id && row.outgoing))
-    else {
+    let Some(row) = pending.schedule_row.as_deref().or_else(|| {
+        c.messages
+            .get(&chat.stable_key())
+            .and_then(|rows| rows.iter().find(|row| row.id == *random_id && row.outgoing))
+    }) else {
         return;
     };
     // Store only requests the outbox can reconstruct without changing their meaning.
-    let saved = if let Some(saved) = checkpoint {
-        saved
+    let quote = if let Some(saved) = checkpoint {
+        saved.quote
     } else {
         if position.acknowledged != 0
-            || delivery.schedule_date().is_some()
+            || delivery.schedule_date().is_some() != pending.schedule_row.is_some()
             || row.protected
             || row.ttl_seconds > 0
             || document::metadata(row, original.as_deref()).is_none()
@@ -67,24 +67,24 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
         else {
             return;
         };
-        saved
+        saved.quote
     };
     let file = Document {
-        quote: saved.quote,
+        quote,
         stage: Stage::Uploading {
             acknowledged: position.acknowledged,
         },
         file_id: position.file_id,
         kind,
         digest,
-        silent: delivery == SendDeliveryMode::Silent,
+        delivery,
     };
     match document::save(&c.session, target, row, &file, original.as_deref()) {
-        Ok(true) if checkpoint.is_none() => {
+        Ok(true) => {
             if let Some(pending) = c.pending_random_ids.get_mut(random_id)
                 && let OutgoingState::Uploading { checkpoint, .. } = &mut pending.state
             {
-                *checkpoint = Some(saved);
+                *checkpoint = Some(file);
             }
         }
         Err(err) => {
@@ -105,7 +105,7 @@ pub(super) fn resume(
     file: &Document,
     bytes: Vec<u8>,
     reply: Option<InputReplyTo>,
-) -> Result<NewUpload, &'static str> {
+) -> Result<Restart, &'static str> {
     if !c.link.is_ready() {
         return Err("Reconnect to resume this upload.");
     }
@@ -118,7 +118,10 @@ pub(super) fn resume(
     let Some((file_name, mime_type, _)) = document::metadata(row, None) else {
         return Err("The pending document is unavailable.");
     };
-    Ok(NewUpload {
+    let Stage::Uploading { acknowledged } = file.stage else {
+        return Err("This upload is waiting for a receipt.");
+    };
+    let spec = NewUpload {
         file_name: file_name.to_owned(),
         bytes,
         payload: match file.kind {
@@ -141,5 +144,38 @@ pub(super) fn resume(
                 is_round_video: false,
             },
         },
+    };
+    Ok(Restart {
+        spec,
+        position: crate::media::UploadPosition {
+            file_id: file.file_id,
+            acknowledged,
+        },
+        state: OutgoingState::Uploading {
+            delivery: file.delivery,
+            digest: Some(file.digest),
+            checkpoint: Some(*file),
+            original: None,
+        },
     })
+}
+
+pub(super) struct Restart {
+    spec: NewUpload,
+    position: crate::media::UploadPosition,
+    state: OutgoingState,
+}
+
+impl Restart {
+    pub(super) fn start(self, c: &mut TelegramClient, random_id: i64) -> Result<(), String> {
+        let pending = c
+            .pending_random_ids
+            .get_mut(&random_id)
+            .ok_or("This upload was removed.")?;
+        c.media
+            .enqueue_upload_from(self.spec, Some(self.position))
+            .map_err(|err| err.to_string())?;
+        pending.state = self.state;
+        Ok(())
+    }
 }

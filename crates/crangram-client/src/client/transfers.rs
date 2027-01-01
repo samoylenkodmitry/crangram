@@ -331,8 +331,19 @@ pub(crate) fn handle_send_attachment_with_reply(
     let Some(visibility) = reply.stage(c, chat, random_id) else {
         return;
     };
+    let document = || MessageAttachment::Document {
+        file_name: file_name.clone(),
+        mime_type: mime_type.clone(),
+        size_bytes: bytes.len() as i64,
+        downloaded: true,
+        downloading: false,
+    };
     let preview = if visibility == UploadVisibility::Scheduled {
-        None
+        // Keep only the local file descriptor. Never insert an optimistic scheduled
+        // message into live history or persist a restricted upload.
+        (!crate::updates::chat_protected(chat, &c.chats)
+            && super::send_as::input_peer_for(c, chat).is_none())
+        .then(document)
     } else if is_image {
         MessageAttachment::Photo {
             bytes: Some(SharedBytes::from(bytes.clone())),
@@ -349,14 +360,7 @@ pub(crate) fn handle_send_attachment_with_reply(
     } else if is_audio {
         local_track(&file_name, &mime_type, bytes.len() as i64, FileState::Here).into()
     } else {
-        MessageAttachment::Document {
-            file_name: file_name.clone(),
-            mime_type: mime_type.clone(),
-            size_bytes: bytes.len() as i64,
-            downloaded: true,
-            downloading: false,
-        }
-        .into()
+        Some(document())
     };
     if let Some(local_attachment) = preview {
         push_optimistic_media(
@@ -368,7 +372,8 @@ pub(crate) fn handle_send_attachment_with_reply(
             &bytes,
             &reply,
         );
-        if (is_image || is_audio)
+        if visibility == UploadVisibility::Live
+            && (is_image || is_audio)
             && !chat.is_secret()
             && let Some(pending) = c.pending_random_ids.get_mut(&random_id)
         {
@@ -664,15 +669,18 @@ pub(super) fn push_optimistic_media(
             c.mark_dirty();
         }
         other => {
-            c.pending_random_ids.insert(
-                random_id,
-                super::outgoing::PendingOutgoing::uploading(
-                    super::DraftTarget::active(c, other),
-                    reply.delivery,
-                    cached,
-                ),
+            let pending = super::outgoing::PendingOutgoing::uploading(
+                super::DraftTarget::active(c, other),
+                reply.delivery,
+                cached,
             );
-            messaging::append_message(c, other, msg, MessageOrigin::Live);
+            if reply.delivery.schedule_date().is_some() {
+                c.pending_random_ids
+                    .insert(random_id, pending.with_schedule_row(msg));
+            } else {
+                c.pending_random_ids.insert(random_id, pending);
+                messaging::append_message(c, other, msg, MessageOrigin::Live);
+            }
         }
     }
 }

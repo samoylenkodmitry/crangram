@@ -717,4 +717,18 @@ fn a_deadline_that_passes_during_upload_cannot_turn_into_an_immediate_message() 
     ));
     assert_eq!(parts.load(Ordering::SeqCst), 2);
     assert!(app.client.snapshot_ref().active_messages.is_empty());
+    app.client.dispatch(ClientCommand::Scheduled(
+        CHAT,
+        crangram_client::ScheduledAction::Open,
+    ));
+    app.client.tick();
+    let uploads = &app
+        .client
+        .snapshot_ref()
+        .outbox
+        .as_ref()
+        .expect("schedule")
+        .uploads;
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].file_name, "notes.txt");
 }

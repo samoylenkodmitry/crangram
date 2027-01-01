@@ -247,7 +247,7 @@ fn empty_updates() -> Vec<u8> {
     .to_bytes()
 }
 
-fn dialogs_reply() -> Vec<u8> {
+pub(super) fn dialogs_reply() -> Vec<u8> {
     enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
         dialogs: vec![dialog_for(77, 21), dialog_for(88, 1), dialog_for(89, 1)],
         messages: vec![

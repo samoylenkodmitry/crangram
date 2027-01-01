@@ -248,6 +248,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         let Some(mut view) = ScheduledOutbox::open_for(chat, c.topic_id()) else {
             return;
         };
+        view.uploads = super::outgoing::interrupted_uploads(c, chat, view.topic_id);
         // A write outlives its sheet. A new snapshot could still show the pre-edit row.
         let outstanding = c.pending_rpcs.iter().find_map(|(&request, rpc)| match rpc {
             PendingRpc::ScheduledChange(owner, id, check) if *owner == chat => {
@@ -280,6 +281,22 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
     };
     if action == ScheduledAction::Close {
         close(c);
+        return;
+    }
+    if let ScheduledAction::ResumeUpload { original, .. }
+    | ScheduledAction::DiscardUpload(original) = &action
+    {
+        if !session.view.uploads.contains(original) {
+            return;
+        }
+        let result = super::outgoing::recover_upload(c, chat, action);
+        let uploads = super::outgoing::interrupted_uploads(c, chat, c.topic_id());
+        if let Some(session) = &mut c.outbox {
+            let view = Arc::make_mut(&mut session.view);
+            view.uploads = uploads;
+            view.upload_error = result.err();
+            c.mark_dirty_slices(DirtySlices::SCHEDULED);
+        }
         return;
     }
     if session.pending.is_some() {
