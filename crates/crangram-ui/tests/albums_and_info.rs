@@ -9,6 +9,8 @@ mod header_blur;
 #[path = "support/scroll.rs"]
 mod scroll;
 mod support;
+#[path = "support/tab.rs"]
+mod tab;
 
 use crangram_client::{
     BlockAction, ChannelMembershipAction, ChatId, ChatInfoView, ChatMessage, ClientCommand,
@@ -274,6 +276,10 @@ fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
         .assert_exists();
     robot.find_by_text("@alice_dev").assert_exists();
 
+    tab::assert_tabs(
+        &mut robot,
+        &[("shared-tab-media", true), ("shared-tab-files", false)],
+    );
     assert!(robot.find_by_tag("shared-tab-files").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("info-more").click());

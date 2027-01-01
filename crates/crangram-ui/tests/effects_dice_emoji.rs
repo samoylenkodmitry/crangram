@@ -6,6 +6,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 mod support;
+#[path = "support/tab.rs"]
+mod tab;
 
 use crangram_client::{
     ActiveEffectBurst, AnimatedReactionBurst, ChatMessage, ClientCommand, CustomEmojiMatch,
@@ -349,8 +351,16 @@ fn c08_picker_sheet_switches_tabs_sends_dice_arms_effects_and_installs_emoji_pac
     robot.wait_for_motion();
     robot.find_by_tag("c08-picker-sheet").assert_exists();
 
+    tab::assert_tabs(
+        &mut robot,
+        &[("c08-tab-dice", true), ("c08-tab-effects", false)],
+    );
     // Switch to Effects tab and arm a free effect.
     robot.find_by_tag("c08-tab-effects").click();
+    tab::assert_tabs(
+        &mut robot,
+        &[("c08-tab-dice", false), ("c08-tab-effects", true)],
+    );
     robot.find_by_tag("c08-effect-7001").click();
     assert!(
         sent.borrow()
@@ -360,6 +370,10 @@ fn c08_picker_sheet_switches_tabs_sends_dice_arms_effects_and_installs_emoji_pac
 
     // Switch to Emoji Packs tab, trigger emoticon search, and install a pack.
     robot.find_by_tag("c08-tab-emoji-packs").click();
+    tab::assert_tabs(
+        &mut robot,
+        &[("c08-tab-effects", false), ("c08-tab-emoji-packs", true)],
+    );
     robot
         .find_by_tag("c08-custom-emoji-matches")
         .assert_exists();

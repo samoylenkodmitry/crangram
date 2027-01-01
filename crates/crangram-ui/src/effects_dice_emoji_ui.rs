@@ -215,7 +215,7 @@ pub(crate) fn EffectsDiceEmojiSheet(
                                 } else {
                                     palette.text_primary
                                 },
-                                Modifier::empty().test_tag(tag),
+                                crate::widgets::tab_modifier(selected).test_tag(tag),
                                 move || {
                                     active_tab.set(kind);
                                     if kind == C08Tab::Effects && matches!(chat, ChatId::User(_)) {
