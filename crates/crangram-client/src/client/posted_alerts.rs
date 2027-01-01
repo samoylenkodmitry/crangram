@@ -174,12 +174,15 @@ impl PostedAlerts {
     }
 
     pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
-        self.reactions.forget(&deleted);
-
         self.waiting.retain(|event| {
             !matches!(*event, Waiting::Message {chat, id, date, ..}
             if deleted(chat, i64::from(id), date))
         });
+        self.forget_delivered(deleted);
+    }
+
+    fn forget_delivered(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
+        self.reactions.forget(&deleted);
         self.messages.retain(|&chat, alerts| {
             alerts.retain(|&id, alert| {
                 if deleted(chat, i64::from(id), alert.date) {
@@ -194,11 +197,16 @@ impl PostedAlerts {
 
     pub(super) fn clear(&mut self) {
         self.waiting.clear();
+        self.withdraw();
+    }
+
+    // Waiting alerts have no system preview yet. Delivery will apply the new policy.
+    pub(super) fn withdraw(&mut self) {
         self.actions.clear();
         self.end_call();
         for (_, link) in self.secrets.drain() {
             cancel(link);
         }
-        self.forget(|_, _, _| true);
+        self.forget_delivered(|_, _, _| true);
     }
 }

@@ -63,11 +63,15 @@ impl StoriesStore {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub(super) fn withdraw_alerts(&mut self) {
         self.clear_reaction_alerts();
         for (_, (_, key)) in self.alerts.drain() {
             cranpose_services::default_notifier().cancel(&key);
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.withdraw_alerts();
         self.latest.clear();
         self.read_through.clear();
         self.preview = None;

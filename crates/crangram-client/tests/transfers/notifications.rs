@@ -271,6 +271,11 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
     set_platform_device_authenticator(Some(Arc::new(Phone)));
     dispatch_lifecycle_state(LifecycleState::Resumed);
     let gate = app.client.app_lock();
+    app.deliver(delivered(saved_item(11, true), 11));
+    assert_eq!(
+        lock(&alerts.0).first().expect("public reminder").body,
+        "Bring notes"
+    );
     dispatch_lifecycle_state(LifecycleState::Paused);
     assert!(!cranpose_services::is_screen_capture_protected());
     dispatch_lifecycle_state(LifecycleState::Resumed);
@@ -278,6 +283,12 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
         .block_on(gate.confirm(LockAction::Enable))
         .expect("system prompt")
         .expect("authorized");
+    app.client
+        .dispatch(ClientCommand::ProtectNotificationPreviews);
+    assert!(
+        lock(&alerts.0).is_empty(),
+        "enabling the lock withdraws older previews"
+    );
     assert!(!cranpose_services::is_screen_capture_protected());
     dispatch_lifecycle_state(LifecycleState::Paused);
     assert!(
@@ -288,13 +299,22 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
     dispatch_lifecycle_state(LifecycleState::Resumed);
     assert!(cranpose_services::is_screen_capture_protected());
     assert_eq!(gate.state().value(), LockState::Locked);
-    app.deliver(message(11));
-    assert_eq!(app.client.snapshot().dialogs[0].unread_count, 1);
+    app.deliver(message(12));
+    assert_eq!(
+        app.client
+            .snapshot()
+            .dialogs
+            .iter()
+            .find(|row| row.id == CHAT)
+            .expect("chat")
+            .unread_count,
+        1
+    );
     let request = lock(&alerts.0).pop().expect("a private alert");
     assert_eq!(request.title, "CranGram");
     assert_eq!(request.body, "New message");
     assert!(request.deeplink.is_some());
-    app.deliver(delivered(saved_item(12, true), 12));
+    app.deliver(delivered(saved_item(13, true), 13));
     let reminder = lock(&alerts.0).pop().expect("a private reminder");
     assert_eq!(reminder.title, "CranGram");
     assert_eq!(reminder.body, "New message");
@@ -307,8 +327,16 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
     verify();
     assert!(!cranpose_services::is_screen_capture_protected());
     let other = cranpose_services::acquire_screen_protection();
+    let visits = gate.visits();
+    let before = visits.value().0;
+    gate.lock_now();
     gate.lock_now();
     verify();
+    assert_eq!(
+        visits.value(),
+        (before + 1, true),
+        "one interruption survives rapid unlock"
+    );
     assert!(cranpose_services::is_screen_capture_protected());
     drop(other);
     assert!(!cranpose_services::is_screen_capture_protected());

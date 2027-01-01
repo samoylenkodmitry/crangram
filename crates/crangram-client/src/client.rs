@@ -2546,6 +2546,12 @@ impl TelegramClient {
             }
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::TrimMemory(level) => data_usage::trim(self, level),
+            ClientCommand::ProtectNotificationPreviews => {
+                if self.app_lock.hides_alerts() {
+                    self.posted_alerts.withdraw();
+                    self.stories.withdraw_alerts();
+                }
+            }
             ClientCommand::Interrupted => {
                 room_audio::mute(self);
                 room_audio::camera::stop(self);
