@@ -246,6 +246,54 @@ fn prune_expired(
     Ok(removed)
 }
 
+// Keep transfer and outgoing data intact. Only evict previews that have a
+// download descriptor, plus avatar copies no longer owned by visible peers.
+pub(super) fn trim(c: &mut TelegramClient, pressure: cranpose_services::MemoryPressure) {
+    use cranpose_services::MemoryPressure;
+    let store = &mut c.effects_dice_emoji;
+    let mut changed = false;
+    for (id, entry) in &mut store.state.previews {
+        if matches!(entry, crate::EffectPreview::Ready(_))
+            && store.preview_documents.contains_key(id)
+        {
+            *entry = crate::EffectPreview::Available;
+            changed = true;
+        }
+    }
+    if changed {
+        c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
+    }
+    if pressure == MemoryPressure::UiHidden {
+        return;
+    }
+    let retain = [
+        c.active_chat,
+        c.chat_info.as_ref().map(|p| p.chat),
+        c.session.user_id.map(ChatId::User),
+        c.discussion
+            .as_ref()
+            .and_then(|thread| thread.view.group_chat),
+    ]
+    .map(|peer| peer.map(ChatId::stable_key));
+    c.avatar_cache
+        .retain(|key, _| c.dialogs.contains_key(key) || retain.contains(&Some(*key)));
+    c.avatar_cache.shrink_to_fit();
+    c.queued_avatars.clear();
+    c.queued_avatars.shrink_to_fit();
+    c.cached_media_keys.shrink_to_fit();
+    if pressure == MemoryPressure::Critical {
+        for messages in c.messages.values_mut() {
+            messages.shrink_to_fit();
+        }
+        c.messages.shrink_to_fit();
+        c.users.shrink_to_fit();
+        c.chats.shrink_to_fit();
+        c.message_media_ids.shrink_to_fit();
+        c.pending_doc_downloads.shrink_to_fit();
+        cranpose_services::release_free_memory();
+    }
+}
+
 pub(crate) fn prune_expired_on_startup(c: &mut TelegramClient) {
     if let Ok(pruned) = prune_expired(c, None)
         && pruned > 0

@@ -76,6 +76,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) active_draft_reply: Option<crangram_client::AttachmentReply>,
     pub(crate) active_draft_external: Option<crangram_client::SelectedQuote>,
     pub(crate) active_draft_preview: crangram_client::DraftPreviewPreference,
+    pub(crate) retry_draft: Option<crangram_client::client::DraftTarget>,
     pub(crate) active_secret_info: Option<SecretChatInfo>,
     pub(crate) history_loading: bool,
     pub(crate) history_error: Option<String>,
@@ -134,6 +135,7 @@ pub(crate) struct RecordingSlice {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReactionsSlice {
+    pub(crate) premium: bool,
     pub(crate) active_chat_reactions: AllowedReactions,
     pub(crate) stars: crangram_client::StarReactionState,
     pub(crate) catalog: ReactionCatalogView,
@@ -190,7 +192,7 @@ impl MessagesSlice {
     }
 }
 
-fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
+fn messages_slice_from(snap: &AppSnapshot, client: Option<&TelegramClient>) -> MessagesSlice {
     MessagesSlice {
         source: snap.active_chat,
         has_discussion: snap.has_discussion,
@@ -200,6 +202,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         active_draft_external: snap.active_draft_external.clone(),
         interrupted_edits: Arc::clone(&snap.interrupted_edits),
         active_draft_preview: snap.active_draft_preview,
+        retry_draft: client.and_then(TelegramClient::retryable_draft),
         active_secret_info: snap.active_secret_info.clone(),
         history_loading: snap.history_loading,
         history_error: snap.history_error.clone(),
@@ -248,6 +251,7 @@ fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
 
 fn reactions_slice_from(snap: &AppSnapshot) -> ReactionsSlice {
     ReactionsSlice {
+        premium: snap.profile.as_ref().is_some_and(|account| account.premium),
         active_chat_reactions: snap.active_chat_reactions.clone(),
         stars: snap.star_reactions.clone(),
         catalog: snap.reaction_catalog.clone(),
@@ -410,7 +414,7 @@ impl TelegramRepository {
         let proxy_diagnostics = Arc::new(client.snapshot_ref().proxy_diagnostics.clone());
         let data_portability = Arc::new(client.snapshot_ref().data_portability.clone());
         let watch_companion = Arc::new(client.snapshot_ref().watch_companion.clone());
-        let messages = messages_slice_from(client.snapshot_ref());
+        let messages = messages_slice_from(client.snapshot_ref(), Some(&client));
         let reactions = reactions_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
@@ -591,7 +595,7 @@ impl TelegramRepository {
                 )),
                 data_portability: MutableStateFlow::new(Arc::new(initial.data_portability.clone())),
                 watch_companion: MutableStateFlow::new(Arc::new(initial.watch_companion.clone())),
-                messages: MutableStateFlow::new(messages_slice_from(&initial)),
+                messages: MutableStateFlow::new(messages_slice_from(&initial, None)),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
                 call_history: MutableStateFlow::new(initial.call_history.clone()),
@@ -620,12 +624,36 @@ impl TelegramRepository {
                 scope.launch(async move {
                     snapshots
                         .collect(move |snap| {
-                            let _ = repo.publish_dirty_slices(&snap, DirtySlices::ALL);
+                            let _ = repo.publish_dirty_slices(&snap, DirtySlices::ALL, None);
                         })
                         .await;
                 });
             }
             return;
+        }
+        if let Some(lock) = self.app_lock() {
+            use coroflow::FlowExt;
+            let visits = lock.visits();
+            let mut handled = visits.value().0;
+            let mut restored = handled;
+            let visibility = visits.combine(lock.state(), |&(generation, active), access| {
+                (generation, active && access.admits_content())
+            });
+            let repo = self.clone();
+            scope.launch(async move {
+                visibility
+                    .collect(move |(generation, visible)| {
+                        if generation != handled {
+                            handled = generation;
+                            repo.dispatch(ClientCommand::Interrupted);
+                        }
+                        if visible && restored != generation {
+                            restored = generation;
+                            repo.dispatch(ClientCommand::RestoreForeground);
+                        }
+                    })
+                    .await;
+            });
         }
         let repo = self.clone();
         scope.launch(async move {
@@ -647,7 +675,7 @@ impl TelegramRepository {
             if dirty.is_empty() {
                 return;
             }
-            self.publish_dirty_slices(client.snapshot_ref(), dirty)
+            self.publish_dirty_slices(client.snapshot_ref(), dirty, Some(client))
         };
         if let Some(payload) = pending_export {
             self.emit_and_clear_export(payload);
@@ -673,7 +701,8 @@ impl TelegramRepository {
                     drop(guard);
                     let result = self.observer.record(cmd);
                     if let Some(snapshots) = &self.observer.snapshots {
-                        let _ = self.publish_dirty_slices(&snapshots.value(), DirtySlices::ALL);
+                        let _ =
+                            self.publish_dirty_slices(&snapshots.value(), DirtySlices::ALL, None);
                     }
                     return result;
                 }
@@ -686,7 +715,7 @@ impl TelegramRepository {
             if dirty.is_empty() {
                 return feedback;
             }
-            self.publish_dirty_slices(client.snapshot_ref(), dirty)
+            self.publish_dirty_slices(client.snapshot_ref(), dirty, Some(client))
         };
         if let Some(payload) = pending_export {
             self.emit_and_clear_export(payload);
@@ -702,12 +731,17 @@ impl TelegramRepository {
             client.tick();
             let dirty = client.take_dirty_slices();
             if !dirty.is_empty() {
-                let _ = self.publish_dirty_slices(client.snapshot_ref(), dirty);
+                let _ = self.publish_dirty_slices(client.snapshot_ref(), dirty, Some(client));
             }
         }
     }
 
-    fn publish_dirty_slices(&self, snap: &AppSnapshot, dirty: DirtySlices) -> Option<MediaExport> {
+    fn publish_dirty_slices(
+        &self,
+        snap: &AppSnapshot,
+        dirty: DirtySlices,
+        client: Option<&TelegramClient>,
+    ) -> Option<MediaExport> {
         if dirty.intersects(DirtySlices::AUTH) {
             self.inner.auth.set(auth_slice_from(snap));
             self.inner.passkeys.set(snap.passkeys.clone());
@@ -733,7 +767,7 @@ impl TelegramRepository {
             self.inner.active_chat.set(snap.active_chat);
         }
         if dirty.intersects(DirtySlices::MESSAGES) {
-            let messages = messages_slice_from(snap);
+            let messages = messages_slice_from(snap, client);
             self.inner
                 .viewed_sponsor
                 .borrow_mut()

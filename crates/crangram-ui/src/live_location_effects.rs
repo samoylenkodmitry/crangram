@@ -147,12 +147,16 @@ fn ActiveLiveLocationTracker(
     services: Handle<AppServices>,
     tracked: cranpose::prelude::MutableState<HashMap<(ChatId, i64), TrackedLiveShare>>,
 ) {
-    DisposableEffect((), |scope| {
-        let lease = acquire_background_work("CranGram live location");
-        scope.on_dispose(move || drop(lease))
-    });
-
     let reading = rememberLocation(Some(LocationAccuracy::Fine)).value();
+    if !matches!(
+        reading.status,
+        LocationStatus::Denied | LocationStatus::NeedsPermission
+    ) {
+        DisposableEffect((), |scope| {
+            let lease = acquire_background_work("CranGram live location");
+            scope.on_dispose(move || drop(lease))
+        });
+    }
     let fix_key = reading
         .fix
         .map(|f| (f.latitude.to_bits(), f.longitude.to_bits(), f.timestamp_ms));

@@ -28,6 +28,27 @@ pub(crate) struct NotifyUpdatePending {
     pub(crate) next_raw: types::PeerNotifySettings,
 }
 
+pub(super) fn resume(c: &mut TelegramClient) {
+    for category in NotifyCategory::ALL {
+        let slot = c.notify_settings.category(category);
+        if !slot.busy && !slot.loading {
+            handle_load_category(c, category);
+        }
+    }
+    handle_load_reactions(c);
+}
+
+pub(super) fn load_missing(c: &mut TelegramClient) {
+    for category in NotifyCategory::ALL {
+        if !c.notify_settings.category(category).loaded {
+            handle_load_category(c, category);
+        }
+    }
+    if !c.notify_settings.reactions_loaded {
+        handle_load_reactions(c);
+    }
+}
+
 pub(crate) fn handle_load_all_categories(c: &mut TelegramClient) {
     for category in NotifyCategory::ALL {
         handle_load_category(c, category);
@@ -36,7 +57,7 @@ pub(crate) fn handle_load_all_categories(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_load_reactions(c: &mut TelegramClient) {
-    if c.notify_settings.reactions_loading {
+    if c.notify_settings.reactions_loading || c.notify_settings.reactions_busy {
         return;
     }
     if !c.link.is_ready() {
@@ -67,6 +88,10 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     }
+    // A read that started before this edit cannot restore obsolete preferences.
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::GetReactionsNotifySettings));
+    c.notify_settings.reactions_loading = false;
     c.notify_settings.reactions_busy = true;
     c.notify_settings.error = None;
     c.notify_settings.status_message = None;
@@ -83,6 +108,15 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
+fn apply_reactions(c: &mut TelegramClient, next: ReactionsNotifyConfig) {
+    if c.notify_settings.reactions != next {
+        c.posted_alerts.reactions.forget(|_, _, _| true);
+        c.stories.clear_reaction_alerts();
+    }
+    c.notify_settings.reactions = next;
+    c.notify_settings.reactions_loaded = true;
+}
+
 pub(crate) fn on_reactions_load_result(c: &mut TelegramClient, body: &[u8]) {
     c.notify_settings.reactions_loading = false;
     let Ok(raw) = types::ReactionsNotifySettings::from_bytes(body) else {
@@ -91,8 +125,7 @@ pub(crate) fn on_reactions_load_result(c: &mut TelegramClient, body: &[u8]) {
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     };
-    c.notify_settings.reactions = decode_reactions_settings(&raw);
-    c.notify_settings.reactions_loaded = true;
+    apply_reactions(c, decode_reactions_settings(&raw));
     c.notify_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
@@ -111,8 +144,7 @@ pub(crate) fn on_reactions_update_result(
     c.notify_settings.reactions_busy = false;
     let next = types::ReactionsNotifySettings::from_bytes(body)
         .map_or(fallback, |raw| decode_reactions_settings(&raw));
-    c.notify_settings.reactions = next;
-    c.notify_settings.reactions_loaded = true;
+    apply_reactions(c, next);
     c.notify_settings.error = None;
     c.notify_settings.status_message = Some("Reaction & poll vote alerts updated".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -169,7 +201,8 @@ fn decode_reactions_settings(raw: &types::ReactionsNotifySettings) -> ReactionsN
 }
 
 pub(crate) fn handle_load_category(c: &mut TelegramClient, category: NotifyCategory) {
-    if c.notify_settings.category(category).loading {
+    let slot = c.notify_settings.category(category);
+    if slot.loading || slot.busy {
         return;
     }
     if !c.link.is_ready() {
@@ -259,6 +292,7 @@ pub(crate) fn on_load_result(c: &mut TelegramClient, pending: NotifyLoadPending,
         if let Some(slot) = slot_mut(&mut c.notify_settings, pending.target) {
             slot.loading = false;
         }
+        super::notifications::settings_ready(c);
         c.notify_settings.error =
             Some("Unexpected notification settings reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -279,6 +313,7 @@ pub(crate) fn on_load_error(
     if let Some(slot) = slot_mut(&mut c.notify_settings, pending.target) {
         slot.loading = false;
     }
+    super::notifications::settings_ready(c);
     c.notify_settings.error = Some(format_rpc_error(err));
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
@@ -682,6 +717,9 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
     }
     sync::recompute_folder_unreads(c);
     c.notify_settings.error = None;
+    c.pending_rpcs
+        .retain(|_, request| !matches!(request, PendingRpc::GetNotifySettings(_)));
+    super::notifications::settings_ready(c);
     c.notify_settings.status_message = Some("All notification settings reset to defaults".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::DIALOGS));
 }
@@ -706,6 +744,10 @@ pub(crate) fn on_live_notify_update(
         enums::NotifyPeer::NotifyPeer(p) => NotifyTarget::Peer(peer_to_chat_id(&p.peer)),
         _ => return,
     };
+    // A late settings read cannot replace a newer change from another device.
+    c.pending_rpcs.retain(
+        |_, rpc| !matches!(rpc,PendingRpc::GetNotifySettings(pending) if pending.target==target),
+    );
     let raw = update.notify_settings.clone();
     c.raw_notify_settings.insert(target, raw.clone());
     if let Some(slot) = slot_mut(&mut c.notify_settings, target) {
@@ -715,6 +757,7 @@ pub(crate) fn on_live_notify_update(
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
     }
     sync_dialog_muted_states(c, now_secs);
+    super::notifications::settings_ready(c);
 }
 
 pub(crate) fn observe_dialog_settings(
@@ -784,6 +827,29 @@ pub(crate) fn effective_muted(
     cat_raw.silent == Some(true) || cat_raw.mute_until.is_some_and(|until| until > now_secs)
 }
 
+/// The optional result distinguishes a muted story from an anonymous alert.
+pub(super) fn story_sender(c: &TelegramClient, peer: ChatId) -> Option<String> {
+    let settings = c.raw_notify_settings.get(&NotifyTarget::Peer(peer));
+    let category = c
+        .raw_notify_settings
+        .get(&NotifyTarget::Category(category_for_chat(c, peer)));
+    let muted = settings
+        .and_then(|s| s.stories_muted)
+        .or_else(|| category.and_then(|s| s.stories_muted));
+    if muted != Some(false) {
+        return None;
+    }
+    let private = settings
+        .and_then(|s| s.stories_hide_sender)
+        .or_else(|| category.and_then(|s| s.stories_hide_sender))
+        .unwrap_or(true);
+    Some(if private {
+        "CranGram".into()
+    } else {
+        super::sync::display_name_for_peer(c, peer)
+    })
+}
+
 pub(crate) fn effective_show_previews(c: &TelegramClient, chat: ChatId) -> bool {
     if let Some(show) = c
         .raw_notify_settings
@@ -793,10 +859,10 @@ pub(crate) fn effective_show_previews(c: &TelegramClient, chat: ChatId) -> bool 
         return show;
     }
     let category = category_for_chat(c, chat);
+    // A missing response cannot grant permission to expose private text.
     c.raw_notify_settings
         .get(&NotifyTarget::Category(category))
-        .and_then(|r| r.show_previews)
-        .unwrap_or(true)
+        .is_some_and(|raw| raw.show_previews.unwrap_or(true))
 }
 
 pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
@@ -821,6 +887,7 @@ pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    c.posted_alerts.waiting.clear();
     let mut changed = false;
     for category in NotifyCategory::ALL {
         let slot = c.notify_settings.category_mut(category);
@@ -829,6 +896,11 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
             slot.busy = false;
             changed = true;
         }
+    }
+    if c.notify_settings.reactions_loading || c.notify_settings.reactions_busy {
+        c.notify_settings.reactions_loading = false;
+        c.notify_settings.reactions_busy = false;
+        changed = true;
     }
     if c.notify_settings.peer.loading || c.notify_settings.peer.busy {
         c.notify_settings.peer.loading = false;
@@ -878,6 +950,7 @@ fn apply_loaded_settings(
         slot.config = config;
     }
     sync_dialog_muted_states(c, unix_time_secs() as i32);
+    super::notifications::settings_ready(c);
     c.notify_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
@@ -944,17 +1017,68 @@ fn apply_patch(
     (input, next_raw)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AlertKind {
+    Message,
+    Story,
+}
+
+pub(super) fn configured_sound(
+    raw: &types::PeerNotifySettings,
+    kind: AlertKind,
+) -> Option<&enums::NotificationSound> {
+    if matches!(kind, AlertKind::Story) {
+        raw.stories_other_sound
+            .as_ref()
+            .or(raw.stories_ios_sound.as_ref())
+            .or(raw.stories_android_sound.as_ref())
+    } else {
+        raw.other_sound
+            .as_ref()
+            .or(raw.ios_sound.as_ref())
+            .or(raw.android_sound.as_ref())
+    }
+}
+
+pub(super) fn system_sound(sound: &NotifySound) -> cranpose_services::NotificationSound {
+    use cranpose_services::NotificationSound;
+    match sound {
+        NotifySound::None => NotificationSound::Silent,
+        NotifySound::Local { data, .. }
+            if !data.trim().is_empty() && !data.contains(['/', '\\']) =>
+        {
+            NotificationSound::Named(data.clone())
+        }
+        // Telegram document IDs are not local sound files.
+        NotifySound::Ringtone(_) | NotifySound::Default | NotifySound::Local { .. } => {
+            NotificationSound::Default
+        }
+    }
+}
+
+pub(super) fn alert_sound(
+    c: &TelegramClient,
+    chat: ChatId,
+    topic: Option<i32>,
+    kind: AlertKind,
+) -> cranpose_services::NotificationSound {
+    let setting = |target| {
+        c.raw_notify_settings
+            .get(&target)
+            .and_then(|raw| configured_sound(raw, kind))
+    };
+    let sound = topic
+        .and_then(|id| c.mutes.topic_sound(chat, id))
+        .or_else(|| setting(NotifyTarget::Peer(chat)))
+        .or_else(|| setting(NotifyTarget::Category(category_for_chat(c, chat))));
+    sound
+        .map(|value| system_sound(&decode_sound(value)))
+        .unwrap_or_default()
+}
+
 fn decode_config(raw: &types::PeerNotifySettings) -> PeerNotifyConfig {
-    let sound_src = raw
-        .other_sound
-        .as_ref()
-        .or(raw.ios_sound.as_ref())
-        .or(raw.android_sound.as_ref());
-    let story_sound_src = raw
-        .stories_other_sound
-        .as_ref()
-        .or(raw.stories_ios_sound.as_ref())
-        .or(raw.stories_android_sound.as_ref());
+    let sound_src = configured_sound(raw, AlertKind::Message);
+    let story_sound_src = configured_sound(raw, AlertKind::Story);
     PeerNotifyConfig {
         show_previews: raw.show_previews.unwrap_or(true),
         silent: raw.silent.unwrap_or(false),

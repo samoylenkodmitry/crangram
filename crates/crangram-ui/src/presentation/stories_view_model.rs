@@ -25,6 +25,37 @@ impl StoriesViewModel {
         self.telegram.stories()
     }
 
+    pub(crate) fn reactions(&self) -> StateFlow<crate::data::ReactionsSlice> {
+        self.telegram.reactions()
+    }
+
+    pub(crate) fn reaction_choices(
+        reactions: &crate::data::ReactionsSlice,
+        current: Option<&str>,
+    ) -> Arc<[String]> {
+        let catalog = &reactions.catalog;
+        let available: std::collections::HashSet<_> = catalog
+            .available
+            .iter()
+            .filter(|item| reactions.premium || item.available_free)
+            .filter_map(|item| item.reaction.as_emoji())
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        // The current choice must remain removable even if eligibility changed.
+        current
+            .into_iter()
+            .chain(
+                std::iter::once(&catalog.default_reaction)
+                    .chain(catalog.recent.iter().map(|item| &item.reaction))
+                    .chain(catalog.available.iter().map(|item| &item.reaction))
+                    .filter_map(|reaction| reaction.as_emoji())
+                    .filter(|emoji| available.contains(emoji)),
+            )
+            .filter(|emoji| !emoji.is_empty() && seen.insert(*emoji))
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(crate) fn on_open_viewer(&self, peer: ChatId, story_id: Option<i32>) {
         self.telegram
             .dispatch(ClientCommand::OpenStoryViewer { peer, story_id });

@@ -93,6 +93,7 @@ impl Write {
         {
             version.sync.pending = false;
             self.target.persist(client);
+            client.mark_dirty_slices(DirtySlices::MESSAGES);
         }
     }
 
@@ -103,7 +104,7 @@ impl Write {
             .is_some_and(|version| version.revision == self.revision && version.sync.pending)
         {
             client.status_banner = Some("Telegram could not sync this draft.".into());
-            client.mark_dirty_slices(DirtySlices::BANNER);
+            client.mark_dirty_slices(DirtySlices::BANNER.union(DirtySlices::MESSAGES));
         }
     }
 }
@@ -244,6 +245,10 @@ impl DraftTarget {
         let sync = active.map(|v| v.sync).or_else(|| self.stored_sync(c));
         if let Some(sync) = sync {
             if sync.pending {
+                // A restart can lose the write receipt. Only an exact match confirms it.
+                if let Some(incoming) = draft {
+                    self.apply_cloud(c, incoming);
+                }
                 return;
             }
             // A page is the only source for changes made while the app was
@@ -451,6 +456,49 @@ impl DraftTarget {
         self.sync_options(c);
     }
 
+    pub(super) fn needs_sync(self, c: &TelegramClient) -> bool {
+        !self.chat.is_secret()
+            && self.is_active(c)
+            && c.draft_versions
+                .get(&self)
+                .map(|version| version.sync)
+                .or_else(|| self.stored_sync(c))
+                .is_some_and(|state| state.pending)
+            && !c
+                .pending_rpcs
+                .values()
+                .any(|rpc| matches!(rpc,PendingRpc::SaveDraft(write) if write.target==self))
+    }
+
+    pub(super) fn retry(self, c: &mut TelegramClient, current: &str) {
+        if !matches!(c.auth_stage, AuthStage::Authorized)
+            || !self.needs_sync(c)
+            || !c.app_lock.visible()
+        {
+            return;
+        }
+        if !c.link.is_ready() {
+            c.status_banner = Some("Reconnect to sync this draft.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+        if self.cached_text(c).unwrap_or_default() != current {
+            return;
+        }
+        if self.state(c).is_some_and(|s| s.reply.is_some()) && self.reply(c).is_none() {
+            c.status_banner = Some("Review the quoted message before syncing.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+        self.send_cloud_draft(c, crate::parse_markdown(current));
+        if self.needs_sync(c) {
+            c.status_banner = Some(
+                "The draft is still saved on this device. Check the conversation and reply.".into(),
+            );
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
+    }
+
     pub(super) fn sync_options(self, c: &mut TelegramClient) {
         if let Some(existing_text) = self.text(c)
             && !existing_text.is_empty()
@@ -483,6 +531,7 @@ impl DraftTarget {
             revision: version.revision,
         };
         self.persist(c);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
         if let Some(peer) = c.input_peer_for(self.chat) {
             let preference = self.preview_preference(c);
             let entities = crate::rich_text::encode_entities_with_users(
@@ -618,11 +667,15 @@ impl DraftTarget {
             version.sync.date = Some(date);
         }
         if matching || version.sync.pending {
+            let confirmed = matching && version.sync.pending;
             if matching {
                 version.sync.pending = false;
             }
             if stored != Some(version.sync) && (stored.is_some() || self.cached_text(c).is_some()) {
                 self.persist(c);
+            }
+            if confirmed {
+                c.mark_dirty_slices(DirtySlices::MESSAGES);
             }
             return;
         }

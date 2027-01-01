@@ -316,6 +316,57 @@ fn queue_blob_key(account_id: i64) -> String {
 
 /// Persists non-secret audio queue tracks and shuffle/repeat preferences to `blob_store()`.
 pub fn save_audio_queue(account_id: i64, state: &AudioQueueState) {
+    write_queue(&queue_blob_key(account_id), state);
+}
+
+fn account_blob(account: crate::AccountKey) -> String {
+    format!("audio_queue_v2_{}", account.storage_suffix())
+}
+
+/// Stores playback order separately for each Telegram environment and account.
+pub fn persist_account_queue(account: crate::AccountKey, state: &AudioQueueState) {
+    write_queue(&account_blob(account), state);
+}
+
+pub(crate) fn remove_account_queue(account: crate::AccountKey) {
+    let _ = blob_store().remove(QUEUE_NAMESPACE, &account_blob(account));
+}
+
+/// Restores a registered account's queue. Only migrate an unambiguous legacy queue.
+#[must_use]
+pub fn restore_account_queue(accounts: &crate::AccountsState) -> AudioQueueState {
+    let Some(key) = accounts.active_account else {
+        return AudioQueueState::default();
+    };
+    let store = blob_store();
+    let target = account_blob(key);
+    match store.read(QUEUE_NAMESPACE, &target) {
+        Ok(Some(bytes)) => return decode_audio_queue(&bytes).unwrap_or_default(),
+        Err(_) => return AudioQueueState::default(),
+        Ok(None) => {}
+    }
+    if !accounts.has_account(key)
+        || accounts
+            .accounts
+            .iter()
+            .any(|other| other.key != key && other.key.user_id == key.user_id)
+    {
+        return AudioQueueState::default();
+    }
+    let source = queue_blob_key(key.user_id);
+    let Ok(Some(bytes)) = store.read(QUEUE_NAMESPACE, &source) else {
+        return AudioQueueState::default();
+    };
+    let Some(queue) = decode_audio_queue(&bytes) else {
+        return AudioQueueState::default();
+    };
+    if store.write(QUEUE_NAMESPACE, &target, &bytes).is_ok() {
+        let _ = store.remove(QUEUE_NAMESPACE, &source);
+    }
+    queue
+}
+
+fn write_queue(key: &str, state: &AudioQueueState) {
     let mut persisted_tracks = Vec::new();
     let mut mapped_current: Option<u32> = None;
     for (idx, track) in state.tracks.iter().enumerate() {
@@ -345,8 +396,8 @@ pub fn save_audio_queue(account_id: i64, state: &AudioQueueState) {
         out.extend_from_slice(&track.size_bytes.to_le_bytes());
         out.extend_from_slice(&track.duration_secs.to_le_bytes());
     }
-    if let Err(err) = blob_store().write(QUEUE_NAMESPACE, &queue_blob_key(account_id), &out) {
-        log::warn!("failed to persist audio queue for account {account_id}: {err}");
+    if let Err(err) = blob_store().write(QUEUE_NAMESPACE, key, &out) {
+        log::warn!("failed to persist audio queue: {err}");
     }
 }
 

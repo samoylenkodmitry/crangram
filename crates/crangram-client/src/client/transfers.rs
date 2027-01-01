@@ -1250,7 +1250,10 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
                 DirtySlices::NONE
             }
         }
-        DownloadTarget::PeerAvatar { chat, .. } => {
+        DownloadTarget::PeerAvatar { chat, photo_id, .. } => {
+            if super::peer_refresh::photo_id(c, chat) != Some(photo_id) {
+                return DirtySlices::NONE;
+            }
             let shared = SharedBytes::from(done.bytes);
             super::sync::apply_peer_avatar(c, chat, &shared);
             let mut dirty = DirtySlices::DIALOGS;

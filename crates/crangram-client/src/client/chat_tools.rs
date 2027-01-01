@@ -9,7 +9,7 @@ use cranpose_services::unix_time_secs;
 use super::{PendingRpc, TelegramClient, messaging::MessageOrigin, quote_jump, sync};
 use crate::{
     model::{ChatId, ChatSearchHit, DirtySlices, InChatSearchState, SearchPhase},
-    updates::{extract_chat_message, message_preview},
+    updates::message_preview,
 };
 
 const IN_CHAT_SEARCH_LIMIT: i32 = 50;
@@ -231,7 +231,7 @@ pub(super) fn search_results(
     let now_secs = unix_time_secs() as i32;
     let mut hits = Vec::with_capacity(messages.len());
     for raw in messages.iter().filter(|raw| accepts(raw)) {
-        if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
+        if let Some(extracted) = crate::client::sync::visible_message(c, raw, now_secs) {
             if extracted.chat != chat {
                 continue;
             }

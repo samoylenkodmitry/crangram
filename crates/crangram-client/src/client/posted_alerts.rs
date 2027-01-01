@@ -1,0 +1,175 @@
+use std::collections::{BTreeMap, HashMap};
+
+use cranpose_services::default_notifier;
+
+use crate::{ChatId, NotificationLink, notification_link::Target};
+
+// A page of messages can leave memory while its notifications are still on screen.
+// Keep only the identifiers and dates needed to match read and deletion updates.
+#[derive(Default)]
+pub(super) struct PostedAlerts {
+    pub(super) waiting: Vec<Waiting>,
+    pub(super) reactions: super::reaction_alerts::ReactionAlerts,
+    messages: HashMap<ChatId, BTreeMap<i32, PostedMessage>>,
+    secrets: HashMap<i32, NotificationLink>,
+    call: Option<NotificationLink>,
+}
+
+// Never copy private previews while Telegram is still loading the account defaults.
+#[derive(Clone, Copy)]
+pub(super) enum Waiting {
+    Message {
+        chat: ChatId,
+        id: i32,
+        topic: Option<i32>,
+        date: i32,
+    },
+    Secret(i32),
+    Story {
+        peer: ChatId,
+        id: i32,
+    },
+}
+
+impl Waiting {
+    pub(super) fn chat(self) -> ChatId {
+        match self {
+            Self::Message { chat, .. } => chat,
+            Self::Secret(id) => ChatId::Secret(id),
+            Self::Story { peer, .. } => peer,
+        }
+    }
+}
+
+struct PostedMessage {
+    link: NotificationLink,
+    date: i32,
+}
+
+fn cancel(link: NotificationLink) {
+    default_notifier().cancel(&link.to_string());
+}
+
+impl PostedAlerts {
+    pub(super) fn message(&mut self, link: NotificationLink, date: i32) {
+        if let Target::Message { chat, id, .. } = link.target {
+            let previous = self
+                .messages
+                .entry(chat)
+                .or_default()
+                .insert(id, PostedMessage { link, date });
+            if let Some(old) = previous
+                && old.link != link
+            {
+                cancel(old.link);
+            }
+        }
+    }
+
+    pub(super) fn incoming(&mut self, link: NotificationLink) {
+        match link.target {
+            Target::Secret(id) => {
+                self.secrets.insert(id, link);
+            }
+            Target::Call(_) => {
+                if let Some(old) = self.call.replace(link)
+                    && old != link
+                {
+                    cancel(old);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn contains(&self, link: NotificationLink) -> bool {
+        match link.target {
+            Target::Secret(id) => self.secrets.get(&id) == Some(&link),
+            Target::Message { chat, id, .. } => self
+                .messages
+                .get(&chat)
+                .and_then(|messages| messages.get(&id))
+                .is_some_and(|posted| posted.link == link),
+            _ => false,
+        }
+    }
+
+    pub(super) fn dismiss(&mut self, link: NotificationLink) {
+        if self.contains(link) {
+            match link.target {
+                Target::Secret(id) => {
+                    self.secrets.remove(&id);
+                }
+                Target::Message { chat, id, .. } => {
+                    if let Some(messages) = self.messages.get_mut(&chat) {
+                        messages.remove(&id);
+                        if messages.is_empty() {
+                            self.messages.remove(&chat);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        cancel(link);
+    }
+
+    pub(super) fn end_call(&mut self) {
+        if let Some(link) = self.call.take() {
+            cancel(link);
+        }
+    }
+
+    pub(super) fn read_secret(&mut self, id: i32) {
+        self.waiting
+            .retain(|event| !matches!(*event, Waiting::Secret(secret) if secret == id));
+        if let Some(link) = self.secrets.remove(&id) {
+            cancel(link);
+        }
+    }
+
+    pub(super) fn read(&mut self, chat: ChatId, topic: Option<i32>, through: Option<i32>) {
+        self.waiting.retain(|event| !matches!(*event, Waiting::Message { chat: peer, id, topic: scope, .. }
+            if peer == chat && (topic.is_none() || scope == topic) && through.is_none_or(|end| id <= end)));
+        let Some(alerts) = self.messages.get_mut(&chat) else {
+            return;
+        };
+        let end = through.unwrap_or(i32::MAX);
+        let removed = alerts.extract_if(..=end, |_, alert| {
+            topic.is_none() || matches!(alert.link.target, Target::Message { topic: origin, .. } if topic == origin)
+        });
+        for (_, alert) in removed {
+            cancel(alert.link);
+        }
+        if alerts.is_empty() {
+            self.messages.remove(&chat);
+        }
+    }
+
+    pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
+        self.reactions.forget(&deleted);
+        self.waiting.retain(|event| {
+            !matches!(*event, Waiting::Message {chat, id, date, ..}
+            if deleted(chat, i64::from(id), date))
+        });
+        self.messages.retain(|&chat, alerts| {
+            alerts.retain(|&id, alert| {
+                if deleted(chat, i64::from(id), alert.date) {
+                    cancel(alert.link);
+                    return false;
+                }
+                true
+            });
+            !alerts.is_empty()
+        });
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.waiting.clear();
+        self.end_call();
+        for (_, link) in self.secrets.drain() {
+            cancel(link);
+        }
+        self.forget(|_, _, _| true);
+    }
+}

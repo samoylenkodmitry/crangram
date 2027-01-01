@@ -52,6 +52,7 @@ pub(crate) fn sync_dialog_counts(
         bucket.known_mentions.clear();
     }
     if reactions == 0 {
+        c.posted_alerts.reactions.read(chat, None);
         bucket.reaction_ids.clear();
         bucket.known_reactions.clear();
         bucket.reactions_next_offset = 0;
@@ -73,6 +74,7 @@ pub(crate) fn sync_forum_topics(c: &mut TelegramClient, chat: ChatId, rows: &[Fo
             bucket.known_mentions.clear();
         }
         if row.unread_reactions_count == 0 {
+            c.posted_alerts.reactions.read(chat, Some(row.id));
             bucket.reaction_ids.clear();
             bucket.known_reactions.clear();
             bucket.reactions_next_offset = 0;
@@ -137,7 +139,17 @@ pub(crate) fn observe_reactions_update(
         .iter()
         .any(|r| r.unread && !r.my);
     let key = chat.stable_key();
-    let mut scopes = vec![UnreadAlertScope::new(key, None)];
+    let dialog_scope = UnreadAlertScope::new(key, None);
+    let first = !c
+        .unread_alerts
+        .get(&dialog_scope)
+        .is_some_and(|slot| slot.known_reactions.contains(&msg_id));
+    if !has_unread {
+        c.posted_alerts.reactions.dismiss(chat, msg_id);
+    } else if first {
+        super::reaction_alerts::incoming(c, chat, top_msg_id, msg_id, reactions);
+    }
+    let mut scopes = vec![dialog_scope];
     if let Some(tid) = top_msg_id {
         scopes.push(UnreadAlertScope::new(key, Some(tid)));
     }
@@ -504,6 +516,9 @@ fn visit_alert_message(
     msg_id: i32,
 ) {
     let scope = UnreadAlertScope::new(chat.stable_key(), topic_id);
+    if kind == UnreadAlertKind::Reactions {
+        c.posted_alerts.reactions.dismiss(chat, msg_id);
+    }
     let finish_reactions = {
         let bucket = c.unread_alerts.entry(scope).or_default();
         bucket.error = None;
@@ -753,6 +768,9 @@ pub(crate) fn on_read_all_result(
     }
     let key = chat.stable_key();
     let scope = UnreadAlertScope::new(key, topic_id);
+    if kind == UnreadAlertKind::Reactions {
+        c.posted_alerts.reactions.read(chat, topic_id);
+    }
     let cleared_count = c.unread_alerts.get(&scope).map_or(0, |bucket| match kind {
         UnreadAlertKind::Mentions => bucket.mentions_count,
         UnreadAlertKind::Reactions => bucket.reactions_count,

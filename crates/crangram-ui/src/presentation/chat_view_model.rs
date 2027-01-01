@@ -600,6 +600,11 @@ impl ChatViewModel {
         self.composer_mode.set(mode);
     }
 
+    pub(crate) fn on_reveal_restricted(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RevealRestricted { chat, message_id });
+    }
+
     pub(crate) fn on_open_draft_quote(&self) {
         if let ComposerMode::External(selection) = self.composer_mode.value() {
             self.telegram.dispatch(ClientCommand::OpenDraftQuote {
@@ -1839,6 +1844,30 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::EditOrder(session));
     }
 
+    pub(crate) fn on_payment_gateway(&self, session: u64, action: crangram_client::GatewayAction) {
+        self.telegram
+            .dispatch(ClientCommand::PaymentGateway { session, action });
+    }
+
+    pub(crate) fn on_review_saved_payment(&self, session: u64) {
+        self.telegram
+            .dispatch(ClientCommand::ReviewSavedPayment(session));
+    }
+
+    pub(crate) fn on_select_saved_payment(&self, session: u64, method: usize) {
+        self.telegram
+            .dispatch(ClientCommand::SelectSavedPayment { session, method });
+    }
+
+    pub(crate) fn on_confirm_saved_payment(
+        &self,
+        session: u64,
+        password: crangram_client::SensitiveText,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmSavedPayment { session, password });
+    }
+
     pub(crate) fn on_review_star_payment(&self, session: u64) {
         self.telegram
             .dispatch(ClientCommand::ReviewStarPayment(session));
@@ -2292,6 +2321,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::MarkRead { chat, max_id });
     }
 
+    pub(crate) fn on_retry_draft(&self, target: DraftTarget, text: String) {
+        self.telegram
+            .dispatch(ClientCommand::RetryDraft { target, text });
+    }
+
     pub(crate) fn on_save_draft(&self, target: DraftTarget, text: String) {
         self.telegram.dispatch(target.command(text));
     }
@@ -2303,6 +2337,10 @@ impl ChatViewModel {
     pub(crate) fn on_cancel_voice_recording(&self) {
         self.voice_expiry.set(EphemeralMediaMode::Standard);
         self.telegram.dispatch(ClientCommand::CancelVoiceRecording);
+    }
+
+    pub(crate) fn foreground_visits(&self) -> Option<StateFlow<(u64, bool)>> {
+        self.telegram.app_lock().map(|gate| gate.visits())
     }
 
     pub(crate) fn on_lock_voice_recording(&self) {

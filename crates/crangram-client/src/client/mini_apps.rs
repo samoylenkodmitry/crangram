@@ -15,7 +15,7 @@ use crate::{
     model::{ChatId, DirtySlices},
 };
 
-const MINI_APP_PLATFORM: &str = "tdesktop";
+pub(super) const MINI_APP_PLATFORM: &str = "tdesktop";
 const MINI_APP_THEME_JSON: &str = r##"{"bg_color":"#0a2441","text_color":"#f4f9ff","hint_color":"#a7c0da","link_color":"#53d8ff","button_color":"#009dfc","button_text_color":"#ffffff"}"##;
 
 pub(crate) struct PendingMiniAppLaunch {
@@ -61,6 +61,9 @@ pub(super) fn toggle_attach_menu_bot(
 }
 
 pub(super) fn prompt_launch(c: &mut TelegramClient, request: MiniAppLaunchRequest) {
+    if c.mini_apps.age_check != crate::AgeCheck::Closed {
+        return;
+    }
     c.mini_apps.error = None;
     c.mini_apps.status_message = None;
     if request.chat.is_secret() {
@@ -227,6 +230,9 @@ pub(super) fn request_close(c: &mut TelegramClient) {
             session.close_confirmation_pending = true;
         }
         MiniAppCloseGuard::AllowImmediate => {
+            if super::age_check::active(c) {
+                return super::age_check::cancel(c);
+            }
             c.mini_apps.active_session = None;
             c.mini_apps.status_message = Some("Mini App closed".into());
         }
@@ -235,6 +241,9 @@ pub(super) fn request_close(c: &mut TelegramClient) {
 }
 
 pub(super) fn confirm_close(c: &mut TelegramClient) {
+    if super::age_check::active(c) {
+        return super::age_check::cancel(c);
+    }
     if c.mini_apps.active_session.take().is_some() {
         c.mini_apps.status_message = Some("Mini App closed".into());
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -277,6 +286,9 @@ fn park_minimized_session(list: &mut Vec<ActiveMiniAppSession>, mut session: Act
 }
 
 pub(super) fn minimize_active(c: &mut TelegramClient) {
+    if super::age_check::active(c) {
+        return request_close(c);
+    }
     let Some(session) = c.mini_apps.active_session.take() else {
         return;
     };
@@ -287,6 +299,9 @@ pub(super) fn minimize_active(c: &mut TelegramClient) {
 }
 
 pub(super) fn restore_minimized(c: &mut TelegramClient, index: usize) {
+    if c.mini_apps.age_check != crate::AgeCheck::Closed {
+        return;
+    }
     if index >= c.mini_apps.minimized_sessions.len() {
         return;
     }
@@ -527,6 +542,9 @@ pub(super) fn on_rpc_error(c: &mut TelegramClient, message: &str) {
 }
 
 pub(super) fn clear_on_disconnect(c: &mut TelegramClient) {
+    if c.mini_apps.age_check != crate::AgeCheck::Closed {
+        super::age_check::cancel(c);
+    }
     if c.mini_apps.loading_attach_menu
         || c.mini_apps.toggling_bot_id.is_some()
         || c.mini_apps.launching
@@ -539,6 +557,8 @@ pub(super) fn clear_on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(super) fn clear_on_auth_reset(c: &mut TelegramClient) {
+    c.covered_messages.clear();
+    c.restricted_peers.clear();
     c.mini_apps = crate::MiniAppsState::default();
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }

@@ -7,7 +7,7 @@ use crangram_tl::{
 use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient};
-use crate::{media::DownloadTarget, updates::extract_chat_message};
+use crate::media::DownloadTarget;
 
 /// Asks the home data center for the message of each stream whose file reference expired.
 pub(super) fn ask_for_expired(c: &mut TelegramClient) {
@@ -70,7 +70,7 @@ pub(super) fn on_message(
     };
     let now_secs = unix_time_secs() as i32;
     let found = messages.iter().find_map(|message| {
-        extract_chat_message(message, &c.users, &c.chats, now_secs)
+        crate::client::sync::visible_message(c, message, now_secs)
             .filter(|found| found.message.id == message_id)
     });
     if let Some(key) = paid_item {

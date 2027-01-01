@@ -16,6 +16,10 @@ pub(crate) enum Target {
         id: i32,
         topic: Option<i32>,
     },
+    Story {
+        peer: ChatId,
+        id: i32,
+    },
     Secret(i32),
     Call(CallId),
 }
@@ -44,6 +48,19 @@ impl NotificationLink {
         let target = match kind {
             "call" => Target::Call(CallId(peer.parse().ok()?)),
             "secret" => Target::Secret(peer.parse().ok()?),
+            "story-user" | "story-channel" => {
+                let owner: i64 = positive(peer)?;
+                let peer = if kind == "story-user" {
+                    ChatId::User(owner)
+                } else {
+                    owner.checked_add(ChatId::CHANNEL_OFFSET)?;
+                    ChatId::Channel(owner)
+                };
+                Target::Story {
+                    peer,
+                    id: positive(path.next()?)?,
+                }
+            }
             _ => {
                 let peer: i64 = positive(peer)?;
                 let chat = match kind {
@@ -130,6 +147,11 @@ impl fmt::Display for NotificationLink {
         match self.target {
             Target::Call(CallId(id)) => write!(f, "call/{id}"),
             Target::Secret(id) => write!(f, "secret/{id}"),
+            Target::Story { peer, id } => match peer {
+                ChatId::User(user) => write!(f, "story-user/{user}/{id}"),
+                ChatId::Channel(channel) => write!(f, "story-channel/{channel}/{id}"),
+                _ => Err(fmt::Error),
+            },
             Target::Message { chat, id, topic } => {
                 match chat {
                     ChatId::User(user) => write!(f, "user/{user}/{id}")?,

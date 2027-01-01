@@ -4989,6 +4989,23 @@ pub(crate) fn ComposerArea(
                 );
             }
             let editing = matches!(composer_mode, ComposerMode::Edit { .. });
+            if !editing
+                && !chat_id.is_secret()
+                && let Some(target) = vm
+                    .get()
+                    .ui_state()
+                    .collectAsStateWithLifecycle()
+                    .read(|state| state.messages.retry_draft)
+                && target.chat == chat_id
+            {
+                PillButton(
+                    "Saved on this device · Sync draft".into(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    Modifier::empty().test_tag("draft-sync-retry"),
+                    move || vm.get().on_retry_draft(target, composer_state.text()),
+                );
+            }
             if !editing && matches!(chat_id, ChatId::User(_)) {
                 SelectedMessageEffect(palette, vm);
             }

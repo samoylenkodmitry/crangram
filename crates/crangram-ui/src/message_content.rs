@@ -1511,6 +1511,13 @@ pub(crate) fn AttachmentView(
             palette,
             vm,
         ),
+        MessageAttachment::Restricted => crate::widgets::PillButton(
+            "18+ · Check access".into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            Modifier::empty().test_tag("restricted-content"),
+            move || vm.get().on_reveal_restricted(ctx.chat, ctx.message_id),
+        ),
         MessageAttachment::Unsupported => UnsupportedAttachment(
             UnsupportedViewData {
                 message_id: ctx.message_id,

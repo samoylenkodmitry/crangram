@@ -37,8 +37,6 @@ use crate::{
     },
 };
 
-const QUICK_STORY_REACTIONS: &[&str] = &["❤️", "🔥", "👍", "😍"];
-
 #[composable]
 pub(crate) fn StoryTrayBar(services: Handle<AppServices>, palette: CrangramPalette) {
     let state = services
@@ -620,18 +618,24 @@ fn IncomingStoryControls(
     let story_id = story.id;
     let sent_reaction = story.sent_reaction.clone();
     let reply_text = reply_field.text();
-
-    FlowRow(
-        Modifier::empty().fill_max_width(),
-        FlowSpec::new()
-            .main_axis_spacing(8.0)
-            .cross_axis_spacing(6.0),
-        move || {
-            for (idx, emoji) in QUICK_STORY_REACTIONS.iter().enumerate() {
-                let active = sent_reaction.as_deref() == Some(*emoji);
-                let next_emoji = (!active).then(|| (*emoji).to_owned());
+    let reactions = vm.get().reactions().collectAsStateWithLifecycle().get();
+    let choices = StoriesViewModel::reaction_choices(&reactions, sent_reaction.as_deref());
+    let scroll = rememberLazyListState();
+    LazyRow(
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("story-reaction-picker"),
+        scroll,
+        LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move |scope| {
+            let options = Arc::clone(&choices);
+            let sent = sent_reaction.clone();
+            scope.items(LazyItems::new(options.len()), move |idx| {
+                let emoji = &options[idx];
+                let active = sent.as_deref() == Some(emoji.as_str());
+                let next = (!active).then(|| emoji.to_owned());
                 PillButton(
-                    (*emoji).to_owned(),
+                    emoji.to_owned(),
                     if active {
                         palette.accent
                     } else {
@@ -643,9 +647,9 @@ fn IncomingStoryControls(
                         palette.text_primary
                     },
                     Modifier::empty().test_tag(format!("story-react-{idx}")),
-                    move || vm.get().on_react(peer, story_id, next_emoji.clone()),
+                    move || vm.get().on_react(peer, story_id, next.clone()),
                 );
-            }
+            });
         },
     );
 
@@ -736,6 +740,7 @@ fn OwnStoryControls(
     let story_id = story.id;
     let pinned = story.pinned;
     let views = story.views_count;
+    let reactions = story.reactions_count;
     let caption_init = story.caption.clone();
     let audience_init = story.audience.clone();
 
@@ -748,7 +753,7 @@ fn OwnStoryControls(
             let cap_copy = caption_init.clone();
             let aud_copy = audience_init.clone();
             PillButton(
-                format!("Viewers ({views})"),
+                format!("Viewers ({views}) · {reactions} reactions"),
                 palette.accent_soft,
                 palette.accent_text,
                 Modifier::empty().test_tag("story-viewers-btn"),

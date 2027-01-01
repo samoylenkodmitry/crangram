@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use coroflow::{MutableStateFlow, StateFlow};
-use crangram_client::ConnectionStatus;
+use crangram_client::{ClientCommand, ConnectionStatus, NotificationLink, NotificationQuickAction};
 
 use super::{AppMessages, SearchLink};
 use crate::data::TelegramRepository;
@@ -37,6 +37,15 @@ impl IncomingLinkViewModel {
 
     pub(crate) fn connection(&self) -> StateFlow<ConnectionStatus> {
         self.telegram.connection()
+    }
+
+    pub(crate) fn on_notification_action(
+        &self,
+        link: NotificationLink,
+        action: NotificationQuickAction,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::HandleNotificationAction { link, action });
     }
 
     pub(crate) fn on_link(&self, url: String) {

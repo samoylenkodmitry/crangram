@@ -406,27 +406,7 @@ pub(crate) fn on_resolved_deep_link(
             c.mark_dirty_slices(DirtySlices::DEEP_LINK);
         }
         DeepLinkResolveTarget::Story { username, story_id } => {
-            let Some(peer) = c.input_peer_for(chat_id) else {
-                fail_load(c, seq, format!("Could not load story peer @{username}."));
-                return;
-            };
-            let req = functions::stories::GetStoriesById {
-                peer,
-                id: vec![story_id],
-            };
-            if let Err(err) = tracked_rpc(
-                &mut c.link,
-                &mut c.pending_rpcs,
-                &req,
-                PendingRpc::CheckStoryLink {
-                    seq,
-                    username,
-                    peer_chat: chat_id,
-                    story_id,
-                },
-            ) {
-                fail_load(c, seq, err);
-            }
+            request_story(c, chat_id, story_id, username);
         }
         DeepLinkResolveTarget::Call {
             username,
@@ -544,6 +524,34 @@ pub(crate) fn on_check_folder_invite_result(
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 
+pub(super) fn story_alert(c: &mut TelegramClient, peer: ChatId, id: i32) {
+    clear_state(c);
+    c.deep_link_preview.loading = true;
+    let username = super::stories::resolve_peer_username(c, peer).unwrap_or_default();
+    request_story(c, peer, id, username);
+    c.mark_dirty_slices(DirtySlices::DEEP_LINK);
+}
+
+fn request_story(c: &mut TelegramClient, chat_id: ChatId, story_id: i32, username: String) {
+    let seq = c.deep_link_seq;
+    let Some(peer) = c.input_peer_for(chat_id) else {
+        return fail_load(c, seq, "Could not load this story.".into());
+    };
+    let request = functions::stories::GetStoriesById {
+        peer,
+        id: vec![story_id],
+    };
+    let pending = PendingRpc::CheckStoryLink {
+        seq,
+        username,
+        peer_chat: chat_id,
+        story_id,
+    };
+    if let Err(err) = tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending) {
+        fail_load(c, seq, err);
+    }
+}
+
 pub(crate) fn on_check_story_result(
     c: &mut TelegramClient,
     seq: u64,
@@ -561,8 +569,17 @@ pub(crate) fn on_check_story_result(
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
-    let item = resp.stories.iter().find_map(|s| match s {
-        enums::StoryItem::StoryItem(st) if st.id == story_id => Some(st),
+    if c.restricted_peers.contains_key(&peer_chat) || !c.app_lock.admits_content() {
+        return fail_load(c, seq, "Story unavailable.".into());
+    }
+    let item = resp.stories.iter().find(|s| {
+        matches!(s, enums::StoryItem::StoryItem(st) if st.id == story_id &&
+            (st.pinned || i64::from(st.expire_date) > cranpose_services::unix_time_secs() as i64))
+    });
+    c.stories.preview = item
+        .and_then(|story| super::stories::decode_story_item(peer_chat, story, c.session.user_id));
+    let item = item.and_then(|s| match s {
+        enums::StoryItem::StoryItem(st) => Some(st),
         _ => None,
     });
     c.deep_link_preview.preview = Some(match item {
@@ -953,6 +970,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.stories.preview = None;
     c.checked_invite_form = None;
     c.checked_gift = None;
     c.deep_link_seq = c.deep_link_seq.wrapping_add(1);

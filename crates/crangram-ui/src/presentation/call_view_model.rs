@@ -110,6 +110,10 @@ impl CallViewModel {
         self.telegram.dispatch(ClientCommand::ToggleCallSpeaker);
     }
 
+    pub(crate) fn on_output_changed(&self) {
+        self.telegram.dispatch(ClientCommand::CallOutputChanged);
+    }
+
     pub(crate) fn on_set_audio_route(&self, route: CallAudioRoute) {
         self.telegram
             .dispatch(ClientCommand::SetCallAudioRoute(route));
