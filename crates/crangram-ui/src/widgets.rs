@@ -995,7 +995,6 @@ pub(crate) fn StyledSearchField(
     on_submit: Option<Callback>,
 ) {
     let state = input.field;
-    search_input::SearchSpeech(input);
     let options = BasicTextFieldOptions {
         on_keyboard_action: on_submit.map(|cb| KeyboardActionHandler::new(move |_| cb.call())),
         text_style: text_style(14.0, FontWeight::NORMAL, palette.text_primary),
@@ -1022,18 +1021,22 @@ pub(crate) fn StyledSearchField(
             0.41,
         )
     };
+    let fallback_focus = remember(FocusRef::new).with(Clone::clone);
+    let focus = focus.unwrap_or(fallback_focus);
+    let escape_focus = focus.clone();
     let clear_key = on_clear.clone();
     let glow = rememberFieldGlow();
+    search_input::SearchSpeech(input, focus.clone());
     // Single-line text fields route Enter to their IME action. A preview handler
     // here would submit a result when Enter targets the trailing button.
-    let mut field_mod = glow
+    let field_mod = glow
         .lit(
             crate::glass::field(
                 modifier
                     .content_description(placeholder.clone())
                     .on_preview_key_event(move |event| {
                         if event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape {
-                            if input.dismiss(clear_key.as_ref()) {
+                            if input.dismiss(clear_key.as_ref(), &escape_focus) {
                                 return true;
                             }
                             if !state.with_text(str::is_empty)
@@ -1051,11 +1054,10 @@ pub(crate) fn StyledSearchField(
             22.0,
             palette,
         )
-        .padding_each(12.0, 0.0, 8.0, 0.0);
-    if let Some(requester) = focus {
-        field_mod = field_mod.focus_requester(requester.as_requester());
-    }
+        .padding_each(12.0, 0.0, 8.0, 0.0)
+        .focus_requester(focus.as_requester());
     BasicTextFieldDecorated(state, field_mod, options, move |scope| {
+        let focus = focus.clone();
         let placeholder_inner = placeholder.clone();
         let clear_cb = on_clear.clone();
         let scope_rc = Rc::new(scope);
@@ -1088,6 +1090,7 @@ pub(crate) fn StyledSearchField(
                     palette,
                     placeholder_inner.clone(),
                     clear_cb.clone(),
+                    focus.clone(),
                 );
             },
         );
