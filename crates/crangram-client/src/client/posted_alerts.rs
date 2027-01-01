@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use cranpose_services::default_notifier;
 
-use crate::{ChatId, NotificationLink, notification_link::Target};
+use crate::{
+    ChatId, NotificationLink,
+    notification_link::{MessageScope, Target},
+};
 
 // A page of messages can leave memory while its notifications are still on screen.
 // Keep only the identifiers and dates needed to match read and deletion updates.
@@ -22,7 +25,7 @@ pub(super) enum Waiting {
     Message {
         chat: ChatId,
         id: i32,
-        topic: Option<i32>,
+        scope: MessageScope,
         date: i32,
     },
     Secret(i32),
@@ -130,14 +133,23 @@ impl PostedAlerts {
     }
 
     pub(super) fn read(&mut self, chat: ChatId, topic: Option<i32>, through: Option<i32>) {
-        self.waiting.retain(|event| !matches!(*event, Waiting::Message { chat: peer, id, topic: scope, .. }
-            if peer == chat && (topic.is_none() || scope == topic) && through.is_none_or(|end| id <= end)));
+        self.read_scope(chat, topic.map(MessageScope::Topic), through);
+    }
+
+    pub(super) fn read_scope(
+        &mut self,
+        chat: ChatId,
+        target: Option<MessageScope>,
+        through: Option<i32>,
+    ) {
+        self.waiting.retain(|event| !matches!(*event, Waiting::Message { chat: peer, id, scope, .. }
+            if peer == chat && target.is_none_or(|t| t == scope) && through.is_none_or(|end| id <= end)));
         let Some(alerts) = self.messages.get_mut(&chat) else {
             return;
         };
         let end = through.unwrap_or(i32::MAX);
         let removed = alerts.extract_if(..=end, |_, alert| {
-            topic.is_none() || matches!(alert.link.target, Target::Message { topic: origin, .. } if topic == origin)
+            target.is_none() || matches!(alert.link.target, Target::Message { scope, .. } if target == Some(scope))
         });
         for (_, alert) in removed {
             cancel(alert.link);

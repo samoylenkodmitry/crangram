@@ -40,6 +40,7 @@ pub(crate) enum MessageOrigin {
     Live,
     Reminder,
     ForumTopic(i32),
+    GroupReply(i32),
     Direct(Option<i32>),
     History,
 }
@@ -1408,7 +1409,10 @@ pub(crate) fn append_message(
     let topic = match origin {
         MessageOrigin::ForumTopic(id) => Some(id),
         MessageOrigin::Direct(id) => id,
-        MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => None,
+        MessageOrigin::Live
+        | MessageOrigin::GroupReply(_)
+        | MessageOrigin::Reminder
+        | MessageOrigin::History => None,
     };
     if msg.outgoing
         && msg.delivery == DeliveryState::Pending
@@ -1417,7 +1421,10 @@ pub(crate) fn append_message(
         && match origin {
             MessageOrigin::Direct(id) => id == Some(active.topic_id),
             MessageOrigin::ForumTopic(id) => id == active.topic_id,
-            MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => true,
+            MessageOrigin::Live
+            | MessageOrigin::GroupReply(_)
+            | MessageOrigin::Reminder
+            | MessageOrigin::History => true,
         }
     {
         active.include(msg.id);
@@ -1449,7 +1456,13 @@ pub(crate) fn append_message(
             } else {
                 &msg.sender_name
             };
-            super::notifications::message(c, chat, msg.id, date, topic, title, &preview);
+            let scope = match origin {
+                MessageOrigin::GroupReply(root) => {
+                    crate::notification_link::MessageScope::Reply(root)
+                }
+                _ => topic.into(),
+            };
+            super::notifications::message(c, chat, msg.id, date, scope, title, &preview);
         }
         let list = c.messages.entry(key).or_default();
         list.push(msg);

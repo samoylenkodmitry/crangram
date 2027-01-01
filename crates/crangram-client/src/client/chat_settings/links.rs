@@ -420,8 +420,10 @@ fn reflect(c: &mut TelegramClient, chat: ChatId, other: i64, change: Change) {
     } else {
         (id, other)
     };
-    if let Some(rec) = c.chats.get_mut(&broadcast) {
-        rec.has_discussion = linked;
+    for peer in [broadcast, group] {
+        if let Some(rec) = c.chats.get_mut(&peer) {
+            rec.has_discussion = linked;
+        }
     }
     let affected = |target| target == chat || target == ChatId::Channel(other);
     // Older profile responses must not undo a confirmed edit.

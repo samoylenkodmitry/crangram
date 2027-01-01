@@ -298,6 +298,7 @@ pub(crate) enum PendingRpc {
     },
     GetPeerDialogs,
     NotificationPeer(crate::NotificationLink),
+    NotificationThread(crate::NotificationLink),
     DialogMark(dialog_mark::Request),
     SaveDraft(draft_target::Write),
     GetDialogFilters,
@@ -5289,6 +5290,9 @@ impl TelegramClient {
             PendingRpc::DialogMark(request) => request.on_result(self, body),
             PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::NotificationPeer(link) => notifications::peer(self, link, Some(body)),
+            PendingRpc::NotificationThread(link) => {
+                notifications::thread::receive(self, link, Some(body))
+            }
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::ToggleDialogFilterTags(visibility) => {
@@ -6843,6 +6847,10 @@ impl TelegramClient {
             }
             PendingRpc::DialogMark(request) => {
                 request.fail(self);
+                return;
+            }
+            PendingRpc::NotificationThread(link) => {
+                notifications::thread::receive(self, link, None);
                 return;
             }
             PendingRpc::NotificationPeer(link) => {
@@ -8510,7 +8518,7 @@ impl TelegramClient {
             });
             self.cached_snapshot.has_discussion = matches!(
                 self.active_chat,
-                Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)
+                Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.is_broadcast && r.has_discussion)
             );
             self.cached_snapshot.interrupted_edits =
                 interrupted_edits::visible(self, &active_messages);

@@ -9,12 +9,36 @@ use crate::{AccountProfile, ChatId, deep_link::positive};
 
 const PREFIX: &str = "crangram://notification/";
 
+/// Topic settings apply only to forums. A linked group can contain both
+/// ordinary replies and comments. The client checks the root on a tap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageScope {
+    Chat,
+    Topic(i32),
+    Reply(i32),
+}
+
+impl From<Option<i32>> for MessageScope {
+    fn from(topic: Option<i32>) -> Self {
+        topic.map_or(Self::Chat, Self::Topic)
+    }
+}
+
+impl MessageScope {
+    pub(crate) fn topic(self) -> Option<i32> {
+        match self {
+            Self::Topic(id) => Some(id),
+            Self::Chat | Self::Reply(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
     Message {
         chat: ChatId,
         id: i32,
-        topic: Option<i32>,
+        scope: MessageScope,
     },
     Story {
         peer: ChatId,
@@ -72,12 +96,19 @@ impl NotificationLink {
                     _ => return None,
                 };
                 let id = positive(path.next()?)?;
-                let topic = match (chat, path.next()) {
-                    (_, None) => None,
-                    (ChatId::Channel(_), Some(topic)) => Some(positive(topic)?),
+                let scope = match (chat, path.next()) {
+                    (_, None) => MessageScope::Chat,
+                    (ChatId::Channel(_), Some("reply")) => {
+                        let root: i32 = positive(path.next()?)?;
+                        if root >= id {
+                            return None;
+                        }
+                        MessageScope::Reply(root)
+                    }
+                    (ChatId::Channel(_), Some(topic)) => MessageScope::Topic(positive(topic)?),
                     _ => return None,
                 };
-                Target::Message { chat, id, topic }
+                Target::Message { chat, id, scope }
             }
         };
         if path.next().is_some() {
@@ -152,17 +183,18 @@ impl fmt::Display for NotificationLink {
                 ChatId::Channel(channel) => write!(f, "story-channel/{channel}/{id}"),
                 _ => Err(fmt::Error),
             },
-            Target::Message { chat, id, topic } => {
+            Target::Message { chat, id, scope } => {
                 match chat {
                     ChatId::User(user) => write!(f, "user/{user}/{id}")?,
                     ChatId::Group(group) => write!(f, "group/{group}/{id}")?,
                     ChatId::Channel(channel) => write!(f, "channel/{channel}/{id}")?,
                     ChatId::Secret(secret) => return write!(f, "secret/{secret}"),
                 }
-                if let Some(topic) = topic {
-                    write!(f, "/{topic}")?;
+                match scope {
+                    MessageScope::Chat => Ok(()),
+                    MessageScope::Topic(topic) => write!(f, "/{topic}"),
+                    MessageScope::Reply(root) => write!(f, "/reply/{root}"),
                 }
-                Ok(())
             }
         }
     }

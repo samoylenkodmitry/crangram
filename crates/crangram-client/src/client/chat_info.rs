@@ -421,11 +421,10 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
     if let ChatId::Channel(cid) = chat
         && let Some(rec) = c.chats.get_mut(&cid)
     {
-        let has_discussion = !is_megagroup && linked_id.is_some();
         if full.participants_count.is_some() {
             rec.participants_count = full.participants_count;
         }
-        rec.has_discussion = has_discussion;
+        rec.has_discussion = linked_id.is_some();
         if c.active_chat == Some(chat) {
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
