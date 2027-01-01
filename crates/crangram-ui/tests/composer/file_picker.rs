@@ -369,3 +369,36 @@ fn cross_chat_picker_preserves_the_source_and_leaves_the_text_draft_alone() {
         [AttachmentKind::File, AttachmentKind::Media]
     );
 }
+
+#[test]
+fn choosing_an_original_file_in_a_paid_album_adds_bytes_without_purchase() {
+    use crangram_client::{ContactPolicy, PrivateTextQuote};
+    let mut snap = super::conversation();
+    snap.active_contact_policy = ContactPolicy::Stars(8);
+    snap.private_text.quote = Some(PrivateTextQuote {
+        sender: crangram_client::ChatId::User(5),
+        recipient: CHAT,
+        stars: std::num::NonZeroU64::new(8).expect("price"),
+        revision: 4,
+    });
+    snap.album_composer.chat = Some(CHAT);
+    set_platform_file_picker(Rc::new(PickerResult::Jpeg));
+    let _scope = PickerScope;
+    let choices = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&choices);
+    let mut robot = super::render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("album-add-file").click());
+    robot.wait_for_motion();
+    assert!(choices.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::AddAlbumFile{chat:CHAT,file_name,mime_type,bytes,..}
+        if file_name=="cover.jpg"&& mime_type=="image/jpeg" && bytes==b"original bytes"
+    )));
+    assert!(!choices.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::ConfirmAlbumPayment(_)
+            | ClientCommand::SendAlbum
+            | ClientCommand::SendAttachment { .. }
+    )));
+}

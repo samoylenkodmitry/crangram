@@ -136,6 +136,15 @@ impl AttachmentTarget {
                 mime_type,
                 bytes,
             },
+            Self::Album(chat) if options.kind == AttachmentKind::File => {
+                ClientCommand::AddAlbumFile {
+                    chat,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption,
+                }
+            }
             Self::Album(chat) => ClientCommand::AddAlbumItem {
                 chat,
                 file_name,

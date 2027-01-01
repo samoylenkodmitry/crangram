@@ -657,3 +657,116 @@ fn an_overflowing_album_price_cannot_authorize_an_upload() {
     assert!(state.payment.is_none() && !state.sending);
     assert_eq!(state.items.len(), 2);
 }
+
+#[test]
+fn paid_original_files_keep_bytes_and_order_and_refuse_mixed_groups() {
+    use crangram_client::{AlbumMediaKind, AlbumSpoilerMode};
+    use crangram_tl::api::functions::{
+        messages::{SendMedia, SendMultiMedia, UploadMedia},
+        upload::SaveFilePart,
+    };
+    let sent = Arc::new(AtomicUsize::new(0));
+    let sends = Arc::clone(&sent);
+    let mut next = 100;
+    let mut app = SignedIn::new(move |q| {
+        if GetHistory::from_bytes(q).is_ok() {
+            return page(recipient(Some(9), false));
+        }
+        if GetFullUser::from_bytes(q).is_ok() {
+            return full(77, recipient(Some(9), false), Some(9), false);
+        }
+        if let Ok(part) = SaveFilePart::from_bytes(q) {
+            assert!(part.bytes == b"source.jpg" || part.bytes == b"map.pdf");
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(upload) = UploadMedia::from_bytes(q) {
+            let enums::InputMedia::UploadedDocument(file) = upload.media else {
+                panic!("original files require uploaded documents")
+            };
+            assert!(file.force_file && !file.spoiler);
+            assert!(
+                matches!(file.attributes.as_slice(), [enums::DocumentAttribute::Filename(f)] if f.file_name=="source.jpg"|| f.file_name=="map.pdf")
+            );
+            next += 1;
+            let mut doc = crate::support::cinema::film_message_of(next, 8);
+            if let enums::MessageMedia::Document(d) = &mut doc {
+                d.video = false;
+                if let Some(enums::Document::Document(item)) = &mut d.document {
+                    item.mime_type = file.mime_type;
+                    item.attributes = file.attributes;
+                }
+            }
+            return Reply::Result(doc.to_bytes());
+        }
+        if let Ok(req) = SendMedia::from_bytes(q) {
+            assert_eq!(sends.fetch_add(1, Ordering::SeqCst), 0);
+            assert_eq!(req.allow_paid_stars, Some(9));
+            assert_eq!(req.message, "source.jpg");
+            assert!(matches!(req.media, enums::InputMedia::Document(_)));
+            return album_ids(std::iter::once(req.random_id));
+        }
+        if let Ok(req) = SendMultiMedia::from_bytes(q) {
+            assert_eq!(sends.fetch_add(1, Ordering::SeqCst), 1);
+            assert_eq!(req.allow_paid_stars, Some(18));
+            assert!(!req.invert_media);
+            assert_eq!(req.multi_media.len(), 2);
+            assert!(
+                req.multi_media
+                    .iter()
+                    .all(|item| matches!(&item.media,enums::InputMedia::Document(d) if !d.spoiler))
+            );
+            assert_eq!(req.multi_media[0].message, "map.pdf");
+            assert_eq!(req.multi_media[1].message, "source.jpg");
+            return album_ids(req.multi_media.iter().map(|m| m.random_id));
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().private_text.quote.is_some()));
+    let add = |name: &str, mime: &str| ClientCommand::AddAlbumFile {
+        chat: CHAT,
+        file_name: name.to_owned(),
+        mime_type: mime.to_owned(),
+        bytes: name.as_bytes().to_vec(),
+        caption: name.to_owned(),
+    };
+    for count in 1..=2 {
+        app.client
+            .dispatch(ClientCommand::OpenAlbumComposer { chat: CHAT });
+        app.client.dispatch(add("source.jpg", "image/jpeg"));
+        app.client.dispatch(ClientCommand::AddAlbumItem {
+            chat: CHAT,
+            file_name: "mixed.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            bytes: vec![1],
+            caption: String::new(),
+            spoiler: AlbumSpoilerMode::Visible,
+        });
+        app.client.tick();
+        let state = &app.client.snapshot_ref().album_composer;
+        assert!(state.error.is_some());
+        assert_eq!(state.items.len(), 1);
+        assert_eq!(state.items[0].kind, AlbumMediaKind::Document);
+        if count == 2 {
+            app.client.dispatch(add("map.pdf", "application/pdf"));
+            app.client.tick();
+            let item_id = app.client.snapshot_ref().album_composer.items[1].id;
+            app.client.dispatch(ClientCommand::MoveAlbumItem {
+                item_id,
+                direction: crangram_client::AlbumMoveDirection::Up,
+            });
+            app.client.dispatch(ClientCommand::SetAlbumItemSpoiler {
+                item_id,
+                spoiler: AlbumSpoilerMode::Spoiler,
+            });
+            app.client.dispatch(ClientCommand::SetAlbumCaptionPosition(
+                crangram_client::AlbumCaptionPosition::Above,
+            ));
+        }
+        let review = review_photos(&mut app);
+        assert_eq!(review.count, count);
+        app.client
+            .dispatch(ClientCommand::ConfirmAlbumPayment(review.id));
+        assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
+        assert_eq!(sent.load(Ordering::SeqCst), count);
+    }
+}

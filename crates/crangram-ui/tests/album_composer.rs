@@ -489,3 +489,76 @@ fn a_paid_album_shows_the_total_and_names_before_any_confirmation() {
         }
     }
 }
+
+#[test]
+fn original_files_keep_captions_and_hide_visual_only_actions() {
+    let mut snap = album();
+    for item in &mut snap.album_composer.items {
+        item.kind = AlbumMediaKind::Document;
+    }
+    let mut robot = render(snap, |_| {});
+    robot.find_by_tag("album-add-file").assert_exists();
+    robot.find_by_tag("album-item-caption-11").assert_exists();
+    robot.find_by_tag("album-item-down-11").assert_exists();
+    assert!(!robot.find_by_tag("album-composer-add").exists());
+    assert!(!robot.find_by_tag("album-item-spoiler-11").exists());
+    assert!(!robot.find_by_tag("album-caption-position").exists());
+}
+
+#[test]
+fn a_large_type_review_can_reach_cancel_below_ten_original_filenames() {
+    let mut snap = paid_chat();
+    let mut group = album().album_composer;
+    let template = group.items.remove(0);
+    group.items = (1..=crangram_client::MAX_ALBUM_ITEMS)
+        .map(|index| AlbumComposerItem {
+            id: u64::try_from(index).expect("index"),
+            kind: AlbumMediaKind::Document,
+            file_name: format!("Project drawings and notes revision {index}.pdf"),
+            ..template.clone()
+        })
+        .collect();
+    group.payment = Some(crangram_client::AlbumPayment {
+        id: 37,
+        quote: snap.private_text.quote.expect("price"),
+        recipient: "Chat".into(),
+        count: group.items.len(),
+    });
+    snap.album_composer = group;
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Send to Chat for 70 Stars?")
+        .assert_exists();
+    let dialog = robot
+        .find_by_tag("paid-text-review")
+        .bounds()
+        .expect("payment sheet");
+    let cancel = robot
+        .find_by_tag("paid-text-cancel")
+        .center()
+        .expect("cancel");
+    let y = dialog.y + dialog.height / 2.0;
+    if cancel.y > dialog.y + dialog.height {
+        robot.mouse_move(cancel.x, y);
+        robot.shell_mut().pointer_scrolled(0.0, y - cancel.y);
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag("paid-text-cancel").click());
+    robot.wait_for_motion();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::CancelAlbumPayment(37)))
+    );
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ConfirmAlbumPayment(_)))
+    );
+}

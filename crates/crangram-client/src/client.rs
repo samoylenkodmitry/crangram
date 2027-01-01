@@ -4591,7 +4591,32 @@ impl TelegramClient {
                 caption,
                 spoiler,
             } => {
-                album_composer::add_item(self, chat, file_name, mime_type, bytes, caption, spoiler);
+                album_composer::add_item(
+                    self,
+                    chat,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption,
+                    album_composer::Presentation::Media(spoiler),
+                );
+            }
+            ClientCommand::AddAlbumFile {
+                chat,
+                file_name,
+                mime_type,
+                bytes,
+                caption,
+            } => {
+                album_composer::add_item(
+                    self,
+                    chat,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption,
+                    album_composer::Presentation::File,
+                );
             }
             ClientCommand::MoveAlbumItem { item_id, direction } => {
                 album_composer::move_item(self, item_id, direction);
