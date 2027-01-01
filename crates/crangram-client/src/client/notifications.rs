@@ -215,7 +215,8 @@ pub(super) fn message(
     let Ok(id) = i32::try_from(id) else {
         return;
     };
-    if id <= 0 {
+    let target = Target::Message { chat, id, scope };
+    if id <= 0 || hidden(c, target) {
         return;
     }
     let event = Waiting::Message {
@@ -240,7 +241,7 @@ pub(super) fn message(
         } else {
             ""
         };
-        if let Some(link) = post(c, Target::Message { chat, id, scope }, title, body) {
+        if let Some(link) = post(c, target, title, body) {
             c.posted_alerts.message(link, date);
         }
     }
@@ -309,7 +310,7 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
         Target::Secret(id) => (ChatId::Secret(id), Destination::Chat),
         Target::Call(_) => return,
     };
-    if hidden(c, link) {
+    if hidden(c, link.target) {
         c.posted_alerts.dismiss(link);
         message_unavailable(c);
         return;
@@ -432,9 +433,8 @@ fn message_unavailable(c: &mut TelegramClient) {
     c.mark_dirty_slices(DirtySlices::BANNER);
 }
 
-fn hidden(c: &TelegramClient, link: NotificationLink) -> bool {
-    link.target
-        .references_message(|chat, id| !sync::available(c, chat, id))
+pub(super) fn hidden(c: &TelegramClient, target: Target) -> bool {
+    target.references_message(|chat, id| !sync::available(c, chat, id))
 }
 
 fn unavailable(c: &mut TelegramClient) {
@@ -571,7 +571,7 @@ pub(super) fn handle_action(
     {
         return;
     }
-    if hidden(c, link) {
+    if hidden(c, link.target) {
         c.posted_alerts.dismiss(link);
         message_unavailable(c);
         return;
@@ -673,11 +673,7 @@ fn apply_cloud_action(
             apply_cloud_mute_action(c, chat, topic, link, preset)
         }
         NotificationQuickAction::InlineReply(text) => {
-            let root = match scope {
-                MessageScope::Reply(root) => Some(root),
-                _ => topic,
-            };
-            apply_cloud_inline_reply(c, chat, link, root, text)
+            apply_cloud_inline_reply(c, chat, link, scope.thread_id(), text)
         }
     }
 }
