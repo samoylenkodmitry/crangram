@@ -37,6 +37,8 @@ pub struct GroupAnswer {
     pub fingerprints: Vec<String>,
     /// H.264 non-interleaved payload type negotiated in the video section.
     pub camera_payload: Option<u8>,
+    /// Generic NACK and RTX negotiated for the primary camera format.
+    pub camera_rtx: Option<super::GroupRtx>,
     /// Datagram endpoints of the media server.
     pub candidates: Vec<GroupCandidate>,
 }
@@ -51,6 +53,7 @@ impl Drop for GroupAnswer {
 /// The owner supplies the clock and transports all datagrams.
 pub struct GroupTransport {
     camera: Option<(u32, u8)>,
+    recovery: Option<super::group_rtx::History>,
     keyframe: bool,
     bitrate: u32,
     origin: Instant,
@@ -95,6 +98,15 @@ impl GroupTransport {
             .zip(answer.camera_payload)
             .filter(|(_, pt)| (96..=127).contains(pt) && *pt != OPUS_PAYLOAD_TYPE)
             .map(|([primary, _], pt)| (primary.cast_unsigned(), pt));
+        let recovery = offer
+            .camera_sources()
+            .zip(answer.camera_rtx)
+            .filter(|(_, rtx)| {
+                camera.is_some_and(|(_, pt)| pt != rtx.payload_type)
+                    && (96..=127).contains(&rtx.payload_type)
+                    && rtx.payload_type != OPUS_PAYLOAD_TYPE
+            })
+            .map(|(sources, format)| super::group_rtx::History::new(sources, format));
         let (mut ice, dtls) = offer.into_transport(now)?;
         ice.add_local_candidate(
             Candidate::host(local, Protocol::Udp).map_err(|_| invalid_answer())?,
@@ -138,6 +150,7 @@ impl GroupTransport {
         }
         let mut session = Self {
             camera,
+            recovery,
             keyframe: true,
             bitrate: super::session::DEFAULT_TX_VIDEO_BITRATE_BPS,
             origin: now,
@@ -240,7 +253,16 @@ impl GroupTransport {
                 if is_rtcp_packet(data) {
                     if srtp.unprotect_rtcp(data, &mut self.scratch).is_ok() && self.camera.is_some()
                     {
-                        for feedback in super::parse_rtcp_feedback(&self.scratch) {
+                        let history = &mut self.recovery;
+                        let events = super::video_rtp::feedback_with_nacks(
+                            &self.scratch,
+                            |media, pid, mask| {
+                                if let Some(cache) = history.as_mut() {
+                                    cache.request(media, pid, mask);
+                                }
+                            },
+                        );
+                        for feedback in events {
                             match feedback {
                                 super::RtcpFeedbackEvent::KeyframeRequest => self.keyframe = true,
                                 super::RtcpFeedbackEvent::RembBitrate(bps) => {
@@ -319,7 +341,28 @@ impl GroupTransport {
                 RtpMarker::Clear
             };
             let packet = keys.protect_rtp(source, pt, timestamp, marker, &payload)?;
+            if let Some(history) = &mut self.recovery {
+                history.retain(&packet, timestamp, marker, now_ms, payload);
+            }
             self.out.push((remote, packet));
+        }
+        Ok(())
+    }
+
+    /// Clear retained packets whenever consent or the current membership ends.
+    pub fn stop_camera(&mut self) {
+        if let Some(history) = &mut self.recovery {
+            history.clear();
+        }
+        self.keyframe = true;
+    }
+
+    /// Serve authenticated loss feedback while the verified camera is active.
+    pub fn recover_camera(&mut self, now_ms: u64) -> Result<(), TgCallsError> {
+        if let (Some(remote), Some(keys), Some(history)) =
+            (self.remote, &mut self.srtp, &mut self.recovery)
+        {
+            history.flush(keys, now_ms, |packet| self.out.push((remote, packet)))?;
         }
         Ok(())
     }
