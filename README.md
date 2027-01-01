@@ -47,7 +47,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **799 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **805 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -70,10 +70,10 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 622 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 627 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 40 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 44 | Verification requires a platform service, a device or live delivery. |
-| Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
+| Eligibility | 36 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 47 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
@@ -183,7 +183,13 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Load audience rules | Tested | The client loads rules for phone, presence, calls, invitations, profile photos, forwards and voice messages. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
+| Load audience rules | Tested | Settings requests all 14 [privacy categories](https://core.telegram.org/api/privacy) in the current schema. Each editor waits for Telegram’s reply. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
+| Choose who can use direct connections for calls | Tested | The [peer-to-peer rule](https://core.telegram.org/constructor/inputPrivacyKeyPhoneP2P) saves separately from the call audience. An actual call still needs a routing check. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
+| Set a bio audience | Tested | The [bio](https://core.telegram.org/constructor/inputPrivacyKeyAbout) accepts its own audience and exceptions. | [UI](crates/crangram-ui/tests/privacy.rs) |
+| Set a birthday audience | Tested | The [birthday rule](https://core.telegram.org/constructor/inputPrivacyKeyBirthday) changes visibility and preserves the date. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
+| Set a profile music audience | Tested | The [music rule](https://core.telegram.org/constructor/inputPrivacyKeySavedMusic) controls visibility of songs on the profile. | [UI](crates/crangram-ui/tests/privacy.rs) |
+| Choose whose gifts appear automatically | Tested | The [gift rule](https://core.telegram.org/constructor/inputPrivacyKeyStarGiftsAutoSave) supports individual and group exceptions. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
+| Exempt senders from paid messages | Eligibility | The [exceptions editor](crates/crangram-ui/src/privacy_dialog.rs) lets you exempt additional users or groups without editing your contacts. An eligible account must verify [Telegram’s fee rules](https://core.telegram.org/api/paid-messages) for first contact through a group. | [Client](crates/crangram-client/tests/transfers/privacy.rs) |
 | Save individual privacy exceptions | Tested | The editor waits for server data and preserves exceptions outside the first page. | [UI](crates/crangram-ui/tests/privacy.rs) |
 | Reach all privacy choices on short screens | In v0.1.20 | Short settings screens scroll to the last choice. Back returns to the previous screen. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Set separate phone discoverability | In v0.1.22 | A hidden phone number reveals a separate [lookup rule](https://core.telegram.org/constructor/inputPrivacyKeyAddedByPhone). Everybody and My Contacts change lookup independently of visibility. | [UI](crates/crangram-ui/tests/privacy.rs) · [Client](crates/crangram-client/tests/transfers/privacy.rs) |
