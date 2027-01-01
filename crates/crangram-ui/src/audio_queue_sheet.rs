@@ -6,12 +6,12 @@ use cranpose::{
     prelude::{
         Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
         LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment,
-        composable, rememberLazyListState,
+        composable, key, remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
@@ -20,7 +20,10 @@ use crate::{
     quiet_tap::QuietTap as _,
     switch_row::{InlineSwitch, SwitchLabel},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, glass_modal_modifier, single_line_options},
+    widgets::{
+        Callback, PillButton, SearchInput, StyledSearchField, glass_modal_modifier,
+        single_line_options,
+    },
 };
 
 #[composable]
@@ -98,12 +101,35 @@ fn QueueList(
     vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
-    let (shuffle, repeat) = (queue.shuffle, queue.repeat);
+    let (shuffle, repeat, reversed) = (queue.shuffle, queue.repeat, queue.reversed);
+    let input = remember(|| SearchInput::new("")).with(|s| *s);
+    let query = rememberMutableStateOf(String::new);
+    CollectFlow((), snapshotFlow(move || input.field.text()), move |text| {
+        query.set(text)
+    });
+    if !queue.tracks.is_empty() {
+        StyledSearchField(
+            input,
+            "Search title or artist".into(),
+            None,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("audio-queue-search"),
+            palette,
+            Some(Callback::new(move || {
+                input.field.set_text("");
+            })),
+            None,
+        );
+    }
+    let filter = query.get();
+    let indices = Arc::new(queue.matching_indices(&filter));
+    let scroll = key((filter, reversed), || rememberLazyListState());
     LazyColumn(
         Modifier::empty()
             .fill_max_width()
             .test_tag("audio-queue-list"),
-        rememberLazyListState(),
+        scroll,
         LazyColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move |scope| {
             if queue.tracks.is_empty() {
@@ -116,9 +142,21 @@ fn QueueList(
                 });
                 return;
             }
-            scope.item(move || AudioQueueControlsRow(shuffle, repeat, vm, palette));
+            scope.item(move || AudioQueueControlsRow(shuffle, reversed, repeat, vm, palette));
+            if indices.is_empty() {
+                scope.item(move || {
+                    Text(
+                        "No matching tracks",
+                        Modifier::empty().test_tag("audio-queue-no-results"),
+                        text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
+                    )
+                });
+                return;
+            }
             let tracks = Arc::clone(&queue);
-            scope.items(LazyItems::new(tracks.tracks.len()), move |i| {
+            let rows = Arc::clone(&indices);
+            scope.items(LazyItems::new(rows.len()), move |position| {
+                let i = rows[position];
                 QueueTrack(
                     &tracks.tracks[i],
                     i,
@@ -143,6 +181,7 @@ fn QueueTrack(
         Some(artist) => format!("{} — {artist}", track.title),
         None => track.title.clone(),
     };
+    let (chat, id) = (track.chat, track.message_id);
     let remove = format!("Remove {title} from queue");
     Row(
         Modifier::empty()
@@ -162,7 +201,7 @@ fn QueueTrack(
                     .weight(1.0)
                     .test_tag(format!("audio-queue-item-{index}"))
                     .content_description(format!("Play {title}"))
-                    .clickable(move |_| vm.get().on_select_queue_track(index))
+                    .clickable(move |_| vm.get().on_select_queue_track(chat, id))
                     .padding_symmetric(0.0, 12.0),
                 text_style(
                     14.0,
@@ -184,7 +223,7 @@ fn QueueTrack(
                 Modifier::empty()
                     .test_tag(format!("audio-queue-remove-{index}"))
                     .content_description(remove.clone())
-                    .clickable(move |_| vm.get().on_remove_queue_track(index))
+                    .clickable(move |_| vm.get().on_remove_queue_track(chat, id))
                     .padding_symmetric(6.0, 12.0),
                 text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
             );
@@ -195,6 +234,7 @@ fn QueueTrack(
 #[composable]
 fn AudioQueueControlsRow(
     shuffle_on: bool,
+    reversed: bool,
     repeat_mode: AudioRepeatMode,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
@@ -227,6 +267,12 @@ fn AudioQueueControlsRow(
                 shuffle_on,
                 palette.text_primary,
                 move |_| media_vm.get().on_toggle_audio_shuffle(),
+            );
+            InlineSwitch(
+                SwitchLabel::new("Reverse order", "audio-bar-reverse-btn"),
+                reversed,
+                palette.text_primary,
+                move |_| media_vm.get().on_reverse_audio_order(),
             );
             PillButton(
                 repeat_mode.label().to_owned(),
