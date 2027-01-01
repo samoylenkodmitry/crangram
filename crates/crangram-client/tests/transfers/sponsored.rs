@@ -46,38 +46,97 @@ fn app(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
     app
 }
 fn batch(reportable: bool) -> Reply {
-    Reply::Result(
-        types::messages::SponsoredMessages {
-            posts_between: None,
-            start_delay: None,
-            between_delay: None,
-            first_after_posts: None,
-            messages: vec![types::SponsoredMessage {
-                recommended: !reportable,
-                can_report: reportable,
-                random_id: vec![0, 229, 17],
-                url: "https://example.org/offer".into(),
-                title: "Coffee".into(),
-                message: "☕ Daily".into(),
-                entities: Some(vec![enums::MessageEntity::Bold(types::MessageEntityBold {
-                    offset: 2,
-                    length: 5,
-                })]),
-                button_text: "About".into(),
-                sponsor_info: Some("Example".into()),
-                additional_info: Some("One cup".into()),
-                photo: None,
-                media: None,
-                color: None,
-                min_display_duration: None,
-                max_display_duration: None,
-            }],
-            chats: vec![],
-            users: vec![],
-        }
-        .to_bytes(),
-    )
+    Reply::Result(offers(reportable).to_bytes())
 }
+
+fn offers(reportable: bool) -> types::messages::SponsoredMessages {
+    types::messages::SponsoredMessages {
+        posts_between: None,
+        start_delay: None,
+        between_delay: None,
+        first_after_posts: None,
+        messages: vec![types::SponsoredMessage {
+            recommended: !reportable,
+            can_report: reportable,
+            random_id: vec![0, 229, 17],
+            url: "https://example.org/offer".into(),
+            title: "Coffee".into(),
+            message: "☕ Daily".into(),
+            entities: Some(vec![enums::MessageEntity::Bold(types::MessageEntityBold {
+                offset: 2,
+                length: 5,
+            })]),
+            button_text: "About".into(),
+            sponsor_info: Some("Example".into()),
+            additional_info: Some("One cup".into()),
+            photo: None,
+            media: None,
+            color: None,
+            min_display_duration: None,
+            max_display_duration: None,
+        }],
+        chats: vec![],
+        users: vec![],
+    }
+}
+
+#[test]
+fn channel_history_keeps_spacing_and_accounts_for_each_offer_separately() {
+    let views = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&views);
+    let mut a = app(move |q| {
+        if messages::GetSponsoredMessages::from_bytes(q).is_ok() {
+            let mut list = offers(true);
+            list.posts_between = Some(3);
+            list.first_after_posts = Some(2);
+            let mut second = list.messages[0].clone();
+            second.random_id = vec![9];
+            list.messages.push(second.clone());
+            list.messages.push(second);
+            return Reply::Result(list.to_bytes());
+        }
+        if let Ok(req) = messages::ViewSponsoredMessage::from_bytes(q) {
+            lock(&seen).push(req.random_id);
+        }
+        if let Ok(req) = messages::ReportSponsoredMessage::from_bytes(q) {
+            assert_eq!(req.random_id, [9]);
+            return Reply::Result(types::channels::SponsoredMessageReportResultReported.to_bytes());
+        }
+        Reply::Silence
+    });
+    a.client.dispatch(Command::OpenChat(Some(CHANNEL)));
+    assert!(
+        a.tick_until(|c| c.snapshot_ref().sponsored_history.is_some()
+            || c.snapshot_ref().sponsored.is_some())
+    );
+    let snapshot = a.client.snapshot_ref();
+    assert!(snapshot.sponsored.is_none());
+    let history = snapshot.sponsored_history.as_ref().expect("channel offers");
+    assert_eq!(history.first_after_posts.get(), 2);
+    assert_eq!(history.posts_between.get(), 3);
+    assert_eq!(history.cards.len(), 2);
+    let first = history.cards[0].key.clone();
+    let second = history.cards[1].key.clone();
+    for key in [&first, &second, &first, &second] {
+        a.client
+            .dispatch(Command::Sponsored(key.clone(), Action::Viewed));
+    }
+    a.client
+        .dispatch(Command::Sponsored(second.clone(), Action::Report));
+    assert!(a.tick_until(|c| {
+        c.snapshot_ref()
+            .sponsored_history
+            .as_ref()
+            .is_some_and(|h| h.cards.len() == 1 && h.cards[0].key == first)
+    }));
+    a.client.dispatch(Command::Sponsored(first, Action::Viewed));
+    a.client
+        .dispatch(Command::Sponsored(second, Action::Viewed));
+    open(&mut a, BOT);
+    assert!(a.client.snapshot_ref().sponsored_history.is_none());
+    assert_eq!(*lock(&views), [vec![0, 229, 17], vec![9]]);
+}
+
 fn open(app: &mut SignedIn, chat: ChatId) -> SponsoredKey {
     app.client.dispatch(Command::OpenChat(Some(chat)));
     assert!(app.tick_until(|c| {

@@ -8281,6 +8281,7 @@ impl TelegramClient {
             self.cached_snapshot.pinned_list = pinned_list;
             self.cached_snapshot.report_flow = self.report_flow.clone();
             self.cached_snapshot.sponsored = sponsored::active(self).cloned();
+            self.cached_snapshot.sponsored_history = sponsored::history(self);
             self.cached_snapshot
                 .saved_browser
                 .clone_from(&self.saved_browser);
@@ -8725,6 +8726,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_info: None,
         report_flow: None,
         sponsored: None,
+        sponsored_history: None,
         inactivity: Default::default(),
         account_lifecycle: crate::AccountLifecycleState::default(),
         chat_settings: crate::ChatSettingsState::default(),

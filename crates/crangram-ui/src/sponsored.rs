@@ -1,4 +1,4 @@
-//! Channel cards follow the last post. Bot offers live in the measured chat header.
+//! Channel cards appear at server intervals or after the last post. Bot offers live in the measured chat header.
 use std::{rc::Rc, sync::Arc};
 
 use crangram_client::{
