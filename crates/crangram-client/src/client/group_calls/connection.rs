@@ -274,23 +274,26 @@ pub(in crate::client) fn joined(c: &mut TelegramClient, seq: u64, body: &[u8], n
     room.join_mode = join.mode;
     room.self_source = offer.source();
     room.self_muted = join.muted;
+    let previous = room.media_mode;
     room.media_mode = mode;
+    if mode != Some(GroupCallMediaMode::Rtmp) {
+        room.stream_channels.clear();
+        room.replay_timestamp_ms = None;
+    }
     if mode != Some(GroupCallMediaMode::WebRtc) {
         join.offer = None;
     }
-    c.group_call.status_message = Some(match (mode, join.mode) {
-        (Some(GroupCallMediaMode::ParticipantStreams), _) => {
-            "Individual participant streams are unavailable.".into()
-        }
-        (_, GroupCallJoinMode::Speaker) => "Joined room".into(),
-        (_, GroupCallJoinMode::ListenerViewer) => "Joined as a viewer".into(),
+    c.group_call.status_message = Some(match join.mode {
+        GroupCallJoinMode::Speaker => "Joined room".into(),
+        GroupCallJoinMode::ListenerViewer => "Joined as a viewer".into(),
     });
     c.group_connection = Some(join);
-    if mode == Some(GroupCallMediaMode::Rtmp) {
-        broadcast::discover_joined(c);
+    if matches!(
+        mode,
+        Some(GroupCallMediaMode::Rtmp | GroupCallMediaMode::ParticipantStreams)
+    ) {
+        broadcast::discover_joined(c, previous);
     } else if mode.is_some() || c.group_call.broadcast.is_some() {
-        room.stream_channels.clear();
-        room.replay_timestamp_ms = None;
         broadcast::cancel(c);
     }
     c.mark_dirty_slices(DirtySlices::CALL);

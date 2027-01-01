@@ -157,7 +157,7 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                                         && !state.stream_channels_loading)
                                 {
                                     broadcast_player::BroadcastPlayer(
-                                        room.call_ref,
+                                        &room,
                                         state.broadcast.clone(),
                                         vm,
                                         palette,

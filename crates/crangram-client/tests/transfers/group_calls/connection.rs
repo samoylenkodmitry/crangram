@@ -82,10 +82,10 @@ fn a_viewer_discovers_the_route_published_only_after_joining() {
 
 #[test]
 fn the_main_connection_overrides_room_metadata_and_presentation_updates() {
-    for params in [
-        r#"{"stream":true}"#,
-        r#"{"rtmp":false,"stream":true}"#,
-        r#"{"transport":{}}"#,
+    for (params, streams) in [
+        (r#"{"stream":true}"#, true),
+        (r#"{"rtmp":false,"stream":true}"#, true),
+        (r#"{"transport":{}}"#, false),
     ] {
         let mut app = SignedIn::new(move |data| {
             if GetGroupCall::from_bytes(data).is_ok() {
@@ -129,7 +129,8 @@ fn the_main_connection_overrides_room_metadata_and_presentation_updates() {
             .as_ref()
             .expect("room");
         assert!(room.joined && room.rtmp_stream);
-        assert!(!room.can_watch_broadcast(), "{params}");
+        assert_eq!(room.can_watch_broadcast(), streams, "{params}");
+        assert!(room.live_edge_ms().is_none(), "{params}");
     }
 }
 

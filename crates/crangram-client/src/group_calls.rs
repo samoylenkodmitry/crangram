@@ -181,6 +181,10 @@ pub struct GroupCallParticipantView {
     pub volume_percent: i32,
     /// Whether the participant has an active camera video stream.
     pub has_video: bool,
+    /// Publisher endpoint for an unpaused camera in a scaled broadcast.
+    pub camera_endpoint: Option<String>,
+    /// Publisher endpoint for an unpaused screen presentation.
+    pub presentation_endpoint: Option<String>,
     /// Whether the participant is sharing their screen (`presentation`).
     pub is_screen_sharing: bool,
     /// Unix timestamp of last detected speech activity.
@@ -365,9 +369,12 @@ impl ActiveGroupCall {
     pub fn can_watch_broadcast(&self) -> bool {
         self.joined
             && self.schedule_date.is_none()
-            && self.media_mode == Some(GroupCallMediaMode::Rtmp)
             && self.stream_dc_id.is_some()
-            && self.live_edge_ms().is_some()
+            && match self.media_mode {
+                Some(GroupCallMediaMode::Rtmp) => self.live_edge_ms().is_some(),
+                Some(GroupCallMediaMode::ParticipantStreams) => true,
+                Some(GroupCallMediaMode::WebRtc) | None => false,
+            }
     }
 
     /// Whether stream discovery or replay applies to this connection.
@@ -376,11 +383,7 @@ impl ActiveGroupCall {
         match self.media_mode {
             Some(GroupCallMediaMode::Rtmp) => true,
             Some(GroupCallMediaMode::ParticipantStreams | GroupCallMediaMode::WebRtc) => false,
-            None => {
-                self.kind == GroupCallKind::LiveStream
-                    || self.rtmp_stream
-                    || !self.stream_channels.is_empty()
-            }
+            None => self.rtmp_stream || !self.stream_channels.is_empty(),
         }
     }
 
@@ -408,7 +411,38 @@ impl ActiveGroupCall {
     }
 }
 
-/// A media part in a combined Telegram RTMP broadcast.
+/// Viewer preference for a broadcast with individually published video.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BroadcastSource {
+    /// Follow the active presentation or the most recently active camera.
+    #[default]
+    Auto,
+    /// Only fetch the mixed room audio.
+    AudioOnly,
+    /// Follow this participant's camera.
+    Camera(ChatId),
+    /// Follow this participant's shared screen.
+    Screen(ChatId),
+}
+
+/// Optional video synchronized to a specific mixed audio segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BroadcastVideo {
+    /// Unique request ID for replacing a track while its audio keeps playing.
+    pub id: u64,
+    /// Camera or screen selected for this part.
+    pub source: BroadcastSource,
+    /// Publisher endpoint at the time of decoding.
+    pub(crate) endpoint: String,
+    /// Container type passed to the player.
+    pub mime: &'static str,
+    /// Clockwise rotation declared by the stream event.
+    pub rotation: i32,
+    /// Video packet without the stream envelope.
+    pub media: crate::SharedBytes,
+}
+
+/// One second of combined RTMP media or mixed audio with optional video.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BroadcastPart {
     /// Unique request ID. Stale player events must not consume another part.
@@ -419,8 +453,12 @@ pub struct BroadcastPart {
     pub mime: &'static str,
     /// Rotation from Telegram's stream event.
     pub rotation: i32,
-    /// The combined audio and video without the Telegram envelope.
+    /// Combined audio and video or the room's mixed Opus audio.
     pub media: crate::SharedBytes,
+    /// Publisher video for this timestamp, if available.
+    pub video: Option<BroadcastVideo>,
+    /// Room-specific channel assignment for this second only.
+    pub(crate) channels: Option<crangram_voip::audio::BroadcastChannels>,
 }
 
 /// A stream segment that the publisher has not made available yet.
@@ -443,6 +481,8 @@ impl BroadcastRetry {
 pub struct BroadcastPlayback {
     /// A seek creates a new playback session.
     pub generation: u64,
+    /// Camera, presentation or audio-only preference for this visit.
+    pub source: BroadcastSource,
     /// Pending retry for this playback only.
     pub retry: Option<BroadcastRetry>,
     /// Current part or a pending first load.

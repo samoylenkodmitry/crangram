@@ -1,4 +1,4 @@
-//! Telegram's unified broadcast wraps a muxed media file in one stream event.
+//! Unified broadcasts carry muxed media. Scaled rooms send Opus audio and separate video.
 //! https://core.telegram.org/api/group-calls describes the wire clock and request sizes.
 use crangram_tl::{
     TlReader,
@@ -12,7 +12,11 @@ pub(super) const DURATION_MS: i64 = 1000;
 const STREAM_INFO: u32 = 0xa12e810d;
 const MAX_BYTES: i32 = 1024 * 1024;
 
-pub(super) fn request(call: GroupCallRef, at_ms: i64) -> functions::upload::GetFile {
+pub(super) fn request(
+    call: GroupCallRef,
+    at_ms: i64,
+    channel: Option<i32>,
+) -> functions::upload::GetFile {
     functions::upload::GetFile {
         precise: false,
         cdn_supported: false,
@@ -21,8 +25,8 @@ pub(super) fn request(call: GroupCallRef, at_ms: i64) -> functions::upload::GetF
                 call: input_group_call(call),
                 time_ms: at_ms,
                 scale: 0,
-                video_channel: Some(1),
-                video_quality: Some(2),
+                video_channel: channel,
+                video_quality: channel.map(|_| 2),
             },
         )),
         offset: 0,
@@ -30,7 +34,28 @@ pub(super) fn request(call: GroupCallRef, at_ms: i64) -> functions::upload::GetF
     }
 }
 
-pub(super) fn decode(body: &[u8], id: u64, at_ms: i64) -> Option<BroadcastPart> {
+pub(super) fn mixed(bytes: Vec<u8>, id: u64, at_ms: i64) -> Option<BroadcastPart> {
+    if bytes.len() > MAX_BYTES as usize {
+        return None;
+    }
+    let channels = crangram_voip::audio::BroadcastChannels::from_ogg(&bytes)?;
+    Some(BroadcastPart {
+        id,
+        at_ms,
+        mime: "audio/ogg",
+        rotation: 0,
+        media: bytes.into(),
+        channels: Some(channels),
+        video: None,
+    })
+}
+
+pub(super) fn decode(
+    body: &[u8],
+    id: u64,
+    at_ms: i64,
+    expected: Option<&str>,
+) -> Option<BroadcastPart> {
     if body.len() > MAX_BYTES as usize {
         return None;
     }
@@ -50,7 +75,10 @@ pub(super) fn decode(body: &[u8], id: u64, at_ms: i64) -> Option<BroadcastPart> 
         return None;
     }
     let offset = usize::try_from(r.read_i32().ok()?).ok()?;
-    let _endpoint = r.read_bytes_slice().ok()?;
+    let endpoint = r.read_bytes_slice().ok()?;
+    if expected.is_some_and(|name| name.as_bytes() != endpoint) {
+        return None;
+    }
     let rotation = r.read_i32().ok()?;
     let _extra = r.read_i32().ok()?;
     let start = r.position().checked_add(offset)?;
@@ -63,5 +91,7 @@ pub(super) fn decode(body: &[u8], id: u64, at_ms: i64) -> Option<BroadcastPart> 
         mime,
         rotation,
         media: SharedBytes::new(&body[start..]),
+        video: None,
+        channels: None,
     })
 }

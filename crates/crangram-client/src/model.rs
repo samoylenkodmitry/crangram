@@ -3260,8 +3260,15 @@ pub enum ClientCommand {
     LoadGroupCallStreamChannels,
     /// Seeks broadcast replay timestamp in milliseconds (`None` returns to live edge, `C02`).
     SeekGroupCallReplay(Option<i64>),
-    /// Play the selected position of a joined RTMP broadcast.
+    /// Play a joined broadcast at the selected replay position or live.
     WatchBroadcast(crate::GroupCallRef),
+    /// Change a scaled broadcast's video feed without interrupting its audio.
+    SelectBroadcastSource {
+        /// Playback visit owning the control.
+        generation: u64,
+        /// Desired publisher or audio-only selection.
+        source: crate::BroadcastSource,
+    },
     /// Remove the part that the player has finished.
     BroadcastPartEnded(u64),
     /// Retry an unavailable stream segment after Telegram’s prescribed delay.

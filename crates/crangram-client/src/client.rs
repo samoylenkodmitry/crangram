@@ -3153,6 +3153,9 @@ impl TelegramClient {
                 broadcast::refresh(self);
             }
             ClientCommand::WatchBroadcast(call) => broadcast::play(self, call),
+            ClientCommand::SelectBroadcastSource { generation, source } => {
+                broadcast::select_source(self, generation, source);
+            }
             ClientCommand::BroadcastPartEnded(id) => broadcast::advance(self, id),
             ClientCommand::RetryBroadcastPart(id) => broadcast::retry(self, id),
             ClientCommand::StopBroadcast(generation) => broadcast::stop(self, generation),
