@@ -76,12 +76,11 @@ impl DraftPreviewPreference {
 pub(super) struct Version {
     sync: DraftSync,
     revision: u64,
-    conflict: Option<Arc<DraftConflict>>,
 }
 
 /// A different Telegram copy received while this device has an unsaved edit.
-/// The local edit stays in the account cache. A dialog page can restore this
-/// alternative after restart without persisting a second copy of the message.
+/// Both copies stay together in the account cache until the sender chooses
+/// a version or Telegram confirms a matching edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftConflict {
     /// The composer to which both drafts belong.
@@ -94,7 +93,8 @@ pub struct DraftConflict {
     pub preview: DraftPreviewPreference,
     /// Message effect to match against the active Telegram effects catalog.
     pub effect: Option<i64>,
-    date: Option<i32>,
+    /// Server edit time in Unix seconds. Telegram can omit it on deletion.
+    pub date: Option<i32>,
 }
 
 /// The copy selected after reviewing a draft conflict.
@@ -104,25 +104,6 @@ pub enum DraftChoice {
     Local,
     /// Use the copy already on Telegram without another network write.
     Telegram,
-}
-
-impl Version {
-    pub(super) fn forget_conflicting_reply(
-        &mut self,
-        key: i64,
-        matches: impl Fn(&i64, &DraftReply) -> bool,
-    ) -> bool {
-        if let Some(conflict) = self.conflict.as_mut()
-            && conflict
-                .reply
-                .as_ref()
-                .is_some_and(|reply| matches(&key, reply))
-        {
-            Arc::make_mut(conflict).reply = None;
-            return true;
-        }
-        false
-    }
 }
 
 pub(crate) struct Write {
@@ -137,13 +118,12 @@ impl Write {
             self.failed(client);
             return;
         }
-        if let Some(version) = client.draft_versions.get_mut(&self.target)
+        if self.target.conflict(client) == self.reviewed.as_ref()
+            && let Some(version) = client.draft_versions.get_mut(&self.target)
             && version.revision == self.revision
             && version.sync.pending
-            && version.conflict == self.reviewed
         {
             version.sync.pending = false;
-            version.conflict = None;
             self.target.persist(client);
         }
         // The last response can belong to an older revision.
@@ -214,7 +194,7 @@ impl DraftTarget {
         messaging::reply_header(reply.and_then(|id| i32::try_from(id).ok()), root)
     }
 
-    pub(super) fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         self.topic_id
             .is_none_or(|id| id > 0 && matches!(self.chat, ChatId::Channel(_)))
     }
@@ -351,16 +331,19 @@ impl DraftTarget {
             .filter(|r| draft_reply::accepts(self, c, r))
     }
 
+    fn state_mut(self, c: &mut TelegramClient) -> &mut crate::storage::DraftState {
+        let key = self.chat.stable_key();
+        match self.topic_id {
+            Some(id) => c.topic_drafts.states.entry((key, id)).or_default(),
+            None => c.drafts.states.entry(key).or_default(),
+        }
+    }
+
     fn store_reply(self, c: &mut TelegramClient, reply: Option<DraftReply>) -> bool {
         if self.state(c).and_then(|s| s.reply.as_ref()) == reply.as_ref() {
             return false;
         }
-        let key = self.chat.stable_key();
-        let state = match self.topic_id {
-            Some(id) => c.topic_drafts.states.entry((key, id)).or_default(),
-            None => c.drafts.states.entry(key).or_default(),
-        };
-        state.reply = reply;
+        self.state_mut(c).reply = reply;
         if self.is_active(c) {
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
@@ -525,7 +508,7 @@ impl DraftTarget {
     }
 
     pub(super) fn conflict(self, c: &TelegramClient) -> Option<&Arc<DraftConflict>> {
-        c.draft_versions.get(&self)?.conflict.as_ref()
+        self.state(c)?.conflict.as_ref()
     }
 
     pub(super) fn resolve(
@@ -551,7 +534,6 @@ impl DraftTarget {
                 let version = target.version(c);
                 version.revision += 1;
                 version.sync.pending = false;
-                version.conflict = None;
                 target.store(c, &draft.text);
                 let reply = draft
                     .reply
@@ -640,8 +622,8 @@ impl DraftTarget {
         version.sync.pending = true;
         let write = Write {
             target: self,
-            reviewed: version.conflict.clone(),
             revision: version.revision,
+            reviewed: self.conflict(c).cloned(),
         };
         self.persist(c);
         c.mark_dirty_slices(DirtySlices::MESSAGES);
@@ -723,7 +705,6 @@ impl DraftTarget {
         if let Some(version) = c.draft_versions.get_mut(&self) {
             version.revision += 1;
             version.sync.pending = false;
-            version.conflict = None;
         }
         if changed || self.stored_sync(c).is_some() {
             self.persist(c);
@@ -782,10 +763,12 @@ impl DraftTarget {
         }
         if matching || version.sync.pending {
             let confirmed = matching && version.sync.pending;
-            let mut changed = false;
             if matching {
                 version.sync.pending = false;
-                version.conflict = None;
+            }
+            let sync = version.sync;
+            let changed = if matching {
+                self.conflict(c).is_some()
             } else {
                 let alternative = DraftConflict {
                     target: self,
@@ -795,12 +778,16 @@ impl DraftTarget {
                     preview: incoming_pref,
                     date,
                 };
-                if version.conflict.as_deref() != Some(&alternative) {
-                    version.conflict = Some(Arc::new(alternative));
-                    changed = true;
+                if self.conflict(c).map(Arc::as_ref) == Some(&alternative) {
+                    false
+                } else {
+                    self.state_mut(c).conflict = Some(Arc::new(alternative));
+                    true
                 }
-            }
-            if stored != Some(version.sync) && (stored.is_some() || self.cached_text(c).is_some()) {
+            };
+            if changed
+                || (stored != Some(sync) && (stored.is_some() || self.cached_text(c).is_some()))
+            {
                 self.persist(c);
             }
             if confirmed || changed {

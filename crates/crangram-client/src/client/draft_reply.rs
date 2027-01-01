@@ -104,10 +104,6 @@ pub(super) fn forget_matching(c: &mut TelegramClient, matches: impl Fn(i64, &Dra
     let affected = |key: &i64, reply: &DraftReply| {
         matches(reply.source().map_or(*key, ChatId::stable_key), reply)
     };
-    let mut conflicts = false;
-    for (target, version) in &mut c.draft_versions {
-        conflicts |= version.forget_conflicting_reply(target.chat.stable_key(), affected);
-    }
     let chats = c.drafts.forget_replies(affected);
     let topics = c
         .topic_drafts
@@ -120,7 +116,7 @@ pub(super) fn forget_matching(c: &mut TelegramClient, matches: impl Fn(i64, &Dra
         let result = crate::storage::save_topic_drafts_for_session(&c.session, &c.topic_drafts);
         super::draft_target::report_write(c, result);
     }
-    if chats || topics || conflicts {
+    if chats || topics {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }

@@ -30,7 +30,6 @@ pub(crate) struct EffectsDiceEmojiStore {
     pub(super) animation_documents: HashMap<i64, crate::media::DownloadTarget>,
     pub(super) awaiting_catalog: bool,
     playback_sequence: u64,
-    selected_by_chat: HashMap<i64, i64>,
     pub(crate) installed_emoji_hash: i64,
     pub(crate) featured_emoji_hash: i64,
     pub(crate) pack_search_seq: u64,
@@ -61,7 +60,6 @@ impl EffectsDiceEmojiStore {
         self.featured_emoji_hash = 0;
         self.pack_search_seq = 0;
         self.custom_emoji_search_seq = 0;
-        self.selected_by_chat.clear();
         self.message_effects_by_chat.clear();
     }
 }
@@ -108,9 +106,19 @@ pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
                 })
                 .collect();
             let catalog = &c.effects_dice_emoji.state.available_effects;
-            c.effects_dice_emoji
-                .selected_by_chat
-                .retain(|_, id| catalog.iter().any(|item| item.id == *id));
+            let mut changed = false;
+            for state in c.drafts.states.values_mut() {
+                if state
+                    .effect
+                    .is_some_and(|id| !catalog.iter().any(|item| item.id == id))
+                {
+                    state.effect = None;
+                    changed |= state.sync.is_some();
+                }
+            }
+            if changed {
+                persist_effects(c);
+            }
         }
     }
     super::effect_playback::catalog_ready(c);
@@ -158,22 +166,14 @@ pub(crate) fn handle_select_effect(c: &mut TelegramClient, effect_id: Option<i64
 }
 
 pub(super) fn draft_effect(c: &TelegramClient, chat: ChatId) -> Option<i64> {
-    c.effects_dice_emoji
-        .selected_by_chat
-        .get(&chat.stable_key())
-        .copied()
+    c.drafts.states.get(&chat.stable_key())?.effect
 }
 
 pub(super) fn set_draft_effect(c: &mut TelegramClient, chat: ChatId, effect: Option<i64>) -> bool {
     if !matches!(chat, ChatId::User(_)) || draft_effect(c, chat) == effect {
         return false;
     }
-    let selected = &mut c.effects_dice_emoji.selected_by_chat;
-    if let Some(id) = effect {
-        selected.insert(chat.stable_key(), id);
-    } else {
-        selected.remove(&chat.stable_key());
-    }
+    c.drafts.states.entry(chat.stable_key()).or_default().effect = effect;
     if c.active_chat == Some(chat) {
         ensure_draft_catalog(c, chat);
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
@@ -200,6 +200,22 @@ pub(crate) fn armed_effect_for_chat(c: &TelegramClient, chat: ChatId) -> Option<
     Some(id)
 }
 
+fn persist_effects(c: &mut TelegramClient) {
+    let result = crate::storage::save_drafts_for_session(&c.session, &c.drafts);
+    super::draft_target::report_write(c, result);
+}
+
+fn consume_draft_effect(c: &mut TelegramClient, chat: ChatId, id: i64) {
+    if let Some(state) = c.drafts.states.get_mut(&chat.stable_key())
+        && state.effect == Some(id)
+    {
+        state.effect = None;
+        if state.sync.is_some() {
+            persist_effects(c);
+        }
+    }
+}
+
 pub(crate) fn consume_selected_effect(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -210,14 +226,14 @@ pub(crate) fn consume_selected_effect(
     let Some(id) = effect_id else {
         return;
     };
-    c.effects_dice_emoji
-        .selected_by_chat
-        .remove(&chat.stable_key());
     if let Some(message_id) = message_id {
+        // Immediate sends clear the composer and persist its entire state once.
         record_message_effect(c, chat, message_id, id);
         if c.active_chat == Some(chat) {
             trigger_effect_burst(c, chat, message_id, id, now_ms);
         }
+    } else {
+        consume_draft_effect(c, chat, id);
     }
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
@@ -447,10 +463,8 @@ pub(crate) fn handle_send_dice(
     };
     messaging::append_message(c, chat, optimistic, MessageOrigin::Live);
     c.send_rpc_tracked(&req, PendingRpc::SendDice { chat, random_id });
-    if effect.is_some() {
-        c.effects_dice_emoji
-            .selected_by_chat
-            .remove(&chat.stable_key());
+    if let Some(id) = effect {
+        consume_draft_effect(c, chat, id);
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
     }
 }

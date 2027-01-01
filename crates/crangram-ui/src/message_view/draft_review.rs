@@ -120,22 +120,36 @@ pub(super) fn DraftReview(
                             )
                         });
                 DraftText(
-                    "This device",
+                    "This device".to_owned(),
                     editor.text(),
                     reply,
                     preview,
                     effects.selected_effect_id.map(effect_name),
                     palette,
                 );
+                let clear = copy.text.is_empty() && copy.reply.is_none();
+                let origin = if clear {
+                    "Telegram cleared the draft"
+                } else {
+                    "Last Telegram draft"
+                };
+                let label = copy.date.filter(|&date| date > 0).map_or_else(
+                    || origin.to_owned(),
+                    |date| {
+                        format!(
+                            "{origin} · {}",
+                            crate::schedule_picker::delivery_label(date)
+                        )
+                    },
+                );
                 DraftText(
-                    "Telegram",
+                    label,
                     copy.text.clone(),
                     copy.reply.clone(),
                     copy.preview,
                     copy.effect.map(effect_name),
                     palette,
                 );
-                let clear = copy.text.is_empty() && copy.reply.is_none();
                 let chosen = copy.clone();
                 let choose = move |choice| {
                     if selected
@@ -191,7 +205,7 @@ pub(super) fn DraftReview(
 
 #[composable]
 fn DraftText(
-    label: &'static str,
+    label: String,
     text: String,
     reply: Option<DraftReply>,
     preview: DraftPreviewPreference,

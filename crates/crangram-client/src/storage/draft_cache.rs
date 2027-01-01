@@ -1,6 +1,8 @@
 //! Account-scoped draft text and the information required to resume a reply.
 
-use std::{collections::HashMap, hash::Hash};
+use std::{collections::HashMap, hash::Hash, sync::Arc};
+
+mod review;
 
 use super::{
     ClientError, MAX_STORED_BYTES, MAX_STORED_ITEMS, SliceReader, read_entities, write_entities,
@@ -20,6 +22,8 @@ pub(crate) struct DraftSync {
 pub(crate) struct DraftState {
     pub(crate) sync: Option<DraftSync>,
     pub(crate) reply: Option<DraftReply>,
+    pub(crate) effect: Option<i64>,
+    pub(crate) conflict: Option<Arc<crate::client::DraftConflict>>,
 }
 
 #[derive(Default)]
@@ -51,7 +55,11 @@ impl<K: Eq + Hash> DraftCache<K> {
             || self.texts.contains_key(&key)
             || self.states.get(&key).is_some_and(|s| s.reply.is_some())
         {
-            self.states.entry(key).or_default().sync = Some(state);
+            let row = self.states.entry(key).or_default();
+            row.sync = Some(state);
+            if !state.pending {
+                row.conflict = None;
+            }
         } else {
             self.states.remove(&key);
         }
@@ -60,6 +68,15 @@ impl<K: Eq + Hash> DraftCache<K> {
     pub(crate) fn forget_replies(&mut self, matches: impl Fn(&K, &DraftReply) -> bool) -> bool {
         let mut changed = false;
         self.states.retain(|key, state| {
+            if let Some(conflict) = state.conflict.as_mut()
+                && conflict
+                    .reply
+                    .as_ref()
+                    .is_some_and(|reply| matches(key, reply))
+            {
+                Arc::make_mut(conflict).reply = None;
+                changed = true;
+            }
             if state
                 .reply
                 .as_ref()
@@ -67,7 +84,7 @@ impl<K: Eq + Hash> DraftCache<K> {
             {
                 state.reply = None;
                 changed = true;
-                return self.texts.contains_key(key);
+                return self.texts.contains_key(key) || state.conflict.is_some();
             }
             true
         });
@@ -121,12 +138,13 @@ pub(super) fn write_sync<K>(
             write_reply(out, reply, sources)?;
         }
     }
-    Ok(())
+    review::write(out, states, write_key)
 }
 
 pub(super) fn read_sync<K: Eq + Hash>(
     r: &mut SliceReader<'_>,
     read_key: impl Fn(&mut SliceReader<'_>) -> Result<K, ClientError>,
+    target: impl Fn(&K) -> Option<crate::client::DraftTarget>,
 ) -> Result<HashMap<K, DraftState>, ClientError> {
     if r.remaining() == 0 {
         return Ok(HashMap::new());
@@ -155,8 +173,15 @@ pub(super) fn read_sync<K: Eq + Hash>(
             DraftState {
                 sync: Some(DraftSync { date, pending }),
                 reply,
+                ..DraftState::default()
             },
         );
+    }
+    // An incomplete extension must not lose the preceding local text or reply.
+    if r.remaining() != 0
+        && let Err(error) = review::read(r, &mut states, read_key, target)
+    {
+        log::warn!("invalid draft alternatives, preserving the local edits: {error}");
     }
     Ok(states)
 }
