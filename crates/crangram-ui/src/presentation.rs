@@ -53,6 +53,7 @@ mod inactivity_editor;
 mod incoming_share_view_model;
 pub(crate) use incoming_share_view_model::{
     IncomingShareViewModel, ShareReview, available as share_available,
+    recipient_label as share_recipient_label, saved_chat as share_saved_chat,
 };
 mod instant_view_view_model;
 mod link_editor;

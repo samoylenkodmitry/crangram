@@ -540,7 +540,7 @@ pub struct DialogSummary {
 
 impl DialogSummary {
     /// The title and the subtitle of the chat of the user with themselves.
-    pub(crate) const SAVED: &str = "Saved Messages";
+    pub const SAVED: &str = "Saved Messages";
 
     /// Whether this is the chat of the user with themselves.
     #[must_use]

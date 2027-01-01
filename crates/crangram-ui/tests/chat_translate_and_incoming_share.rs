@@ -360,6 +360,93 @@ impl ContentResolver for DelayedResolver {
 }
 
 #[test]
+fn changing_the_recipient_only_moves_the_reviewed_batch_to_saved_messages() {
+    let _guard = IncomingGuard::acquire();
+    let mut snapshot = conversation();
+    let me = ChatId::User(47);
+    snapshot.profile = Some(crangram_client::AccountProfile {
+        user_id: 47,
+        ..Default::default()
+    });
+    assert!(!snapshot.dialogs.iter().any(|row| row.id == me));
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snapshot, move |cmd| sink.borrow_mut().push(cmd));
+    publish_incoming_content(IncomingContent::from_text("original"));
+    publish_incoming_content(IncomingContent::from_bytes(vec![1]).with_name("remove.txt"));
+    robot.wait_for_motion();
+    let chat = format!("incoming-share-target-{}", CHAT.stable_key());
+    assert!(robot.find_by_tag(&chat).click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-drop-1").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-edit-0").click());
+    robot.wait_for_motion();
+    publish_incoming_content(IncomingContent::from_text("later"));
+    assert!(robot.shell_mut().on_paste(" edited "));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-edit-save").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-waiting").assert_exists();
+    assert!(robot.find_by_tag("incoming-share-change").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("saved"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag(&chat).exists());
+    assert!(
+        robot
+            .find_by_tag(&format!("incoming-share-target-{}", me.stable_key()))
+            .click()
+    );
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("incoming-share-item-1").exists());
+    assert!(robot.find_by_tag("incoming-share-send").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-dialog").assert_exists();
+    robot.find_by_text("later").assert_exists();
+    let sent = commands.borrow();
+    let messages: Vec<_> = sent
+        .iter()
+        .filter_map(|command| match command {
+            ClientCommand::SendSharedText { chat, text } => Some((*chat, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(messages.as_slice(), [(id, body)] if *id == me && body.contains("edited") && body.contains("original"))
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendAttachment { .. }))
+    );
+}
+
+#[test]
+fn cancelling_after_change_chat_preserves_the_next_native_share() {
+    let _guard = IncomingGuard::acquire();
+    let mut robot = render(conversation(), |cmd| {
+        assert!(!matches!(cmd, ClientCommand::SendSharedText { .. }));
+    });
+    publish_incoming_content(IncomingContent::from_text("first"));
+    robot.wait_for_motion();
+    assert!(
+        robot
+            .find_by_tag(&format!("incoming-share-target-{}", CHAT.stable_key()))
+            .click()
+    );
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-change").click());
+    robot.wait_for_motion();
+    publish_incoming_content(IncomingContent::from_text("second"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-cancel").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-dialog").assert_exists();
+    robot.find_by_text("second").assert_exists();
+}
+
+#[test]
 fn a_delayed_share_keeps_its_recipient_and_separates_new_arrivals() {
     delayed_share(false);
 }
