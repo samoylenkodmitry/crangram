@@ -167,7 +167,7 @@ pub struct DataPortabilityState {
     pub export_phase: ExportJobPhase,
     /// Current state of the message-history import job.
     pub import_phase: HistoryImportPhase,
-    /// Raw UTF-8 JSON bytes of the most recently completed JSON export in this session,
+    /// Raw UTF-8 JSON bytes of the most recently saved JSON export in this session,
     /// ready to open immediately in the in-app offline archive browser.
     pub last_export_json: Option<SharedBytes>,
     /// Transient confirmation banner.

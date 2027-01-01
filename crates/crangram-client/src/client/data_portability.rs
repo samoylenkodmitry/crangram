@@ -24,7 +24,7 @@ use crate::{
 
 #[derive(Clone, Debug)]
 struct ActiveExportJob {
-    owner: crate::AccountKey,
+    request: super::media_export::SaveRequest,
     index: ArchiveIndex,
     options: AccountExportOptions,
     chat_keys: Vec<i64>,
@@ -73,14 +73,13 @@ pub(crate) fn handle_start_export(c: &mut TelegramClient, options: AccountExport
         return;
     }
 
-    let Some(owner) = c
-        .session
-        .account_key()
-        .filter(|_| c.app_lock.admits_content())
+    let Some(request) =
+        super::media_export::SaveRequest::new(c, options.format.file_name().to_owned())
     else {
         return;
     };
     c.data_portability.saving = None;
+    c.data_portability.state.last_export_json = None;
     let mut chat_keys: Vec<i64> = if options.include_messages {
         c.messages.keys().copied().collect()
     } else {
@@ -94,7 +93,7 @@ pub(crate) fn handle_start_export(c: &mut TelegramClient, options: AccountExport
     let total_steps = (section_steps + chat_keys.len()).max(1);
 
     c.data_portability.active_export = Some(ActiveExportJob {
-        owner,
+        request,
         index: ArchiveIndex::default(),
         options,
         chat_keys,
@@ -124,7 +123,7 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
         return;
     };
 
-    if c.session.account_key() != Some(job.owner) || !c.app_lock.admits_content() {
+    if !job.request.allowed(c) {
         set_archive_outcome(c, ArchiveOutcome::Blocked);
         return;
     }
@@ -176,11 +175,10 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
     let bytes_len = bytes.len();
     let shared = SharedBytes::from(bytes);
     let file_name = job.options.format.file_name().to_owned();
-    c.data_portability.state.last_export_json =
-        (job.options.format == AccountExportFormat::Json).then(|| shared.clone());
-    let save = ArchiveSave::new(job.index);
+    let preview = (job.options.format == AccountExportFormat::Json).then(|| shared.clone());
+    let save = ArchiveSave::new(job.index, job.request.grant(), preview);
     c.data_portability.saving = Some(save.clone());
-    super::media_export::queue_archive(c, file_name.clone(), shared, save);
+    super::media_export::queue_archive(c, job.request, shared, save);
     c.data_portability.state.export_phase = ExportJobPhase::Completed {
         file_name: file_name.clone(),
         bytes_len,
@@ -206,6 +204,10 @@ pub(crate) fn handle_cancel_export(c: &mut TelegramClient) {
 pub(super) fn finish_save(c: &mut TelegramClient, save: ArchiveSave, outcome: ArchiveOutcome) {
     if c.data_portability.saving.as_ref() != Some(&save) {
         return;
+    }
+    // A native picker may outlive the repository queue or a lock and unlock.
+    if outcome == ArchiveOutcome::Saved && save.allowed(c) {
+        c.data_portability.state.last_export_json = save.into_preview();
     }
     c.data_portability.saving = None;
     set_archive_outcome(c, outcome);

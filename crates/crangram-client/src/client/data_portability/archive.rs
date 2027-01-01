@@ -1,4 +1,4 @@
-//! A pending archive keeps identifiers only. The platform never receives the index.
+//! The platform receives only the archive. The client keeps its access checks private.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -61,15 +61,33 @@ impl ArchiveIndex {
 
 /// Identifies one account archive while the platform save dialog is open.
 #[derive(Clone)]
-pub struct ArchiveSave(Arc<ArchiveIndex>);
+pub struct ArchiveSave {
+    index: Arc<ArchiveIndex>,
+    grant: crate::app_lock::ContentAccess,
+    preview: Option<crate::SharedBytes>,
+}
 
 impl ArchiveSave {
-    pub(super) fn new(index: ArchiveIndex) -> Self {
-        Self(Arc::new(index))
+    pub(super) fn new(
+        index: ArchiveIndex,
+        grant: crate::app_lock::ContentAccess,
+        preview: Option<crate::SharedBytes>,
+    ) -> Self {
+        Self {
+            index: Arc::new(index),
+            grant,
+            preview,
+        }
+    }
+
+    pub(super) fn into_preview(self) -> Option<crate::SharedBytes> {
+        self.preview
     }
 
     pub(in crate::client) fn allowed(&self, client: &TelegramClient) -> bool {
-        client.data_portability.saving.as_ref() == Some(self) && self.0.allowed(client)
+        client.data_portability.saving.as_ref() == Some(self)
+            && client.app_lock.content_access().as_ref() == Some(&self.grant)
+            && self.index.allowed(client)
     }
 }
 
@@ -81,7 +99,7 @@ impl std::fmt::Debug for ArchiveSave {
 
 impl PartialEq for ArchiveSave {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.index, &other.index)
     }
 }
 
