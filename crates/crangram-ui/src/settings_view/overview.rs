@@ -6,10 +6,11 @@ use cranpose_coroflow::StateFlowCollect;
 use super::{
     ActiveSessionsSection, ApiReconfigCard, ProfileEditorCard, ProfileHeading, SettingsContext,
     StatusRows, SubPage, ThemeSelector, account_limits, archive, notifications, stars_balance,
+    title_bar::{BUTTON, TitleBar},
 };
 use crate::{
     header_blur::{HeaderVeil, HeaderWords},
-    icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    icons::{BrandMark, IconKind},
     line_icons::LineIcon,
     look_picker::LookPicker,
     presentation::SettingsViewData,
@@ -19,7 +20,6 @@ use crate::{
 };
 
 const EDGE: f32 = 12.0;
-const BUTTON: f32 = 42.0;
 const WIDEST: f32 = 600.0;
 
 /// Shows every group of settings on a page of its own. `on_close` leaves Settings.
@@ -55,43 +55,22 @@ pub(super) fn SettingsOverview(
         },
     );
     HeaderVeil(is_covered.get(), HeaderWords::title(insets.top));
-    TitleBar(ctx, insets, on_close);
+    TitleBar(
+        "Settings",
+        "settings-close",
+        Modifier::empty()
+            .width_in(0.0, WIDEST)
+            .align(Alignment::TOP_CENTER)
+            .padding_each(insets.left + EDGE, insets.top, insets.right + EDGE, 0.0),
+        ctx.palette,
+        move || on_close.call(),
+    );
     CrangramVerticalScrollbar(
         scroll,
         ctx.palette,
         Modifier::empty()
             .align(Alignment::CENTER_END)
             .padding_each(0.0, top, 0.0, insets.bottom),
-    );
-}
-
-#[composable]
-fn TitleBar(ctx: SettingsContext, insets: EdgeInsets, on_close: Callback) {
-    let palette = ctx.palette;
-    Box(
-        Modifier::empty()
-            .width_in(0.0, WIDEST)
-            .fill_max_width()
-            .align(Alignment::TOP_CENTER)
-            .padding_each(insets.left + EDGE, insets.top, insets.right + EDGE, 0.0)
-            .height(BUTTON + 4.0),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            let close = on_close.clone();
-            Text(
-                "Settings",
-                Modifier::empty(),
-                text_style(21.0, FontWeight::BOLD, palette.text_primary),
-            );
-            VectorIconButtonWithModifier(
-                IconKind::Back,
-                IconButtonSpec::round(palette.surface, palette.text_primary, BUTTON),
-                Modifier::empty()
-                    .align(Alignment::CENTER_START)
-                    .test_tag("settings-close"),
-                move || close.call(),
-            );
-        },
     );
 }
 

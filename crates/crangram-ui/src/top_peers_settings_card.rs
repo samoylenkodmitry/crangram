@@ -12,6 +12,7 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     presentation::SettingsViewModel,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{ConfirmActionRow, PillButton},
 };
@@ -54,31 +55,15 @@ pub(crate) fn TopPeersSettingsCard(
                     );
                 },
             );
-            Text(
-                "Show frequently contacted people, groups, and channels synced with Telegram.",
-                Modifier::empty(),
-                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
-            );
-            PillButton(
-                if enabled {
-                    "Suggest Frequent Contacts: On".to_owned()
-                } else {
-                    "Suggest Frequent Contacts: Off".to_owned()
-                },
-                if enabled {
-                    palette.accent_soft
-                } else {
-                    palette.surface
-                },
-                palette.accent_text,
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("settings-top-peers-toggle"),
-                move || {
-                    if !busy {
-                        confirm_clear.set(false);
-                        vm.get().on_set_top_peers_enabled(!enabled);
-                    }
+            SwitchRow(
+                SwitchLabel::new("Suggest frequent contacts", "settings-top-peers-toggle")
+                    .note("Show frequently contacted people, groups and channels.")
+                    .enabled(!busy),
+                enabled,
+                palette,
+                move |enabled| {
+                    confirm_clear.set(false);
+                    vm.get().on_set_top_peers_enabled(enabled);
                 },
             );
             if enabled && peer_count > 0 {

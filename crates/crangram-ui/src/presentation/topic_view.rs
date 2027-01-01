@@ -2,7 +2,7 @@
 
 use crangram_client::model::ForumTopicSummary;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum TopicFilter {
     #[default]
     All,
@@ -11,6 +11,8 @@ pub(crate) enum TopicFilter {
 }
 
 impl TopicFilter {
+    pub(crate) const ALL: [Self; 3] = [Self::All, Self::Unread, Self::Pinned];
+
     fn takes(self, topic: &ForumTopicSummary) -> bool {
         match self {
             Self::All => true,

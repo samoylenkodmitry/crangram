@@ -8,15 +8,16 @@ use cranpose::{
         Modifier, Point, Text, composable, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::Handle;
 
 use crate::{
     message_content::LightboxPhoto,
     presentation::ChatViewModel,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
-    widgets::{PillButton, content_image_key},
+    widgets::content_image_key,
 };
 
 #[derive(Clone, PartialEq)]
@@ -193,41 +194,18 @@ pub(crate) fn LivePhotoAttachment(
                     );
                 },
             );
-            FlowRow(
-                Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(4.0)
-                    .cross_axis_spacing(4.0),
-                move || {
-                    for mode in LivePhotoMode::ALL {
-                        let selected = mode == active_mode;
-                        let tag =
-                            format!("live-photo-mode-{}-{msg_id}", mode.label().to_lowercase());
-                        PillButton(
-                            mode.label().to_owned(),
-                            if selected {
-                                palette.accent
-                            } else {
-                                palette.surface
-                            },
-                            if selected {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().test_tag(&tag),
-                            move || {
-                                mode_state.set(mode);
-                                playing_once.set(false);
-                                error.set(false);
-                                if is_revealed && mode == LivePhotoMode::Loop {
-                                    request();
-                                }
-                            },
-                        );
-                    }
-                },
-            );
+            let modes = LivePhotoMode::ALL.map(|mode| {
+                let tag = format!("live-photo-mode-{}-{msg_id}", mode.label().to_lowercase());
+                (mode, Segment::tagged(mode.label(), tag))
+            });
+            ChoiceRow(modes.to_vec(), active_mode, palette, move |mode| {
+                mode_state.set(mode);
+                playing_once.set(false);
+                error.set(false);
+                if is_revealed && mode == LivePhotoMode::Loop {
+                    request();
+                }
+            });
             if !caption.is_empty() {
                 Text(
                     caption.clone(),

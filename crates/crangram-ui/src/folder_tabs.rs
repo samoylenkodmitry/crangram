@@ -1,27 +1,26 @@
 // The row of folders over the chat list, and the pager that turns between them.
 
-use std::{cell::RefCell, sync::Arc};
+use std::sync::Arc;
 
-use coroflow::FlowExt;
 use crangram_client::{SharedFoldersState, model::FolderTab};
 use cranpose::{
     prelude::{
-        Box, BoxSpec, Color, GraphicsLayer, LaunchedEffect, LazyItems, LazyListScope, LazyRow,
-        LazyRowSpec, LinearArrangement, Modifier, MutableState, PaddingValues, PagerState, Point,
-        PointerEventKind, Row, RowSpec, TextWithOptions, VerticalAlignment, composable,
-        derivedStateOf, remember, rememberLazyListState, rememberMutableStateOf,
-        rememberPagerState,
+        Box, BoxSpec, Color, GraphicsLayer, LazyItems, LazyListScope, LazyRow, LazyRowSpec,
+        LinearArrangement, Modifier, PaddingValues, Point, PointerEventKind, Row, RowSpec,
+        TextWithOptions, VerticalAlignment, composable, derivedStateOf, rememberLazyListState,
+        rememberMutableStateOf,
     },
     text::FontWeight,
 };
 use cranpose_animation::animateColorAsState;
-use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
+use cranpose_coroflow::Handle;
 
 use crate::{
     list_actions::context_actions,
     motion::{CountBadge, colour_shift, rememberTouch},
+    page_turn::PageTurn,
     presentation::DialogListViewModel,
-    tab_lens::{TabHop, TabLens, TabRow},
+    tab_lens::{TabLens, TabRow},
     theme::{CrangramPalette, text_style},
     widgets::{IdCallback, single_line_options},
 };
@@ -37,70 +36,12 @@ enum Touched {
     Yes,
 }
 
-/// Which folder the list shows, and how it moves to another one.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct FolderTurn {
-    pub(crate) pager: PagerState,
-    hop: MutableState<TabHop>,
-}
-
-/// Keeps the pager and the active folder on one page. A swipe that comes to rest makes its folder
-/// the active one. A folder that becomes active in another way brings its page.
-#[composable]
-pub(crate) fn rememberFolderTurn(
-    folders: Arc<[FolderTab]>,
-    active_id: i32,
-    vm: Handle<DialogListViewModel>,
-) -> FolderTurn {
-    let ids: Arc<[i32]> = folders.iter().map(|tab| tab.id).collect();
-    let active = ids.iter().position(|id| *id == active_id).unwrap_or(0);
-    let pager = rememberPagerState(active);
-    let hop = rememberMutableStateOf(TabHop::default);
-    let shown_ids = remember(|| RefCell::new(Arc::clone(&ids)));
-
-    LaunchedEffect((active_id, Arc::clone(&ids)), {
-        let same_tabs = shown_ids.with(|shown| *shown.borrow() == ids);
-        if !same_tabs {
-            shown_ids.with(|shown| shown.replace(Arc::clone(&ids)));
-        }
-        async move |_| {
-            let from = pager.target_page();
-            if from == active {
-                return;
-            }
-            if same_tabs && from.abs_diff(active) == 1 {
-                pager.animate_scroll_to_page(active);
-                return;
-            }
-            pager.scroll_to_page(active);
-            if same_tabs {
-                hop.update(|hop| *hop = hop.next(from, active));
-            }
-        }
-    });
-
-    // The first page of each set of folders is the one the client chose already.
-    let mut last = None;
-    CollectFlow(
-        Arc::clone(&ids),
-        snapshotFlow(move || pager.settled_page()).distinct_until_changed(),
-        move |page| {
-            if last.replace(page).is_some()
-                && let Some(id) = ids.get(page)
-            {
-                vm.get().on_folder_settled(*id);
-            }
-        },
-    );
-    FolderTurn { pager, hop }
-}
-
 /// The names of the folders from edge to edge. The first and the last one come to rest `beside`
 /// the edge.
 #[composable]
 pub(crate) fn FolderTabsRow(
     folders: Arc<[FolderTab]>,
-    turn: FolderTurn,
+    turn: PageTurn,
     beside: f32,
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,

@@ -14,6 +14,7 @@ use crate::{
     data::AppServices,
     icons::{IconKind, VectorIcon},
     presentation::ArchiveSettingsViewModel,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButtonEnabled},
 };
@@ -205,34 +206,10 @@ fn ArchiveBehaviorToggles(
 
 #[composable]
 fn ArchiveToggleRow(spec: ArchiveToggleSpec, palette: CrangramPalette, on_toggle: Callback) {
-    Row(
-        Modifier::empty().fill_max_width(),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Text(
-                spec.label,
-                Modifier::empty().weight(1.0),
-                text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
-            );
-            let toggle = on_toggle.clone();
-            PillButtonEnabled(
-                if spec.enabled { "On" } else { "Off" }.to_owned(),
-                if spec.enabled {
-                    palette.accent
-                } else {
-                    palette.surface_elevated
-                },
-                if spec.enabled {
-                    palette.text_on_accent
-                } else {
-                    palette.text_secondary
-                },
-                spec.interactive,
-                Modifier::empty().test_tag(spec.tag),
-                move || toggle.call(),
-            );
-        },
+    SwitchRow(
+        SwitchLabel::new(spec.label, spec.tag).enabled(spec.interactive),
+        spec.enabled,
+        palette,
+        move |_| on_toggle.call(),
     );
 }

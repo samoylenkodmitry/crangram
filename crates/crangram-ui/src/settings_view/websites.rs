@@ -18,10 +18,7 @@ use crate::{
     presentation::SettingsViewModel,
     schedule_picker::delivery_label,
     theme::{CrangramPalette, text_style},
-    widgets::{
-        Callback, GlassHairline, PillButton, PillButtonEnabled, glass_modal_modifier,
-        single_line_options,
-    },
+    widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options},
 };
 
 #[composable]
@@ -60,12 +57,10 @@ pub(super) fn WebsitesDialog(
             }
             if !rows.sites.is_empty() {
                 LazyColumn(
-                    glass_modal_modifier(
-                        Modifier::empty().weight(1.0).fill_max_width(),
-                        20.0,
-                        palette,
-                    )
-                    .padding(10.0),
+                    Modifier::empty()
+                        .weight(1.0)
+                        .fill_max_width()
+                        .clip_to_bounds(),
                     scroll,
                     LazyColumnSpec::new(),
                     move |scope| {
@@ -90,9 +85,6 @@ pub(super) fn WebsitesDialog(
                                     modifier.clickable(move |_: Point| review.set(Some(target)))
                                 };
                                 WebsiteRow(site.clone(), modifier, palette);
-                                if i + 1 < items.sites.len() {
-                                    GlassHairline(palette, 6.0, 6.0);
-                                }
                             },
                         );
                     },

@@ -19,6 +19,8 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::LocalizationViewModel,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, CrangramVerticalScrollbar, PillButton, glass_modal_modifier},
 };
@@ -211,50 +213,19 @@ fn ClockFormatSection(
                 Modifier::empty(),
                 text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
-                move || {
-                    let is_24 = active == ClockFormat::Hour24;
-                    PillButton(
-                        "24-hour (14:05)".to_owned(),
-                        if is_24 {
-                            palette.accent
-                        } else {
-                            palette.surface
-                        },
-                        if is_24 {
-                            palette.text_on_accent
-                        } else {
-                            palette.text_primary
-                        },
-                        Modifier::empty()
-                            .weight(1.0)
-                            .semantics(move |cfg| cfg.selected = Some(is_24))
-                            .test_tag("localization-clock-24h"),
-                        move || vm.get().on_set_clock_format(ClockFormat::Hour24),
-                    );
-                    let is_12 = active == ClockFormat::Hour12;
-                    PillButton(
-                        "12-hour (2:05 PM)".to_owned(),
-                        if is_12 {
-                            palette.accent
-                        } else {
-                            palette.surface
-                        },
-                        if is_12 {
-                            palette.text_on_accent
-                        } else {
-                            palette.text_primary
-                        },
-                        Modifier::empty()
-                            .weight(1.0)
-                            .semantics(move |cfg| cfg.selected = Some(is_12))
-                            .test_tag("localization-clock-12h"),
-                        move || vm.get().on_set_clock_format(ClockFormat::Hour12),
-                    );
-                },
-            );
+            let formats = vec![
+                (
+                    ClockFormat::Hour24,
+                    Segment::tagged("24-hour (14:05)", "localization-clock-24h"),
+                ),
+                (
+                    ClockFormat::Hour12,
+                    Segment::tagged("12-hour (2:05 PM)", "localization-clock-12h"),
+                ),
+            ];
+            ChoiceRow(formats, active, palette, move |format| {
+                vm.get().on_set_clock_format(format);
+            });
         },
     );
 }

@@ -26,13 +26,13 @@ use crate::{
     data::{AppServices, ChatSwipeAction},
     dialog_batch_bar::{DialogBatchBar, DialogBatchSummaryBanner},
     dialog_rows::{DialogRows, DialogRowsContext, DialogRowsSpec},
-    folder_tabs::{FolderTabsRow, FolderTurn, rememberFolderTurn},
+    folder_tabs::FolderTabsRow,
     header_blur::{HeaderVeil, HeaderWords},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
     list_actions::QuickMenuItem,
     main_menu::MainMenu,
     message_view::MessagePaneDrop,
-    motion::{Entrance, entering},
+    page_turn::{PageTurn, rememberPageTurn},
     presentation::{
         AppMessages, ChatList, DialogListUiState, DialogListViewModel, NewChatStart,
         NewChatViewModel, SearchLink,
@@ -183,14 +183,12 @@ pub(crate) fn DialogListPane(
         swipe_left: look.swipe_left,
         available_swipe: Some(SwipeDismissDirection::Both),
     };
-    let turn = rememberFolderTurn(Arc::clone(&state.folders), state.active_folder_id, vm);
+    let turn = rememberPageTurn(
+        state.folders.iter().map(|tab| tab.id).collect(),
+        state.active_folder_id,
+        move |folder| vm.get().on_folder_settled(folder),
+    );
 
-    let returned = remember(|| introduced.get_non_reactive()).with(|returned| *returned);
-    let modifier = if returned && edge_mode == SidebarEdgeMode::FullScreen {
-        entering(modifier, Entrance::Back)
-    } else {
-        modifier
-    };
     let modal_folder_id = state.active_folder_id;
     let modal_dialogs = Arc::clone(&state.visible_dialogs);
     let modal_folder_pages = Arc::clone(&state.folder_pages);
@@ -355,10 +353,10 @@ pub(crate) fn DialogListPane(
             },
         );
     };
-    // The veil lies still under the page and the menu. The rows run under the header and to the edges
+    // The rows run under the header and to the edges
     // of the screen, as the chat does.
     Box(
-        crate::glass::list_veil(pane, palette),
+        crate::veil::veiled(pane, palette),
         BoxSpec::new(),
         move || {
             SideDrawer(drawer.clone(), is_pulled, menu.clone(), page.clone());
@@ -448,7 +446,7 @@ fn found_chats(state: &DialogListUiState) -> DialogRowsSpec {
 
 // One page for each folder, in the order of the tabs. A finger that moves to the side turns them.
 #[composable]
-fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsContext) {
+fn FolderPager(state: DialogListUiState, turn: PageTurn, rows: DialogRowsContext) {
     let spec = PagerSpec {
         // The neighbours are ready before the finger moves.
         beyond_viewport_page_count: 1,

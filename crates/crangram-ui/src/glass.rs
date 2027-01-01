@@ -1,21 +1,26 @@
 //! Shared Liquid Glass materials.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use cranpose::{
+    LaunchedEffect, ModalBackProgress, delay,
     liquid::LiquidShape,
     prelude::*,
     widgets::{DialogSpec, DialogWithFadingScrim, DismissReason},
 };
 use cranpose_animation::animate_float_as_state_with_initial;
+use cranpose_navigation::SwipeBackArea;
 
 use crate::{
     bubble_look::BubbleLook,
+    cover::CoverBeneath,
     data::GlassSurface,
     drop_seed::DropSeed,
     live_glass::{Ground, current_ground, is_clear, material, provide_ground},
     motion::{Entrance, colour_shift, entering},
+    swipe_out::rememberSwipeOut,
     theme::CrangramPalette,
+    tide::MovesWater,
 };
 
 const SHEET_BLUR: f32 = 22.0;
@@ -285,8 +290,14 @@ pub(crate) fn soft_indication(palette: CrangramPalette) -> Indication {
     Indication::overlay(hovered, pressed).rounded(12.0)
 }
 
+// The least room between a panel and the edges of the window.
+const PANEL_MARGIN: f32 = 14.0;
+// The spring that brings a page in has settled by then.
+const PAGE_ARRIVES: Duration = Duration::from_millis(700);
+
 /// A modal dialog. The scrim fades in and the glass springs up. A dialog that ignores the window
-/// insets is a page of its own and slides in as one.
+/// insets is a page of its own and slides in as one. A dialog that closes on the back gesture follows
+/// a finger that drags it to the right.
 #[composable]
 pub(crate) fn GlassDialog<C>(
     spec: DialogSpec,
@@ -301,26 +312,70 @@ pub(crate) fn GlassDialog<C>(
     } else {
         Entrance::Panel
     };
+    let on_dismiss = Rc::new(on_dismiss);
+    let close = Rc::clone(&on_dismiss);
+    let out = rememberSwipeOut(move || close(DismissReason::BackRequested));
     let scrim = animate_float_as_state_with_initial(0.0, 1.0, colour_shift(), "scrim");
+    if is_page {
+        let page = out.clone();
+        let has_arrived = rememberMutableStateOf(|| false);
+        LaunchedEffect((), async move |_| {
+            delay(PAGE_ARRIVES).await;
+            has_arrived.set(true);
+        });
+        let is_at_rest = derivedStateOf(move || has_arrived.get() && page.left() >= 1.0);
+        CoverBeneath(is_at_rest.get());
+    }
     let content = Rc::new(content);
+    let (dimmed, leaving) = (out.clone(), out.clone());
     DialogWithFadingScrim(
         spec,
         Color::from_rgba_u8(0, 10, 28, 150),
-        move || scrim.get(),
-        on_dismiss,
+        move || scrim.get() * dimmed.left(),
+        move |reason| {
+            if reason == DismissReason::BackRequested && leaving.has_moved() {
+                leaving.leave();
+            } else {
+                on_dismiss(reason);
+            }
+        },
         move || {
             let content = Rc::clone(&content);
-            Box(
-                entering(Modifier::empty(), entrance),
-                BoxSpec::new(),
-                move || {
-                    if is_page {
-                        content();
-                    } else {
-                        provide_ground(Ground::Glass, || content());
-                    }
-                },
-            );
+            // A panel never touches the edges of a narrow window.
+            let room = if is_page { 0.0 } else { PANEL_MARGIN };
+            let carried = out.clone();
+            let surface = move || {
+                let content = Rc::clone(&content);
+                Box(
+                    entering(carried.carried(Modifier::empty()).padding(room), entrance),
+                    BoxSpec::new(),
+                    move || {
+                        if is_page {
+                            content();
+                        } else {
+                            provide_ground(Ground::Glass, || content());
+                        }
+                    },
+                );
+            };
+            let follows_swipe = spec.dismiss_on_back;
+            if follows_swipe {
+                let followed = out.clone();
+                ModalBackProgress(move |progress| followed.follow(progress));
+            }
+            let swiped = move || {
+                let surface = surface.clone();
+                if follows_swipe {
+                    SwipeBackArea(Modifier::empty(), surface);
+                } else {
+                    surface();
+                }
+            };
+            if is_page {
+                MovesWater(swiped);
+            } else {
+                swiped();
+            }
         },
     );
 }

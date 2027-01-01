@@ -24,6 +24,8 @@ use crate::{
     dye,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::AppearancePrefsViewModel,
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, CrangramVerticalScrollbar, PillButton, glass_modal_modifier},
 };
@@ -34,12 +36,6 @@ const CHAT_THEME_EMOTICONS: [&str; 6] = ["🌊", "🌿", "🔥", "💜", "🌙",
 enum ChipState {
     Selected,
     Unselected,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ToggleState {
-    On,
-    Off,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -392,35 +388,13 @@ fn TextScaleSection(
                 Modifier::empty().test_tag("text-scale-label"),
                 text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for preset in TEXT_SCALE_PRESETS {
-                        key(preset, move || {
-                            let selected = preset == active_percent;
-                            PillButton(
-                                format!("{preset}%"),
-                                if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                Modifier::empty()
-                                    .weight(1.0)
-                                    .semantics(move |cfg| cfg.selected = Some(selected))
-                                    .test_tag(format!("text-scale-{preset}")),
-                                move || vm.get().on_select_text_scale(preset),
-                            );
-                        });
-                    }
-                },
-            );
+            let presets = TEXT_SCALE_PRESETS.map(|preset| {
+                let segment = Segment::tagged(format!("{preset}%"), format!("text-scale-{preset}"));
+                (preset, segment)
+            });
+            ChoiceRow(presets.to_vec(), active_percent, palette, move |preset| {
+                vm.get().on_select_text_scale(preset);
+            });
             Box(
                 Modifier::empty()
                     .fill_max_width()
@@ -458,89 +432,19 @@ fn AccessibilitySection(
                 Modifier::empty(),
                 text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
-            ToggleCard(
-                "Reduce motion",
-                "Freeze live wallpaper drift and disable spring transitions.",
-                if reduce_motion {
-                    ToggleState::On
-                } else {
-                    ToggleState::Off
-                },
-                "accessibility-reduce-motion",
+            SwitchRow(
+                SwitchLabel::new("Reduce motion", "accessibility-reduce-motion")
+                    .note("Freeze live wallpaper drift and disable spring transitions."),
+                reduce_motion,
                 palette,
-                Callback::new(move || vm.get().on_toggle_reduce_motion()),
+                move |_| vm.get().on_toggle_reduce_motion(),
             );
-            ToggleCard(
-                "Reduce transparency",
-                "Use high-contrast opaque panels instead of blurred glass lenses.",
-                if reduce_transparency {
-                    ToggleState::On
-                } else {
-                    ToggleState::Off
-                },
-                "accessibility-reduce-transparency",
+            SwitchRow(
+                SwitchLabel::new("Reduce transparency", "accessibility-reduce-transparency")
+                    .note("Use high-contrast opaque panels instead of glass lenses."),
+                reduce_transparency,
                 palette,
-                Callback::new(move || vm.get().on_toggle_reduce_transparency()),
-            );
-        },
-    );
-}
-
-#[composable]
-fn ToggleCard(
-    title: &'static str,
-    subtitle: &'static str,
-    state: ToggleState,
-    tag: &'static str,
-    palette: CrangramPalette,
-    on_toggle: Callback,
-) {
-    let enabled = state == ToggleState::On;
-    Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding(12.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Column(
-                Modifier::empty()
-                    .weight(1.0)
-                    .padding_each(0.0, 0.0, 8.0, 0.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-                move || {
-                    Text(
-                        title,
-                        Modifier::empty(),
-                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                    );
-                    Text(
-                        subtitle,
-                        Modifier::empty(),
-                        text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
-                    );
-                },
-            );
-            let on_toggle = on_toggle.clone();
-            PillButton(
-                if enabled { "On" } else { "Off" }.to_string(),
-                if enabled {
-                    palette.accent
-                } else {
-                    palette.surface_elevated
-                },
-                if enabled {
-                    palette.text_on_accent
-                } else {
-                    palette.text_secondary
-                },
-                Modifier::empty()
-                    .semantics(move |cfg| cfg.selected = Some(enabled))
-                    .test_tag(tag),
-                move || on_toggle.call(),
+                move |_| vm.get().on_toggle_reduce_transparency(),
             );
         },
     );

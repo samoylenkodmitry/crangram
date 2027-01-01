@@ -33,6 +33,7 @@ mod reaction_alerts;
 mod stars_balance;
 mod stars_history;
 mod storage_usage;
+mod title_bar;
 mod translation;
 mod two_step;
 mod websites;
@@ -43,10 +44,10 @@ use crangram_client::model::{AccountProfile, ActiveSessionSummary};
 use crangram_mtproto::Environment;
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, ImeAction, KeyboardOptions, KeyboardType,
-        LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, ScrollState, Text,
-        TextFieldState, TextObfuscationMode, TextWithOptions, VerticalAlignment, composable,
-        remember, rememberMutableStateOf, window_insets,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, CompositionLocalProvider, ImeAction,
+        KeyboardOptions, KeyboardType, LinearArrangement, Modifier, MutableState, Point, Row,
+        RowSpec, ScrollState, Text, TextFieldState, TextObfuscationMode, TextWithOptions,
+        VerticalAlignment, composable, remember, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
@@ -55,6 +56,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     bubble_avatar::BubbleAvatar,
+    cover::{local_cover, rememberCover},
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{AppMessages, GlassViewModel, SettingsViewData, SettingsViewModel},
@@ -151,13 +153,48 @@ pub(crate) fn SettingsDialog(
         palette,
     };
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    // A page of the settings opens over the overview, and a swipe uncovers it.
+    let cover = rememberCover();
+    let (dismiss_bg, on_close) = (on_dismiss.clone(), on_dismiss.clone());
+    crate::glass::GlassDialog(
+        DialogSpec::default().with_window_insets(false),
+        move |_| dismiss_bg.call(),
+        move || {
+            let close = on_close.clone();
+            let tune_glass = on_tune_glass.clone();
+            Box(
+                cover.hides(Modifier::empty().fill_max_size()),
+                BoxSpec::new(),
+                move || {
+                    let close = close.clone();
+                    let tune_glass = tune_glass.clone();
+                    crate::app::AppPage(palette, move || {
+                        let close = close.clone();
+                        let tune_glass = tune_glass.clone();
+                        overview::SettingsOverview(ctx, scroll, close, tune_glass);
+                    });
+                },
+            );
+        },
+    );
+    CompositionLocalProvider([local_cover().provides(Some(cover))], move || {
+        SettingsPages(ctx, on_dismiss.clone());
+    });
+}
 
+/// The page that is open over the overview.
+#[composable]
+fn SettingsPages(ctx: SettingsContext, on_dismiss: Callback) {
+    let SettingsContext {
+        services,
+        vm,
+        page,
+        palette,
+        ..
+    } = ctx;
     match vm.get().page().collectAsStateWithLifecycle().get() {
         crate::presentation::SettingsPage::Section(section) => {
-            if let Some(open) = page.get() {
-                return SubPageDialog(open, ctx, on_dismiss);
-            }
-            return AccountPage(
+            AccountPage(
                 section.title(),
                 "settings-section-back",
                 vm,
@@ -166,6 +203,10 @@ pub(crate) fn SettingsDialog(
                     overview::LinkedSection(ctx, section);
                 },
             );
+            if let Some(open) = page.get() {
+                SubPageDialog(open, ctx, on_dismiss);
+            }
+            return;
         }
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
@@ -261,22 +302,7 @@ pub(crate) fn SettingsDialog(
         .read(Option::is_some);
     if notify_peer_open && !chat_info_open {
         crate::peer_notify_dialog::PeerNotifyDialog(notify_vm, palette);
-        return;
     }
-    let dismiss_bg = on_dismiss.clone();
-    crate::glass::GlassDialog(
-        DialogSpec::default().with_window_insets(false),
-        move |_| dismiss_bg.call(),
-        move || {
-            let close = on_dismiss.clone();
-            let tune_glass = on_tune_glass.clone();
-            crate::app::AppPage(palette, move || {
-                let close = close.clone();
-                let tune_glass = tune_glass.clone();
-                overview::SettingsOverview(ctx, scroll, close, tune_glass);
-            });
-        },
-    );
 }
 
 #[composable]
@@ -729,7 +755,7 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<Set
                 text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
             );
             SegmentedChoice(
-                options.iter().map(|(label, _)| *label).collect(),
+                options.iter().map(|(label, _)| (*label).into()).collect(),
                 options.iter().position(|(_, value)| *value == current),
                 palette,
                 move |at| vm.get().on_set_theme(options[at].1),
@@ -1137,35 +1163,18 @@ fn AccountPage(
                             .fill_max_size()
                             .padding_each(
                                 insets.left + 12.0,
-                                insets.top + 8.0,
+                                insets.top,
                                 insets.right + 12.0,
                                 insets.bottom + 8.0,
                             ),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
-                            Row(
-                                crate::glass::panel(
-                                    Modifier::empty().fill_max_width(),
-                                    28.0,
-                                    palette.surface,
-                                )
-                                .padding_each(16.0, 6.0, 6.0, 6.0),
-                                RowSpec::new()
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    Text(
-                                        title,
-                                        Modifier::empty().weight(1.0),
-                                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
-                                    );
-                                    PillButton(
-                                        "Back".into(),
-                                        palette.surface,
-                                        palette.accent_text,
-                                        Modifier::empty().test_tag(back_tag),
-                                        move || vm.get().on_overview(),
-                                    );
-                                },
+                            title_bar::TitleBar(
+                                title,
+                                back_tag,
+                                Modifier::empty(),
+                                palette,
+                                move || vm.get().on_overview(),
                             );
                             content();
                         },

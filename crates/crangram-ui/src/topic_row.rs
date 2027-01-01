@@ -12,8 +12,6 @@ use crate::{
     widgets::single_line_options,
 };
 
-/// The room before the title of a row.
-pub(crate) const TITLE_START: f32 = START + ICON + GAP;
 /// The room after the chevron of a row.
 pub(crate) const END: f32 = 12.0;
 

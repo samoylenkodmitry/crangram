@@ -16,9 +16,13 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::TranslationSettingsViewModel,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, CrangramVerticalScrollbar, PillButton, glass_modal_modifier},
 };
+
+const TRANSLATE_NOTE: &str =
+    "Show Translate in message actions for cloud chats. Secret chats stay on this device.";
 
 #[composable]
 pub(crate) fn TranslationSettingsSlot(
@@ -106,41 +110,15 @@ fn TranslationSettingsDialog(
                                 ColumnSpec::new()
                                     .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                                 move || {
-                                    Text(
-                                        "Translate Button",
-                                        Modifier::empty(),
-                                        text_style(13.5, FontWeight::BOLD, palette.text_primary),
-                                    );
-                                    Text(
-                                        "Show Translate in message actions for cloud chats. Secret chats are never sent to Telegram servers.",
-                                        Modifier::empty(),
-                                        text_style(
-                                            12.0,
-                                            FontWeight::NORMAL,
-                                            palette.text_secondary,
-                                        ),
-                                    );
-                                    PillButton(
-                                        if show_btn {
-                                            "Translate button: On"
-                                        } else {
-                                            "Translate button: Off"
-                                        }
-                                        .to_owned(),
-                                        if show_btn {
-                                            palette.accent
-                                        } else {
-                                            palette.surface_elevated
-                                        },
-                                        if show_btn {
-                                            palette.text_on_accent
-                                        } else {
-                                            palette.text_primary
-                                        },
-                                        Modifier::empty()
-                                            .fill_max_width()
-                                            .test_tag("translation-toggle-button"),
-                                        move || vm.get().on_set_show_translate_button(!show_btn),
+                                    SwitchRow(
+                                        SwitchLabel::new(
+                                            "Translate button",
+                                            "translation-toggle-button",
+                                        )
+                                        .note(TRANSLATE_NOTE),
+                                        show_btn,
+                                        palette,
+                                        move |show| vm.get().on_set_show_translate_button(show),
                                     );
                                 },
                             );

@@ -23,7 +23,7 @@ use crate::{
     presentation::DialogListViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConfirmActionRow, CrangramVerticalScrollbar, GlassHairline,
+        Avatar, AvatarSpec, Callback, ConfirmActionRow, CrangramVerticalScrollbar,
         single_line_options,
     },
 };
@@ -100,9 +100,6 @@ pub(crate) fn RecentSearches(
                             .key(move |i| keys[i].id.stable_key().cast_unsigned()),
                         move |i| {
                             RecentRow(display[i].clone(), palette, vm);
-                            if i + 1 < display.len() {
-                                GlassHairline(palette, NAMES_AT, EDGE);
-                            }
                         },
                     );
                 },

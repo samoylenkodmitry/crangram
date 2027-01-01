@@ -4,7 +4,7 @@
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, Text, VerticalAlignment,
-        composable, key,
+        composable,
     },
     text::FontWeight,
 };
@@ -13,15 +13,11 @@ use cranpose_services::{PowerReading, PowerState, ThermalState, rememberPowerSta
 
 use crate::{
     data::{AppServices, Appearance, AutoNightMode, PowerSavingThreshold},
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::PillButton,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SwitchState {
-    On,
-    Off,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PowerSavingStatus {
@@ -70,39 +66,15 @@ pub(super) fn AutoNightModeSection(services: Handle<AppServices>, palette: Crang
                     );
                 },
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for option in AutoNightMode::ALL {
-                        key(option.key(), move || {
-                            let selected = option == mode;
-                            PillButton(
-                                option.label().to_owned(),
-                                if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                Modifier::empty()
-                                    .weight(1.0)
-                                    .semantics(move |cfg| cfg.selected = Some(selected))
-                                    .test_tag(format!("night-mode-{}", option.key())),
-                                move || {
-                                    let mut next = look;
-                                    next.night_mode = option;
-                                    services.get().appearance.choose(next);
-                                },
-                            );
-                        });
-                    }
-                },
-            );
+            let modes = AutoNightMode::ALL.map(|option| {
+                let tag = format!("night-mode-{}", option.key());
+                (option, Segment::tagged(option.label(), tag))
+            });
+            ChoiceRow(modes.to_vec(), mode, palette, move |option| {
+                let mut next = look;
+                next.night_mode = option;
+                services.get().appearance.choose(next);
+            });
             if mode == AutoNightMode::Scheduled {
                 ScheduledHoursRow(services, look, start_hour, end_hour, palette);
             }
@@ -242,130 +214,52 @@ pub(super) fn PowerSavingSection(services: Handle<AppServices>, palette: Crangra
                 Modifier::empty(),
                 text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for threshold in PowerSavingThreshold::ALL {
-                        key(threshold.key(), move || {
-                            let selected = threshold == prefs.threshold;
-                            PillButton(
-                                threshold.label().to_owned(),
-                                if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                Modifier::empty()
-                                    .weight(1.0)
-                                    .semantics(move |cfg| cfg.selected = Some(selected))
-                                    .test_tag(format!("power-threshold-{}", threshold.key())),
-                                move || {
-                                    let mut next = look;
-                                    next.power_saving.threshold = threshold;
-                                    services.get().appearance.choose(next);
-                                },
-                            );
-                        });
-                    }
-                },
-            );
-            PowerRuleRow(
-                "Disable UI & sticker animations",
-                if prefs.disable_animations {
-                    SwitchState::On
-                } else {
-                    SwitchState::Off
-                },
-                "power-toggle-animations",
+            let thresholds = PowerSavingThreshold::ALL.map(|threshold| {
+                let tag = format!("power-threshold-{}", threshold.key());
+                (threshold, Segment::tagged(threshold.label(), tag))
+            });
+            ChoiceRow(
+                thresholds.to_vec(),
+                prefs.threshold,
                 palette,
-                move || {
+                move |threshold| {
                     let mut next = look;
-                    next.power_saving.disable_animations = !next.power_saving.disable_animations;
+                    next.power_saving.threshold = threshold;
                     services.get().appearance.choose(next);
                 },
             );
-            PowerRuleRow(
-                "Pause inline GIF autoplay",
-                if prefs.disable_autoplay_gifs {
-                    SwitchState::On
-                } else {
-                    SwitchState::Off
-                },
-                "power-toggle-autoplay-gifs",
+            SwitchRow(
+                SwitchLabel::new("Disable UI & sticker animations", "power-toggle-animations"),
+                prefs.disable_animations,
                 palette,
-                move || {
+                move |disabled| {
                     let mut next = look;
-                    next.power_saving.disable_autoplay_gifs =
-                        !next.power_saving.disable_autoplay_gifs;
+                    next.power_saving.disable_animations = disabled;
                     services.get().appearance.choose(next);
                 },
             );
-            PowerRuleRow(
-                "Pause animated video stickers",
-                if prefs.disable_autoplay_videos {
-                    SwitchState::On
-                } else {
-                    SwitchState::Off
-                },
-                "power-toggle-autoplay-videos",
+            SwitchRow(
+                SwitchLabel::new("Pause inline GIF autoplay", "power-toggle-autoplay-gifs"),
+                prefs.disable_autoplay_gifs,
                 palette,
-                move || {
+                move |disabled| {
                     let mut next = look;
-                    next.power_saving.disable_autoplay_videos =
-                        !next.power_saving.disable_autoplay_videos;
+                    next.power_saving.disable_autoplay_gifs = disabled;
                     services.get().appearance.choose(next);
                 },
             );
-        },
-    );
-}
-
-#[composable]
-fn PowerRuleRow(
-    label: &'static str,
-    state: SwitchState,
-    tag: &'static str,
-    palette: CrangramPalette,
-    on_toggle: impl Fn() + Copy + 'static,
-) {
-    let enabled = state == SwitchState::On;
-    Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(10.0)
-            .padding_symmetric(12.0, 8.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Text(
-                label,
-                Modifier::empty().weight(1.0),
-                text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
-            );
-            PillButton(
-                if enabled { "On" } else { "Off" }.to_owned(),
-                if enabled {
-                    palette.accent
-                } else {
-                    palette.surface_elevated
+            SwitchRow(
+                SwitchLabel::new(
+                    "Pause animated video stickers",
+                    "power-toggle-autoplay-videos",
+                ),
+                prefs.disable_autoplay_videos,
+                palette,
+                move |disabled| {
+                    let mut next = look;
+                    next.power_saving.disable_autoplay_videos = disabled;
+                    services.get().appearance.choose(next);
                 },
-                if enabled {
-                    palette.text_on_accent
-                } else {
-                    palette.text_primary
-                },
-                Modifier::empty()
-                    .semantics(move |cfg| cfg.selected = Some(enabled))
-                    .test_tag(tag),
-                move || on_toggle(),
             );
         },
     );

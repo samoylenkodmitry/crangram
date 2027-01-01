@@ -20,6 +20,7 @@ use crate::{
     motion::colour_shift,
     theme::CrangramPalette,
     tide::{TideFrame, local_tide},
+    wake,
 };
 
 // The slot of the dye, after the numbers of the tide.
@@ -135,7 +136,7 @@ pub(crate) fn Wallpaper(palette: CrangramPalette) {
 fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
     remember(move || {
         let still = (backdrop == Backdrop::Lake).then(|| still_lake(palette));
-        request_shader_warm_ups(std::iter::once(shader(backdrop)).chain(still));
+        request_shader_warm_ups([shader(backdrop), wake::shader()].into_iter().chain(still));
     });
     let tide = local_tide();
     let day = animateFloatAsState(
@@ -143,18 +144,58 @@ fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
         tween(520, Easing::FastOutSlowInEasing),
         "wallpaper day",
     );
+    let waves = tide.clone();
+    let material = move || {
+        let tide = tide.clone();
+        Box(
+            Modifier::empty().fill_max_size().graphics_layer(move || {
+                let frame = if crate::motion::is_motion_reduced() {
+                    TideFrame::still(POSE)
+                } else {
+                    tide.as_ref().map(|tide| tide.frame()).unwrap_or_default()
+                };
+                painted(backdrop, palette.silk, day.get(), frame)
+            }),
+            BoxSpec::new(),
+            move || Sheet(backdrop, palette),
+        );
+    };
+    // The waves bend the picture of the material, which costs little next to the material itself.
     Box(
-        Modifier::empty().fill_max_size().graphics_layer(move || {
-            let frame = if crate::motion::is_motion_reduced() {
-                TideFrame::still(POSE)
-            } else {
-                tide.as_ref().map(|tide| tide.frame()).unwrap_or_default()
-            };
-            painted(backdrop, palette.silk, day.get(), frame)
-        }),
+        Modifier::empty()
+            .fill_max_size()
+            .graphics_layer(move || GraphicsLayer {
+                render_effect: waves
+                    .as_ref()
+                    .filter(|_| !crate::motion::is_motion_reduced())
+                    .and_then(|tide| tide.wake().effect(softness(backdrop), shore(backdrop))),
+                ..Default::default()
+            }),
         BoxSpec::new(),
-        move || Sheet(backdrop, palette),
+        material,
     );
+}
+
+// How much a material gives way to a finger.
+fn softness(backdrop: Backdrop) -> f32 {
+    match backdrop {
+        Backdrop::Lake | Backdrop::Water | Backdrop::Rain | Backdrop::Mercury => 1.0,
+        Backdrop::Silk | Backdrop::Pearl | Backdrop::Lava | Backdrop::Sand => 0.6,
+        Backdrop::Marble
+        | Backdrop::Walnut
+        | Backdrop::Leather
+        | Backdrop::Amethyst
+        | Backdrop::Ice
+        | Backdrop::Tiles
+        | Backdrop::Mosaic
+        | Backdrop::Snow
+        | Backdrop::Christmas => 0.3,
+    }
+}
+
+// Where the water of a material begins, as a part of the height.
+fn shore(backdrop: Backdrop) -> Option<f32> {
+    (backdrop == Backdrop::Lake).then_some(0.30)
 }
 
 #[composable]

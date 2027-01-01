@@ -113,7 +113,9 @@ fn PanelContent(
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
             move || {
                 SegmentedChoice(
-                    GlassTarget::ALL.map(GlassTarget::label).to_vec(),
+                    GlassTarget::ALL
+                        .map(|target| target.label().into())
+                        .to_vec(),
                     GlassTarget::ALL
                         .iter()
                         .position(|target| *target == state.target),

@@ -8,8 +8,8 @@ use cranpose::{
     DisposableEffect, LaunchedEffect, PlayerDisplayMode,
     prelude::{
         Alignment, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, CollectEvents, Color,
-        ContentFrame, ContentScale, GraphicsLayer, Modifier, MutableState, Text, composable, key,
-        rememberMutableStateOf, rememberPlayer, rememberPlayerWith,
+        ContentFrame, ContentScale, GraphicsLayer, Modifier, MutableState, State, Text, composable,
+        derivedStateOf, key, rememberMutableStateOf, rememberPlayer, rememberPlayerWith,
     },
     rememberCuesState, rememberPictureInPictureButtonState, rememberTracksState,
     request_player_display_mode,
@@ -28,15 +28,17 @@ use crate::{
     widgets::PillButton,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Window {
     requested: MutableState<bool>,
-    system: cranpose::PictureInPictureButtonState,
+    is_floating: State<bool>,
+    // Whether the system can float a player.
+    is_supported: bool,
 }
 
 impl Window {
     pub(super) fn active(self) -> bool {
-        self.requested.get() && self.system.is_in_picture_in_picture()
+        self.is_floating.get()
     }
 }
 
@@ -61,9 +63,13 @@ pub(super) fn rememberWindow(playback: Option<&BroadcastPlayback>) -> Window {
             {
                 drop(request_player_display_mode(PlayerDisplayMode::Normal));
             }
-        });
+        })
     });
-    Window { requested, system }
+    Window {
+        requested,
+        is_floating: derivedStateOf(move || requested.get() && system.is_in_picture_in_picture()),
+        is_supported: system.is_enabled(),
+    }
 }
 
 #[composable]
@@ -436,7 +442,7 @@ fn StreamFrame(
     if let Some(part) = &playback.current
         && !window.active()
     {
-        if window.system.is_enabled() && (part.video.is_some() || part.mime.starts_with("video/")) {
+        if window.is_supported && (part.video.is_some() || part.mime.starts_with("video/")) {
             PillButton(
                 "Picture in picture".into(),
                 palette.surface_elevated,
@@ -527,13 +533,9 @@ fn StreamFrame(
                         key(track.id, move || {
                             let media = track.clone();
                             let audio = master.clone();
-                            cranpose::prelude::Box(
-                                Modifier::empty().weight(1.0),
-                                cranpose::prelude::BoxSpec::new(),
-                                move || {
-                                    PublisherFrame(audio.clone(), media.clone(), window, palette);
-                                },
-                            );
+                            Box(Modifier::empty().weight(1.0), BoxSpec::new(), move || {
+                                PublisherFrame(audio.clone(), media.clone(), window, palette);
+                            });
                         });
                     }
                 },

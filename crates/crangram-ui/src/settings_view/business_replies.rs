@@ -20,7 +20,7 @@ pub(super) fn BusinessRepliesPage(vm: Handle<SettingsViewModel>, p: CrangramPale
         use crate::presentation::ReplyKind;
         let kind = rememberMutableStateOf(|| ReplyKind::Greeting);
         SegmentedChoice(
-            vec!["Greeting", "Away"],
+            vec!["Greeting".into(), "Away".into()],
             Some(usize::from(kind.get() == ReplyKind::Away)),
             p,
             move |i| {
@@ -211,7 +211,7 @@ fn TimingFields(editor: Handle<Editor>, hours: bool, p: CrangramPalette) {
         Hint("Days of inactivity before another greeting", p);
         let options = ReplyTiming::GREETING_DAYS;
         SegmentedChoice(
-            vec!["7", "14", "21", "28"],
+            ["7", "14", "21", "28"].map(Into::into).to_vec(),
             options.iter().position(|&n| n == days),
             p,
             move |i| {

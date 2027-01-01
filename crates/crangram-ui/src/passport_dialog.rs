@@ -219,9 +219,6 @@ fn PassportUnlockCard(
     Column(
         Modifier::empty()
             .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(14.0)
-            .padding(12.0)
             .test_tag("passport-unlock-card"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {

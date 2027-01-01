@@ -15,13 +15,13 @@ use cranpose::{
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Axis, BasicSecureTextField, BasicTextFieldDecorated,
-        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
+        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, Constraints,
         ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key, KeyEventType,
-        KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
-        PointerEventKind, RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter,
-        ScrollbarColors, ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text,
-        TextFieldLineLimits, TextFieldState, TextObfuscationMode, TextOptions, TextOverflow,
-        TextWithOptions, VerticalAlignment, composable, fade_in, fade_out, remember,
+        KeyboardActionHandler, KeyboardOptions, LayoutModifierMeasureResult, LinearArrangement,
+        Modifier, Point, PointerEventKind, RoundedCornerShape, Row, RowSpec, Scrollbar,
+        ScrollbarAdapter, ScrollbarColors, ScrollbarSpec, SecureTextFieldOptions, Size, State,
+        Stroke, Text, TextFieldLineLimits, TextFieldState, TextObfuscationMode, TextOptions,
+        TextOverflow, TextWithOptions, VerticalAlignment, composable, fade_in, fade_out, remember,
         rememberMutableStateOf, scale_in, scale_out,
     },
     text::FontWeight,
@@ -660,6 +660,23 @@ pub(crate) fn ConfirmActionRow(
 // A list at rest shows no scrollbar after this time.
 const SCROLLBAR_LINGERS: Duration = Duration::from_millis(900);
 
+// A card around a short scrolled column keeps the height of the column: the strip of the scrollbar
+// follows it.
+fn as_tall_as(list: &ScrollbarAdapter, modifier: Modifier) -> Modifier {
+    let ScrollbarAdapter::Scroll(scroll) = list.clone() else {
+        return modifier.fill_max_height();
+    };
+    modifier.layout(move |_, strip, constraints| {
+        let height = scroll.viewport_extent().min(constraints.max_height);
+        let placed = strip.measure(Constraints {
+            min_height: height,
+            max_height: height,
+            ..constraints
+        });
+        LayoutModifierMeasureResult::new(Size::new(placed.width(), height), 0.0, 0.0)
+    })
+}
+
 #[composable]
 pub(crate) fn CrangramVerticalScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
     state: S,
@@ -694,8 +711,7 @@ pub(crate) fn CrangramVerticalScrollbar<S: Into<ScrollbarAdapter> + Clone + Part
     });
     // A strip of 22 dp takes the pointer. The pill lies on its outer edge.
     Box(
-        modifier
-            .fill_max_height()
+        as_tall_as(&list, modifier)
             .padding_each(0.0, 6.0, 2.0, 6.0)
             .width(22.0),
         BoxSpec::new(),

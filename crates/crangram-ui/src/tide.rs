@@ -17,6 +17,7 @@ use cranpose::{
 use crate::{
     drop_seed::DropSeed,
     slosh::{Slosh, SloshFrame},
+    wake::Wake,
 };
 
 const RINGS: usize = 3;
@@ -186,6 +187,12 @@ struct Motion {
     glass_light: [f32; 3],
     surge_speed: f32,
     slosh: Slosh,
+    // It runs over the picture of the water, so it goes on while a list moves.
+    wake: Wake,
+    // The finger on the window, in dp, and whether a list took it. Such a finger only tells how far
+    // it moves the list.
+    finger: Option<Point>,
+    is_taken: bool,
     // A list moves, or the water in the glass still swings from it. The wallpaper holds still.
     is_held: bool,
     quiet_for: f32,
@@ -262,6 +269,7 @@ impl Motion {
     fn step(&mut self, seconds: f32) {
         follow_light(&mut self.glass_light, self.light_target, seconds);
         self.slosh.step(seconds);
+        self.wake.step(seconds);
         self.quiet_for += seconds;
         if self.is_held {
             self.is_held = self.slosh.is_moving();
@@ -307,6 +315,7 @@ impl Motion {
         if self.is_held
             || light_moves
             || self.slosh.is_moving()
+            || !self.wake.is_still()
             || frame.surge.abs() > 0.0004
             || self.surge_speed.abs() > 0.004
             || frame.rings.iter().any(Ring::is_alive)
@@ -349,6 +358,7 @@ pub(crate) enum Splash {
 pub(crate) struct Tide {
     frame: MutableState<TideFrame>,
     glass: MutableState<GlassFrame>,
+    wake: MutableState<Wake>,
     pace: MutableState<Pace>,
     motion: Rc<RefCell<Motion>>,
     size: Rc<Cell<Size>>,
@@ -367,6 +377,11 @@ impl Tide {
 
     pub(crate) fn glass(&self) -> GlassFrame {
         self.glass.get()
+    }
+
+    /// The waves behind the fingers.
+    pub(crate) fn wake(&self) -> Wake {
+        self.wake.get()
     }
 
     /// How the glass near the pointer of `frame` leans to it.
@@ -416,6 +431,32 @@ impl Tide {
         });
     }
 
+    // A finger that drags a list goes `amount` dp along `axis`.
+    fn drag(&self, axis: Axis, amount: f32) {
+        let side = self.side();
+        self.nudge(|motion| {
+            let Some(finger) = motion.finger.as_mut().filter(|_| motion.is_taken) else {
+                return;
+            };
+            match axis {
+                Axis::Horizontal => finger.x += amount,
+                Axis::Vertical => finger.y += amount,
+            }
+            motion
+                .wake
+                .follow(Point::new(finger.x / side, finger.y / side));
+        });
+    }
+
+    fn let_go(&self) {
+        self.motion.borrow_mut().finger = None;
+    }
+
+    fn side(&self) -> f32 {
+        let size = self.size.get();
+        size.width.min(size.height).max(1.0)
+    }
+
     // A tap that no button took changes the square under it.
     fn follow_tap(&self, event: &PointerEvent) {
         let mut motion = self.motion.borrow_mut();
@@ -460,16 +501,22 @@ impl Tide {
             event.position.y / size.height.max(1.0),
         );
         let pressed = event.buttons != PointerButtons::NONE;
+        let side = self.side();
+        let on_water = Point::new(event.position.x / side, event.position.y / side);
         match event.kind {
             PointerEventKind::Down => self.nudge(|motion| {
                 motion.stir(0.1);
-                motion.drop_ring(at, 0.4);
+                motion.finger = Some(event.position);
+                motion.is_taken = false;
+                motion.wake.touch(on_water);
                 motion.light_target = [at.x, at.y, 1.0];
                 motion.light_from(at);
             }),
             PointerEventKind::Move | PointerEventKind::Enter => self.nudge(|motion| {
                 let held = pressed || motion.light_target[2] > 0.9;
                 if held {
+                    motion.finger = Some(event.position);
+                    motion.wake.follow(on_water);
                     motion.surge_speed += (at.y - motion.light_target[1]) * 0.5;
                 }
                 motion.quiet_for = 0.0;
@@ -486,7 +533,11 @@ impl Tide {
                     PointerSource::Mouse if event.kind == PointerEventKind::Up => HOVER_LIGHT,
                     _ => 0.0,
                 };
-                self.nudge(|motion| motion.light_target[2] = rest);
+                self.nudge(|motion| {
+                    motion.light_target[2] = rest;
+                    motion.is_taken = event.kind != PointerEventKind::Up;
+                    motion.finger = motion.finger.filter(|_| motion.is_taken);
+                });
             }
             _ => {}
         }
@@ -518,14 +569,17 @@ impl Tide {
     }
 
     fn publish(&self) {
-        let (frame, glass) = {
+        let (frame, glass, wake) = {
             let motion = self.motion.borrow();
             let glass = GlassFrame {
                 slosh: motion.slosh.frame(),
                 light: motion.glass_light,
             };
-            (motion.frame, glass)
+            (motion.frame, glass, motion.wake)
         };
+        if self.wake.get_non_reactive() != wake {
+            self.wake.set(wake);
+        }
         if self.frame.get_non_reactive() != frame {
             self.frame.set(frame);
         }
@@ -549,10 +603,22 @@ impl Tide {
     }
 }
 
-// Tells the water in the glass how the lists inside move. It takes nothing from them.
+// Tells the water how the lists inside move. It takes nothing from them.
 struct Carried(Tide);
 
 impl NestedScrollConnection for Carried {
+    fn on_pre_scroll(&self, axis: Axis, available: f32, source: NestedScrollSource) -> f32 {
+        if source == NestedScrollSource::Drag {
+            self.0.drag(axis, available);
+        }
+        0.0
+    }
+
+    fn on_pre_fling(&self, _: Axis, _: f32) -> f32 {
+        self.0.let_go();
+        0.0
+    }
+
     fn on_post_scroll(&self, axis: Axis, consumed: f32, left: f32, _: NestedScrollSource) -> f32 {
         self.0.carry(axis, consumed + PUSH * left);
         0.0
@@ -580,10 +646,12 @@ pub(crate) fn local_tide() -> Option<Tide> {
 pub(crate) fn TideSurface(content: impl Fn() + Clone + 'static) {
     let frame = rememberMutableStateOf(TideFrame::default);
     let glass = rememberMutableStateOf(GlassFrame::default);
+    let wake = rememberMutableStateOf(Wake::default);
     let pace = rememberMutableStateOf(|| Pace::Resting);
     let tide = remember(|| Tide {
         frame,
         glass,
+        wake,
         pace,
         motion: Rc::new(RefCell::new(Motion::default())),
         size: Rc::new(Cell::new(Size::ZERO)),
@@ -591,15 +659,36 @@ pub(crate) fn TideSurface(content: impl Fn() + Clone + 'static) {
     .with(Tide::clone);
     TideClock(tide.clone());
 
-    let carried = remember(|| Rc::new(Carried(tide.clone()))).with(Rc::clone);
-    let pointer_tide = tide.clone();
-    let size = Rc::clone(&tide.size);
     Box(
         Modifier::empty()
             .fill_max_size()
-            .report_size(size)
+            .report_size(Rc::clone(&tide.size)),
+        BoxSpec::new(),
+        move || {
+            let content = content.clone();
+            CompositionLocalProvider(
+                [local_tide_slot().provides(Some(tide.clone()))],
+                move || MovesWater(content),
+            );
+        },
+    );
+}
+
+/// Lets fingers and lists on `content` move the water. A dialog does not pass on what happens in it,
+/// so a page needs one of its own.
+#[composable]
+pub(crate) fn MovesWater(content: impl Fn() + 'static) {
+    let content = Rc::new(content);
+    let Some(tide) = local_tide() else {
+        content();
+        return;
+    };
+    let carried = remember(|| Rc::new(Carried(tide.clone()))).with(Rc::clone);
+    Box(
+        Modifier::empty()
+            .fill_max_size()
             .pointer_input((), move |scope| {
-                let tide = pointer_tide.clone();
+                let tide = tide.clone();
                 async move {
                     scope
                         .await_pointer_event_scope(|events| async move {
@@ -612,13 +701,10 @@ pub(crate) fn TideSurface(content: impl Fn() + Clone + 'static) {
             }),
         BoxSpec::new(),
         move || {
-            let content = content.clone();
-            let carried = Rc::clone(&carried) as Rc<dyn NestedScrollConnection>;
-            CompositionLocalProvider(
-                [local_tide_slot().provides(Some(tide.clone()))],
-                move || {
-                    NestedScroll(carried, content);
-                },
+            let content = Rc::clone(&content);
+            NestedScroll(
+                Rc::clone(&carried) as Rc<dyn NestedScrollConnection>,
+                move || content(),
             );
         },
     );

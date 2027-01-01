@@ -12,7 +12,7 @@ use cranpose::{
         remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{DialogSpec, FlowRow, FlowSpec},
+    widgets::DialogSpec,
 };
 use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 use cranpose_services::unix_time_secs;
@@ -20,6 +20,8 @@ use cranpose_services::unix_time_secs;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{ChatInvitesViewModel, search_queries},
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, ConfirmActionRow, CrangramVerticalScrollbar, InputFieldSpec, PillButton,
@@ -348,26 +350,13 @@ fn CreateInviteSection(
                     .test_tag("invites-title-input"),
                 palette,
             );
-            PillButton(
-                if approval {
-                    "Admin Approval: Required"
-                } else {
-                    "Admin Approval: Off"
-                }
-                .to_owned(),
-                if approval {
-                    palette.accent_soft
-                } else {
-                    palette.surface
-                },
-                palette.accent_text,
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("invites-approval-toggle"),
-                move || {
-                    let next = !approval;
-                    request_needed.set(next);
-                    if next {
+            SwitchRow(
+                SwitchLabel::new("Admin approval", "invites-approval-toggle"),
+                approval,
+                palette,
+                move |is_needed| {
+                    request_needed.set(is_needed);
+                    if is_needed {
                         limit.set(LimitChoice::Unlimited);
                     }
                 },
@@ -377,64 +366,22 @@ fn CreateInviteSection(
                 Modifier::empty(),
                 text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
             );
-            FlowRow(
-                Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(6.0)
-                    .cross_axis_spacing(6.0),
-                move || {
-                    for choice in ExpiryChoice::ALL {
-                        let active = cur_expiry == choice;
-                        PillButton(
-                            choice.label().to_owned(),
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.surface
-                            },
-                            if active {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().test_tag(choice.tag()),
-                            move || expiry.set(choice),
-                        );
-                    }
-                },
-            );
+            let choices = ExpiryChoice::ALL
+                .map(|choice| (choice, Segment::tagged(choice.label(), choice.tag())));
+            ChoiceRow(choices.to_vec(), cur_expiry, palette, move |choice| {
+                expiry.set(choice)
+            });
             if !approval {
                 Text(
                     "Usage Limit",
                     Modifier::empty(),
                     text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
                 );
-                FlowRow(
-                    Modifier::empty().fill_max_width(),
-                    FlowSpec::new()
-                        .main_axis_spacing(6.0)
-                        .cross_axis_spacing(6.0),
-                    move || {
-                        for choice in LimitChoice::ALL {
-                            let active = cur_limit == choice;
-                            PillButton(
-                                choice.label().to_owned(),
-                                if active {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if active {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                Modifier::empty().test_tag(choice.tag()),
-                                move || limit.set(choice),
-                            );
-                        }
-                    },
-                );
+                let choices = LimitChoice::ALL
+                    .map(|choice| (choice, Segment::tagged(choice.label(), choice.tag())));
+                ChoiceRow(choices.to_vec(), cur_limit, palette, move |choice| {
+                    limit.set(choice)
+                });
             }
             PillButton(
                 if busy { "Creating…" } else { "Create Link" }.to_owned(),
