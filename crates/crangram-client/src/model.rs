@@ -3430,6 +3430,13 @@ pub enum ClientCommand {
         /// Room participant to pin or remove.
         peer: ChatId,
     },
+    /// Replace the selected publishers' video rendition without seeking the mixed audio.
+    SelectBroadcastQuality {
+        /// Playback visit owning the control.
+        generation: u64,
+        /// Requested quality of each publisher.
+        quality: crate::BroadcastQuality,
+    },
     /// Change a scaled broadcast's video feed without interrupting its audio.
     SelectBroadcastSource {
         /// Playback visit owning the control.

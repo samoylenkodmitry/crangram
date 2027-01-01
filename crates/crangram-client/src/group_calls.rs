@@ -440,9 +440,33 @@ pub struct BroadcastTile {
     pub video: Option<BroadcastVideo>,
 }
 
+/// Telegram's video renditions for separately published cameras and screens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BroadcastQuality {
+    /// Lowest bandwidth.
+    Low,
+    /// Intermediate quality.
+    Medium,
+    /// Best available video. Unified RTMP always uses this rendition.
+    #[default]
+    High,
+}
+
+impl BroadcastQuality {
+    pub(crate) const fn wire(self) -> i32 {
+        match self {
+            Self::Low => 0,
+            Self::Medium => 1,
+            Self::High => 2,
+        }
+    }
+}
+
 /// Optional video synchronized to a specific mixed audio segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BroadcastVideo {
+    /// Requested rendition of this specific video segment.
+    pub quality: BroadcastQuality,
     /// Unique request ID for replacing a track while its audio keeps playing.
     pub id: u64,
     /// Camera or screen selected for this part.
@@ -509,6 +533,8 @@ pub enum BroadcastIntent {
 pub struct BroadcastPlayback {
     /// Transport intent for this visit. A seek changes the generation but keeps this choice.
     pub intent: BroadcastIntent,
+    /// Quality requested from each selected publisher for the current visit.
+    pub quality: BroadcastQuality,
     /// A seek creates a new playback session.
     pub generation: u64,
     /// Camera, presentation or audio-only preference for this visit.

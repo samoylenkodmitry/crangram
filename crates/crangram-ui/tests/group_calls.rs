@@ -413,6 +413,7 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
     );
     snap.group_call.broadcast = Some(crangram_client::BroadcastPlayback {
         generation: 56,
+        quality: crangram_client::BroadcastQuality::High,
         intent: crangram_client::BroadcastIntent::Play,
         source: crangram_client::BroadcastSource::Auto,
         retry: None,
@@ -426,6 +427,7 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
         .find_by_tag("group-call-playback-status")
         .assert_exists();
     assert!(!robot.find_by_tag("group-call-refresh").exists());
+    assert!(!robot.find_by_tag("group-call-video-quality").exists());
     assert!(robot.find_by_tag("group-call-playback-toggle").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
@@ -447,12 +449,52 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
 
 #[cfg(feature = "video")]
 #[test]
+fn participant_quality_targets_the_active_stream_and_hides_for_audio_only() {
+    use crangram_client::{
+        BroadcastIntent, BroadcastPlayback, BroadcastQuality, BroadcastSource, GroupCallMediaMode,
+    };
+    let mut snap = broadcast();
+    let room = snap.group_call.room.as_mut().expect("room");
+    room.schedule_date = None;
+    room.joined = true;
+    room.media_mode = Some(GroupCallMediaMode::ParticipantStreams);
+    snap.group_call.broadcast = Some(BroadcastPlayback {
+        generation: 81,
+        quality: BroadcastQuality::High,
+        intent: BroadcastIntent::Pause,
+        source: BroadcastSource::Auto,
+        current: None,
+        next: None,
+        retry: None,
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    {
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snap.clone(), move |cmd| sink.borrow_mut().push(cmd));
+        assert!(robot.find_by_tag("group-call-quality-low").click());
+        robot.wait_for_motion();
+    }
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SelectBroadcastQuality {
+            generation: 81,
+            quality: BroadcastQuality::Low
+        }
+    )));
+    snap.group_call.broadcast.as_mut().expect("player").source = BroadcastSource::AudioOnly;
+    let mut robot = render(snap, |_| {});
+    assert!(!robot.find_by_tag("group-call-video-quality").exists());
+}
+
+#[cfg(feature = "video")]
+#[test]
 fn a_pending_broadcast_part_retries_once_after_the_protocol_delay() {
     use crangram_client::{BroadcastPlayback, BroadcastRetry};
     let mut snap = broadcast();
     snap.group_call.room.as_mut().expect("room").schedule_date = None;
     snap.group_call.broadcast = Some(BroadcastPlayback {
         generation: 10,
+        quality: crangram_client::BroadcastQuality::High,
         intent: crangram_client::BroadcastIntent::Play,
         source: crangram_client::BroadcastSource::Auto,
         current: None,

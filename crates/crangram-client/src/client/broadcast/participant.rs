@@ -47,6 +47,33 @@ pub(in crate::client) fn toggle_publisher(
     select_source(c, generation, BroadcastSource::Grid(next.into()));
 }
 
+pub(in crate::client) fn select_quality(
+    c: &mut TelegramClient,
+    generation: u64,
+    quality: crate::BroadcastQuality,
+) {
+    if !c.group_call.room.as_ref().is_some_and(separate) {
+        return;
+    }
+    let Some(state) = c
+        .group_call
+        .broadcast
+        .as_mut()
+        .filter(|p| p.generation == generation)
+    else {
+        return;
+    };
+    if state.quality == quality || state.source == BroadcastSource::AudioOnly {
+        return;
+    }
+    state.quality = quality;
+    // Late replies for the previous rendition cannot replace a newer selection.
+    // Keep decoded video visible while its replacement loads on the same audio clock.
+    c.broadcast.video.clear();
+    participants_changed(c);
+    c.mark_dirty_slices(DirtySlices::CALL);
+}
+
 pub(in crate::client) fn select_source(
     c: &mut TelegramClient,
     generation: u64,
@@ -122,6 +149,7 @@ pub(in crate::client) fn participants_changed(c: &mut TelegramClient) {
         return;
     };
     let call = room.call_ref;
+    let quality = state.quality;
     let pending = &mut c.broadcast.video;
     pending.retain(|job| {
         state
@@ -213,13 +241,16 @@ pub(in crate::client) fn participants_changed(c: &mut TelegramClient) {
                 *track = None;
                 continue;
             };
-            if track
-                .as_ref()
-                .is_some_and(|v| v.source == source && v.endpoint == endpoint)
+            if let Some(visible) = track.as_ref()
+                && visible.source == source
+                && visible.endpoint == endpoint
             {
-                continue;
+                if visible.quality == quality {
+                    continue;
+                }
+            } else {
+                *track = None;
             }
-            *track = None;
             if pending
                 .iter()
                 .any(|job| job.part_id == part.id && job.slot == slot)
@@ -239,7 +270,12 @@ pub(in crate::client) fn participants_changed(c: &mut TelegramClient) {
         }
     }
     for (id, at, channel) in requests {
-        send(c, dc, id, &segment::request(call, at, Some(channel)));
+        send(
+            c,
+            dc,
+            id,
+            &segment::request(call, at, Some((channel, quality))),
+        );
     }
 }
 
@@ -282,6 +318,7 @@ pub(super) fn receive(c: &mut TelegramClient, id: u64, body: &[u8]) -> bool {
         };
         *slot = Some(BroadcastVideo {
             id,
+            quality: state.quality,
             source: job.source,
             endpoint: job.endpoint,
             mime: video.mime,

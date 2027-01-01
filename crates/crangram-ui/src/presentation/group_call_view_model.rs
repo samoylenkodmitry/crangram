@@ -217,6 +217,19 @@ impl GroupCallViewModel {
     }
 
     #[cfg(feature = "video")]
+    pub(crate) fn on_broadcast_quality(
+        &self,
+        generation: u64,
+        quality: crangram_client::BroadcastQuality,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SelectBroadcastQuality {
+                generation,
+                quality,
+            });
+    }
+
+    #[cfg(feature = "video")]
     pub(crate) fn on_broadcast_source(
         &self,
         generation: u64,

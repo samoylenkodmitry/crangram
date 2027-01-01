@@ -15,7 +15,7 @@ const MAX_BYTES: i32 = 1024 * 1024;
 pub(super) fn request(
     call: GroupCallRef,
     at_ms: i64,
-    channel: Option<i32>,
+    video: Option<(i32, crate::BroadcastQuality)>,
 ) -> functions::upload::GetFile {
     functions::upload::GetFile {
         precise: false,
@@ -25,8 +25,8 @@ pub(super) fn request(
                 call: input_group_call(call),
                 time_ms: at_ms,
                 scale: 0,
-                video_channel: channel,
-                video_quality: channel.map(|_| 2),
+                video_channel: video.map(|(channel, _)| channel),
+                video_quality: video.map(|(_, quality)| quality.wire()),
             },
         )),
         offset: 0,
