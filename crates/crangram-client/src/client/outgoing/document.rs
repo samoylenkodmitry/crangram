@@ -12,7 +12,7 @@ use crate::{
     media::cloud_file,
     storage::{
         self,
-        outbox::document::{self, Document},
+        outbox::document::{self, Document, Kind},
     },
 };
 
@@ -22,9 +22,19 @@ pub(super) fn save(
     rows: &[ChatMessage],
     request: &SendMedia,
     digest: [u8; 32],
+    original: Option<&document::Original>,
 ) -> Result<bool, crate::ClientError> {
-    let InputMedia::UploadedDocument(media) = &request.media else {
-        return Ok(false);
+    let (input, kind) = match &request.media {
+        InputMedia::UploadedPhoto(photo) => (&photo.file, Kind::Photo),
+        InputMedia::UploadedDocument(media) => (
+            &media.file,
+            Kind::Document(if media.force_file {
+                AttachmentKind::File
+            } else {
+                AttachmentKind::Media
+            }),
+        ),
+        _ => return Ok(false),
     };
     if request.send_as.is_some()
         || request.noforwards
@@ -49,26 +59,15 @@ pub(super) fn save(
     {
         return Ok(false);
     }
-    let file_id = match &media.file {
+    let file_id = match input {
         InputFile::InputFile(file) => file.id,
         InputFile::Big(file) => file.id,
         _ => return Ok(false),
     };
-    let kind = if media.force_file {
-        AttachmentKind::File
-    } else {
-        AttachmentKind::Media
-    };
-    let Some((name, mime, _)) = row
-        .attachment
-        .as_ref()
-        .and_then(MessageAttachment::local_upload)
-    else {
+    let Some((name, mime, _)) = document::metadata(row, original) else {
         return Ok(false);
     };
-    if transfers::plain_document_media(media.file.clone(), kind, name.to_owned(), mime.to_owned())
-        != request.media
-    {
+    if rebuild_media(input.clone(), kind, name, mime) != request.media {
         return Ok(false);
     }
     document::save(
@@ -82,7 +81,63 @@ pub(super) fn save(
             silent: request.silent,
             digest,
         },
+        original,
     )
+}
+
+fn rebuild_media(input: InputFile, kind: Kind, name: &str, mime: &str) -> InputMedia {
+    match kind {
+        Kind::Photo => transfers::uploaded_photo(input, None),
+        Kind::Document(kind) => {
+            transfers::plain_document_media(input, kind, name.to_owned(), mime.to_owned())
+        }
+    }
+}
+
+// A restored local file becomes a normal media bubble only after Telegram confirms it.
+pub(super) fn confirmed(
+    attachment: &mut MessageAttachment,
+    caption: &str,
+    submission: Option<&super::Submission>,
+    bytes: Option<Vec<u8>>,
+    downloaded: bool,
+) {
+    let MessageAttachment::Document {
+        file_name,
+        mime_type,
+        size_bytes,
+        ..
+    } = attachment
+    else {
+        return;
+    };
+    let kind = match submission {
+        Some(super::Submission::RestoredDocument(file)) => file.kind,
+        Some(super::Submission::Upload(request, _)) => match &request.media {
+            InputMedia::UploadedPhoto(_) => Kind::Photo,
+            InputMedia::UploadedDocument(doc) if !doc.force_file => {
+                Kind::Document(AttachmentKind::Media)
+            }
+            _ => return,
+        },
+        _ => return,
+    };
+    match kind {
+        Kind::Photo => {
+            *attachment = MessageAttachment::Photo {
+                bytes: bytes.map(crate::SharedBytes::from),
+                width: 0,
+                height: 0,
+                caption: caption.to_owned(),
+                downloading: false,
+                spoiler: false,
+            };
+        }
+        Kind::Document(AttachmentKind::Media) if mime_type.starts_with("audio/") => {
+            *attachment = transfers::local_track(file_name, mime_type, *size_bytes, downloaded);
+        }
+        Kind::Document(_) => {}
+    }
 }
 
 pub(in crate::client) enum DocumentProblem {
@@ -170,11 +225,11 @@ pub(super) fn rebuild(
     else {
         return Err("The pending document is unavailable.".into());
     };
-    let media = transfers::plain_document_media(
+    let media = rebuild_media(
         cloud_file(file.file_id, file_name.to_owned(), bytes),
         file.kind,
-        file_name.to_owned(),
-        mime_type.to_owned(),
+        file_name,
+        mime_type,
     );
     let mut request = transfers::upload_request(
         c,

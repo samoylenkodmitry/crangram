@@ -800,6 +800,12 @@ pub enum AttachmentKind {
     File,
 }
 
+impl AttachmentKind {
+    pub(crate) fn sends_photo(self, mime: &str) -> bool {
+        self == Self::Media && matches!(mime, "image/jpeg" | "image/png" | "image/webp")
+    }
+}
+
 /// The specific message and optional selection addressed by a draft or uploaded file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentReply {

@@ -20,10 +20,33 @@ pub(crate) enum Stage {
     Submitted,
 }
 
+/// Keep the original upload name when the optimistic bubble has only a photo or track.
+pub(crate) struct Original {
+    pub(crate) name: String,
+    pub(crate) mime: String,
+    pub(crate) size: i64,
+}
+
+pub(crate) fn metadata<'a>(
+    row: &'a ChatMessage,
+    original: Option<&'a Original>,
+) -> Option<(&'a str, &'a str, i64)> {
+    if let Some(source) = original {
+        return Some((&source.name, &source.mime, source.size));
+    }
+    row.attachment.as_ref()?.local_upload()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Document(AttachmentKind),
+    Photo,
+}
+
 pub(crate) struct Document {
     pub(crate) stage: Stage,
     pub(crate) file_id: i64,
-    pub(crate) kind: AttachmentKind,
+    pub(crate) kind: Kind,
     pub(crate) silent: bool,
     pub(crate) digest: [u8; 32],
 }
@@ -49,17 +72,25 @@ pub(crate) fn save(
     target: DraftTarget,
     row: &ChatMessage,
     file: &Document,
+    original: Option<&Original>,
 ) -> Result<bool, ClientError> {
     let (Some(account), Some(attachment)) = (session.account_key(), row.attachment.as_ref()) else {
         return Ok(false);
     };
-    let Some((file_name, mime_type, size_bytes)) = attachment.local_upload() else {
+    let Some((file_name, mime_type, size_bytes)) = metadata(row, original) else {
         return Ok(false);
     };
-    let video = matches!(attachment, MessageAttachment::Video { .. });
-    if video && (file.kind != AttachmentKind::Media || !is_video(mime_type)) {
-        return Ok(false);
-    }
+    let format = match file.kind {
+        Kind::Photo if AttachmentKind::Media.sends_photo(mime_type) => PHOTO,
+        Kind::Photo => return Ok(false),
+        Kind::Document(kind) if matches!(attachment, MessageAttachment::Video { .. }) => {
+            if kind != AttachmentKind::Media || !is_video(mime_type) {
+                return Ok(false);
+            }
+            VIDEO
+        }
+        Kind::Document(kind) => u8::from(kind == AttachmentKind::File),
+    };
     let mut bytes = header(target, row)?;
     // Values 0 and 1 are the original submitted records. A truncated
     // partial upload must never be mistaken for a ready file.
@@ -73,11 +104,7 @@ pub(crate) fn save(
     }
     bytes.extend_from_slice(&file.file_id.to_le_bytes());
     // Preserve both original document encodings. Older clients reject the new kind.
-    bytes.push(if video {
-        VIDEO
-    } else {
-        u8::from(file.kind == AttachmentKind::File)
-    });
+    bytes.push(format);
     bytes.extend_from_slice(&file.digest);
     bytes.extend_from_slice(&size_bytes.to_le_bytes());
     for field in [file_name, mime_type, &row.text] {
@@ -97,6 +124,7 @@ pub(crate) fn save(
 }
 
 const VIDEO: u8 = 2;
+const PHOTO: u8 = 3;
 
 fn is_video(mime: &str) -> bool {
     mime == "image/gif" || mime.starts_with("video/")
@@ -115,8 +143,9 @@ pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content),
     let file_id = input.i64()?;
     let format = input.u8()?;
     let kind = match format {
-        0 | VIDEO => AttachmentKind::Media,
-        1 => AttachmentKind::File,
+        0 | VIDEO => Kind::Document(AttachmentKind::Media),
+        1 => Kind::Document(AttachmentKind::File),
+        PHOTO => Kind::Photo,
         _ => return Err(ClientError::InvalidState("invalid upload kind")),
     };
     let digest = input.fixed()?;
@@ -137,6 +166,9 @@ pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content),
         {
             return Err(ClientError::InvalidState("invalid upload progress"));
         }
+    }
+    if format == PHOTO && !AttachmentKind::Media.sends_photo(&mime_type) {
+        return Err(ClientError::InvalidState("invalid photo upload type"));
     }
     let attachment = if format == VIDEO {
         if !is_video(&mime_type) {

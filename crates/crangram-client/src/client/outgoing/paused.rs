@@ -4,27 +4,34 @@ use crangram_tl::TlSerialize;
 
 use super::{DraftTarget, OutgoingState, TelegramClient};
 use crate::{
-    ChatMessage, DirtySlices, MessageAttachment, SendDeliveryMode,
+    ChatMessage, DirtySlices, SendDeliveryMode,
     client::send_as,
     media::{NewUpload, UploadPayload},
-    storage::outbox::document::{self, Document, Stage},
+    storage::outbox::document::{self, Document, Kind, Stage},
 };
 
 pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
-    let Some((
+    let Some((payload, position)) = c.media.upload_position(job_id) else {
+        return;
+    };
+    let (chat, random_id, reply_to, kind) = match payload {
         UploadPayload::CloudDocument {
             chat,
-            kind,
             random_id,
             reply_to,
+            kind,
             ttl_seconds: None,
             is_round_video: false,
             ..
-        },
-        position,
-    )) = c.media.upload_position(job_id)
-    else {
-        return;
+        } => (chat, random_id, reply_to, Kind::Document(*kind)),
+        UploadPayload::CloudPhoto {
+            chat,
+            random_id,
+            reply_to,
+            ttl_seconds: None,
+            ..
+        } => (chat, random_id, reply_to, Kind::Photo),
+        _ => return,
     };
     let Some(pending) = c
         .pending_random_ids
@@ -37,6 +44,7 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
         delivery,
         digest: Some(digest),
         checkpointed,
+        ref original,
     } = pending.state
     else {
         return;
@@ -58,11 +66,7 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
             || delivery.schedule_date().is_some()
             || row.protected
             || row.ttl_seconds > 0
-            || row
-                .attachment
-                .as_ref()
-                .and_then(MessageAttachment::local_upload)
-                .is_none()
+            || document::metadata(row, original.as_deref()).is_none()
             || send_as::input_peer_for(c, *chat).is_some()
             || reply_to.as_ref().map(TlSerialize::to_bytes)
                 != target
@@ -77,11 +81,11 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
             acknowledged: position.acknowledged,
         },
         file_id: position.file_id,
-        kind: *kind,
+        kind,
         digest,
         silent: delivery == SendDeliveryMode::Silent,
     };
-    match document::save(&c.session, target, row, &file) {
+    match document::save(&c.session, target, row, &file, original.as_deref()) {
         Ok(true) if !checkpointed => {
             if let Some(pending) = c.pending_random_ids.get_mut(random_id)
                 && let OutgoingState::Uploading { checkpointed, .. } = &mut pending.state
@@ -116,26 +120,31 @@ pub(super) fn resume(
     if send_as::input_peer_for(c, target.chat).is_some() {
         return Err("Select the original sender to resume this upload.");
     }
-    let Some((file_name, mime_type, _)) = row
-        .attachment
-        .as_ref()
-        .and_then(MessageAttachment::local_upload)
-    else {
+    let Some((file_name, mime_type, _)) = document::metadata(row, None) else {
         return Err("The pending document is unavailable.");
     };
     Ok(NewUpload {
         file_name: file_name.to_owned(),
         bytes,
-        payload: UploadPayload::CloudDocument {
-            kind: file.kind,
-            chat: target.chat,
-            file_name: file_name.to_owned(),
-            mime_type: mime_type.to_owned(),
-            caption: row.text.clone(),
-            reply_to: target.reply_header(row.reply_to_id),
-            random_id: row.id,
-            ttl_seconds: None,
-            is_round_video: false,
+        payload: match file.kind {
+            Kind::Photo => UploadPayload::CloudPhoto {
+                chat: target.chat,
+                caption: row.text.clone(),
+                reply_to: target.reply_header(row.reply_to_id),
+                random_id: row.id,
+                ttl_seconds: None,
+            },
+            Kind::Document(kind) => UploadPayload::CloudDocument {
+                kind,
+                chat: target.chat,
+                file_name: file_name.to_owned(),
+                mime_type: mime_type.to_owned(),
+                caption: row.text.clone(),
+                reply_to: target.reply_header(row.reply_to_id),
+                random_id: row.id,
+                ttl_seconds: None,
+                is_round_video: false,
+            },
         },
     })
 }
