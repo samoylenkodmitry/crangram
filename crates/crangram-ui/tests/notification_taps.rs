@@ -198,12 +198,22 @@ fn a_native_reply_for_another_account_requires_a_named_switch_even_when_offline(
 #[derive(Default)]
 struct Alerts {
     requested: AtomicBool,
+    opened: AtomicBool,
     granted: AtomicBool,
 }
 
 impl Notifier for Alerts {
     fn request_permission(&self) {
         self.requested.store(true, Ordering::Relaxed);
+    }
+
+    fn supports_settings(&self) -> bool {
+        true
+    }
+
+    fn open_settings(&self) -> bool {
+        self.opened.store(true, Ordering::Relaxed);
+        true
     }
 
     fn allowed(&self) -> bool {
@@ -244,16 +254,28 @@ fn settings_request_is_explicit_and_tracks_the_platform_answer() {
     assert!(robot.find_by_text("Allow notifications").click());
     robot.wait_for_motion();
     assert!(alerts.requested.load(Ordering::Relaxed));
+    publish_notification_permission();
+    robot.wait_for_motion();
+    assert!(!alerts.opened.load(Ordering::Relaxed));
+    scroll::scroll_to(&mut robot, "settings-open-notifications", 600.0);
+    assert!(robot.find_by_text("Open notification settings").click());
+    robot.wait_for_motion();
+    assert!(alerts.opened.load(Ordering::Relaxed));
+    assert_eq!(permissions.borrow().as_slice(), [false]);
     assert!(!robot.find_by_text("Local only").exists());
     alerts.granted.store(true, Ordering::Relaxed);
     publish_notification_permission();
     robot.wait_for_motion();
     robot.find_by_text("Local only").assert_exists();
     assert!(!robot.find_by_text("Allow notifications").exists());
+    assert!(!robot.find_by_text("Open notification settings").exists());
     alerts.granted.store(false, Ordering::Relaxed);
     publish_notification_permission();
     robot.wait_for_motion();
     robot.find_by_text("Allow notifications").assert_exists();
+    robot
+        .find_by_text("Open notification settings")
+        .assert_exists();
     assert_eq!(permissions.borrow().as_slice(), [false, true, false]);
 }
 
