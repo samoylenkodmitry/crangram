@@ -36,7 +36,7 @@ pub(super) fn EphemeralNote(
     let item = remember(|| MediaItem::from_bytes(bytes.to_arc(), viewer.mime_type.clone()))
         .with(Clone::clone);
     let waveform = remember(|| Rc::<[f32]>::from(viewer.waveform.as_slice())).with(Rc::clone);
-    let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Secondary));
+    let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Private));
     PlayMedia(player.clone(), item, MediaPlayback::Once);
     let state = rememberPlayerState(&player).value();
     LaunchedEffect((player.id(), state), async move |_| {

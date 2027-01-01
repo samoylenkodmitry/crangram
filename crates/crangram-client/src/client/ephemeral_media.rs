@@ -365,6 +365,12 @@ pub(crate) fn handle_open(c: &mut TelegramClient, chat: ChatId, message_id: i64)
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA));
 }
 
+pub(super) fn owns_playback(c: &TelegramClient) -> bool {
+    c.active_ephemeral
+        .as_ref()
+        .is_some_and(|session| session.viewer.owns_playback())
+}
+
 pub(crate) fn on_media_loaded(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -418,7 +424,16 @@ pub(crate) fn on_media_loaded(
             PendingRpc::ReadEphemeralMediaContents { chat, message_id },
         );
     }
-    DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA)
+    let mut dirty = DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA);
+    if owns_playback(c) {
+        // Keep a draft, but never record the note or mix it with the draft preview.
+        super::voice_recorder::handle_pause(c);
+        if c.voice_player.state().is_some() {
+            c.voice_player.pause_for_private_note(&mut c.audio);
+            dirty = dirty.union(DirtySlices::DISCUSSION);
+        }
+    }
+    dirty
 }
 
 pub(crate) fn on_media_failed(

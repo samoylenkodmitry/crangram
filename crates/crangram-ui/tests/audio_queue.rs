@@ -217,6 +217,79 @@ fn check_long_queue() {
     robot.wait_for_motion();
 }
 
+#[cfg(feature = "video")]
+#[test]
+fn a_private_note_takes_over_only_when_ready_and_keeps_the_music_queue() {
+    use crangram_client::{
+        EphemeralMediaKind, EphemeralMediaMode, EphemeralMediaViewer, SharedBytes,
+    };
+    use cranpose_services::current_media_item;
+
+    let _session = MEDIA_SESSION.lock().expect("system media session");
+    ready_player::install();
+    let mut snap = conversation();
+    snap.active_chat = Some(CHAT);
+    snap.active_messages = vec![audio_msg(17, "Harbor"), audio_msg(18, "Sunrise")];
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    assert!(robot.find_by_text("Harbor").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("audio-bar-queue-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("audio-bar-repeat-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("audio-queue-close").click());
+    robot.wait_for_motion();
+
+    let mut note = EphemeralMediaViewer {
+        chat: CHAT,
+        message_id: 22,
+        sender_name: "Alice".into(),
+        kind: EphemeralMediaKind::VoiceNote,
+        mode: EphemeralMediaMode::ViewOnce,
+        loading: true,
+        error: None,
+        media_bytes: None,
+        mime_type: "audio/ogg".into(),
+        duration_secs: 9,
+        waveform: Vec::new(),
+        remaining_secs: None,
+        caption: String::new(),
+        playback_progress: 0.0,
+    };
+    snap.ephemeral_viewer = Some(note.clone());
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    session::check_track("Harbor");
+
+    note.loading = false;
+    note.media_bytes = Some(SharedBytes::from(vec![1, 2, 3]));
+    snap.ephemeral_viewer = Some(note);
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("ephemeral-viewer-playback")
+        .assert_exists();
+    assert!(!robot.find_by_tag("global-audio-bar").exists());
+    assert!(current_media_item().is_none());
+    publish_media_command(MediaCommand::Next);
+    robot.wait_for_idle();
+    assert!(current_media_item().is_none());
+
+    snap.ephemeral_viewer = None;
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("global-audio-bar").exists());
+    assert!(robot.find_by_text("Harbor").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("audio-bar-queue-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Queue (2)").assert_exists();
+    robot.find_by_text("Repeat: All").assert_exists();
+}
+
 #[test]
 fn a_protection_change_revokes_both_save_buttons_without_stopping_playback() {
     let _session = MEDIA_SESSION.lock().expect("system media session");

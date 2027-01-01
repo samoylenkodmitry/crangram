@@ -123,6 +123,9 @@ pub(in crate::client) fn play(
     stream: crate::MediaStream,
     duration_secs: i32,
 ) {
+    if crate::client::ephemeral_media::owns_playback(c) {
+        return stream.fail("Close the private note to play music.");
+    }
     if c.voice_player.state().is_some() {
         c.voice_player.stop(&mut c.audio);
         c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));

@@ -7,7 +7,7 @@ use coroflow::{
     combine3,
 };
 use crangram_client::{
-    AudioQueueState, AudioQueueTrack, AudioStepTrigger, MediaStream,
+    AudioQueueState, AudioQueueTrack, AudioStepTrigger, EphemeralMediaViewer, MediaStream,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
     persist_account_queue, restore_account_queue,
     storage::{OGG_MIME, playable_mime},
@@ -321,6 +321,24 @@ impl MediaPlayerViewModel {
                 .await;
         });
 
+        let viewer = telegram.ephemeral_viewer();
+        let playback = state.clone();
+        scope.launch(async move {
+            viewer
+                .map(|item| {
+                    item.as_ref()
+                        .is_some_and(EphemeralMediaViewer::owns_playback)
+                })
+                .distinct_until_changed()
+                .collect(move |active| {
+                    if active {
+                        // Dispose the public player and cancel any pending seek. Keep the playlist.
+                        playback.set(playback.value().into_voice(None));
+                    }
+                })
+                .await;
+        });
+
         let pending = state.clone();
         let waiting = state.as_state_flow();
         let updates = telegram.clone();
@@ -349,7 +367,13 @@ impl MediaPlayerViewModel {
                         return;
                     };
                     let mut next = pending.value();
-                    if next.pending != Some(request) {
+                    if next.pending != Some(request)
+                        || updates
+                            .ephemeral_viewer()
+                            .value()
+                            .as_ref()
+                            .is_some_and(EphemeralMediaViewer::owns_playback)
+                    {
                         return;
                     }
                     next.pending = None;
@@ -390,6 +414,15 @@ impl MediaPlayerViewModel {
         self.telegram.active_chat()
     }
 
+    // A transport event can arrive before the public player leaves composition.
+    fn private_playback(&self) -> bool {
+        self.telegram
+            .ephemeral_viewer()
+            .value()
+            .as_ref()
+            .is_some_and(EphemeralMediaViewer::owns_playback)
+    }
+
     pub(crate) fn state(&self) -> StateFlow<MediaPlaybackState> {
         self.state.as_state_flow()
     }
@@ -418,6 +451,9 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_linked_playback(&self, chat: ChatId, message: i64, at: Duration) {
+        if self.private_playback() {
+            return;
+        }
         let page = self.telegram.messages().value();
         if page.source != Some(chat)
             || page.jump_target_message_id != Some(message)
@@ -474,6 +510,9 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_timestamp(&self, target: MediaTarget, position: Duration) {
+        if self.private_playback() {
+            return;
+        }
         if target.duration.is_some_and(|end| position >= end) {
             return;
         }
@@ -537,6 +576,9 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_play_video(&self, req: VideoPlayRequest) {
+        if self.private_playback() {
+            return;
+        }
         if req.is_gif && !req.downloaded {
             // The inline player joins this transfer when the client publishes its progress.
             self.download(req.chat, req.message_id);
@@ -574,6 +616,9 @@ impl MediaPlayerViewModel {
     }
 
     fn open_video(&self, req: VideoPlayRequest, position: Option<Duration>) {
+        if self.private_playback() {
+            return;
+        }
         let stream = self.stream(req.chat, req.message_id, req.size_bytes);
         let key = (req.chat, req.message_id, stream.size(), req.duration_secs);
         let start = position
@@ -736,6 +781,9 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_play_audio(&self, req: AudioPlayRequest) {
+        if self.private_playback() {
+            return;
+        }
         let (chat, message_id) = (req.chat, req.message_id);
         let mut next = self.state.value();
         next.pending = None;
@@ -830,6 +878,9 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_audio_next(&self, trigger: AudioStepTrigger) {
+        if self.private_playback() {
+            return;
+        }
         let mut next = self.state.value();
         let Some(track) = next.audio_queue.step_next(trigger).cloned() else {
             if trigger == AudioStepTrigger::AutoEnd {
@@ -843,6 +894,9 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_audio_previous(&self) {
+        if self.private_playback() {
+            return;
+        }
         let mut next = self.state.value();
         let Some(track) = next.audio_queue.step_previous().cloned() else {
             return;
@@ -879,6 +933,9 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_select_queue_track(&self, chat: ChatId, id: i64) {
+        if self.private_playback() {
+            return;
+        }
         let mut next = self.state.value();
         let Some(index) = next.audio_queue.index_of(chat, id) else {
             return;

@@ -149,7 +149,10 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
 
 pub(crate) fn handle_start(c: &mut TelegramClient) {
     // A repeated press must never replace an active or paused recording.
-    if c.voice_recorder.phase.is_active() || !c.app_lock.visible() {
+    if c.voice_recorder.phase.is_active()
+        || !c.app_lock.visible()
+        || super::ephemeral_media::owns_playback(c)
+    {
         return;
     }
     if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
@@ -214,6 +217,7 @@ pub(crate) fn handle_pause(c: &mut TelegramClient) {
 
 pub(crate) fn handle_resume(c: &mut TelegramClient) {
     if !c.app_lock.visible()
+        || super::ephemeral_media::owns_playback(c)
         || !matches!(
             c.voice_recorder.phase,
             VoiceRecordingPhase::Paused | VoiceRecordingPhase::PreviewPlaying
@@ -246,6 +250,9 @@ pub(crate) fn handle_resume(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_toggle_preview(c: &mut TelegramClient) {
+    if super::ephemeral_media::owns_playback(c) {
+        return;
+    }
     if c.voice_recorder.phase == VoiceRecordingPhase::PreviewPlaying {
         handle_pause(c);
         return;
