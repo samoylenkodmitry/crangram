@@ -2708,6 +2708,8 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Reclaim temporary memory in response to a platform pressure signal.
+    TrimMemory(cranpose_services::MemoryPressure),
     /// Cranpose reported a change to granted OS notification access.
     NotificationPermissionGranted,
     /// The app lost foreground access. Interrupt private work without sending anything.

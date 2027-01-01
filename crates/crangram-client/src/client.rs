@@ -289,6 +289,7 @@ pub(crate) enum PendingRpc {
         mode: DialogPageMode,
     },
     GetPeerDialogs,
+    NotificationPeer(crate::NotificationLink),
     DialogMark(dialog_mark::Request),
     SaveDraft(draft_target::Write),
     GetDialogFilters,
@@ -2476,6 +2477,7 @@ impl TelegramClient {
                 sync::maybe_register_push(self);
             }
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
+            ClientCommand::TrimMemory(level) => data_usage::trim(self, level),
             ClientCommand::Interrupted => {
                 if self.mini_apps.age_check != crate::AgeCheck::Closed {
                     age_check::cancel(self);
@@ -5164,6 +5166,7 @@ impl TelegramClient {
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::DialogMark(request) => request.on_result(self, body),
             PendingRpc::SaveDraft(write) => write.on_result(self, body),
+            PendingRpc::NotificationPeer(link) => notifications::peer(self, link, Some(body)),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::ToggleDialogFilterTags(visibility) => {
@@ -6699,6 +6702,10 @@ impl TelegramClient {
             }
             PendingRpc::DialogMark(request) => {
                 request.fail(self);
+                return;
+            }
+            PendingRpc::NotificationPeer(link) => {
+                notifications::peer(self, link, None);
                 return;
             }
             PendingRpc::GetPeerDialogs | PendingRpc::GetChannelParticipants { .. } => {

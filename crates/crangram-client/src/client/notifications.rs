@@ -84,6 +84,7 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
     if !c.app_lock.admits_content() {
         return;
     }
+    c.pending_notification = None;
     let target_account = link.account_key();
     let matches_active = matches!(c.auth_stage, AuthStage::Authorized)
         && c.session.user_id == Some(link.owner)
@@ -124,15 +125,72 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
             || !matches!(c.connection, ConnectionStatus::Connected)
         {
             c.pending_notification = Some(link);
+        } else if let Some(peer) = c.input_peer_for(chat).filter(|_| match chat {
+            ChatId::User(id) => c.session.user_id == Some(id) || c.access_hash_for(chat) != 0,
+            ChatId::Group(id) => c.chats.get(&id).is_some_and(|g| !g.is_channel),
+            ChatId::Channel(_) => true,
+            ChatId::Secret(_) => false,
+        }) {
+            c.pending_notification = Some(link);
+            if c.pending_rpcs.values().any(
+                |rpc| matches!(rpc,super::PendingRpc::NotificationPeer(pending) if *pending==link),
+            ) {
+                return;
+            }
+            let query = functions::messages::GetPeerDialogs {
+                peers: vec![enums::InputDialogPeer::InputDialogPeer(
+                    types::InputDialogPeer { peer },
+                )],
+            };
+            if super::tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
+                &query,
+                super::PendingRpc::NotificationPeer(link),
+            )
+            .is_err()
+            {
+                unavailable(c);
+            }
         } else {
-            c.status_banner = Some("This conversation is unavailable".into());
-            c.mark_dirty_slices(DirtySlices::BANNER);
+            unavailable(c);
         }
         return;
     }
     chat_info::handle_close_chat_info(c);
     scheduled::close(c);
     social::open_destination(c, chat, destination);
+}
+
+fn unavailable(c: &mut TelegramClient) {
+    c.pending_notification = None;
+    c.status_banner = Some("This conversation is unavailable".into());
+    c.mark_dirty_slices(DirtySlices::BANNER);
+}
+
+// A targeted read can restore a chat outside both initial pages. Do not follow
+// stale responses after a different tap, manual navigation or an account switch.
+pub(super) fn peer(c: &mut TelegramClient, link: NotificationLink, body: Option<&[u8]>) {
+    if c.pending_notification != Some(link)
+        || c.session.env != link.environment
+        || c.session.user_id != Some(link.owner)
+    {
+        return;
+    }
+    c.pending_notification = None;
+    let (Target::Message { chat, .. }, Some(bytes)) = (link.target, body) else {
+        return unavailable(c);
+    };
+    sync::on_peer_dialogs(c, bytes);
+    if c.dialogs
+        .get(&chat.stable_key())
+        .is_some_and(|dialog| dialog.id == chat)
+        && (!matches!(chat, ChatId::Channel(_)) || c.access_hash_for(chat) != 0)
+    {
+        open(c, link);
+    } else {
+        unavailable(c);
+    }
 }
 
 pub(super) fn resume(c: &mut TelegramClient) {

@@ -2078,6 +2078,9 @@ pub(super) fn apply_peer_avatar(c: &mut TelegramClient, chat: ChatId, bytes: &Sh
 }
 
 pub(crate) fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
+    if c.avatar_cache.contains_key(&chat.stable_key()) {
+        return;
+    }
     let Some((cache_key, target)) = extract_peer_avatar_target(chat, &c.users, &c.chats) else {
         return;
     };

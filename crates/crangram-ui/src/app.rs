@@ -131,6 +131,16 @@ pub(crate) fn render_snapshot_preview(
 
 #[composable]
 fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays) {
+    cranpose::prelude::CollectEvents(
+        cranpose_services::rememberMemoryPressure(),
+        (),
+        move |level| {
+            services
+                .get()
+                .telegram
+                .dispatch(crangram_client::ClientCommand::TrimMemory(level));
+        },
+    );
     let _driver = viewModel((), move |scope| {
         AppDriver::start(scope, &services.get().telegram)
     });

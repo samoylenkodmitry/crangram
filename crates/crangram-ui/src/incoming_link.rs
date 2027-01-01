@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use cranpose::{
     prelude::{
-        CollectEvents, Column, ColumnSpec, LinearArrangement, Modifier, Text, TextWithOptions,
-        composable, key,
+        CollectEvents, Column, ColumnSpec, LinearArrangement, Modifier, ScrollState, Text,
+        composable, key, remember,
     },
     text::FontWeight,
 };
@@ -17,7 +17,7 @@ use crate::{
     list_actions::ActionDialog,
     presentation::{AppMessages, CallViewModel, IncomingLinkViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options},
+    widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier},
 };
 
 #[composable]
@@ -75,6 +75,7 @@ pub(crate) fn IncomingLinkSlot(
                     })
                     .unwrap_or_default()
             });
+            let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
             ActionDialog(Callback::new(move || vm.get().on_cancel()), move |place| {
                 let link = Arc::clone(&link);
                 let name = name.clone();
@@ -87,6 +88,7 @@ pub(crate) fn IncomingLinkSlot(
                         22.0,
                         palette,
                     )
+                    .vertical_scroll(scroll, false)
                     .padding(16.0),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                     move || {
@@ -95,17 +97,15 @@ pub(crate) fn IncomingLinkSlot(
                             Modifier::empty(),
                             text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
                         );
-                        TextWithOptions(
+                        Text(
                             link.target.detail.clone(),
-                            Modifier::empty(),
+                            Modifier::empty().test_tag("opened-link-detail"),
                             text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
-                            single_line_options(),
                         );
-                        TextWithOptions(
+                        Text(
                             format!("Account · {name}"),
-                            Modifier::empty(),
+                            Modifier::empty().test_tag("opened-link-account"),
                             text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
-                            single_line_options(),
                         );
                         let shown = Arc::clone(&link);
                         PillButtonEnabled(
