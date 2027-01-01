@@ -1711,6 +1711,70 @@ mod players {
     }
 
     #[test]
+    fn opening_a_progressive_gif_keeps_the_song_and_reuses_the_range_reader() {
+        install_players();
+        let gif_size = FILM_BYTES + 72;
+        let track_size = FILM_BYTES + 73;
+        let mut snapshot = loading(loading_gif(gif_size));
+        snapshot.active_messages.push(message_with_attachment(
+            TRACK,
+            MessageAttachment::Audio {
+                title: "Current song".into(),
+                performer: None,
+                mime_type: "audio/mpeg".into(),
+                duration_secs: 120,
+                size_bytes: track_size,
+                downloaded: false,
+                downloading: false,
+            },
+        ));
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&commands);
+        let mut robot = render(snapshot, move |command| seen.borrow_mut().push(command));
+        let (inline, role) = stream_player(gif_size).expect("inline player");
+        assert_eq!(role, AudioRole::Muted);
+        inline.set_playback_state(PlayerState::Ready);
+        inline.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("audio-card-46").click());
+        robot.wait_for_idle();
+        let (song, role) = stream_player(track_size).expect("music player");
+        assert_eq!(role, AudioRole::Primary);
+        song.set_playback_state(PlayerState::Ready);
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        robot.find_by_tag("video-player-modal").assert_exists();
+        let (viewer, role) = stream_player(gif_size).expect("full-screen player");
+        assert_eq!(role, AudioRole::Muted);
+        viewer.set_playback_state(PlayerState::Ready);
+        viewer.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(
+            robot
+                .shell_mut()
+                .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+        );
+        robot.wait_for_idle();
+        robot.find_by_tag("global-audio-bar").assert_exists();
+        assert!(player_of(track_size).is_none(), "song restarted");
+        let sent = commands.borrow();
+        assert_eq!(
+            sent.iter()
+                .filter(|cmd| matches!(cmd,
+                    ClientCommand::StreamMedia(stream) if stream.is_of(CHAT, FILM)
+                ))
+                .count(),
+            1
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::DownloadDocument { .. }))
+        );
+    }
+
+    #[test]
     fn a_tap_on_a_gif_brings_its_file_to_the_message() {
         install_players();
         let asked = Rc::new(Cell::new(false));

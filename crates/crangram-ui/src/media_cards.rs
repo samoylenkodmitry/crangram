@@ -487,19 +487,25 @@ pub(crate) fn VideoAttachment(
     } else {
         None
     };
-    let progressive = cfg!(feature = "video")
-        && loads
-        && !chat.is_secret()
-        && crangram_client::storage::gif_supports_ranges(&data.mime_type, data.size_bytes);
-    let inline_gif = data.is_gif
+    let progressive = loads && crate::media_player::gif_can_stream(&data);
+    let can_expand = data.is_gif && !veiled && (downloaded || (progressive && percent.is_some()));
+    // Keep the range reader with the card when its player moves to the viewer.
+    let clip = if data.is_gif
         && !veiled
         && (downloaded || progressive)
-        && !media_state
+        && crate::motion::is_gif_autoplay_allowed()
+        && !crate::motion::is_motion_reduced()
+    {
+        Some(crate::media_player::rememberGifSource(&data))
+    } else {
+        None
+    };
+    let inline_clip = clip.filter(|_| {
+        !media_state
             .active_video
             .as_ref()
             .is_some_and(|video| video.stream.is_of(chat, message_id))
-        && crate::motion::is_gif_autoplay_allowed()
-        && !crate::motion::is_motion_reduced();
+    });
     let badge = if data.is_round {
         format_duration(data.duration_secs.max(0) as u32)
     } else if data.is_gif {
@@ -540,12 +546,12 @@ pub(crate) fn VideoAttachment(
                     spoiler_revealed.set(true);
                     return;
                 }
-                if busy {
-                    return;
-                }
-                if inline_gif {
-                    media_vm.get().on_open_video_fullscreen(tap_req.clone());
-                } else {
+                let reader = clip.and_then(|source| source.get_non_reactive().reader());
+                if can_expand || reader.is_some() {
+                    media_vm
+                        .get()
+                        .on_open_video_fullscreen(tap_req.clone(), reader);
+                } else if !busy {
                     media_vm.get().on_play_video(tap_req.clone());
                 }
             }),
@@ -562,8 +568,8 @@ pub(crate) fn VideoAttachment(
                 );
                 return;
             }
-            if inline_gif {
-                InlineGifSurface(data.clone(), percent.is_some(), media_vm, palette);
+            if let Some(source) = inline_clip {
+                InlineGifSurface(data.clone(), source, percent.is_some(), media_vm, palette);
             } else if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
                 let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
                 let key = content_image_key(&prefix, &raw);
@@ -578,7 +584,7 @@ pub(crate) fn VideoAttachment(
                 );
             }
 
-            if !inline_gif {
+            if inline_clip.is_none() {
                 Box(
                     crate::glass::panel(
                         Modifier::empty().size_points(46.0, 46.0),

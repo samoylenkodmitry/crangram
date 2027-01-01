@@ -407,7 +407,13 @@ fn rememberVideoPlayback(
     captions_enabled: bool,
     media_vm: Handle<MediaPlayerViewModel>,
 ) -> VideoPlayback {
-    let player = rememberPlayer();
+    let player = cranpose::prelude::key(video.is_gif, || {
+        if video.is_gif {
+            rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted))
+        } else {
+            rememberPlayer()
+        }
+    });
     let item = rememberStreamItem(&video.stream, &video.mime_type);
     if video.is_gif {
         PlayMedia(player.clone(), item, MediaPlayback::Loop);
@@ -1144,20 +1150,52 @@ fn VideoPlayerModalBody(
 }
 
 #[derive(Clone, PartialEq)]
-enum GifSource {
+pub(crate) enum GifSource {
     Loading,
     Missing,
     Cached(SharedBytes),
     Stream(crangram_client::MediaStream),
 }
 
+impl GifSource {
+    pub(crate) fn reader(self) -> Option<crangram_client::MediaStream> {
+        if let Self::Stream(stream) = self {
+            Some(stream)
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) fn gif_can_stream(data: &crate::media_cards::VideoViewData) -> bool {
+    data.is_gif
+        && cfg!(feature = "video")
+        && !data.chat.is_secret()
+        && crangram_client::storage::gif_supports_ranges(&data.mime_type, data.size_bytes)
+}
+
+#[composable]
+pub(crate) fn rememberGifSource(
+    data: &crate::media_cards::VideoViewData,
+) -> cranpose::prelude::MutableState<GifSource> {
+    let identity = (
+        data.chat,
+        data.message_id,
+        data.size_bytes,
+        gif_can_stream(data),
+    );
+    rememberKeyed(identity, |_| mutableStateOf(GifSource::Loading))
+}
+
 #[composable]
 pub(crate) fn InlineGifSurface(
     data: crate::media_cards::VideoViewData,
+    clip: cranpose::prelude::MutableState<GifSource>,
     has_parts: bool,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let can_stream = gif_can_stream(&data);
     let crate::media_cards::VideoViewData {
         chat,
         message_id,
@@ -1166,13 +1204,9 @@ pub(crate) fn InlineGifSurface(
         ..
     } = data;
     let size = data.size_bytes;
-    let can_stream = cfg!(feature = "video")
-        && !chat.is_secret()
-        && crangram_client::storage::gif_supports_ranges(&data.mime_type, size);
     // A progress row can disappear before the message reports a completed file.
     // Keep a running MP4 reader through that transition. An image waits for all its bytes.
     let identity = (chat, message_id, size, can_stream);
-    let clip = rememberKeyed(identity, |_| mutableStateOf(GifSource::Loading));
     let ready = data.downloaded || (has_parts && can_stream);
     LaunchedEffect((identity, ready, data.downloaded), async move |_| {
         if !ready
