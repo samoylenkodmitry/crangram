@@ -39,6 +39,10 @@ pub enum CheckoutStatus {
     Unavailable,
     /// The validated form contains no payment credentials.
     Review(std::sync::Arc<InvoiceReview>),
+    /// Explicit review of a saved payment method for this order.
+    Saved(std::sync::Arc<SavedCheckout>),
+    /// Result for one submitted provider payment.
+    Provider(ProviderPayment),
     /// Verified one-time Stars invoice, before any authorization.
     StarsReview(std::sync::Arc<InvoiceReview>),
     /// The buyer must approve the displayed recipient and amount for this session.
@@ -135,8 +139,94 @@ pub struct InvoiceReview {
     pub provider_fields: Vec<ContactField>,
     /// Whether the seller needs to quote delivery.
     pub flexible: bool,
+    /// An identified provider offers at least one saved method for this one-time order.
+    pub has_saved_methods: bool,
     /// Last delivery quote for the unchanged form.
     pub quote: OrderQuote,
+}
+
+impl InvoiceReview {
+    /// Amount the buyer can confirm after validation and any shipping selection.
+    #[must_use]
+    pub fn saved_total(&self) -> Option<&str> {
+        if !self.has_saved_methods {
+            return None;
+        }
+        match &self.quote {
+            OrderQuote::Editing if self.fields.is_empty() && !self.flexible => Some(&self.subtotal),
+            OrderQuote::Validated if !self.flexible => Some(&self.subtotal),
+            OrderQuote::Options {
+                choices,
+                selected: Some(id),
+            } if self.flexible => choices
+                .iter()
+                .find(|choice| &choice.id == id)
+                .map(|choice| choice.total.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// Public view of a saved method selection. Telegram keeps the actual card data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedCheckout {
+    /// Order with the selected delivery option.
+    pub order: std::sync::Arc<InvoiceReview>,
+    /// Masked provider labels in the same order as this session's private method IDs.
+    pub methods: std::sync::Arc<[crate::SensitiveText]>,
+    /// Current decision or check.
+    pub step: SavedStep,
+}
+
+/// Each choice invalidates the previous confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedStep {
+    /// The buyer must select a method.
+    Choose,
+    /// Telegram is preparing two-step verification for this method.
+    Preparing(usize),
+    /// Only this step accepts an explicit Pay action.
+    Confirm(usize),
+    /// The action awaits Telegram's temporary authorization.
+    Authorizing(usize),
+    /// Nothing was charged. The buyer can choose again.
+    Failed(&'static str),
+}
+
+/// Status of a provider charge, independent of the dialog lifetime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderPayment {
+    /// The request has left the device.
+    Sending,
+    /// Telegram confirmed the payment.
+    Paid,
+    /// A further provider check is required. The link never counts as a receipt.
+    Verification(VerificationLink),
+    /// The request failed before payment or Telegram rejected it.
+    Rejected(&'static str),
+    /// Payment may have succeeded. Never retry automatically.
+    Unconfirmed,
+}
+
+/// An HTTPS verification link from Telegram. Debug output omits the entire URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerificationLink {
+    pub(crate) host: String,
+    pub(crate) url: crate::SensitiveText,
+}
+
+impl VerificationLink {
+    /// Domain to show before leaving the app.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Destination for the explicit browser action.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        self.url.as_str()
+    }
 }
 
 /// Validation progress. Editing invalidates the previous delivery estimate.

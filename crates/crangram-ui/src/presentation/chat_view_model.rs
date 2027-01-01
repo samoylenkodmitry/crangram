@@ -1839,6 +1839,25 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::EditOrder(session));
     }
 
+    pub(crate) fn on_review_saved_payment(&self, session: u64) {
+        self.telegram
+            .dispatch(ClientCommand::ReviewSavedPayment(session));
+    }
+
+    pub(crate) fn on_select_saved_payment(&self, session: u64, method: usize) {
+        self.telegram
+            .dispatch(ClientCommand::SelectSavedPayment { session, method });
+    }
+
+    pub(crate) fn on_confirm_saved_payment(
+        &self,
+        session: u64,
+        password: crangram_client::SensitiveText,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmSavedPayment { session, password });
+    }
+
     pub(crate) fn on_review_star_payment(&self, session: u64) {
         self.telegram
             .dispatch(ClientCommand::ReviewStarPayment(session));

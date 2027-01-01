@@ -5042,6 +5042,22 @@ pub enum ClientCommand {
     },
     /// Clear a quote before changing order information.
     EditOrder(u64),
+    /// Show the available masked payment methods for a validated order.
+    ReviewSavedPayment(u64),
+    /// Prepare a new confirmation for this payment method.
+    SelectSavedPayment {
+        /// Active selection session.
+        session: u64,
+        /// Position in the displayed list of masked labels.
+        method: usize,
+    },
+    /// Confirm the displayed price and payment method once.
+    ConfirmSavedPayment {
+        /// Fresh confirmation session for the chosen method.
+        session: u64,
+        /// Used only to compute the existing Telegram two-step check.
+        password: crate::SensitiveText,
+    },
     /// Show the final confirmation for a reviewed one-time Stars invoice.
     ReviewStarPayment(u64),
     /// Authorize the displayed Stars total for this confirmation session only.

@@ -1397,6 +1397,7 @@ pub(crate) enum PendingRpc {
     PaymentReceipt(u64),
     Giveaway(giveaway::Request),
     Checkout(u64),
+    SavedPayment(checkout::provider::Request),
     StarPayment {
         chat: ChatId,
         source: i64,
@@ -4171,6 +4172,13 @@ impl TelegramClient {
                 return private_text::submit(self, quote, text);
             }
             ClientCommand::ReviewInvoice { chat, source } => checkout::open(self, chat, source),
+            ClientCommand::ReviewSavedPayment(session) => checkout::provider::review(self, session),
+            ClientCommand::SelectSavedPayment { session, method } => {
+                checkout::provider::select(self, session, method)
+            }
+            ClientCommand::ConfirmSavedPayment { session, password } => {
+                checkout::provider::confirm(self, session, password)
+            }
             ClientCommand::ReviewStarPayment(session) => {
                 checkout::stars::review(self, session);
             }
@@ -6440,6 +6448,9 @@ impl TelegramClient {
             } => {
                 checkout::stars::receive(self, (chat, source), session, body, now_ms);
             }
+            PendingRpc::SavedPayment(request) => {
+                checkout::provider::receive(self, request, body, now_ms)
+            }
             PendingRpc::Checkout(seq) => checkout::receive(self, seq, body),
             PendingRpc::BotCallbackAnswer {
                 seq,
@@ -7817,6 +7828,10 @@ impl TelegramClient {
                 session,
             } => {
                 checkout::stars::failed(self, (chat, source), session, &error.message);
+                return;
+            }
+            PendingRpc::SavedPayment(request) => {
+                checkout::provider::failed(self, request, &error.message);
                 return;
             }
             PendingRpc::Checkout(seq) => {

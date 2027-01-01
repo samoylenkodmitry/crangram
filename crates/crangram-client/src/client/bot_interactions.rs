@@ -48,6 +48,8 @@ pub(crate) struct BotRuntimeStore {
     pub(crate) start_seq: u64,
     pub(crate) callback_seq: u64,
     pub(crate) checkout_seq: u64,
+    pub(crate) saved_form: Option<super::checkout::provider::Form>,
+    pub(crate) provider_payments: HashMap<(ChatId, i64), (u64, crate::ProviderPayment)>,
     pub(crate) stars_form: Option<i64>,
     pub(crate) star_payments: HashMap<(ChatId, i64), (u64, crate::StarPayment)>,
     pub(crate) checkout: Option<crate::Checkout>,
@@ -747,6 +749,7 @@ pub(crate) fn on_rpc_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     super::giveaway::leave(c);
     super::payment_receipt::failed(c, c.bot_store.receipt_seq);
+    super::checkout::provider::disconnected(c);
     super::checkout::stars::disconnected(c);
     super::checkout::failed(c, c.bot_store.checkout_seq, "OFFLINE");
     let had_work = c.bot_store.starting_bot
