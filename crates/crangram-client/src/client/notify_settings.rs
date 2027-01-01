@@ -92,6 +92,7 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     }
+    discard_pending_reactions(c);
     // A read that started before this edit cannot restore obsolete preferences.
     c.pending_rpcs
         .retain(|_, rpc| !matches!(rpc, PendingRpc::GetReactionsNotifySettings));
@@ -104,7 +105,7 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
         &mut c.link,
         &mut c.pending_rpcs,
         &functions::account::SetReactionsNotifySettings { settings },
-        PendingRpc::SetReactionsNotifySettings(Box::new(config)),
+        PendingRpc::SetReactionsNotifySettings,
     ) {
         c.notify_settings.reactions_busy = false;
         c.notify_settings.error = Some(reason);
@@ -114,17 +115,25 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
 
 fn apply_reactions(c: &mut TelegramClient, next: ReactionsNotifyConfig) {
     if c.notify_settings.reactions != next {
-        c.posted_alerts.reactions.forget(|_, _, _| true);
+        c.posted_alerts.reactions.forget_posted(|_, _, _| true);
         c.stories.clear_reaction_alerts();
     }
     super::ringtone_files::selected(c, &next.sound);
     c.notify_settings.reactions = next;
     c.notify_settings.reactions_loaded = true;
+    super::reaction_alerts::settings_ready(c);
+    super::stories::reactions::settings_ready(c);
+}
+
+fn discard_pending_reactions(c: &mut TelegramClient) {
+    c.posted_alerts.reactions.discard_waiting();
+    c.stories.pending_reactions.clear();
 }
 
 pub(crate) fn on_reactions_load_result(c: &mut TelegramClient, body: &[u8]) {
     c.notify_settings.reactions_loading = false;
     let Ok(raw) = types::ReactionsNotifySettings::from_bytes(body) else {
+        discard_pending_reactions(c);
         c.notify_settings.error =
             Some("Unexpected reaction alert settings reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -136,20 +145,21 @@ pub(crate) fn on_reactions_load_result(c: &mut TelegramClient, body: &[u8]) {
 }
 
 pub(crate) fn on_reactions_load_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+    discard_pending_reactions(c);
     c.notify_settings.reactions_loading = false;
     c.notify_settings.error = Some(format_rpc_error(err));
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(crate) fn on_reactions_update_result(
-    c: &mut TelegramClient,
-    fallback: ReactionsNotifyConfig,
-    body: &[u8],
-) {
+pub(crate) fn on_reactions_update_result(c: &mut TelegramClient, body: &[u8]) {
     c.notify_settings.reactions_busy = false;
-    let next = types::ReactionsNotifySettings::from_bytes(body)
-        .map_or(fallback, |raw| decode_reactions_settings(&raw));
-    apply_reactions(c, next);
+    let Ok(raw) = types::ReactionsNotifySettings::from_bytes(body) else {
+        c.notify_settings.error =
+            Some("Telegram did not confirm the reaction alert settings".into());
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    };
+    apply_reactions(c, decode_reactions_settings(&raw));
     c.notify_settings.error = None;
     c.notify_settings.status_message = Some("Reaction & poll vote alerts updated".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -915,6 +925,7 @@ pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     c.posted_alerts.waiting.clear();
+    discard_pending_reactions(c);
     let mut changed = false;
     for category in NotifyCategory::ALL {
         let slot = c.notify_settings.category_mut(category);

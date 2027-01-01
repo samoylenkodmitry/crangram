@@ -178,11 +178,11 @@ impl PostedAlerts {
             !matches!(*event, Waiting::Message {chat, id, date, ..}
             if deleted(chat, i64::from(id), date))
         });
+        self.reactions.forget(&deleted);
         self.forget_delivered(deleted);
     }
 
     fn forget_delivered(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
-        self.reactions.forget(&deleted);
         self.messages.retain(|&chat, alerts| {
             alerts.retain(|&id, alert| {
                 if deleted(chat, i64::from(id), alert.date) {
@@ -197,6 +197,7 @@ impl PostedAlerts {
 
     pub(super) fn clear(&mut self) {
         self.waiting.clear();
+        self.reactions.discard_waiting();
         self.withdraw();
     }
 
@@ -207,6 +208,7 @@ impl PostedAlerts {
         for (_, link) in self.secrets.drain() {
             cancel(link);
         }
+        self.reactions.forget_posted(|_, _, _| true);
         self.forget_delivered(|_, _, _| true);
     }
 }

@@ -146,7 +146,7 @@ pub(crate) fn observe_reactions_update(
         .is_some_and(|slot| slot.known_reactions.contains(&msg_id));
     if !has_unread {
         c.posted_alerts.reactions.dismiss(chat, msg_id);
-    } else if first {
+    } else if first || c.posted_alerts.reactions.waiting_for(chat, msg_id) {
         super::reaction_alerts::incoming(c, chat, top_msg_id, msg_id, reactions);
     }
     let mut scopes = vec![dialog_scope];

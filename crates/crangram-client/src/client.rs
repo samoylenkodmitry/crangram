@@ -968,7 +968,7 @@ pub(crate) enum PendingRpc {
     ResetPeerNotifyException(ChatId),
     ResetNotifySettings,
     GetReactionsNotifySettings,
-    SetReactionsNotifySettings(Box<crate::ReactionsNotifyConfig>),
+    SetReactionsNotifySettings,
     GetSavedRingtones,
     RingtoneLimits,
     UploadRingtone,
@@ -6051,8 +6051,8 @@ impl TelegramClient {
             PendingRpc::GetReactionsNotifySettings => {
                 notify_settings::on_reactions_load_result(self, body);
             }
-            PendingRpc::SetReactionsNotifySettings(config) => {
-                notify_settings::on_reactions_update_result(self, *config, body);
+            PendingRpc::SetReactionsNotifySettings => {
+                notify_settings::on_reactions_update_result(self, body);
             }
             PendingRpc::RingtoneLimits => ringtones::on_limits(self, body),
             PendingRpc::GetSavedRingtones => {
@@ -7458,7 +7458,7 @@ impl TelegramClient {
                 notify_settings::on_reactions_load_error(self, &error);
                 return;
             }
-            PendingRpc::SetReactionsNotifySettings(_) => {
+            PendingRpc::SetReactionsNotifySettings => {
                 notify_settings::on_reactions_update_error(self, &error);
                 return;
             }
