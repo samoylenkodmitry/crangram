@@ -1281,13 +1281,7 @@ impl ChatViewModel {
     ) {
         if self.chat == key.chat
             && self.discussion_target.is_none()
-            && self
-                .telegram
-                .messages()
-                .value()
-                .sponsored
-                .as_ref()
-                .is_some_and(|s| s.key == *key)
+            && self.telegram.messages().value().offer(key).is_some()
         {
             self.telegram
                 .dispatch(ClientCommand::Sponsored(key.clone(), action));
@@ -1302,7 +1296,7 @@ impl ChatViewModel {
     ) {
         if self.chat != card.key.chat
             || self.discussion_target.is_some()
-            || self.telegram.messages().value().sponsored.as_deref() != Some(card)
+            || self.telegram.messages().value().offer(&card.key) != Some(card)
         {
             return;
         }

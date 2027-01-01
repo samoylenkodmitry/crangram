@@ -449,7 +449,7 @@ fn DiscussionPane(
         }
         entries.push(DiscussionEntry::OriginalPost);
     }
-    for item in build_timeline(&messages_arc, None, history_avail, now_unix) {
+    for item in build_timeline(&messages_arc, None, history_avail, now_unix, None) {
         entries.push(DiscussionEntry::Timeline(item));
     }
     entries.extend(Tail::of(&view).map(DiscussionEntry::Tail));

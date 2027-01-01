@@ -1,4 +1,4 @@
-//! Channel offers require a scroll past the final post. Bot banners appear above history.
+//! Channel offers use post intervals or a scroll past the final post. Bot banners appear above history.
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use crangram_client::{
@@ -111,6 +111,94 @@ fn channel_offer_follows_the_last_post_and_external_urls_require_a_choice() {
             Action::Open(crangram_client::SponsoredTarget::Link)
         ]
     );
+}
+
+#[test]
+fn spaced_channel_cards_keep_their_posts_across_an_album_and_older_pages() {
+    use std::num::NonZeroUsize;
+
+    use coroflow::MutableStateFlow;
+    use crangram_client::{ChatMessage, MessageAttachment, SponsoredHistory};
+    use crangram_ui::PreviewCommands;
+
+    let mut snap = offer(CHANNEL, true);
+    snap.has_discussion = true;
+    let first = snap.sponsored.take().expect("card");
+    let mut second = Arc::clone(&first);
+    let next = Arc::make_mut(&mut second);
+    next.key.random_id = Arc::from([8, 3]);
+    next.title = "Book fair".into();
+    next.text = "Sunday at the library".into();
+    let second_id = next.key.clone();
+    snap.sponsored_history = Some(SponsoredHistory {
+        first_after_posts: NonZeroUsize::MIN,
+        posts_between: NonZeroUsize::new(2).expect("gap"),
+        cards: Arc::from([first, second]),
+    });
+    let seed = snap.active_messages[0].clone();
+    let post = |id| ChatMessage {
+        id,
+        text: format!("Post {id}"),
+        outgoing: false,
+        ..seed.clone()
+    };
+    snap.active_messages = (11..=15).map(post).collect();
+    for tile in &mut snap.active_messages[1..=2] {
+        tile.grouped_id = Some(4);
+        tile.text.clear();
+        tile.attachment = Some(MessageAttachment::Photo {
+            bytes: None,
+            width: 800,
+            height: 600,
+            caption: String::new(),
+            downloading: false,
+            spoiler: false,
+        });
+    }
+
+    let changes = MutableStateFlow::new(snap.clone());
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let collected = Rc::clone(&actions);
+    let commands = PreviewCommands::new(move |cmd| {
+        if let ClientCommand::Sponsored(key, action) = cmd {
+            collected.borrow_mut().push((key, action));
+        }
+    })
+    .with_snapshots(changes.as_state_flow());
+    let mut robot = super::support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(400, 1480);
+    let mut check = || {
+        robot.wait_for_motion();
+        let top = robot.find_by_text("Post 11").center().expect("first post");
+        let first = robot.find_by_text("Open day").center().expect("first card");
+        let album = robot.find_by_tag("media-album-12").bounds().expect("album");
+        let middle = robot.find_by_text("Post 14").center().expect("next post");
+        let second = robot
+            .find_by_text("Book fair")
+            .center()
+            .expect("second card");
+        let end = robot.find_by_text("Post 15").center().expect("last post");
+        assert!(top.y < first.y && first.y < album.y);
+        assert!(album.y + album.height <= middle.y && middle.y < second.y && second.y < end.y);
+    };
+    check();
+    snap.active_messages.insert(0, post(10));
+    changes.set(snap);
+    check();
+    assert_eq!(
+        actions
+            .borrow()
+            .iter()
+            .filter(|(_, action)| *action == Action::Viewed)
+            .count(),
+        2
+    );
+    assert!(robot.find_by_text("Book fair").click());
+    robot.wait_for_motion();
+    assert!(actions.borrow().contains(&(
+        second_id,
+        Action::Open(crangram_client::SponsoredTarget::Link)
+    )));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Conversation offers use opaque IDs and never enter the message database.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet},
+    num::NonZeroUsize,
     sync::Arc,
     time::Duration,
 };
@@ -13,7 +14,8 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, global_search::promotions, reporting, tracked_rpc};
 use crate::{
     AuthStage, ChatId, DirtySlices, ReportFlow, ReportOption, ReportStep, ReportTarget,
-    SponsoredAction as Action, SponsoredCard as Card, SponsoredKey as Key, updates,
+    SponsoredAction as Action, SponsoredCard as Card, SponsoredHistory, SponsoredKey as Key,
+    updates,
 };
 
 // https://core.telegram.org/api/sponsored-messages#getting-sponsored-messages
@@ -23,8 +25,29 @@ const CACHE: Duration = Duration::from_secs(5 * 60);
 pub(super) struct Offers(HashMap<ChatId, Batch>);
 struct Batch {
     received: Duration,
-    cards: VecDeque<Arc<Card>>,
-    viewed: bool,
+    cards: Arc<[Arc<Card>]>,
+    spacing: Option<Spacing>,
+    viewed: HashSet<Key>,
+}
+
+#[derive(Clone, Copy)]
+struct Spacing {
+    first: NonZeroUsize,
+    between: NonZeroUsize,
+}
+
+impl Spacing {
+    fn from_server(chat: ChatId, first: Option<i32>, between: Option<i32>) -> Option<Self> {
+        if !matches!(chat, ChatId::Channel(_)) {
+            return None;
+        }
+        let positive = |n| usize::try_from(n).ok().and_then(NonZeroUsize::new);
+        let between = positive(between?)?;
+        Some(Self {
+            first: first.and_then(positive).unwrap_or(between),
+            between,
+        })
+    }
 }
 
 fn now() -> Duration {
@@ -44,12 +67,36 @@ fn eligible(c: &TelegramClient, chat: ChatId) -> bool {
     }
 }
 
-pub(super) fn active(c: &TelegramClient) -> Option<&Arc<Card>> {
+fn current(c: &TelegramClient) -> Option<&Batch> {
     let chat = c.active_chat?;
     if !eligible(c, chat) || c.active_topic.is_some() {
         return None;
     }
-    c.sponsored.0.get(&chat)?.cards.front()
+    c.sponsored.0.get(&chat)
+}
+
+pub(super) fn active(c: &TelegramClient) -> Option<&Arc<Card>> {
+    let batch = current(c)?;
+    batch.cards.first().filter(|_| batch.spacing.is_none())
+}
+
+pub(super) fn history(c: &TelegramClient) -> Option<SponsoredHistory> {
+    let batch = current(c).filter(|b| !b.cards.is_empty())?;
+    let spacing = batch.spacing?;
+    Some(SponsoredHistory {
+        first_after_posts: spacing.first,
+        posts_between: spacing.between,
+        cards: Arc::clone(&batch.cards),
+    })
+}
+
+fn displayed<'a>(c: &'a TelegramClient, key: &Key) -> Option<&'a Arc<Card>> {
+    let batch = current(c)?;
+    if batch.spacing.is_some() {
+        batch.cards.iter().find(|card| card.key == *key)
+    } else {
+        batch.cards.first().filter(|card| card.key == *key)
+    }
 }
 
 pub(super) fn leave(c: &mut TelegramClient) {
@@ -136,13 +183,19 @@ pub(super) fn receive(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     if !eligible(c, chat) {
         return;
     }
-    let cards = match SponsoredMessages::from_bytes(body) {
-        Ok(SponsoredMessages::SponsoredMessages(batch)) => batch
-            .messages
-            .into_iter()
-            .filter_map(|item| card(chat, item))
-            .collect(),
-        Ok(SponsoredMessages::Empty(_)) => VecDeque::new(),
+    let (cards, spacing) = match SponsoredMessages::from_bytes(body) {
+        Ok(SponsoredMessages::SponsoredMessages(batch)) => {
+            let spacing = Spacing::from_server(chat, batch.first_after_posts, batch.posts_between);
+            let mut keys = HashSet::new();
+            let cards = batch
+                .messages
+                .into_iter()
+                .filter_map(|item| card(chat, item))
+                .filter(|card| keys.insert(card.key.clone()))
+                .collect();
+            (cards, spacing)
+        }
+        Ok(SponsoredMessages::Empty(_)) => (Arc::from([]), None),
         Err(_) => return,
     };
     c.sponsored.0.insert(
@@ -150,7 +203,8 @@ pub(super) fn receive(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         Batch {
             received: now(),
             cards,
-            viewed: false,
+            spacing,
+            viewed: HashSet::new(),
         },
     );
     if c.active_chat == Some(chat) {
@@ -160,7 +214,7 @@ pub(super) fn receive(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
 
 pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
     let peer = promotions::current(c, &key);
-    let offer = active(c).filter(|s| s.key == key);
+    let offer = displayed(c, &key);
     if (!peer && offer.is_none())
         || !c.app_lock.admits_content()
         || !matches!(c.auth_stage, AuthStage::Authorized)
@@ -175,7 +229,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
                 c.sponsored
                     .0
                     .get(&key.chat)
-                    .is_some_and(|batch| batch.viewed)
+                    .is_some_and(|batch| batch.viewed.contains(&key))
             };
             if seen
                 || super::request_id(
@@ -191,7 +245,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
             if peer {
                 c.placements.viewed.insert(key);
             } else if let Some(batch) = c.sponsored.0.get_mut(&key.chat) {
-                batch.viewed = true;
+                batch.viewed.insert(key);
             }
         }
         Action::Open(target) => {
@@ -234,7 +288,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
 }
 
 pub(super) fn choose(c: &mut TelegramClient, key: Key, option: Vec<u8>) {
-    if !(promotions::current(c, &key) || active(c).is_some_and(|s| s.key == key && s.can_report))
+    if !(promotions::current(c, &key) || displayed(c, &key).is_some_and(|s| s.can_report))
         || !c.app_lock.admits_content()
     {
         return;
@@ -283,8 +337,13 @@ fn retire(c: &mut TelegramClient, key: &Key) {
         return;
     }
     if let Some(batch) = c.sponsored.0.get_mut(&key.chat) {
-        batch.cards.retain(|card| card.key != *key);
-        batch.viewed = false;
+        batch.cards = batch
+            .cards
+            .iter()
+            .filter(|card| card.key != *key)
+            .cloned()
+            .collect();
+        batch.viewed.remove(key);
     }
 }
 pub(super) fn report_result(c: &mut TelegramClient, key: &Key, body: &[u8]) {

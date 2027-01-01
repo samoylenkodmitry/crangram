@@ -23,6 +23,17 @@ pub struct SponsoredPeer {
     pub additional: Option<String>,
 }
 
+/// Channel offers distributed among ordinary posts. These never become stored messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SponsoredHistory {
+    /// Number of ordinary posts before the first placement.
+    pub first_after_posts: std::num::NonZeroUsize,
+    /// Minimum number of ordinary posts between placements.
+    pub posts_between: std::num::NonZeroUsize,
+    /// Offers in Telegram's display order.
+    pub cards: Arc<[Arc<SponsoredCard>]>,
+}
+
 /// A sponsored channel post or bot banner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SponsoredCard {

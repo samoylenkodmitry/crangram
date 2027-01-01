@@ -2419,6 +2419,8 @@ pub struct AppSnapshot {
     pub report_flow: Option<ReportFlow>,
     /// Sponsored content for the current conversation, outside chat history.
     pub sponsored: Option<Arc<crate::SponsoredCard>>,
+    /// Ordered channel offers with server-provided placement intervals.
+    pub sponsored_history: Option<crate::SponsoredHistory>,
     /// Account lifetime after inactivity on every device.
     pub inactivity: crate::AccountInactivity,
     /// Phone number change and immediate account deletion state (`A10`).

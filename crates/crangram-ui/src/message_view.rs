@@ -165,7 +165,12 @@ impl TimelineItem {
         match self {
             Self::LoadOlder => 1,
             Self::UnreadDivider => 2,
-            Self::Sponsored(_) => 6,
+            Self::Sponsored(card) => {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut hash = DefaultHasher::new();
+                card.key.hash(&mut hash);
+                ((hash.finish() & MASK_58) << 3) | 6
+            }
             Self::DateDivider { day, .. } => ((day.cast_unsigned() & MASK_58) << 3) | 3,
             Self::Message { msg_id, .. } => {
                 ((arrivals.first_id(*msg_id).cast_unsigned() & MASK_58) << 3) | 4
@@ -237,11 +242,45 @@ pub(crate) enum HistoryAvailability {
     Exhausted,
 }
 
+pub(crate) struct HistorySlots<'a> {
+    history: &'a crangram_client::SponsoredHistory,
+    start: i64,
+    needed: usize,
+    next: usize,
+}
+
+impl<'a> HistorySlots<'a> {
+    fn new(history: &'a crangram_client::SponsoredHistory, start: i64) -> Self {
+        Self {
+            history,
+            start,
+            needed: history.first_after_posts.get(),
+            next: 0,
+        }
+    }
+
+    // Count whole posts, including an album as one unit. Never count local echoes or service events.
+    fn after(&mut self, post: &ChatMessage) -> Option<TimelineItem> {
+        if post.is_service || post.id < self.start || self.next == self.history.cards.len() {
+            return None;
+        }
+        self.needed -= 1;
+        if self.needed != 0 {
+            return None;
+        }
+        let card = Arc::clone(&self.history.cards[self.next]);
+        self.next += 1;
+        self.needed = self.history.posts_between.get();
+        Some(TimelineItem::Sponsored(card))
+    }
+}
+
 pub(crate) fn build_timeline(
     messages: &[ChatMessage],
     first_unread_id: Option<i64>,
     history: HistoryAvailability,
     now_unix: i64,
+    mut slots: Option<HistorySlots<'_>>,
 ) -> Vec<TimelineItem> {
     if messages.is_empty() {
         return Vec::new();
@@ -269,6 +308,7 @@ pub(crate) fn build_timeline(
             items.push(TimelineItem::UnreadDivider);
             unread_inserted = true;
         }
+        let follows_offer = matches!(items.last(), Some(TimelineItem::Sponsored(_)));
         if let Some(group_id) = msg.grouped_id.filter(|_| is_album_eligible(msg)) {
             let mut end = idx + 1;
             while end < messages.len() && end - idx < 10 {
@@ -285,11 +325,17 @@ pub(crate) fn build_timeline(
             }
             if end - idx >= 2 {
                 let last_msg = &messages[end - 1];
+                let offer = slots
+                    .as_mut()
+                    .filter(|_| end < messages.len())
+                    .and_then(|s| s.after(msg));
                 let grouped_with_prev = !new_day
+                    && !follows_offer
                     && idx > 0
                     && first_unread_id != Some(msg.id)
                     && can_group(&messages[idx - 1], msg);
-                let grouped_with_next = end < messages.len()
+                let grouped_with_next = offer.is_none()
+                    && end < messages.len()
                     && first_unread_id != Some(messages[end].id)
                     && can_group(last_msg, &messages[end]);
                 items.push(TimelineItem::Album {
@@ -300,15 +346,22 @@ pub(crate) fn build_timeline(
                     grouped_with_prev,
                     grouped_with_next,
                 });
+                items.extend(offer);
                 idx = end;
                 continue;
             }
         }
+        let offer = slots
+            .as_mut()
+            .filter(|_| idx + 1 < messages.len())
+            .and_then(|s| s.after(msg));
         let grouped_with_prev = !new_day
+            && !follows_offer
             && idx > 0
             && first_unread_id != Some(msg.id)
             && can_group(&messages[idx - 1], msg);
-        let grouped_with_next = idx + 1 < messages.len()
+        let grouped_with_next = offer.is_none()
+            && idx + 1 < messages.len()
             && first_unread_id != Some(messages[idx + 1].id)
             && can_group(msg, &messages[idx + 1]);
         items.push(TimelineItem::Message {
@@ -318,6 +371,7 @@ pub(crate) fn build_timeline(
             grouped_with_prev,
             grouped_with_next,
         });
+        items.extend(offer);
         idx += 1;
     }
     items
@@ -892,7 +946,28 @@ pub(crate) fn MessagePane(
             .with(Rc::clone)
         })
     });
-    let mut rows = build_timeline(&messages_arc, first_unread_id, history_avail, now_unix);
+    let slots = msgs_slice.sponsored_history.as_ref().and_then(|batch| {
+        if !is_active
+            || !is_broadcast_channel
+            || topics_open
+            || active_forum_topic_id.is_some()
+            || batch.cards.is_empty()
+            || batch.cards.iter().any(|card| card.key.chat != chat_id)
+        {
+            return None;
+        }
+        let start = messages_arc.iter().find(|m| m.id > 0 && !m.is_service)?.id;
+        // Keep existing placements attached to the same posts when older pages arrive.
+        let start = key(chat_id, || remember(move || start).with(|value| *value));
+        Some(HistorySlots::new(batch, start))
+    });
+    let mut rows = build_timeline(
+        &messages_arc,
+        first_unread_id,
+        history_avail,
+        now_unix,
+        slots,
+    );
     if let Some(card) = channel
         && reveal.as_ref().is_some_and(|edge| edge.shown.get())
     {
