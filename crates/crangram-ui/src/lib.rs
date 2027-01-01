@@ -20,6 +20,7 @@ mod business_profile;
 mod calendar_days;
 mod call_history_dialog;
 mod call_view;
+mod channel_boost_dialog;
 mod channel_direct_messages_dialog;
 mod channel_feed_dialog;
 mod chat_bars;

@@ -526,6 +526,7 @@ fn prune_secret_local(
     refresh_secret_dialog_preview(c, cid);
     if empty_after && c.chat_info.as_ref().is_some_and(|i| i.chat == chat) {
         c.chat_info = None;
+        c.channel_boost = None;
     }
 }
 
@@ -604,6 +605,7 @@ pub(super) fn apply_local_prune(
     if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
         if cloud_empty && matches!(scope, HistoryDeleteScope::All) {
             c.chat_info = None;
+            c.channel_boost = None;
         } else if !removed_ids.is_empty() {
             info.shared_items
                 .retain(|item| !removed_ids.contains(&item.message_id));

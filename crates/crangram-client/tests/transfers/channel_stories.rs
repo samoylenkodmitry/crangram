@@ -84,6 +84,23 @@ fn make_channel(id: i64, hash: i64, title: &str, post_stories: bool) -> enums::C
     }))
 }
 
+fn folder(req: GetDialogs) -> Reply {
+    if req.folder_id == Some(1) {
+        return Reply::Result(
+            enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![],
+                messages: vec![],
+                chats: vec![],
+                users: vec![],
+                topics: None,
+            }))
+            .to_bytes(),
+        );
+    }
+
+    dialogs_reply()
+}
+
 fn dialogs_reply() -> Reply {
     let dialog_for = |ch_id: i64| {
         enums::Dialog::Dialog(Box::new(types::Dialog {
@@ -140,19 +157,7 @@ fn channel_story_checks_permissions_loads_quota_and_boosts_and_publishes_to_chan
 
     let mut app = SignedIn::new(move |body| {
         if let Ok(req) = GetDialogs::from_bytes(body) {
-            if req.folder_id == Some(1) {
-                return Reply::Result(
-                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
-                        dialogs: vec![],
-                        messages: vec![],
-                        chats: vec![],
-                        users: vec![],
-                        topics: None,
-                    }))
-                    .to_bytes(),
-                );
-            }
-            return dialogs_reply();
+            return folder(req);
         }
         if CanSendStory::from_bytes(body).is_ok() {
             return Reply::Result(
@@ -258,4 +263,212 @@ fn channel_story_checks_permissions_loads_quota_and_boosts_and_publishes_to_chan
         }),
     });
     assert!(app.tick_until(|_| *lock(&sent_story_peer) == Some(ALLOWED_CH_ID)));
+}
+
+fn personal_boosts(who: Option<i64>, expires: i32) -> Reply {
+    let assigned = |id| enums::Peer::Channel(types::PeerChannel { channel_id: id });
+    let slot = |slot, peer: Option<i64>, expires, cooldown_until_date| types::MyBoost {
+        slot,
+        peer: peer.map(assigned),
+        date: expires - 7200,
+        expires,
+        cooldown_until_date,
+    };
+    Reply::Result(
+        types::premium::MyBoosts {
+            my_boosts: vec![
+                slot(0, who, expires, None),
+                slot(4, Some(DENIED_CH_ID), expires, Some(expires - 1)),
+                slot(5, None, expires - 7200, None),
+                slot(8, Some(ALLOWED_CH_ID), expires, None),
+            ],
+            chats: vec![
+                make_channel(ALLOWED_CH_ID, ALLOWED_CH_HASH, "Owned News", true),
+                make_channel(DENIED_CH_ID, DENIED_CH_HASH, "Other News", false),
+            ],
+            users: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+fn open_boosts(app: &mut SignedIn, channel: ChatId) -> i64 {
+    use crangram_client::{BoostAction, BoostStep};
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == channel)));
+    app.client.dispatch(ClientCommand::OpenChatInfo(channel));
+    app.client
+        .dispatch(ClientCommand::ChannelBoost(BoostAction::Open(channel)));
+    assert!(app.tick_until(|c| matches!(
+        c.snapshot_ref().channel_boost.as_ref().map(|p| &p.step),
+        Some(BoostStep::Choose(_))
+    )));
+    app.client
+        .snapshot_ref()
+        .channel_boost
+        .as_ref()
+        .expect("slots")
+        .revision
+}
+
+#[test]
+fn profile_boost_reviews_assignments_rechecks_availability_and_validates_the_receipt() {
+    use crangram_client::{BoostAction, BoostStep, schedule_now};
+    use crangram_tl::api::functions::premium::{ApplyBoost, GetMyBoosts};
+    let expires = i32::try_from(schedule_now() + 3600).expect("future");
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&sends);
+    let mut loads = 0;
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body) {
+            return folder(req);
+        }
+        if GetMyBoosts::from_bytes(body).is_ok() {
+            loads += 1;
+            // The slot moves on another device between selection and the first confirmation.
+            return personal_boosts((loads > 1).then_some(DENIED_CH_ID), expires);
+        }
+        if let Ok(req) = ApplyBoost::from_bytes(body) {
+            assert!(
+                matches!(req.peer,enums::InputPeer::Channel(ref p) if p.channel_id==ALLOWED_CH_ID && p.access_hash==ALLOWED_CH_HASH)
+            );
+            let mut attempts = lock(&seen);
+            attempts.push(req.slots);
+            return personal_boosts(
+                Some(if attempts.len() == 1 {
+                    DENIED_CH_ID
+                } else {
+                    ALLOWED_CH_ID
+                }),
+                expires,
+            );
+        }
+        Reply::Silence
+    });
+    let channel = ChatId::Channel(ALLOWED_CH_ID);
+    let act = ClientCommand::ChannelBoost;
+    let mut list = open_boosts(&mut app, channel);
+    let panel = app
+        .client
+        .snapshot_ref()
+        .channel_boost
+        .as_ref()
+        .expect("choices");
+    assert!(
+        matches!(&panel.step, BoostStep::Choose(slots) if slots.len()==3 && slots[0].assigned.is_none())
+    );
+    for slot in [4, 5, 8] {
+        app.client.dispatch(act(BoostAction::Select(list, slot)));
+    }
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .channel_boost
+            .as_ref()
+            .expect("unchanged")
+            .revision,
+        list
+    );
+    let mut stale = list;
+    for attempt in 0..3 {
+        app.client.dispatch(act(BoostAction::Select(list, 0)));
+        app.client.dispatch(act(BoostAction::Confirm(stale)));
+        app.client.tick();
+        let review = app
+            .client
+            .snapshot_ref()
+            .channel_boost
+            .as_ref()
+            .expect("review");
+        let BoostStep::Review(slot) = &review.step else {
+            panic!("missing review")
+        };
+        assert_eq!(slot.name.as_deref(), (attempt > 0).then_some("Other News"));
+        stale = review.revision;
+        app.client.dispatch(act(BoostAction::Confirm(stale)));
+        app.client.dispatch(act(BoostAction::Confirm(stale)));
+        app.client.tick();
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .channel_boost
+                .as_ref()
+                .is_some_and(|p| matches!(p.step, BoostStep::Failed(_) | BoostStep::Applied(_)))
+        }));
+        assert_eq!(lock(&sends).len(), attempt);
+        let outcome = app
+            .client
+            .snapshot_ref()
+            .channel_boost
+            .as_ref()
+            .expect("result");
+        if attempt < 2 {
+            assert!(matches!(outcome.step, BoostStep::Failed(_)));
+            app.client
+                .dispatch(act(BoostAction::Refresh(outcome.revision)));
+            assert!(app.tick_until(|c| {
+                c.snapshot_ref()
+                    .channel_boost
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.step, BoostStep::Choose(_)))
+            }));
+            list = app
+                .client
+                .snapshot_ref()
+                .channel_boost
+                .as_ref()
+                .expect("refreshed")
+                .revision;
+        } else {
+            assert!(
+                matches!(&outcome.step,BoostStep::Applied(slot) if slot.assigned==Some(channel))
+            );
+        }
+    }
+    assert_eq!(*lock(&sends), [Some(vec![0]), Some(vec![0])]);
+    app.client.dispatch(ClientCommand::CloseChatInfo);
+    app.client.dispatch(act(BoostAction::Confirm(stale)));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().channel_boost.is_none());
+}
+
+#[test]
+fn an_interrupted_boost_needs_a_fresh_review_and_never_replays() {
+    use crangram_client::{BoostAction, BoostStep, schedule_now};
+    use crangram_tl::api::functions::premium::{ApplyBoost, GetMyBoosts};
+    let attempts = Arc::new(Mutex::new(0));
+    let sent = Arc::clone(&attempts);
+    let expires = i32::try_from(schedule_now() + 3600).expect("future");
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body) {
+            return folder(req);
+        }
+        if GetMyBoosts::from_bytes(body).is_ok() {
+            return personal_boosts(None, expires);
+        }
+        if ApplyBoost::from_bytes(body).is_ok() {
+            *lock(&sent) += 1;
+            return Reply::Disconnect;
+        }
+        Reply::Silence
+    });
+    let list = open_boosts(&mut app, ChatId::Channel(DENIED_CH_ID));
+    let act = ClientCommand::ChannelBoost;
+    app.client.dispatch(act(BoostAction::Select(list, 0)));
+    app.client.tick();
+    let review = app
+        .client
+        .snapshot_ref()
+        .channel_boost
+        .as_ref()
+        .expect("review")
+        .revision;
+    app.client.dispatch(act(BoostAction::Confirm(review)));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().channel_boost.as_ref().is_some_and(
+            |p| matches!(&p.step,BoostStep::Failed(error) if error.contains("Connection lost"))
+        ))
+    );
+    app.client.dispatch(act(BoostAction::Confirm(review)));
+    app.client.tick();
+    assert_eq!(*lock(&attempts), 1);
 }

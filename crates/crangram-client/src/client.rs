@@ -10,6 +10,7 @@ mod blocked;
 mod bot_extensions;
 mod bot_interactions;
 mod business_zone;
+mod channel_boost;
 mod channel_revenue;
 mod chat_info;
 mod chat_settings;
@@ -236,6 +237,7 @@ fn tracked_rpc(
 }
 
 pub(crate) enum PendingRpc {
+    ChannelBoost(channel_boost::Request),
     Discussion(discussion::Request),
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
@@ -1601,6 +1603,7 @@ pub struct TelegramClient {
     pub(crate) linked_playback: Option<social::LinkedPlayback>,
     calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
+    channel_boost: Option<crate::ChannelBoost>,
     pub(crate) report_flow: Option<crate::ReportFlow>,
     pub(crate) report_history: Vec<crate::ReportStep>,
     sponsored: sponsored::Offers,
@@ -2076,6 +2079,7 @@ impl TelegramClient {
             linked_playback: None,
             calendar: None,
             chat_info: None,
+            channel_boost: None,
             report_flow: None,
             report_history: Vec::new(),
             sponsored: sponsored::Offers::default(),
@@ -2798,6 +2802,7 @@ impl TelegramClient {
                     self.mark_dirty_slices(DirtySlices::MESSAGES);
                 }
             }
+            ClientCommand::ChannelBoost(action) => channel_boost::dispatch(self, action),
             ClientCommand::OpenChatInfo(chat) => chat_info::handle_open_chat_info(self, chat),
             ClientCommand::CloseChatInfo => chat_info::handle_close_chat_info(self),
             ClientCommand::SharedMediaThrough { chat, tab, through } => {
@@ -5018,6 +5023,7 @@ impl TelegramClient {
                 passkeys::on_disconnect(self);
                 rich_documents::on_disconnect(self);
                 album_composer::on_disconnect(self);
+                channel_boost::on_disconnect(self);
                 channel_direct_messages::on_disconnect(self);
                 group_ephemeral::on_disconnect(self);
                 location_contact::on_disconnect(self);
@@ -5253,6 +5259,7 @@ impl TelegramClient {
                 kind,
                 step,
             } => unread_alerts::on_read_all_result(self, chat, topic_id, kind, step, body),
+            PendingRpc::ChannelBoost(req) => channel_boost::received(self, req, body),
             PendingRpc::PaidPrivateText(submission) => {
                 private_text::received(self, submission, body, now_ms);
             }
@@ -6751,6 +6758,10 @@ impl TelegramClient {
                 ..
             } => {
                 unread_alerts::on_read_all_error(self, chat, topic_id, kind, &error);
+                return;
+            }
+            PendingRpc::ChannelBoost(req) => {
+                channel_boost::failed(self, req, format_rpc_error(&error));
                 return;
             }
             PendingRpc::PaidPrivateText(submission) => {
@@ -8521,6 +8532,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::CHAT_INFO) {
             self.cached_snapshot.chat_info = self.chat_info.clone();
             self.cached_snapshot
+                .channel_boost
+                .clone_from(&self.channel_boost);
+            self.cached_snapshot
                 .chat_settings
                 .clone_from(&self.chat_settings);
             self.cached_snapshot.chat_invites = self.chat_invites.clone();
@@ -8750,6 +8764,7 @@ fn empty_snapshot() -> AppSnapshot {
         jump_target_message_id: None,
         jump_media_time: None,
         chat_info: None,
+        channel_boost: None,
         report_flow: None,
         sponsored: None,
         sponsored_history: None,

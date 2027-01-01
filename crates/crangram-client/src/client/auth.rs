@@ -396,6 +396,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.jump_target_message_id = None;
     c.linked_playback = None;
     c.chat_info = None;
+    c.channel_boost = None;
     c.gift_state = Default::default();
     c.report_flow = None;
     c.report_history.clear();

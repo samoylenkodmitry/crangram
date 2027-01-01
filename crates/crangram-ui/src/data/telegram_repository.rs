@@ -274,6 +274,7 @@ struct TelegramRepositoryInner {
     scheduled_send: MutableStateFlow<ScheduledSend>,
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
+    channel_boost: MutableStateFlow<Option<crangram_client::ChannelBoost>>,
     report_flow: MutableStateFlow<Option<ReportFlow>>,
     // Several panes may observe one offer during a layout change.
     viewed_sponsor: RefCell<std::collections::HashSet<crangram_client::SponsoredKey>>,
@@ -364,6 +365,7 @@ impl TelegramRepository {
         let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
         let chat_info = client.snapshot_ref().chat_info.clone();
+        let channel_boost = client.snapshot_ref().channel_boost.clone();
         let report_flow = client.snapshot_ref().report_flow.clone();
         let chat_settings = client.snapshot_ref().chat_settings.clone();
         let chat_invites = client.snapshot_ref().chat_invites.clone();
@@ -437,6 +439,7 @@ impl TelegramRepository {
                 scheduled_send: MutableStateFlow::new(scheduled_send),
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
+                channel_boost: MutableStateFlow::new(channel_boost),
                 report_flow: MutableStateFlow::new(report_flow),
                 viewed_sponsor: RefCell::default(),
                 chat_settings: MutableStateFlow::new(chat_settings),
@@ -528,6 +531,7 @@ impl TelegramRepository {
                 scheduled_send: MutableStateFlow::new(initial.scheduled_send),
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
+                channel_boost: MutableStateFlow::new(initial.channel_boost.clone()),
                 report_flow: MutableStateFlow::new(initial.report_flow.clone()),
                 viewed_sponsor: RefCell::default(),
                 chat_settings: MutableStateFlow::new(initial.chat_settings.clone()),
@@ -774,6 +778,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::CHAT_INFO) {
             self.inner.chat_info.set(snap.chat_info.clone());
+            self.inner.channel_boost.set(snap.channel_boost.clone());
             self.inner.chat_settings.set(snap.chat_settings.clone());
             self.inner.chat_invites.set(snap.chat_invites.clone());
             self.inner.admin_log.set(snap.admin_log.clone());
@@ -1003,6 +1008,10 @@ impl TelegramRepository {
 
     pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {
         self.inner.discussion.as_state_flow()
+    }
+
+    pub(crate) fn channel_boost(&self) -> StateFlow<Option<crangram_client::ChannelBoost>> {
+        self.inner.channel_boost.as_state_flow()
     }
 
     pub(crate) fn chat_info(&self) -> StateFlow<Option<ChatInfoView>> {

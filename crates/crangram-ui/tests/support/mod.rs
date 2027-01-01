@@ -140,6 +140,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         jump_target_message_id: None,
         jump_media_time: None,
         chat_info: None,
+        channel_boost: None,
         report_flow: None,
         sponsored: None,
         sponsored_history: None,

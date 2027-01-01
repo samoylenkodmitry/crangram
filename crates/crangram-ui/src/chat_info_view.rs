@@ -155,6 +155,10 @@ fn ChatInfoContents(
     media: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let boosts = viewModel(info.chat, move |scope| {
+        crate::presentation::ChannelBoostViewModel::new(scope, services.get().telegram.clone())
+    });
+    crate::channel_boost_dialog::ChannelBoostDialog(boosts, info.chat, info.title.clone(), palette);
     let mod_vm = viewModel(info.chat, move |scope| {
         crate::presentation::GroupModerationViewModel::new(scope, services.get().telegram.clone())
     });
@@ -472,6 +476,7 @@ fn ChatInfoContents(
                                     });
                                 ProfileActionsBar(
                                     ProfileActionsContext {
+                                        boosts,
                                         chat,
                                         is_user,
                                         is_muted,
@@ -1421,6 +1426,7 @@ fn ChatInfoContents(
 
 #[derive(Clone, PartialEq)]
 struct ProfileActionsContext {
+    boosts: Handle<crate::presentation::ChannelBoostViewModel>,
     chat: ChatId,
     is_user: bool,
     is_muted: bool,
@@ -1434,6 +1440,7 @@ struct ProfileActionsContext {
 #[composable]
 fn ProfileActionsBar(ctx: ProfileActionsContext, palette: CrangramPalette) {
     let ProfileActionsContext {
+        boosts,
         chat,
         is_user,
         is_muted,
@@ -1572,6 +1579,18 @@ fn ProfileActionsBar(ctx: ProfileActionsContext, palette: CrangramPalette) {
                             .get()
                             .telegram
                             .dispatch(ClientCommand::OpenChannelDirectInbox { channel: chat });
+                    },
+                );
+                ProfileAction(
+                    IconKind::Flame,
+                    "Boost",
+                    "chat-info-boost",
+                    false,
+                    palette,
+                    move || {
+                        boosts
+                            .get()
+                            .on_action(crangram_client::BoostAction::Open(chat));
                     },
                 );
                 ProfileAction(
