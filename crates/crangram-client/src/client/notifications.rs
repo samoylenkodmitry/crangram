@@ -28,10 +28,10 @@ fn post(c: &TelegramClient, target: Target, title: &str, body: &str) {
     let (title, body) = if c.app_lock.hides_alerts() {
         (
             "CranGram",
-            if matches!(target, Target::Call(_)) {
-                "Incoming call"
-            } else {
-                "New message"
+            match target {
+                Target::Call(_) => "Incoming call",
+                Target::Story { .. } => "New story",
+                _ => "New message",
             },
         )
     } else {
@@ -78,6 +78,25 @@ pub(super) fn message(
     }
 }
 
+pub(super) fn story(c: &mut TelegramClient, peer: ChatId, id: i32) {
+    let Some(title) = notify_settings::story_sender(c, peer) else {
+        return;
+    };
+    let Some(owner) = c.session.user_id else {
+        return;
+    };
+    let target = Target::Story { peer, id };
+    let link = NotificationLink {
+        owner,
+        environment: c.session.env,
+        target,
+    };
+    if let Some((_, old)) = c.stories.alerts.insert(peer, (id, link.to_string())) {
+        default_notifier().cancel(&old);
+    }
+    post(c, target, &title, "New story");
+}
+
 pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
     // Preview redaction survives unlock. A tap may navigate once the owner unlocks.
     // The stricter guard for notification actions remains independent.
@@ -110,6 +129,19 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
                 },
             ),
         ),
+        Target::Story { peer, id } => {
+            if !matches!(c.connection, ConnectionStatus::Connected)
+                || (c.access_hash_for(peer) == 0
+                    && (c.dialogs_loading || c.archived_dialogs_loading))
+            {
+                c.pending_notification = Some(link);
+            } else if c.access_hash_for(peer) == 0 {
+                unavailable(c);
+            } else {
+                super::deep_link_preview::story_alert(c, peer, id);
+            }
+            return;
+        }
         Target::Secret(id) => (ChatId::Secret(id), Destination::Chat),
         Target::Call(_) => return,
     };
@@ -219,7 +251,7 @@ pub(super) fn handle_action(
     }
     let alert_id = link.to_string();
     match link.target {
-        Target::Call(_) => {}
+        Target::Call(_) | Target::Story { .. } => {}
         Target::Secret(secret_id) => {
             let chat = ChatId::Secret(secret_id);
             if !c.secret_chats.iter().any(|s| s.id().0 == secret_id) {

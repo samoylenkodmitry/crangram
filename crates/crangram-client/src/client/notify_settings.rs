@@ -797,6 +797,29 @@ pub(crate) fn effective_muted(
     cat_raw.silent == Some(true) || cat_raw.mute_until.is_some_and(|until| until > now_secs)
 }
 
+/// The optional result distinguishes a muted story from an anonymous alert.
+pub(super) fn story_sender(c: &TelegramClient, peer: ChatId) -> Option<String> {
+    let settings = c.raw_notify_settings.get(&NotifyTarget::Peer(peer));
+    let category = c
+        .raw_notify_settings
+        .get(&NotifyTarget::Category(category_for_chat(c, peer)));
+    let muted = settings
+        .and_then(|s| s.stories_muted)
+        .or_else(|| category.and_then(|s| s.stories_muted));
+    if muted != Some(false) {
+        return None;
+    }
+    let private = settings
+        .and_then(|s| s.stories_hide_sender)
+        .or_else(|| category.and_then(|s| s.stories_hide_sender))
+        .unwrap_or(true);
+    Some(if private {
+        "CranGram".into()
+    } else {
+        super::sync::display_name_for_peer(c, peer)
+    })
+}
+
 pub(crate) fn effective_show_previews(c: &TelegramClient, chat: ChatId) -> bool {
     if let Some(show) = c
         .raw_notify_settings

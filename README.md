@@ -982,6 +982,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
+| Open a story from a notification or link | Device | The preview checks the requested story. View Story opens the matching item. The viewer sends the read receipt after that tap. | [Preview](crates/crangram-client/src/client/deep_link_preview.rs) · [Sheet](crates/crangram-ui/src/deep_link_sheet.rs) |
 | Open a story from the tray | Tested | The viewer issues the open and read actions. | [UI](crates/crangram-ui/tests/stories.rs) · [Client](crates/crangram-client/tests/transfers/stories.rs) |
 | Reply or react to a story | Tested | The viewer dispatches both actions. | [UI](crates/crangram-ui/tests/stories.rs) |
 | Mute or report a story | Tested | The viewer exposes separate actions. | [UI](crates/crangram-ui/tests/stories.rs) |
@@ -1022,6 +1023,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Deliver alerts after force quit | Device | Check platform push wakeup and delivery with the app process absent. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Refresh tokens after permission changes | Device | [Registration](crates/crangram-client/src/client/sync.rs) includes other accounts in the same Telegram environment and checks for a replacement token after the response. Active sign-out requests [removal](https://core.telegram.org/method/account.unregisterDevice) before logout. Verify delivery and rotation on devices. | [UI](crates/crangram-ui/tests/notification_taps.rs) |
 | Use native notification buttons | Device | Verify real inline replies and read state after unlocking. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
+| Receive story alerts | Device | Live updates apply the [story mute and sender settings](https://core.telegram.org/constructor/peerNotifySettings). A read or deletion dismisses the matching alert. Check background delivery and account switching. | [Updates](crates/crangram-client/src/client/stories/live.rs) · [Routing](crates/crangram-client/src/client/notifications.rs) |
 | Choose reaction alerts by sender | Tested | Settings notification controls configure `Off`, `Contacts`, or `Everyone` independently for message and story reaction alerts via `account.getReactionsNotifySettings` / `account.setReactionsNotifySettings`. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
 </details>

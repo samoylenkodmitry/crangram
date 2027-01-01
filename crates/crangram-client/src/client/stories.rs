@@ -2,6 +2,8 @@
 //! read receipts & view counting, replies, reactions, mute, reporting, media-uploaded publishing,
 //! editing, deletion, highlights pinning, archive, and paginated viewer lists.
 
+pub(super) mod live;
+
 use std::collections::HashMap;
 
 use crangram_mtproto::RpcErrorInfo;
@@ -18,7 +20,7 @@ use crate::{
     StoryMediaKind, StoryMuteAction, StoryPinAction, StoryPublishUpload, StoryStepDirection,
     StoryViewerRow, StoryViewersPage, StoryViewersState,
     media::{NewUpload, UploadPayload},
-    updates::{expand_stripped_jpeg, extract_chat_record, peer_display_name, peer_to_chat_id},
+    updates::{expand_stripped_jpeg, peer_display_name, peer_to_chat_id},
     validate_story_draft,
 };
 
@@ -41,6 +43,10 @@ pub(crate) struct PendingStoryEdit {
 #[derive(Default)]
 pub(crate) struct StoriesStore {
     pub(crate) state: StoriesState,
+    pub(super) preview: Option<StoryEntry>,
+    pub(super) alerts: HashMap<ChatId, (i32, String)>,
+    latest: HashMap<ChatId, i32>,
+    read_through: HashMap<ChatId, i32>,
     pub(crate) tray_seq: u64,
     pub(crate) publish_seq: u64,
     pub(crate) collection_seq: u64,
@@ -51,6 +57,12 @@ pub(crate) struct StoriesStore {
 
 impl StoriesStore {
     pub(crate) fn clear(&mut self) {
+        for (_, (_, key)) in self.alerts.drain() {
+            cranpose_services::default_notifier().cancel(&key);
+        }
+        self.latest.clear();
+        self.read_through.clear();
+        self.preview = None;
         self.state = StoriesState::default();
         self.tray_seq = self.tray_seq.wrapping_add(1);
         self.publish_seq = self.publish_seq.wrapping_add(1);
@@ -153,29 +165,25 @@ pub(crate) fn on_all_stories(c: &mut TelegramClient, mode: TrayFetchMode, seq: u
             c.stories.state.tray_state_token = Some(nm.state);
         }
         enums::stories::AllStories::AllStories(all) => {
-            let mut resp_chats = HashMap::new();
-            for ch in &all.chats {
-                if let Some(rec) = extract_chat_record(ch) {
-                    c.chats.insert(rec.id, rec.clone());
-                    resp_chats.insert(rec.id, rec);
-                }
-            }
-            sync::ingest_users_chats(c, &all.users, &[]);
+            sync::ingest_users_chats(c, &all.users, &all.chats);
 
             let self_uid = c.session.user_id;
             let mut parsed = Vec::new();
             for ps in all.peer_stories {
                 let peer = peer_to_chat_id(&ps.peer);
+                if c.restricted_peers.contains_key(&peer) {
+                    continue;
+                }
                 let stories: Vec<StoryEntry> = ps
                     .stories
                     .into_iter()
-                    .filter_map(|item| decode_story_item(peer, item, self_uid))
+                    .filter_map(|item| decode_story_item(peer, &item, self_uid))
                     .collect();
                 if stories.is_empty() {
                     continue;
                 }
                 let title = peer_display_name(&c.users, &c.chats, &ps.peer);
-                let username = resolve_peer_username(c, &resp_chats, peer);
+                let username = resolve_peer_username(c, peer);
                 let is_self = matches!(peer, ChatId::User(uid) if Some(uid) == self_uid);
                 let key = peer.stable_key();
                 parsed.push(PeerStoriesTrayItem {
@@ -183,7 +191,13 @@ pub(crate) fn on_all_stories(c: &mut TelegramClient, mode: TrayFetchMode, seq: u
                     title,
                     username,
                     avatar_color: (key.unsigned_abs() % 8) as u8,
-                    max_read_id: ps.max_read_id.unwrap_or(0),
+                    max_read_id: ps.max_read_id.unwrap_or(0).max(
+                        c.stories
+                            .read_through
+                            .get(&peer)
+                            .copied()
+                            .unwrap_or_default(),
+                    ),
                     muted: mode == TrayFetchMode::Hidden,
                     is_self,
                     stories,
@@ -224,21 +238,41 @@ pub(crate) fn on_tray_error(c: &mut TelegramClient, seq: u64, error: &RpcErrorIn
 }
 
 pub(crate) fn handle_open_viewer(c: &mut TelegramClient, peer: ChatId, story_id: Option<i32>) {
+    if !c.app_lock.admits_content() || c.restricted_peers.contains_key(&peer) {
+        return;
+    }
+    if let Some(entry) = c
+        .stories
+        .preview
+        .take_if(|entry| entry.peer == peer && Some(entry.id) == story_id)
+    {
+        if !entry.pinned
+            && i64::from(entry.expire_date) <= cranpose_services::unix_time_secs() as i64
+        {
+            c.status_banner = Some("This story has expired.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+        live::merge(c, entry);
+    }
     let Some(peer_item) = c.stories.state.peers.iter().find(|p| p.peer == peer) else {
         return;
     };
     if peer_item.stories.is_empty() {
         return;
     }
-    let idx = story_id
-        .and_then(|sid| peer_item.stories.iter().position(|s| s.id == sid))
-        .or_else(|| {
-            peer_item
-                .stories
-                .iter()
-                .position(|s| s.id > peer_item.max_read_id)
-        })
-        .unwrap_or(0);
+    let idx = if let Some(id) = story_id {
+        let Some(index) = peer_item.stories.iter().position(|s| s.id == id) else {
+            return;
+        };
+        index
+    } else {
+        peer_item
+            .stories
+            .iter()
+            .position(|s| s.id > peer_item.max_read_id)
+            .unwrap_or_default()
+    };
 
     c.stories.state.viewer = Some(ActiveStoryViewer {
         peer,
@@ -329,7 +363,7 @@ fn mark_active_story_viewed(c: &mut TelegramClient, peer: ChatId, story_index: u
     let is_self = peer_item.is_self || story.outgoing;
     let should_mark_read = story_id > peer_item.max_read_id;
     if should_mark_read {
-        peer_item.max_read_id = story_id;
+        live::read(c, peer, story_id);
     }
 
     let Some(input_peer) = input_peer_for_story(c, peer) else {
@@ -504,6 +538,9 @@ pub(crate) fn on_peer_muted(
     if matches!(bool::from_bytes(body), Ok(true)) {
         if let Some(p) = c.stories.state.peers.iter_mut().find(|p| p.peer == peer) {
             p.muted = action.is_hidden();
+        }
+        if action.is_hidden() {
+            live::dismiss(c, peer, |_| true);
         }
         c.stories.state.status_message = Some(if action.is_hidden() {
             "Stories muted for this contact".to_owned()
@@ -1042,36 +1079,7 @@ pub(crate) fn on_story_deleted(c: &mut TelegramClient, peer: ChatId, story_id: i
         return;
     }
     c.stories.state.action_busy = false;
-    for peer_item in &mut c.stories.state.peers {
-        if peer_item.peer == peer {
-            peer_item.stories.retain(|s| s.id != story_id);
-        }
-    }
-    c.stories.state.peers.retain(|p| !p.stories.is_empty());
-    c.stories
-        .state
-        .archive_stories
-        .retain(|s| !(s.peer == peer && s.id == story_id));
-    c.stories
-        .state
-        .highlight_stories
-        .retain(|s| !(s.peer == peer && s.id == story_id));
-    if let Some(viewer) = &mut c.stories.state.viewer
-        && viewer.peer == peer
-    {
-        let remaining = c
-            .stories
-            .state
-            .peers
-            .iter()
-            .find(|p| p.peer == peer)
-            .map_or(0, |p| p.stories.len());
-        if remaining == 0 {
-            c.stories.state.viewer = None;
-        } else if viewer.story_index >= remaining {
-            viewer.story_index = remaining - 1;
-        }
-    }
+    live::remove(c, peer, story_id);
     c.stories.state.status_message = Some("Story deleted".to_owned());
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
@@ -1194,7 +1202,7 @@ pub(crate) fn on_stories_collection(
     let items: Vec<StoryEntry> = resp
         .stories
         .into_iter()
-        .filter_map(|item| decode_story_item(self_peer, item, self_uid))
+        .filter_map(|item| decode_story_item(self_peer, &item, self_uid))
         .collect();
     match kind {
         StoryCollectionKind::Archive => c.stories.state.archive_stories = items,
@@ -1394,9 +1402,9 @@ pub(crate) fn on_action_error(c: &mut TelegramClient, seq: u64, error: &RpcError
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
 
-fn decode_story_item(
+pub(super) fn decode_story_item(
     peer: ChatId,
-    item: enums::StoryItem,
+    item: &enums::StoryItem,
     self_uid: Option<i64>,
 ) -> Option<StoryEntry> {
     let enums::StoryItem::StoryItem(st) = item else {
@@ -1420,13 +1428,13 @@ fn decode_story_item(
         )
     });
     let outgoing = st.out || matches!(peer, ChatId::User(uid) if Some(uid) == self_uid);
-    let (overlays, repost_source) = super::story_extras::decode_story_overlays_and_repost(&st);
+    let (overlays, repost_source) = super::story_extras::decode_story_overlays_and_repost(st);
     Some(StoryEntry {
         id: st.id,
         peer,
         date: st.date,
         expire_date: st.expire_date,
-        caption: st.caption.unwrap_or_default(),
+        caption: st.caption.clone().unwrap_or_default(),
         media_kind,
         media_summary,
         thumbnail,
@@ -1530,17 +1538,12 @@ fn input_peer_for_story(c: &TelegramClient, peer: ChatId) -> Option<enums::Input
     c.input_peer_for(peer)
 }
 
-fn resolve_peer_username(
-    c: &TelegramClient,
-    resp_chats: &HashMap<i64, crate::updates::ChatRecord>,
-    peer: ChatId,
-) -> Option<String> {
+pub(super) fn resolve_peer_username(c: &TelegramClient, peer: ChatId) -> Option<String> {
     match peer {
         ChatId::User(uid) => c.users.get(&uid).and_then(|u| u.username.clone()),
-        ChatId::Channel(cid) | ChatId::Group(cid) => resp_chats
-            .get(&cid)
-            .or_else(|| c.chats.get(&cid))
-            .and_then(|r| r.username.clone()),
+        ChatId::Channel(cid) | ChatId::Group(cid) => {
+            c.chats.get(&cid).and_then(|r| r.username.clone())
+        }
         ChatId::Secret(_) => None,
     }
 }

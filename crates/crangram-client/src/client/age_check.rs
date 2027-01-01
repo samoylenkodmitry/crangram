@@ -80,6 +80,7 @@ fn record(
     c.covered_messages.retain(|(peer, _), _| *peer != chat);
     c.ephemeral_downloads.retain(|(owner, _), _| *owner != key);
     super::pinned::clear_chat(c, key);
+    super::stories::live::restrict(c, chat);
     if let Some(dialog) = c.dialogs.get_mut(&key) {
         dialog.preview.clear();
         dialog.preview_thumb_bytes = None;
