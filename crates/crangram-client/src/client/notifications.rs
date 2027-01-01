@@ -622,33 +622,11 @@ fn apply_cloud_mute_action(
     topic: Option<i32>,
     preset: NotifyMutePreset,
 ) -> bool {
-    let Some(peer) = c.input_peer_for(chat) else {
-        return false;
-    };
-    let now_secs = unix_time_secs() as i32;
-    let until = preset.mute_until(now_secs);
-    if let Some(topic_id) = topic {
-        let req = super::mutes::topic_request(c, chat, topic_id, peer, Some(until), None);
-        if let Err(err) = c.link.send_rpc(&req) {
-            log::debug!("failed to mute topic from notification: {err}");
-            return false;
-        }
-        c.mutes.set(chat, Some(topic_id), Some(until));
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
-        return true;
+    if let Some(id) = topic {
+        let until = preset.mute_until(unix_time_secs() as i32);
+        return super::topic_actions::mute_from_notification(c, chat, id, until);
     }
-    let settings = notify_settings::build_quick_mute_settings(c, chat, until);
-    let req = functions::account::UpdateNotifySettings {
-        peer: enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer }),
-        settings,
-    };
-    if let Err(err) = c.link.send_rpc(&req) {
-        log::debug!("failed to mute chat from notification: {err}");
-        return false;
-    }
-    notify_settings::record_quick_mute(c, chat, until);
-    notify_settings::sync_dialog_muted_states(c, now_secs);
-    true
+    super::archive_snooze::handle_snooze_dialog(c, chat, preset.into())
 }
 
 fn apply_cloud_inline_reply(

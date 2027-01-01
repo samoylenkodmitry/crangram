@@ -9,7 +9,7 @@ use crangram_tl::{
 };
 use cranpose_services::unix_time_secs;
 
-use super::{PendingRpc, TelegramClient, format_rpc_error, mutes, sync, tracked_rpc};
+use super::{PendingRpc, TelegramClient, format_rpc_error, notify_settings, tracked_rpc};
 use crate::{
     ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, ChatId, DirtySlices,
     SnoozeDuration,
@@ -119,30 +119,32 @@ pub(crate) fn on_update_archive_settings_error(c: &mut TelegramClient, err: &Rpc
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(crate) fn handle_snooze_dialog(c: &mut TelegramClient, chat: ChatId, duration: SnoozeDuration) {
-    if chat.is_secret() {
-        return;
-    }
-    if c.pending_rpcs
-        .values()
-        .any(|p| matches!(p, PendingRpc::SnoozeDialog { chat: target, .. } if *target == chat))
+pub(crate) fn handle_snooze_dialog(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    duration: SnoozeDuration,
+) -> bool {
+    if chat.is_secret()
+        || c.notify_settings.resetting
+        || c.notify_settings.exception_reset_busy == Some(chat)
+        || notify_settings::has_pending_update(&c.pending_rpcs, crate::NotifyTarget::Peer(chat))
     {
-        return;
+        return false;
     }
     if !c.link.is_ready() {
         c.status_banner = Some("Reconnect to update mute schedule".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
+        return false;
     }
     let Some(peer) = c.input_peer_for(chat) else {
         c.status_banner = Some("Chat peer is unavailable".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
-        return;
+        return false;
     };
     let now_secs = unix_time_secs() as i32;
     let until = duration.mute_until(now_secs);
     let target = enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer });
-    let req = mutes::request(target, until);
+    let req = super::mutes::request(c, chat, target, until);
     if let Err(reason) = tracked_rpc(
         &mut c.link,
         &mut c.pending_rpcs,
@@ -155,7 +157,9 @@ pub(crate) fn handle_snooze_dialog(c: &mut TelegramClient, chat: ChatId, duratio
     ) {
         c.status_banner = Some(reason);
         c.mark_dirty_slices(DirtySlices::BANNER);
+        return false;
     }
+    true
 }
 
 pub(crate) fn on_snooze_dialog_result(
@@ -170,12 +174,7 @@ pub(crate) fn on_snooze_dialog_result(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    let now_secs = unix_time_secs() as i32;
-    c.mutes.set(chat, None, Some(until));
-    if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
-        dialog.muted = c.mutes.muted(chat, None, now_secs);
-    }
-    sync::recompute_folder_unreads(c);
+    notify_settings::apply_snooze(c, chat, until);
     c.status_banner = Some(match duration {
         SnoozeDuration::Off => "Notifications unmuted".into(),
         _ => format!("Notifications set to {}", duration.label()),

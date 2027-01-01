@@ -60,19 +60,9 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
     else {
         return;
     };
-    if c.active_chat != Some(chat)
-        || c.pending_rpcs.values().any(|rpc| {
-            matches!(rpc,
-                PendingRpc::TopicAction(r) if r.chat==chat && r.topic_id==topic_id &&
-                matches!(r.change,Change::ReadThrough(_))==(action==TopicAction::MarkRead)
-            )
-        })
-    {
+    if c.active_chat != Some(chat) {
         return;
     }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
     let change = match action {
         TopicAction::MarkRead if row.unread_count > 0 && row.top_message > row.read_max_id => {
             Change::ReadThrough(row.top_message)
@@ -101,6 +91,32 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
             Change::Reset
         }
         TopicAction::UseGroupSettings => return,
+    };
+    submit(c, chat, topic_id, change);
+}
+
+// A system notification can outlive the visible topic list.
+pub(super) fn mute_from_notification(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    topic_id: i32,
+    until: i32,
+) -> bool {
+    submit(c, chat, topic_id, Change::MuteUntil(Some(until)))
+}
+
+fn submit(c: &mut TelegramClient, chat: ChatId, topic_id: i32, change: Change) -> bool {
+    let read = matches!(change, Change::ReadThrough(_));
+    if (!read && c.notify_settings.resetting)
+        || c.pending_rpcs.values().any(|rpc| {
+            matches!(rpc, PendingRpc::TopicAction(r) if r.chat == chat && r.topic_id == topic_id
+            && matches!(r.change, Change::ReadThrough(_)) == read)
+        })
+    {
+        return false;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return false;
     };
     let pending = PendingRpc::TopicAction(Request {
         chat,
@@ -131,7 +147,9 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
     };
     if result.is_err() {
         failed(c);
+        return false;
     }
+    true
 }
 
 impl Request {

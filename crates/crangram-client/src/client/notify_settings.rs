@@ -615,6 +615,7 @@ pub(crate) fn on_reset_peer_exception_result(c: &mut TelegramClient, chat: ChatI
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     }
+    cancel_snooze(c, chat);
     c.raw_notify_settings.remove(&NotifyTarget::Peer(chat));
     c.mutes.set(chat, None, None);
     c.notify_settings
@@ -643,7 +644,28 @@ pub(crate) fn on_reset_peer_exception_error(
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(crate) fn build_quick_mute_settings(
+pub(super) fn apply_snooze(c: &mut TelegramClient, chat: ChatId, until: i32) {
+    let target = NotifyTarget::Peer(chat);
+    record_quick_mute(c, chat, until);
+    if let Some(raw) = c.raw_notify_settings.get(&target) {
+        let config = decode_config(raw);
+        if let Some(slot) = slot_mut(&mut c.notify_settings, target) {
+            slot.config = config.clone();
+        }
+        if let Some(entry) = c
+            .notify_settings
+            .exceptions
+            .iter_mut()
+            .find(|item| item.chat == chat)
+        {
+            entry.config = config;
+        }
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+    }
+    sync_dialog_muted_states(c, unix_time_secs() as i32);
+}
+
+pub(super) fn build_quick_mute_settings(
     c: &TelegramClient,
     chat: ChatId,
     until: i32,
@@ -661,7 +683,11 @@ pub(crate) fn build_quick_mute_settings(
             .or_else(|| raw.stories_android_sound.clone());
         return types::InputPeerNotifySettings {
             show_previews: raw.show_previews,
-            silent: raw.silent,
+            silent: if until == 0 && raw.silent == Some(true) {
+                Some(false)
+            } else {
+                raw.silent
+            },
             mute_until: Some(until),
             sound,
             stories_muted: raw.stories_muted,
@@ -736,7 +762,7 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
     sync::recompute_folder_unreads(c);
     c.notify_settings.error = None;
     c.pending_rpcs.retain(|_, request| match request {
-        PendingRpc::GetNotifySettings(_) => false,
+        PendingRpc::GetNotifySettings(_) | PendingRpc::SnoozeDialog { .. } => false,
         PendingRpc::TopicAction(action) => !action.changes_alerts(None),
         _ => true,
     });
@@ -770,9 +796,11 @@ pub(crate) fn on_live_notify_update(
         _ => return,
     };
     // A late settings read cannot replace a newer change from another device.
-    c.pending_rpcs.retain(
-        |_, rpc| !matches!(rpc,PendingRpc::GetNotifySettings(pending) if pending.target==target),
-    );
+    c.pending_rpcs.retain(|_, rpc| match rpc {
+        PendingRpc::GetNotifySettings(pending) => pending.target != target,
+        PendingRpc::SnoozeDialog { chat, .. } => NotifyTarget::Peer(*chat) != target,
+        _ => true,
+    });
     let raw = update.notify_settings.clone();
     super::ringtone_files::observe_settings(c, &raw);
     c.raw_notify_settings.insert(target, raw.clone());
@@ -796,7 +824,14 @@ pub(crate) fn observe_dialog_settings(
     c.raw_notify_settings.insert(NotifyTarget::Peer(chat), raw);
 }
 
+fn cancel_snooze(c: &mut TelegramClient, chat: ChatId) {
+    c.pending_rpcs.retain(
+        |_, rpc| !matches!(rpc, PendingRpc::SnoozeDialog {chat: pending, ..} if *pending == chat),
+    );
+}
+
 pub(crate) fn record_quick_mute(c: &mut TelegramClient, chat: ChatId, until: i32) {
+    cancel_snooze(c, chat);
     c.mutes.set(chat, None, Some(until));
     c.raw_notify_settings
         .entry(NotifyTarget::Peer(chat))
@@ -1235,13 +1270,15 @@ fn slot_mut(
     }
 }
 
-fn has_pending_update(
+pub(super) fn has_pending_update(
     pending: &std::collections::HashMap<i64, PendingRpc>,
     target: NotifyTarget,
 ) -> bool {
-    pending
-        .values()
-        .any(|rpc| matches!(rpc, PendingRpc::UpdateNotifyConfig(p) if p.target == target))
+    pending.values().any(|rpc| match rpc {
+        PendingRpc::UpdateNotifyConfig(p) => p.target == target,
+        PendingRpc::SnoozeDialog { chat, .. } => NotifyTarget::Peer(*chat) == target,
+        _ => false,
+    })
 }
 
 fn set_error(c: &mut TelegramClient, message: &str) {
