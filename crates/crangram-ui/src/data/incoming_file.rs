@@ -11,20 +11,12 @@ pub(crate) enum SharedItem {
 
 impl SharedItem {
     pub(crate) fn new(item: IncomingContent) -> Self {
-        if item
-            .name
-            .as_deref()
-            .is_none_or(|name| name.trim().is_empty())
-            && item
-                .mime_type
-                .as_deref()
-                .and_then(|mime| mime.split(';').next())
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/plain"))
-            && let IncomingSource::Bytes(bytes) = &item.source
-            && let Ok(text) = std::str::from_utf8(bytes)
-            && !text.trim().is_empty()
+        if let Some(text) = item
+            .plain_text()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
         {
-            return Self::Text(Arc::from(text.trim()));
+            return Self::Text(Arc::from(text));
         }
         Self::File(Arc::new(item))
     }
