@@ -201,6 +201,7 @@ impl AttachmentTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
+    OpenAudioQueue,
     PickAttachment(AttachmentTarget, AttachmentOptions),
     EditGif {
         target: EditorTarget,

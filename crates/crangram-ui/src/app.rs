@@ -650,6 +650,7 @@ fn AuthorizedShell(
                     )),
             );
         }
+        AppEvent::OpenAudioQueue => media_vm.get().on_audio_queue_panel(true),
         AppEvent::OpenSettings(page) => show_settings.set(Some(page)),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),

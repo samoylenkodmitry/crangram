@@ -684,7 +684,7 @@ pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) 
         c.send_rpc_tracked(
             &functions::help::GetAppConfig { hash: 0 },
             PendingRpc::VideoQualities {
-                stream: stream.pending_video(),
+                stream: stream.pending_reader(),
                 original,
             },
         );

@@ -3369,6 +3369,13 @@ pub enum ClientCommand {
     },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
+    /// Recover an audio track after its history page has left memory.
+    PlayQueueTrack {
+        /// Player reader for the original message and size.
+        stream: MediaStream,
+        /// Expected duration of the original track.
+        duration_secs: i32,
+    },
     /// Loads the missing parts of a file attachment.
     DownloadDocument {
         /// Target chat.

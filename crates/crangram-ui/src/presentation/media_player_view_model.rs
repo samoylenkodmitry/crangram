@@ -762,7 +762,7 @@ impl MediaPlayerViewModel {
 
     pub(crate) fn on_audio_queue_panel(&self, open: bool) {
         let mut next = self.state.value();
-        next.audio_queue_open = open && next.active_audio.is_some();
+        next.audio_queue_open = open;
         self.state.set(next);
     }
 
@@ -803,8 +803,17 @@ impl MediaPlayerViewModel {
         self.persist_audio_queue(&next.audio_queue);
         next.audio_toggle_nonce = 0;
         next.active_round = None;
+        let stream = MediaStream::new(
+            track.chat,
+            track.message_id,
+            u64::try_from(track.size_bytes).unwrap_or_default(),
+        );
+        self.telegram.dispatch(ClientCommand::PlayQueueTrack {
+            stream: stream.clone(),
+            duration_secs: track.duration_secs,
+        });
         next.active_audio = Some(ActiveAudio {
-            stream: self.stream(track.chat, track.message_id, track.size_bytes),
+            stream,
             title: track.title,
             performer: track.performer,
             mime_type: track.mime_type,

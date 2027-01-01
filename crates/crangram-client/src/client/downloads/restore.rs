@@ -103,34 +103,105 @@ pub(in crate::client) fn forget(c: &mut TelegramClient, deleted: impl Fn(ChatId,
     }
 }
 
-fn send(c: &mut TelegramClient, chat: ChatId, message_id: i64) -> Result<i64, String> {
+fn send(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    pending: PendingRpc,
+) -> Result<i64, String> {
     let id = i32::try_from(message_id).map_err(|_| "The message is unavailable")?;
     let id = vec![enums::InputMessage::Id(types::InputMessageId { id })];
     if let ChatId::Channel(channel_id) = chat {
         let channel = c
             .input_channel_for(channel_id)
-            .ok_or("Open the channel before resuming this download")?;
+            .ok_or("Open this channel to refresh access to the file")?;
         let rpc = functions::channels::GetMessages { channel, id };
-        tracked_rpc(
-            &mut c.link,
-            &mut c.pending_rpcs,
-            &rpc,
-            PendingRpc::ResumeDownload,
-        )
+        tracked_rpc(&mut c.link, &mut c.pending_rpcs, &rpc, pending)
     } else {
         let rpc = functions::messages::GetMessages { id };
-        tracked_rpc(
-            &mut c.link,
-            &mut c.pending_rpcs,
-            &rpc,
-            PendingRpc::ResumeDownload,
-        )
+        tracked_rpc(&mut c.link, &mut c.pending_rpcs, &rpc, pending)
+    }
+}
+
+// Keep only a weak reader while the message is in flight. Dropping the request
+// on disconnect or account change must wake a waiting player.
+pub(in crate::client) struct Track {
+    reader: Option<crate::media_stream::PendingStream>,
+    duration_secs: i32,
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        if let Some(stream) = self.reader.as_ref().and_then(|reader| reader.reader()) {
+            stream.fail("Reconnect to load this track.");
+        }
+    }
+}
+
+pub(in crate::client) fn play(
+    c: &mut TelegramClient,
+    stream: crate::MediaStream,
+    duration_secs: i32,
+) {
+    let chat = stream.chat();
+    let id = stream.message_id();
+    if chat.is_secret() || id <= 0 || cloud_message(c, chat, id).is_some() {
+        return crate::client::messaging::handle_stream_media(c, &stream);
+    }
+    let track = Track {
+        reader: Some(stream.pending_reader()),
+        duration_secs,
+    };
+    if let Err(error) = send(c, chat, id, PendingRpc::QueueTrack(track)) {
+        stream.fail(error);
+    }
+}
+
+pub(in crate::client) fn track(c: &mut TelegramClient, mut track: Track, body: &[u8]) {
+    use enums::messages::Messages;
+    let Some(reader) = track.reader.take().and_then(|reader| reader.reader()) else {
+        return;
+    };
+    let chat = reader.chat();
+    let id = reader.message_id();
+    let rows = match Messages::from_bytes(body) {
+        Ok(Messages::Messages(page)) => page.messages,
+        Ok(Messages::Slice(page)) => page.messages,
+        Ok(Messages::ChannelMessages(page)) => page.messages,
+        _ => return reader.fail("Telegram could not retrieve the queued track."),
+    };
+    let now = unix_time_secs() as i32;
+    let Some(source) = rows
+        .iter()
+        .filter_map(|item| extract_chat_message(item, &c.users, &c.chats, now))
+        .find(|source| source.chat == chat && source.message.id == id)
+    else {
+        return reader.fail("The queued message is no longer available.");
+    };
+    if source.message.ttl_seconds > 0
+        || !matches!(source.message.attachment,
+        Some(crate::MessageAttachment::Audio{size_bytes,duration_secs,..}) if u64::try_from(size_bytes)==Ok(reader.size()) && duration_secs==track.duration_secs)
+    {
+        return reader.fail("The original audio changed. Open the message to play the new file.");
+    }
+    let Some(target) = source.deferred_download else {
+        return reader.fail("The original audio is unavailable.");
+    };
+    match open_target(
+        c.media_cache.as_ref(),
+        &mut c.media,
+        &target,
+        reader.size(),
+        PartsFor::Playback,
+    ) {
+        Ok((parts, _)) => reader.play_parts(parts),
+        Err(reason) => reader.fail(reason),
     }
 }
 
 pub(super) fn request(c: &mut TelegramClient, at: usize) {
     let file = &c.file_downloads[at];
-    match send(c, file.chat, file.message_id) {
+    match send(c, file.chat, file.message_id, PendingRpc::ResumeDownload) {
         Ok(id) => {
             c.file_downloads[at].transfer = Transfer::Checking(id);
             c.mark_dirty_slices(DirtySlices::DOWNLOADS);

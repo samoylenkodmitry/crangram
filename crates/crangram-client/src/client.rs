@@ -275,7 +275,7 @@ pub(crate) enum PendingRpc {
     GetConfig,
     InvoicePhoto(u64),
     VideoQualities {
-        stream: crate::media_stream::PendingVideo,
+        stream: crate::media_stream::PendingStream,
         original: i64,
     },
     LogOut,
@@ -1240,6 +1240,7 @@ pub(crate) enum PendingRpc {
         job_id: u64,
     },
     ResumeDownload,
+    QueueTrack(downloads::restore::Track),
     RenewFileReference {
         job_id: u64,
         message_id: i64,
@@ -2944,6 +2945,10 @@ impl TelegramClient {
             ClientCommand::RefreshForumTopics(chat) => {
                 expressions::fetch_forum_topics(self, chat);
             }
+            ClientCommand::PlayQueueTrack {
+                stream,
+                duration_secs,
+            } => downloads::restore::play(self, stream, duration_secs),
             ClientCommand::StreamMedia(stream) => messaging::handle_stream_media(self, &stream),
             ClientCommand::LoadMoreForumTopics(chat) => {
                 if self.active_chat == Some(chat) {
@@ -6166,6 +6171,7 @@ impl TelegramClient {
                     self.media.fail_download(job_id);
                 }
             },
+            PendingRpc::QueueTrack(track) => downloads::restore::track(self, track, body),
             PendingRpc::ResumeDownload => downloads::restore::received(self, req_msg_id, body),
             PendingRpc::RenewFileReference {
                 job_id,
@@ -6646,6 +6652,7 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::QueueTrack(_) => return,
             PendingRpc::ResumeDownload => {
                 downloads::restore::failed(self, req_msg_id);
                 return;

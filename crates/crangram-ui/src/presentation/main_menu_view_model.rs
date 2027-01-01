@@ -52,6 +52,10 @@ impl MainMenuViewModel {
         self.telegram.dispatch(ClientCommand::SelectFolder(ARCHIVE));
     }
 
+    pub(crate) fn on_open_audio_queue(&self) {
+        self.messages.send(AppEvent::OpenAudioQueue);
+    }
+
     pub(crate) fn on_open_settings(&self) {
         self.messages
             .send(AppEvent::OpenSettings(Default::default()));

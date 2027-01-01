@@ -59,6 +59,12 @@ pub(crate) fn MainMenu(
                 MainMenuViewModel::on_open_saved_messages,
             );
             row(
+                IconKind::Play,
+                "Music queue",
+                "menu-audio-queue",
+                MainMenuViewModel::on_open_audio_queue,
+            );
+            row(
                 IconKind::Line(LineIcon::People),
                 "Contacts",
                 "menu-contacts",

@@ -151,6 +151,9 @@ fn read_stream_prefix(stream: &crangram_client::MediaStream) -> Vec<u8> {
 #[composable]
 pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
     let state = media_vm.get().state().collectAsStateWithLifecycle().get();
+    if state.audio_queue_open {
+        crate::audio_queue_sheet::AudioQueueSheet(state.audio_queue, media_vm, palette);
+    }
     let Some(audio) = state.active_audio else {
         return;
     };
@@ -193,9 +196,6 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
         media_vm,
         palette,
     );
-    if state.audio_queue_open {
-        crate::audio_queue_sheet::AudioQueueSheet(state.audio_queue, media_vm, palette);
-    }
 }
 
 #[cfg(feature = "video")]
