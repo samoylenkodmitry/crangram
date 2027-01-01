@@ -57,6 +57,7 @@ fn scoped_key_for_active(prefix: &str) -> String {
 }
 
 const APP_LOCK_KEY: &str = "app_lock";
+const IDLE_LOCK_KEY: &str = "app_lock_idle";
 const APP_LOCK_PIN_PREFIX: &[u8] = b"pin1:";
 const APP_LOCK_PIN_SALT_LEN: usize = 16;
 const APP_LOCK_PIN_DIGEST_LEN: usize = 32;
@@ -72,6 +73,35 @@ pub(crate) enum AppLockRecord {
         salt: [u8; APP_LOCK_PIN_SALT_LEN],
         digest: [u8; APP_LOCK_PIN_DIGEST_LEN],
     },
+}
+
+pub(crate) fn load_idle_lock() -> Result<crate::IdleLock, ClientError> {
+    use crate::IdleLock;
+    match blob_store()
+        .read(STORE_NAMESPACE, IDLE_LOCK_KEY)?
+        .as_deref()
+    {
+        None | Some(b"off") => Ok(IdleLock::Off),
+        Some(b"1m") => Ok(IdleLock::Minute),
+        Some(b"5m") => Ok(IdleLock::FiveMinutes),
+        Some(b"1h") => Ok(IdleLock::Hour),
+        Some(b"5h") => Ok(IdleLock::FiveHours),
+        Some(_) => Err(ClientError::InvalidState("invalid idle lock preference")),
+    }
+}
+
+pub(crate) fn save_idle_lock(choice: crate::IdleLock) -> Result<(), ClientError> {
+    use crate::IdleLock;
+    write_and_flush(
+        IDLE_LOCK_KEY,
+        match choice {
+            IdleLock::Off => b"off",
+            IdleLock::Minute => b"1m",
+            IdleLock::FiveMinutes => b"5m",
+            IdleLock::Hour => b"1h",
+            IdleLock::FiveHours => b"5h",
+        },
+    )
 }
 
 pub(crate) fn load_app_lock_record() -> Result<AppLockRecord, ClientError> {
