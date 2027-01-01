@@ -3,6 +3,7 @@
 
 #[cfg(feature = "video")]
 mod broadcast_player;
+mod conference;
 
 use crangram_client::{
     ActiveGroupCall, ChatId, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
@@ -453,17 +454,14 @@ fn ActiveRoomBody(
     let hand_raised = room.self_hand_raised;
     let screen_sharing = room.screen_sharing_active;
     let is_conference = room.kind == GroupCallKind::Conference;
-    if is_conference && !joined {
-        Text(
-            "Share or open this conference link. Live encrypted conference media join is not yet available.",
-            Modifier::empty()
-                .fill_max_width()
-                .background(palette.surface)
-                .rounded_corners(12.0)
-                .padding(10.0)
-                .test_tag("group-call-conference-note"),
-            text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
-        );
+    if is_conference {
+        let chat = vm
+            .get()
+            .state()
+            .collectAsStateWithLifecycle()
+            .get()
+            .conference;
+        conference::ConferencePanel(chat, busy, vm, palette);
     } else {
         FlowRow(
             Modifier::empty().fill_max_width(),
@@ -847,7 +845,7 @@ fn ActiveRoomBody(
                 text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
             );
             for participant in participants.iter().cloned() {
-                ParticipantRow(participant, can_manage, busy, vm, palette);
+                ParticipantRow(participant, can_manage && !is_conference, busy, vm, palette);
             }
             if has_more {
                 PillButtonEnabled(
@@ -870,8 +868,10 @@ fn ActiveRoomBody(
     );
 
     // Live stream comments overlay (L884) and external RTMP broadcaster card (L885).
-    crate::group_call_stream_ui::LiveStreamCommentsCard(room.clone(), busy, vm, palette);
-    crate::group_call_stream_ui::ExternalRtmpBroadcastCard(room, busy, vm, palette);
+    if !is_conference {
+        crate::group_call_stream_ui::LiveStreamCommentsCard(room.clone(), busy, vm, palette);
+        crate::group_call_stream_ui::ExternalRtmpBroadcastCard(room, busy, vm, palette);
+    }
 }
 
 #[composable]

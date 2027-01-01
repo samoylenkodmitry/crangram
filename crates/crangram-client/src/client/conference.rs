@@ -1,0 +1,406 @@
+//! A standalone conference uses a separate signed membership chain.
+//! Telegram's update offsets belong to a visit, never to a chat or a user.
+mod messages;
+mod updates;
+
+use std::collections::BTreeSet;
+
+use crangram_mtproto::RpcErrorInfo;
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions},
+};
+use crangram_voip::{conference::Conference, tgcalls::GroupCallOffer};
+use cranpose_services::{fill_random, monotonic_nanos};
+pub(super) use messages::{incoming, send};
+pub(super) use updates::{blocks, refresh};
+use zeroize::Zeroize;
+
+use super::{
+    PendingRpc, TelegramClient, format_rpc_error,
+    group_calls::{
+        connection::offer_request, extract_input_group_call, input_group_call, set_error,
+    },
+    sync, tracked_rpc,
+};
+use crate::{
+    ConferenceChat, ConferenceMessage, DirtySlices, GroupCallJoinMode, GroupCallKind, GroupCallRef,
+};
+
+pub(super) struct Visit {
+    id: u64,
+    call: GroupCallRef,
+    joining: Option<Joining>,
+    active: Option<Active>,
+    previous_tip: Option<[u8; 32]>,
+    recovering: bool,
+    interrupted_broadcast: Option<(i32, Vec<u8>)>,
+}
+
+struct Joining {
+    crypto: Conference,
+    offer: GroupCallOffer,
+}
+
+struct Active {
+    crypto: Conference,
+    offsets: [i32; 2],
+    reading: Option<usize>,
+    required_offsets: [i32; 2],
+    delivered: BTreeSet<(i64, i64)>,
+    retry: Option<(i32, Vec<u8>)>,
+}
+
+pub(crate) struct Request {
+    id: u64,
+    operation: Operation,
+}
+
+enum Operation {
+    Latest,
+    Join,
+    Page(usize),
+    Publish { height: i32, block: Vec<u8> },
+    Send(ConferenceMessage),
+    Leave,
+}
+
+fn now() -> u64 {
+    monotonic_nanos() / 1_000_000
+}
+
+fn entropy(bytes: &mut [u8]) -> bool {
+    fill_random(bytes).is_ok()
+}
+
+fn request(
+    c: &mut TelegramClient,
+    id: u64,
+    method: &impl crangram_tl::TlFunction,
+    operation: Operation,
+) -> Result<(), String> {
+    tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        method,
+        PendingRpc::Conference(Request { id, operation }),
+    )
+    .map(|_| ())
+}
+
+pub(super) fn join(c: &mut TelegramClient) {
+    if !c.group_call.open || c.group_call.busy || c.group_call.loading || c.conference.is_some() {
+        return;
+    }
+    let Some(call) = c
+        .group_call
+        .room
+        .as_ref()
+        .filter(|room| room.kind == GroupCallKind::Conference && !room.joined)
+        .map(|room| room.call_ref)
+    else {
+        return;
+    };
+    if !c.link.is_ready() || c.session.user_id.is_none() {
+        set_error(c, "Reconnect before joining the encrypted chat");
+        return;
+    }
+    c.group_call_seq = c.group_call_seq.wrapping_add(1);
+    let id = c.group_call_seq;
+    c.conference = Some(Visit {
+        id,
+        call,
+        joining: None,
+        active: None,
+        previous_tip: None,
+        recovering: false,
+        interrupted_broadcast: None,
+    });
+    latest(c, id, call);
+}
+
+fn latest(c: &mut TelegramClient, id: u64, call: GroupCallRef) {
+    c.group_call.busy = true;
+    c.group_call.error = None;
+    c.group_call.status_message = Some("Checking conference membership…".into());
+    let req = functions::phone::GetGroupCallChainBlocks {
+        call: input_group_call(call),
+        sub_chain_id: 0,
+        offset: -1,
+        limit: 1,
+    };
+    if let Err(reason) = request(c, id, &req, Operation::Latest) {
+        abort(c, &reason);
+    }
+    c.mark_dirty_slices(DirtySlices::CALL);
+}
+
+fn prepare(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String> {
+    let visit = c.conference.as_ref().ok_or("Conference closed")?;
+    let (call, id) = (visit.call, visit.id);
+    let last = updates::items(updates)
+        .iter()
+        .find_map(|update| match update {
+            enums::Update::GroupCallChainBlocks(page)
+                if page.sub_chain_id == 0 && extract_input_group_call(&page.call) == Some(call) =>
+            {
+                Some(page)
+            }
+            _ => None,
+        })
+        .ok_or("Telegram did not return conference membership")?;
+    if last.next_offset < 0
+        || last.blocks.len() > 1
+        || (last.next_offset == 0) != last.blocks.is_empty()
+    {
+        return Err("Invalid conference checkpoint".into());
+    }
+    let tip = last.blocks.last().map(Vec::as_slice);
+    let digest = crangram_crypto::sha256(tip.unwrap_or_default());
+    if visit.previous_tip == Some(digest) {
+        return Err("Membership changed. Reopen the conference and try again.".into());
+    }
+    let me = c.session.user_id.ok_or("Sign in to join")?;
+    let (crypto, block) = Conference::propose(me, tip, entropy).map_err(|e| e.to_string())?;
+    let (offer, mut req) = offer_request(call, None)?;
+    req.public_key = Some(crypto.public_key());
+    req.block = Some(block);
+    let sent = request(c, id, &req, Operation::Join);
+    req.params.data.zeroize();
+    sent?;
+    if let Some(visit) = &mut c.conference {
+        visit.previous_tip = Some(digest);
+        visit.joining = Some(Joining { crypto, offer });
+    }
+    c.group_call.status_message = Some("Joining encrypted chat…".into());
+    c.mark_dirty_slices(DirtySlices::CALL);
+    Ok(())
+}
+
+fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String> {
+    let visit = c.conference.as_mut().ok_or("Conference closed")?;
+    let joining = visit
+        .joining
+        .as_mut()
+        .ok_or("Unexpected conference response")?;
+    let (offsets, commit) = updates::confirm(&mut joining.crypto, visit.call, updates)?;
+    let Joining { crypto, offer } = visit.joining.take().ok_or("Conference closed")?;
+    let room = c
+        .group_call
+        .room
+        .as_mut()
+        .filter(|room| room.call_ref == visit.call)
+        .ok_or("Conference closed")?;
+    room.joined = true;
+    room.self_muted = true;
+    room.join_mode = GroupCallJoinMode::ListenerViewer;
+    room.self_source = offer.source();
+    room.media_mode = None;
+    let height = crypto.height().ok_or("Missing conference membership")?;
+    c.group_call.conference = Some(ConferenceChat {
+        visit: visit.id,
+        participants: crypto.participants(),
+        emojis: crypto.fingerprint(),
+        messages: Default::default(),
+        sending: false,
+        sent: None,
+    });
+    visit.active = Some(Active {
+        crypto,
+        offsets,
+        reading: None,
+        required_offsets: offsets,
+        delivered: BTreeSet::new(),
+        retry: None,
+    });
+    c.group_call.busy = false;
+    c.group_call.status_message = None;
+    c.group_call.error = None;
+    let interrupted = visit.interrupted_broadcast.take();
+    c.mark_dirty_slices(DirtySlices::CALL);
+    updates::publish(c, height, commit)?;
+    // The interrupted broadcast remains bound to its original signed height.
+    if let Some((old_height, block)) = interrupted {
+        updates::publish(c, old_height, block)?;
+    }
+    Ok(())
+}
+
+pub(super) fn response(c: &mut TelegramClient, req: Request, body: &[u8], now_ms: u64) {
+    if c.conference.as_ref().is_none_or(|v| v.id != req.id) {
+        return;
+    }
+    if let Operation::Send(message) = req.operation {
+        messages::confirmed(
+            c,
+            matches!(bool::from_bytes(body), Ok(true)).then_some(message),
+        );
+        return;
+    }
+    let Ok(reply) = enums::Updates::from_bytes(body) else {
+        abort(c, "Invalid conference reply");
+        return;
+    };
+    let result = match req.operation {
+        Operation::Latest => prepare(c, &reply),
+        Operation::Join => joined(c, &reply),
+        _ => Ok(()),
+    };
+    if let Err(reason) = result {
+        abort(c, &reason);
+        return;
+    }
+    // Joining messages are already authenticated above. Once joined the common
+    // update path ignores their earlier offsets and delivers the rest in order.
+    let page = if let Operation::Page(chain) = req.operation {
+        let full = updates::full_page(c, chain, &reply);
+        c.conference
+            .as_mut()
+            .and_then(|v| v.active.as_mut())
+            .map(|active| {
+                active.reading = Some(chain);
+                (chain, active.offsets[chain], full)
+            })
+    } else {
+        None
+    };
+    sync::process_updates(c, reply, now_ms);
+    if let Some((chain, before, full)) = page
+        && let Some(active) = c
+            .conference
+            .as_mut()
+            .filter(|v| v.id == req.id)
+            .and_then(|v| v.active.as_mut())
+    {
+        active.reading = None;
+        if full && active.offsets[chain] > before {
+            updates::fetch(c, chain);
+        }
+    }
+}
+
+pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInfo) {
+    let Some(visit) = c.conference.as_mut().filter(|v| v.id == req.id) else {
+        return;
+    };
+    let (id, call) = (visit.id, visit.call);
+    if matches!(req.operation, Operation::Join)
+        && error.message.starts_with("CONF_WRITE_CHAIN_INVALID")
+    {
+        visit.joining = None;
+        latest(c, id, call);
+        return;
+    }
+    if error.message == "GROUPCALL_FORBIDDEN"
+        && visit.active.is_some()
+        && matches!(
+            req.operation,
+            Operation::Page(_) | Operation::Publish { .. }
+        )
+    {
+        if visit.recovering {
+            abort(
+                c,
+                "Telegram could not restore membership. Reopen the conference to try again.",
+            );
+            return;
+        }
+        let interrupted = match req.operation {
+            Operation::Publish { height, block } => Some((height, block)),
+            _ => None,
+        };
+        // A new membership and hash need a fresh key pair and nonce commitment.
+        clear(c);
+        join(c);
+        if let Some(next) = &mut c.conference {
+            next.recovering = true;
+            next.interrupted_broadcast = interrupted;
+        }
+        return;
+    }
+    match req.operation {
+        Operation::Send(_) => messages::confirmed(c, None),
+        Operation::Publish { height, block }
+            if visit.active.as_ref().and_then(|a| a.crypto.height()) == Some(height)
+                && error.code >= 500 =>
+        {
+            // Retry only transient server failures at the next scheduled refresh.
+            updates::retry(c, height, block);
+        }
+        Operation::Publish { height, .. }
+            if visit.active.as_ref().and_then(|a| a.crypto.height()) != Some(height) => {}
+        Operation::Page(_) if error.code >= 500 => set_error(c, &format_rpc_error(error)),
+        _ => abort(c, &format_rpc_error(error)),
+    }
+}
+
+pub(super) fn clear(c: &mut TelegramClient) {
+    let Some(visit) = c.conference.take() else {
+        return;
+    };
+    if let Some(room) = c
+        .group_call
+        .room
+        .as_mut()
+        .filter(|r| r.call_ref == visit.call)
+    {
+        room.joined = false;
+        room.self_muted = true;
+        room.media_mode = None;
+    }
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc,PendingRpc::Conference(r) if r.id==visit.id));
+    c.group_call.conference = None;
+    c.group_call.status_message = None;
+    c.group_call.busy = false;
+    c.mark_dirty_slices(DirtySlices::CALL);
+}
+
+pub(super) fn leave(c: &mut TelegramClient) {
+    let Some(visit) = c.conference.as_ref() else {
+        return;
+    };
+    let call = visit.call;
+    let source = visit
+        .joining
+        .as_ref()
+        .map(|j| j.offer.source())
+        .or_else(|| {
+            c.group_call
+                .room
+                .as_ref()
+                .filter(|room| room.joined && room.call_ref == call)
+                .map(|room| room.self_source)
+        });
+    let id = visit.id;
+    clear(c);
+    if let Some(source) = source
+        && c.link.is_ready()
+    {
+        let req = functions::phone::LeaveGroupCall {
+            call: input_group_call(call),
+            source,
+        };
+        if request(c, id, &req, Operation::Leave).is_err() {
+            set_error(
+                c,
+                "Local keys cleared. Telegram did not confirm the leave request.",
+            );
+        }
+    }
+}
+
+fn abort(c: &mut TelegramClient, reason: &str) {
+    leave(c);
+    set_error(c, reason);
+}
+
+pub(super) fn disconnected(c: &mut TelegramClient) {
+    if c.conference.is_some() {
+        clear(c);
+        set_error(
+            c,
+            "Connection lost. Rejoin to start a new encrypted session.",
+        );
+    }
+}

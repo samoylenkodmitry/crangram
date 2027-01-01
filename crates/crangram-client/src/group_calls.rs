@@ -510,9 +510,51 @@ pub struct BroadcastPlayback {
     pub next: Option<BroadcastPart>,
 }
 
+/// One authenticated, temporary text message. No server text history exists.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConferenceMessage {
+    /// Verified Telegram user ID.
+    pub sender: i64,
+    /// Sender's per-message random identifier.
+    pub random_id: i64,
+    /// Display name resolved from the account's contact cache.
+    pub name: String,
+    /// Decrypted text, retained only for this visit.
+    pub text: String,
+    /// Checked spans in UTF-8 byte offsets.
+    pub entities: Vec<crate::TextSpan>,
+    /// The local receipt time in Unix seconds.
+    pub received_at: i64,
+}
+
+impl std::fmt::Debug for ConferenceMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConferenceMessage").finish_non_exhaustive()
+    }
+}
+
+/// The authenticated state of one encrypted conference visit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConferenceChat {
+    /// Identifies the visit across asynchronous refresh and send actions.
+    pub visit: u64,
+    /// Number of identities in the signed membership.
+    pub participants: usize,
+    /// The symbols to compare with participants after every membership change.
+    pub emojis: Option<[&'static str; 4]>,
+    /// Recent authenticated messages in arrival order.
+    pub messages: std::sync::Arc<Vec<ConferenceMessage>>,
+    /// Whether a send awaits confirmation.
+    pub sending: bool,
+    /// The ID of the most recently confirmed local send.
+    pub sent: Option<i64>,
+}
+
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupCallState {
+    /// Available only after Telegram confirms a signed conference join.
+    pub conference: Option<ConferenceChat>,
     /// Whether the group call / livestream modal sheet is currently open.
     pub open: bool,
     /// Chat currently targeted for creating or inspecting a room when `room` is `None`.

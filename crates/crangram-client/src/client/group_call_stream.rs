@@ -15,9 +15,17 @@ use crate::{
     RtmpKeyVisibility, RtmpUrlAction, updates::peer_to_chat_id,
 };
 
-const MAX_LIVE_COMMENTS: usize = 120;
+pub(super) const MAX_LIVE_COMMENTS: usize = 120;
 
 pub(crate) fn handle_send_comment(c: &mut TelegramClient, text: String) {
+    if c.group_call
+        .room
+        .as_ref()
+        .is_some_and(|room| room.kind == crate::GroupCallKind::Conference)
+    {
+        set_error(c, "Join the encrypted conference chat to send messages");
+        return;
+    }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;

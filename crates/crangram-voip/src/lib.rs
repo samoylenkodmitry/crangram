@@ -3,6 +3,9 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+/// Signed Telegram conference membership and authenticated packets.
+pub mod conference;
+
 /// Audio codec, Ogg voice-note container, resampling, jitter buffer, and speech DSP.
 pub mod audio;
 

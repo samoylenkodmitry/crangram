@@ -50,6 +50,10 @@ pub(crate) fn refresh_active_chat_call(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
+    if c.conference.is_some() {
+        set_error(c, "Leave the encrypted conference first");
+        return;
+    }
     if chat.is_secret() || matches!(chat, ChatId::User(_)) {
         set_error(
             c,
@@ -77,12 +81,14 @@ pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
 }
 
 fn clear_room(c: &mut TelegramClient) {
+    super::conference::clear(c);
     c.group_call.room = None;
     c.group_connection = None;
 }
 
 pub(crate) fn handle_close_sheet(c: &mut TelegramClient) {
     if c.group_call.open {
+        super::conference::leave(c);
         super::broadcast::cancel(c);
         c.group_call_seq = c.group_call_seq.wrapping_add(1);
         c.group_call.open = false;
@@ -196,7 +202,7 @@ pub(crate) fn on_create_conference_result(
 }
 
 pub(crate) fn handle_open_conference_link(c: &mut TelegramClient, raw_link: String) {
-    if c.group_call.room.as_ref().is_some_and(|r| r.joined) {
+    if c.conference.is_some() || c.group_call.room.as_ref().is_some_and(|r| r.joined) {
         c.group_call.open = true;
         set_error(c, "Leave the active call before opening a conference link");
         return;
@@ -243,6 +249,10 @@ pub(crate) fn handle_create_room(
     kind: GroupCallKind,
 ) {
     if c.group_call.loading || c.group_call.busy {
+        return;
+    }
+    if c.conference.is_some() {
+        set_error(c, "Leave the encrypted conference first");
         return;
     }
     if !c.link.is_ready() {
@@ -310,6 +320,15 @@ pub(crate) fn handle_load_room(
     chat: Option<ChatId>,
     call_ref: GroupCallRef,
 ) {
+    if c.conference.is_some()
+        && c.group_call
+            .room
+            .as_ref()
+            .is_none_or(|room| room.call_ref != call_ref)
+    {
+        set_error(c, "Leave the encrypted conference first");
+        return;
+    }
     if !c.link.is_ready() {
         set_error(c, "Reconnect to load room details");
         return;
@@ -399,6 +418,10 @@ pub(crate) fn on_load_room_result(
 }
 
 pub(crate) fn handle_leave_room(c: &mut TelegramClient) {
+    if c.conference.is_some() {
+        super::conference::leave(c);
+        return;
+    }
     if c.group_call.busy {
         return;
     }
@@ -581,6 +604,13 @@ pub(crate) fn handle_edit_participant(
     let Some(room) = c.group_call.room.clone() else {
         return;
     };
+    if room.kind == GroupCallKind::Conference {
+        set_error(
+            c,
+            "Media controls are unavailable in a text-only conference",
+        );
+        return;
+    }
     if !c.link.is_ready() {
         set_error(c, "Reconnect to update participant state");
         return;
@@ -695,6 +725,13 @@ pub(crate) fn handle_toggle_record(c: &mut TelegramClient, action: GroupCallReco
     let Some(room) = c.group_call.room.clone() else {
         return;
     };
+    if room.kind == GroupCallKind::Conference {
+        set_error(
+            c,
+            "Media controls are unavailable in a text-only conference",
+        );
+        return;
+    }
     if !c.link.is_ready() {
         set_error(c, "Reconnect to control room recording");
         return;
@@ -780,6 +817,13 @@ pub(crate) fn handle_toggle_screen_share(
     let Some(room) = c.group_call.room.clone() else {
         return;
     };
+    if room.kind == GroupCallKind::Conference {
+        set_error(
+            c,
+            "Media controls are unavailable in a text-only conference",
+        );
+        return;
+    }
     if !room.joined {
         set_error(c, "Join the room before sharing your screen");
         return;
@@ -1154,6 +1198,7 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
                     super::broadcast::route_changed(c);
                 }
             } else if c.group_call.open
+                && c.conference.is_none()
                 && ((target.is_some() && c.group_call.target_chat == target)
                     || (peer_chat.is_none() && c.group_call.target_chat.is_none()))
             {
@@ -1221,6 +1266,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    super::conference::clear(c);
     super::broadcast::cancel(c);
     c.group_call_seq = c.group_call_seq.wrapping_add(1);
     c.group_connection = None;

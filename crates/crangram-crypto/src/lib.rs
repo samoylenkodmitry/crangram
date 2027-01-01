@@ -24,8 +24,8 @@ pub use dh::{
 pub use error::CryptoError;
 pub use file_crypto::{decrypt_file_bytes, encrypt_file_bytes, encrypted_file_key_fingerprint};
 pub use fingerprint::{
-    format_hex_fingerprint, identicon_grid, secret_key_fingerprint, secret_key_visualization,
-    voip_emoji_fingerprint,
+    call_emoji_from_digest, format_hex_fingerprint, identicon_grid, secret_key_fingerprint,
+    secret_key_visualization, voip_emoji_fingerprint,
 };
 pub use ige::{
     aes256_ige_decrypt, aes256_ige_decrypt_in_place, aes256_ige_encrypt,

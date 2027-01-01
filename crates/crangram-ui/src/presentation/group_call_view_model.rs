@@ -82,6 +82,15 @@ impl GroupCallViewModel {
             .dispatch(ClientCommand::JoinGroupCall { mode, invite_hash });
     }
 
+    pub(crate) fn on_join_conference_chat(&self) {
+        self.telegram.dispatch(ClientCommand::JoinConferenceChat);
+    }
+
+    pub(crate) fn on_send_conference_text(&self, visit: u64, text: String) {
+        self.telegram
+            .dispatch(ClientCommand::SendConferenceText { visit, text });
+    }
+
     pub(crate) fn on_leave(&self) {
         self.telegram.dispatch(ClientCommand::LeaveGroupCall);
     }

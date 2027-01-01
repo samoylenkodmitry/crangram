@@ -632,6 +632,7 @@ impl TelegramRepository {
             return;
         }
         super::notification_clips::start(self.clone(), scope);
+        super::conference_refresh::start(self.clone(), scope);
         if let Some(lock) = self.app_lock() {
             use coroflow::FlowExt;
             let visits = lock.visits();
