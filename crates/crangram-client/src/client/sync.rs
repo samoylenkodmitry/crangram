@@ -2345,6 +2345,50 @@ pub(crate) fn ingest_message(
     }
 }
 
+fn push_type(platform: PushPlatform) -> Option<i32> {
+    match platform {
+        PushPlatform::Apns => Some(1),
+        PushPlatform::Fcm => Some(2),
+        PushPlatform::ApnsVoip => Some(9),
+        PushPlatform::WebPush => Some(10),
+        PushPlatform::LocalOnly => None,
+    }
+}
+
+fn other_push_accounts(c: &TelegramClient) -> Vec<i64> {
+    c.accounts
+        .accounts
+        .iter()
+        .map(|account| account.key)
+        .filter(|key| key.env == c.session.env && Some(key.user_id) != c.session.user_id)
+        .map(|key| key.user_id)
+        .collect()
+}
+
+pub(super) fn unregister_push(c: &mut TelegramClient) {
+    let Some(token) = c.registered_push_token.take() else {
+        return;
+    };
+    let Some(token_type) = push_type(token.platform) else {
+        return;
+    };
+    // Sign-out must still clear local data if the server cannot be reached.
+    let request = functions::account::UnregisterDevice {
+        token_type,
+        token: token.token,
+        other_uids: other_push_accounts(c),
+    };
+    if super::request_id(&mut c.link, &request).is_err() {
+        log::warn!("Could not send push removal before sign-out");
+    }
+}
+
+pub(super) fn accounts_changed(c: &mut TelegramClient) {
+    c.registered_push_token = None;
+    c.push_request = None;
+    maybe_register_push(c);
+}
+
 pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
     if !matches!(c.auth_stage, AuthStage::Authorized) || !c.link.is_ready() {
         return;
@@ -2361,12 +2405,8 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
     {
         return;
     }
-    let token_type = match tok.platform {
-        PushPlatform::Apns => 1,
-        PushPlatform::Fcm => 2,
-        PushPlatform::ApnsVoip => 9,
-        PushPlatform::WebPush => 10,
-        PushPlatform::LocalOnly => return,
+    let Some(token_type) = push_type(tok.platform) else {
+        return;
     };
     let req = functions::account::RegisterDevice {
         no_muted: false,
@@ -2374,7 +2414,7 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
         token: tok.token.clone(),
         app_sandbox: false,
         secret: Vec::new(),
-        other_uids: Vec::new(),
+        other_uids: other_push_accounts(c),
     };
     c.push_request = Some(tok.clone());
     c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok });
@@ -2387,6 +2427,8 @@ pub(super) fn push_result(
     response: Option<&[u8]>,
 ) {
     if c.push_request.as_ref() != Some(&token) {
+        // An account was removed while the server processed the old list.
+        maybe_register_push(c);
         return;
     }
     if response.is_some_and(|body| bool::from_bytes(body).unwrap_or(false)) {

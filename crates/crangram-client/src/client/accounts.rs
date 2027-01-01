@@ -291,6 +291,7 @@ pub(crate) fn handle_sign_out_active(c: &mut TelegramClient) {
         handle_sign_out_account(c, active);
     } else {
         if c.link.is_ready() {
+            super::sync::unregister_push(c);
             c.send_rpc_tracked(&functions::auth::LogOut, PendingRpc::LogOut);
         }
         auth::clear_local_auth_state(c);
@@ -307,6 +308,7 @@ pub(crate) fn handle_sign_out_account(c: &mut TelegramClient, target: AccountKey
     }
 
     if is_active && c.link.is_ready() {
+        super::sync::unregister_push(c);
         c.send_rpc_tracked(&functions::auth::LogOut, PendingRpc::LogOut);
     }
 
@@ -346,6 +348,9 @@ pub(crate) fn handle_sign_out_account(c: &mut TelegramClient, target: AccountKey
         return;
     }
 
+    if target.env == c.session.env {
+        super::sync::accounts_changed(c);
+    }
     if c.accounts.return_to_account == Some(target) {
         c.accounts.return_to_account = c.accounts.accounts.first().map(|entry| entry.key);
     }
