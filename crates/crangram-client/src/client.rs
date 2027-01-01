@@ -146,6 +146,7 @@ mod scheduled_text;
 mod search_history;
 mod secret;
 mod send_as;
+mod share_forum;
 mod shared_folders;
 mod social;
 mod stickers_gifs;
@@ -1712,6 +1713,7 @@ pub struct TelegramClient {
     pub(crate) reaction_catalog_saving_default: bool,
     pub(crate) reaction_catalog_error: Option<String>,
     pub(crate) message_reactions: Option<crate::MessageReactionsListView>,
+    share_forum: Option<ChatId>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
     pub(crate) forum_manage: crate::ForumManageState,
     pub(crate) active_topic: Option<crate::TopicHistory>,
@@ -2217,6 +2219,7 @@ impl TelegramClient {
             reaction_catalog_saving_default: false,
             reaction_catalog_error: None,
             message_reactions: None,
+            share_forum: None,
             forum_topics: HashMap::new(),
             forum_manage: crate::ForumManageState::default(),
             active_topic: None,
@@ -2430,6 +2433,15 @@ impl TelegramClient {
                 )
         ) {
             voice_recorder::handle_pause(self);
+        }
+        if let ClientCommand::SendSharedText { target, .. }
+        | ClientCommand::SendSharedAttachment { target, .. } = &cmd
+            && !share_forum::accepts(self, *target)
+        {
+            return DispatchFeedback::rejected(
+                self,
+                "The share destination changed. Choose a chat and topic again.".into(),
+            );
         }
         if contact_policy::reject_extra_send(self, &cmd) {
             return DispatchFeedback::KeepDraft;
@@ -3102,8 +3114,13 @@ impl TelegramClient {
             } => downloads::restore::play(self, stream, duration_secs),
             ClientCommand::StreamMedia(stream) => messaging::handle_stream_media(self, &stream),
             ClientCommand::LoadMoreForumTopics(chat) => {
-                if self.active_chat == Some(chat) {
-                    expressions::request_forum_page(self, chat, crate::ForumRequest::Continue);
+                if self.active_chat == Some(chat) || self.share_forum == Some(chat) {
+                    let page = if self.forum_topics.contains_key(&chat.stable_key()) {
+                        crate::ForumRequest::Continue
+                    } else {
+                        crate::ForumRequest::Refresh
+                    };
+                    expressions::request_forum_page(self, chat, page);
                 }
             }
             ClientCommand::CreateForumTopic(draft) => {
@@ -3940,16 +3957,27 @@ impl TelegramClient {
             ClientCommand::SetChatAutoTranslate { chat, mode } => {
                 transcribe_translate::handle_set_chat_auto_translate(self, chat, mode);
             }
-            ClientCommand::SendSharedText { chat, text } => {
+            ClientCommand::ReviewShareForum(chat) => share_forum::review(self, chat),
+            ClientCommand::SendSharedAttachment {
+                target,
+                file_name,
+                mime_type,
+                bytes,
+            } => {
+                return transfers::handle_shared_attachment(
+                    self, target, file_name, mime_type, bytes,
+                );
+            }
+            ClientCommand::SendSharedText { target, text } => {
                 return messaging::handle_send_text(
                     self,
-                    chat,
+                    target.chat,
                     crate::RichText {
                         text,
                         entities: Vec::new(),
                     },
                     messaging::TextReply::Direct {
-                        topic_id: None,
+                        topic_id: target.topic_id,
                         alert: None,
                     },
                     crate::SendDeliveryMode::Normal,
@@ -8903,6 +8931,7 @@ impl TelegramClient {
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
+            self.cached_snapshot.share_forum = share_forum::snapshot(self);
             self.cached_snapshot.forum_paging = forum.map_or_default(crate::ForumList::paging);
             self.cached_snapshot.forum_manage = forum_manage::snapshot_for_active(self);
             let mut topic_rows = forum.map_or_else(Vec::new, |topics| topics.rows().to_vec());
@@ -9328,6 +9357,7 @@ fn empty_snapshot() -> AppSnapshot {
         send_as: None,
         instant_view: crate::InstantViewState::default(),
         forum_topics: Vec::new(),
+        share_forum: None,
         forum_paging: crate::ForumPaging::Complete,
         forum_manage: crate::ForumManageState::default(),
         active_forum_topic_id: None,

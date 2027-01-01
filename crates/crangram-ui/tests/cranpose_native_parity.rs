@@ -182,7 +182,7 @@ fn screen_privacy_app_badge_and_incoming_share_wire_cranpose_services() {
         )));
         assert!(commands.borrow().iter().any(|cmd| matches!(
             cmd,
-            ClientCommand::SendAttachment { target, file_name, .. }
+            ClientCommand::SendSharedAttachment { target, file_name, .. }
                 if target.chat == ChatId::User(2) && file_name == "note.txt"
         )));
     }

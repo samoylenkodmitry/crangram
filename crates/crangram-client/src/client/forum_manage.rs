@@ -473,7 +473,7 @@ pub(crate) fn on_update_edit_topic(c: &mut TelegramClient, u: &types::UpdateEdit
         }
     });
     apply_local_topic_edit(c, chat, u.topic_id, u.title.as_deref(), closed, hidden);
-    if c.active_chat == Some(chat) {
+    if c.active_chat == Some(chat) || c.share_forum == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
@@ -488,7 +488,7 @@ pub(crate) fn on_update_pinned_topic(c: &mut TelegramClient, u: &types::UpdatePi
     if let Some(list) = c.forum_topics.get_mut(&chat.stable_key()) {
         list.apply_pin(u.topic_id, action);
     }
-    if c.active_chat == Some(chat) {
+    if c.active_chat == Some(chat) || c.share_forum == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
@@ -500,7 +500,7 @@ pub(crate) fn on_update_pinned_topics(c: &mut TelegramClient, u: &types::UpdateP
     {
         list.apply_pinned_order(order);
     }
-    if c.active_chat == Some(chat) {
+    if c.active_chat == Some(chat) || c.share_forum == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }

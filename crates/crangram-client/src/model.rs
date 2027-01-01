@@ -2297,6 +2297,26 @@ pub enum TopicAction {
     UseGroupSettings,
 }
 
+/// A visible, open topic offered to the sender of a native share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareTopic {
+    /// Server topic root, including General when visible.
+    pub id: i32,
+    /// Current display name used for confirmation.
+    pub title: String,
+}
+
+/// Topics for the reviewed recipient, independent of the current chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareForum {
+    /// The recipient selected by the sender.
+    pub chat: ChatId,
+    /// Writable destinations without draft or message content.
+    pub topics: Vec<ShareTopic>,
+    /// Continuation or recovery action for this forum.
+    pub paging: crate::ForumPaging,
+}
+
 /// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForumTopicSummary {
@@ -2670,6 +2690,8 @@ pub struct AppSnapshot {
     pub send_as: Option<crate::SendAsState>,
     /// Active Instant View article reader state (`B09`).
     pub instant_view: crate::InstantViewState,
+    /// Topic choices for an incoming share while its recipient is under review.
+    pub share_forum: Option<std::sync::Arc<ShareForum>>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -4629,13 +4651,26 @@ pub enum ClientCommand {
         /// Enable whole-chat live translation or restore original messages.
         mode: crate::ChatAutoTranslateMode,
     },
-    /// Sends plain text received from an OS share target directly to `chat` without clearing
-    /// any saved composer draft, consuming an armed effect, or inheriting an active forum topic.
+    /// Watches topics for a share recipient without opening or reading its history.
+    /// None ends the review.
+    ReviewShareForum(Option<ChatId>),
+    /// Sends literal shared text without consuming the chat draft or an armed effect.
     SendSharedText {
-        /// Destination chat chosen in the incoming share picker.
-        chat: ChatId,
+        /// Chat and optional topic confirmed by the sender.
+        target: crate::client::DraftTarget,
         /// Plain text body shared from the host OS.
         text: String,
+    },
+    /// Uploads a native share independently of the visible composer.
+    SendSharedAttachment {
+        /// Chat and optional topic confirmed by the sender.
+        target: crate::client::DraftTarget,
+        /// Filename reported by the content provider.
+        file_name: String,
+        /// MIME type of the shared content.
+        mime_type: String,
+        /// Bytes read from the shared file.
+        bytes: Vec<u8>,
     },
     /// Batch-translates a bounded set of messages in a cloud chat (`messages.translateText`).
     TranslateChatMessages {

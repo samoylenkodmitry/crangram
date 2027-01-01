@@ -1,4 +1,6 @@
 //! Native shares require a recipient review before dispatch.
+mod topics;
+
 use std::sync::Arc;
 
 use crangram_client::{ChatId, DialogSummary};
@@ -57,7 +59,18 @@ pub(crate) fn IncomingShareSlot(
             EditSharedText(vm, text, palette);
             return;
         }
-        if review.destination.is_some() {
+        if let Some(recipient) = &review.destination {
+            if recipient.choosing_topic() {
+                let forum = services
+                    .get()
+                    .telegram
+                    .messages()
+                    .collectAsStateWithLifecycle()
+                    .read(|s| s.share_forum.clone())
+                    .filter(|f| f.chat == recipient.chat);
+                topics::TopicPicker(vm, recipient.title.clone(), forum, palette);
+                return;
+            }
             ReviewDialog(vm, review, palette);
             return;
         }
@@ -224,7 +237,13 @@ fn ReviewDialog(vm: Handle<IncomingShareViewModel>, review: ShareReview, palette
     let Some(target) = review.destination.as_ref() else {
         return;
     };
-    let title = format!("Send to {}?", target.title);
+    let (title, change) = match target.topic() {
+        Some(topic) => (
+            format!("Send to {} in {}?", topic.title, target.title),
+            "Change topic",
+        ),
+        None => (format!("Send to {}?", target.title), "Change chat"),
+    };
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let close = Callback::new(move || vm.get().on_cancel());
     crate::list_actions::ActionDialog(close, move |place| {
@@ -379,7 +398,7 @@ fn ReviewDialog(vm: Handle<IncomingShareViewModel>, review: ShareReview, palette
                             );
                             if !sending {
                                 PillButton(
-                                    "Change chat".into(),
+                                    change.into(),
                                     palette.surface,
                                     palette.text_primary,
                                     Modifier::empty().test_tag("incoming-share-change"),
