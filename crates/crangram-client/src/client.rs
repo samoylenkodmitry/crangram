@@ -536,6 +536,7 @@ pub(crate) enum PendingRpc {
         period: i32,
     },
     SponsoredList(ChatId),
+    SponsoredVideo(ChatId),
     SponsoredReport(crate::SponsoredKey),
     ReportMessages {
         chat: ChatId,
@@ -2833,6 +2834,7 @@ impl TelegramClient {
                 reporting::start_message_report(self, chat, message_ids);
             }
             ClientCommand::Sponsored(key, action) => sponsored::dispatch(self, key, action),
+            ClientCommand::SponsoredPlayback(source) => sponsored::video::playback(self, source),
             ClientCommand::StartPeerReport(chat) => reporting::start_peer_report(self, chat),
             ClientCommand::ChooseReportOption { option } => reporting::choose_option(self, option),
             ClientCommand::SubmitMessageReportComment { option, message } => {
@@ -5323,6 +5325,7 @@ impl TelegramClient {
             PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, Some(body)),
             PendingRpc::SponsoredList(chat) => sponsored::receive(self, chat, body),
+            PendingRpc::SponsoredVideo(chat) => sponsored::video::receive(self, chat, body),
             PendingRpc::SponsoredReport(key) => sponsored::report_result(self, &key, body),
             PendingRpc::QuickReplies(seq, action) => {
                 quick_replies::receive(self, seq, action, body, now_ms);
@@ -6949,7 +6952,9 @@ impl TelegramClient {
             }
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
             // Optional placements cannot turn a healthy chat into a failed channel.
-            PendingRpc::SponsoredList(_) | PendingRpc::SearchPlacements => return,
+            PendingRpc::SponsoredList(_)
+            | PendingRpc::SponsoredVideo(_)
+            | PendingRpc::SearchPlacements => return,
             PendingRpc::SponsoredReport(ref key) => {
                 sponsored::failure(self, key, &error.message);
                 return;
@@ -8301,6 +8306,7 @@ impl TelegramClient {
             self.cached_snapshot.report_flow = self.report_flow.clone();
             self.cached_snapshot.sponsored = sponsored::active(self).cloned();
             self.cached_snapshot.sponsored_history = sponsored::history(self);
+            self.cached_snapshot.sponsored_video = sponsored::video::active(self);
             self.cached_snapshot
                 .saved_browser
                 .clone_from(&self.saved_browser);
@@ -8747,6 +8753,7 @@ fn empty_snapshot() -> AppSnapshot {
         report_flow: None,
         sponsored: None,
         sponsored_history: None,
+        sponsored_video: None,
         inactivity: Default::default(),
         account_lifecycle: crate::AccountLifecycleState::default(),
         chat_settings: crate::ChatSettingsState::default(),

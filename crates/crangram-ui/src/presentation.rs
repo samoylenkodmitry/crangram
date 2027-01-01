@@ -57,6 +57,8 @@ pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
 mod media_editor_view_model;
 mod media_player_view_model;
 mod media_target;
+#[cfg(feature = "video")]
+mod video_sponsorship;
 pub(crate) use media_target::MediaTarget;
 mod incoming_link_view_model;
 mod member_actions_view_model;

@@ -22,7 +22,11 @@ use crate::{
 const CACHE: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
-pub(super) struct Offers(HashMap<ChatId, Batch>);
+pub(super) struct Offers {
+    history: HashMap<ChatId, Batch>,
+    video: Option<video::Session>,
+}
+pub(super) mod video;
 struct Batch {
     received: Duration,
     cards: Arc<[Arc<Card>]>,
@@ -72,7 +76,7 @@ fn current(c: &TelegramClient) -> Option<&Batch> {
     if !eligible(c, chat) || c.active_topic.is_some() {
         return None;
     }
-    c.sponsored.0.get(&chat)
+    c.sponsored.history.get(&chat)
 }
 
 pub(super) fn active(c: &TelegramClient) -> Option<&Arc<Card>> {
@@ -100,6 +104,7 @@ fn displayed<'a>(c: &'a TelegramClient, key: &Key) -> Option<&'a Arc<Card>> {
 }
 
 pub(super) fn leave(c: &mut TelegramClient) {
+    video::playback(c, None);
     if matches!(
         c.report_flow.as_ref().map(|r| &r.target),
         Some(ReportTarget::Sponsored(_))
@@ -117,9 +122,9 @@ pub(super) fn on_open(c: &mut TelegramClient, chat: Option<ChatId>) {
     }
     let time = now();
     c.sponsored
-        .0
+        .history
         .retain(|_, batch| time.saturating_sub(batch.received) < CACHE);
-    if c.sponsored.0.contains_key(&chat)
+    if c.sponsored.history.contains_key(&chat)
         || c.pending_rpcs
             .values()
             .any(|p| matches!(p,PendingRpc::SponsoredList(id) if *id==chat))
@@ -198,7 +203,7 @@ pub(super) fn receive(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         Ok(SponsoredMessages::Empty(_)) => (Arc::from([]), None),
         Err(_) => return,
     };
-    c.sponsored.0.insert(
+    c.sponsored.history.insert(
         chat,
         Batch {
             received: now(),
@@ -214,7 +219,9 @@ pub(super) fn receive(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
 
 pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
     let peer = promotions::current(c, &key);
-    let offer = displayed(c, &key);
+    let fullscreen = video::displayed(c, &key);
+    let offer = fullscreen.or_else(|| displayed(c, &key));
+    let in_player = fullscreen.is_some();
     if (!peer && offer.is_none())
         || !c.app_lock.admits_content()
         || !matches!(c.auth_stage, AuthStage::Authorized)
@@ -223,11 +230,16 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
     }
     match action {
         Action::Viewed => {
-            let seen = if peer {
+            let seen = if in_player {
+                c.sponsored
+                    .video
+                    .as_ref()
+                    .is_some_and(|s| s.viewed.contains(&key))
+            } else if peer {
                 c.placements.viewed.contains(&key)
             } else {
                 c.sponsored
-                    .0
+                    .history
                     .get(&key.chat)
                     .is_some_and(|batch| batch.viewed.contains(&key))
             };
@@ -242,9 +254,13 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
             {
                 return;
             }
-            if peer {
+            if in_player {
+                if let Some(session) = &mut c.sponsored.video {
+                    session.viewed.insert(key);
+                }
+            } else if peer {
                 c.placements.viewed.insert(key);
-            } else if let Some(batch) = c.sponsored.0.get_mut(&key.chat) {
+            } else if let Some(batch) = c.sponsored.history.get_mut(&key.chat) {
                 batch.viewed.insert(key);
             }
         }
@@ -258,7 +274,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, key: Key, action: Action) {
                 &messages::ClickSponsoredMessage {
                     random_id: key.random_id.to_vec(),
                     media,
-                    fullscreen: false,
+                    fullscreen: in_player,
                 },
             );
         }
@@ -332,11 +348,15 @@ fn reporting_current(c: &TelegramClient, key: &Key) -> bool {
         })
 }
 fn retire(c: &mut TelegramClient, key: &Key) {
+    if video::displayed(c, key).is_some() {
+        video::playback(c, None);
+        return;
+    }
     if promotions::current(c, key) {
         promotions::remove(c, Some(key));
         return;
     }
-    if let Some(batch) = c.sponsored.0.get_mut(&key.chat) {
+    if let Some(batch) = c.sponsored.history.get_mut(&key.chat) {
         batch.cards = batch
             .cards
             .iter()
@@ -380,7 +400,8 @@ pub(super) fn report_result(c: &mut TelegramClient, key: &Key, body: &[u8]) {
             }
         }
         Result::AdsHidden(_) => {
-            c.sponsored.0.clear();
+            c.sponsored.history.clear();
+            video::playback(c, None);
             promotions::remove(c, None);
             c.placements = promotions::Placements::default();
             c.pending_rpcs.retain(|_, p| {

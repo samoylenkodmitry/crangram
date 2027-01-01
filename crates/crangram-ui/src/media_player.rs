@@ -5,6 +5,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
 mod round_video;
+#[cfg(feature = "video")]
+mod sponsorship;
 use coroflow::{Dispatchers, with_context};
 #[cfg(feature = "video")]
 use crangram_client::storage::sniff_media_mime;
@@ -453,6 +455,13 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
         PipHostSurface::InAppOverlay
     };
 
+    #[cfg(feature = "video")]
+    sponsorship::Session(
+        &playback.player,
+        &video,
+        want_pip || system_pip_active,
+        media_vm,
+    );
     if want_pip {
         VideoPipMiniPlayer(video, rotation, playback, pip_surface, media_vm, palette);
         return;
@@ -523,32 +532,44 @@ fn VideoPlayerModalBody(
                 let title_view = title.clone();
                 let spec_view = spec_inner.clone();
                 Box(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .weight(1.0)
-                        .graphics_layer(move || GraphicsLayer {
-                            rotation_z: angle,
-                            ..Default::default()
-                        }),
+                    Modifier::empty().fill_max_width().weight(1.0),
                     BoxSpec::new(),
                     move || {
-                        let thumb_shutter = thumb_view.clone();
-                        let title_shutter = title_view.clone();
-                        VideoPlayer(
-                            player_view.clone(),
-                            Modifier::empty().fill_max_size(),
-                            spec_view.clone(),
+                        let thumb_view = thumb_view.clone();
+                        let title_view = title_view.clone();
+                        let player_view = player_view.clone();
+                        let spec_view = spec_view.clone();
+                        Box(
+                            Modifier::empty().fill_max_size().graphics_layer(move || {
+                                GraphicsLayer {
+                                    rotation_z: angle,
+                                    ..Default::default()
+                                }
+                            }),
+                            BoxSpec::new(),
                             move || {
-                                ThumbShutter(
-                                    chat,
-                                    message_id,
-                                    thumb_shutter.clone(),
-                                    title_shutter.clone(),
-                                    ContentScale::Fit,
+                                let thumb_shutter = thumb_view.clone();
+                                let title_shutter = title_view.clone();
+                                VideoPlayer(
+                                    player_view.clone(),
+                                    Modifier::empty().fill_max_size(),
+                                    spec_view.clone(),
+                                    move || {
+                                        ThumbShutter(
+                                            chat,
+                                            message_id,
+                                            thumb_shutter.clone(),
+                                            title_shutter.clone(),
+                                            ContentScale::Fit,
+                                        );
+                                    },
+                                    move || VideoActions(chat, message_id, media_vm, palette),
                                 );
                             },
-                            move || VideoActions(chat, message_id, media_vm, palette),
                         );
+                        if !video.is_gif {
+                            sponsorship::Overlay(chat, media_vm, palette);
+                        }
                     },
                 );
                 let quality_player = player_inner.clone();

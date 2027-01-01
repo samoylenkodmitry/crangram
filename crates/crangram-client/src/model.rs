@@ -2468,6 +2468,8 @@ pub struct AppSnapshot {
     pub sponsored: Option<Arc<crate::SponsoredCard>>,
     /// Ordered channel offers with server-provided placement intervals.
     pub sponsored_history: Option<crate::SponsoredHistory>,
+    /// Video-only text offers for the open fullscreen channel player.
+    pub sponsored_video: Option<Arc<crate::VideoSchedule>>,
     /// Account lifetime after inactivity on every device.
     pub inactivity: crate::AccountInactivity,
     /// Phone number change and immediate account deletion state (`A10`).
@@ -2711,6 +2713,8 @@ pub enum ClientCommand {
     OpenChat(Option<ChatId>),
     /// Interact with the active channel or bot offer.
     Sponsored(crate::SponsoredKey, crate::SponsoredAction),
+    /// Begin effective playback or leave a fullscreen channel session.
+    SponsoredPlayback(Option<(ChatId, i64)>),
     /// Refreshes dialogs and contacts.
     RefreshDialogs,
     /// Fetches the next page of dialogs when scrolling near the end of the chat list.
