@@ -8,7 +8,7 @@ use cranpose::{
 };
 use cranpose_coroflow::{CollectFlow, snapshotFlow};
 use cranpose_services::{
-    LifecycleState, MicrophonePermission, SpeechError, SpeechEvent, SpeechRequest,
+    LifecycleState, MicrophonePermission, SpeechError, SpeechEvent, SpeechRequest, SpeechSession,
     cancel_speech_recognition, current_lifecycle_state, microphone_permission, observe_lifecycle,
     observe_speech_events, open_microphone_settings, rememberMicrophonePermission,
     rememberMicrophonePermissionEvents, request_microphone_permission, speech_supported,
@@ -32,17 +32,23 @@ enum Phase {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Recognition {
     phase: Phase,
+    session: Option<SpeechSession>,
     revision: u64,
 }
 
 enum InputEvent {
-    Speech(SpeechEvent),
+    Speech(Option<SpeechSession>, SpeechEvent),
     Lifecycle(LifecycleState),
 }
 
 fn failure_message(error: SpeechError) -> &'static str {
     match error {
         SpeechError::Unsupported => "Voice search unavailable",
+        SpeechError::PermissionDenied
+            if microphone_permission() == MicrophonePermission::Granted =>
+        {
+            "Allow speech recognition in system settings"
+        }
         SpeechError::PermissionDenied => "Microphone access denied",
         SpeechError::Busy => "Voice search busy",
         SpeechError::NoSpeech => "No speech detected",
@@ -71,9 +77,10 @@ impl SearchInput {
         }
     }
 
-    fn record(self, phase: Phase) {
+    fn record(self, phase: Phase, session: Option<SpeechSession>) {
         self.recognition.set(Some(Recognition {
             phase,
+            session,
             revision: self.field.text_revision(),
         }));
     }
@@ -106,7 +113,9 @@ impl SearchInput {
     pub(crate) fn accept(self) {
         if let Some(active) = self.recognition.get_non_reactive() {
             self.recognition.set(None);
-            if matches!(active.phase, Phase::Listening | Phase::Finalizing) {
+            if matches!(active.phase, Phase::Listening | Phase::Finalizing)
+                && active.session == SpeechSession::current()
+            {
                 cancel_speech_recognition();
             }
         }
@@ -137,15 +146,22 @@ impl SearchInput {
 
     fn current(self) -> Option<Recognition> {
         let active = self.recognition.get_non_reactive()?;
-        if active.revision != self.field.text_revision() {
+        let replaced = active.session.is_some()
+            && SpeechSession::current().is_some_and(|id| active.session != Some(id));
+        if replaced || active.revision != self.field.text_revision() {
             self.cancel();
             return None;
         }
         Some(active)
     }
 
-    fn on_event(self, event: SpeechEvent, focus: &FocusRef) {
+    fn on_event(self, session: Option<SpeechSession>, event: SpeechEvent, focus: &FocusRef) {
         let Some(active) = self.current() else { return };
+        // A callback may have reached the UI queue before the user cancelled.
+        // The host retires its session before announcing the end.
+        if session != active.session && (session.is_some() || SpeechSession::current().is_some()) {
+            return;
+        }
         if matches!(
             active.phase,
             Phase::RequestingAccess | Phase::WaitingForResume
@@ -167,7 +183,7 @@ impl SearchInput {
             SpeechEvent::Started => return,
             SpeechEvent::PartialTranscript(text) => {
                 self.field.set_text(text);
-                self.record(active.phase);
+                self.record(active.phase, active.session);
                 return;
             }
             SpeechEvent::FinalTranscript(text) if !text.trim().is_empty() => {
@@ -215,7 +231,7 @@ impl SearchInput {
         }
         match current_lifecycle_state() {
             LifecycleState::Paused => {
-                self.record(Phase::WaitingForResume);
+                self.record(Phase::WaitingForResume, None);
                 return;
             }
             LifecycleState::Stopped | LifecycleState::Destroyed => {
@@ -225,9 +241,9 @@ impl SearchInput {
             _ => {}
         }
         let request = SpeechRequest::new().with_prompt(prompt);
-        self.record(Phase::Listening);
-        if let Err(error) = start_speech_recognition(&request) {
-            self.failed(error, focus);
+        match start_speech_recognition(&request) {
+            Ok(()) => self.record(Phase::Listening, SpeechSession::current()),
+            Err(error) => self.failed(error, focus),
         }
     }
 
@@ -274,17 +290,18 @@ impl SearchInput {
 
     fn activate(self, prompt: &str, focus: &FocusRef) {
         self.notice.set(None);
-        match self.recognition.get_non_reactive().map(|r| r.phase) {
+        let active = self.current();
+        match active.map(|r| r.phase) {
             None => match microphone_permission() {
                 MicrophonePermission::Granted => self.start(prompt, focus),
                 MicrophonePermission::Blocked => open_microphone_settings(),
                 MicrophonePermission::Denied | MicrophonePermission::NotAsked => {
-                    self.record(Phase::RequestingAccess);
+                    self.record(Phase::RequestingAccess, None);
                     request_microphone_permission();
                 }
             },
             Some(Phase::Listening) => {
-                self.record(Phase::Finalizing);
+                self.record(Phase::Finalizing, active.and_then(|r| r.session));
                 if let Err(error) = stop_speech_recognition() {
                     self.abort(error, focus);
                 }
@@ -304,8 +321,9 @@ pub(super) fn SearchSpeech(input: SearchInput, focus: FocusRef, prompt: String) 
         // return to the app must not revive a session from before the pause.
         let events = rememberEventStream(input.field.id(), |sender| {
             let speech = sender.clone();
-            let listener =
-                observe_speech_events(move |event| speech.send(InputEvent::Speech(event)));
+            let listener = observe_speech_events(move |event| {
+                speech.send(InputEvent::Speech(SpeechSession::current(), event))
+            });
             let lifecycle =
                 observe_lifecycle(move |event| sender.send(InputEvent::Lifecycle(event.to)));
             (listener, lifecycle)
@@ -316,7 +334,7 @@ pub(super) fn SearchSpeech(input: SearchInput, focus: FocusRef, prompt: String) 
                 return;
             }
             match event {
-                InputEvent::Speech(event) => input.on_event(event, &focus),
+                InputEvent::Speech(session, event) => input.on_event(session, event, &focus),
                 InputEvent::Lifecycle(state) => input.lifecycle(state, &prompt, &focus),
             }
         });
