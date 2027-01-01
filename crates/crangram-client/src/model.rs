@@ -3867,6 +3867,8 @@ pub enum ClientCommand {
     LoadStarsHistory(crate::StarsPage),
     /// Request the current user's Stars subscriptions without changing their renewal state.
     LoadStarsSubscriptions(crate::StarsPage),
+    /// Review and confirm changes to an existing Stars subscription.
+    ManageSubscription(crate::SubscriptionIntent),
     /// Loads the logged-in user's extended profile settings (`D07`).
     LoadSelfExtendedProfile,
     /// Fetches Telegram's current offset for the visible business profile.

@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **729 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **733 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 567 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 571 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 430 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 432 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1105,7 +1105,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>75 checks · E01–E03</summary>
+<summary>79 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1147,6 +1147,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Distinguish a refund from a charge | Tested | A pending entry can change status. A refund keeps its own row even when the two entries share an ID. | [History](crates/crangram-client/tests/transfers/stars_history.rs) · [Rows](crates/crangram-ui/tests/profile_media.rs) |
 | Switch accounts after viewing Stars | Tested | Starting another account clears the balance, transaction history and subscriptions. | [Balance](crates/crangram-client/tests/transfers/stars_balance.rs) · [History](crates/crangram-client/tests/transfers/stars_history.rs) |
 | Inspect Stars subscriptions | Tested | My Stars lists the price per billing period and the end date. It shows canceled renewals and insufficient funds. Failed requests preserve earlier entries. [Subscriptions](https://core.telegram.org/method/payments.getStarsSubscriptions) use a separate page cursor. | [Client](crates/crangram-client/tests/transfers/stars_subscriptions.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| [Stop automatic renewal](https://core.telegram.org/method/payments.changeStarsSubscription) | Tested | My Stars shows the date when access ends before confirmation. A canceled review and a newer subscription page both invalidate the old request. | [Client](crates/crangram-client/tests/transfers/stars_subscriptions.rs) |
+| Resume a Stars subscription | Tested | The review shows the recurring cost. A successful change requests the latest terms. An expired period or a cancellation by the bot prevents reactivation. | [Client](crates/crangram-client/tests/transfers/stars_subscriptions.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| [Rejoin from My Stars](https://core.telegram.org/method/payments.fulfillStarsSubscription) | Tested | The account can restore eligible channel access during a paid period. A canceled renewal stays canceled. | [Client](crates/crangram-client/tests/transfers/stars_subscriptions.rs) · [Settings](crates/crangram-ui/tests/profile_media.rs) |
+| Recover from a refused renewal change | Tested | A refusal or lost reply preserves the last known terms. A fresh page is required before another attempt. | [Client](crates/crangram-client/tests/transfers/stars_subscriptions.rs) |
 | Buy Stars | Eligibility | Purchases remain unavailable. Check storefront eligibility and confirmation before enabling a purchase. | — |
 | Inspect a locked post | Tested | A [preview](https://core.telegram.org/constructor/messageExtendedMediaPreview) shows the Stars price. Individual previews can show duration and size. Locked posts and mixed sets have no media download target. | [Extraction](crates/crangram-client/tests/media_playback.rs) |
 | Inspect a locked album | Tested | The post shows one total price. Each item shows its type and available details in Telegram order. CranGram renders inline [thumbnails](https://core.telegram.org/constructor/messageExtendedMediaPreview) without opening a gallery or requesting the original. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) · [Extraction](crates/crangram-client/tests/media_playback.rs) |

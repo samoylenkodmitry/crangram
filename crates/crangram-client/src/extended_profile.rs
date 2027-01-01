@@ -303,6 +303,8 @@ pub struct SelfExtendedProfileState {
     pub stars_history: crate::StarsHistory,
     /// Recurring Stars payments for this account.
     pub stars_subscriptions: crate::StarsSubscriptions,
+    /// Current change to the renewal or membership of one subscription.
+    pub subscription_review: Option<crate::SubscriptionReview>,
     /// Whether `users.getFullUser(self)` has loaded at least once.
     pub loaded: bool,
     /// Whether initial or refresh load is in flight.

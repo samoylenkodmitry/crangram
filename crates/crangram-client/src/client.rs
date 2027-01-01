@@ -117,6 +117,7 @@ mod scheduled_edits;
 mod sponsored;
 mod stars_balance;
 mod stars_history;
+mod subscription_change;
 pub(crate) use sync::media_object_id;
 mod scheduled_text;
 mod search_history;
@@ -606,6 +607,7 @@ pub(crate) enum PendingRpc {
     AccountLimits(u64),
     StarsHistory(u64),
     StarsSubscriptions(u64),
+    SubscriptionChange(i64),
     Websites(websites::Request),
     GetAllStickers,
     GetStickerSet {
@@ -3308,6 +3310,9 @@ impl TelegramClient {
                 );
             }
             ClientCommand::LoadStarsSubscriptions(page) => stars_history::subscriptions(self, page),
+            ClientCommand::ManageSubscription(intent) => {
+                subscription_change::dispatch(self, intent);
+            }
             ClientCommand::LoadStarsHistory(page) => stars_history::load(self, page),
             ClientCommand::LoadAccountLimits => account_limits::load(self),
             ClientCommand::ChangeBusinessLink { original, change } => {
@@ -5317,6 +5322,9 @@ impl TelegramClient {
             PendingRpc::GiftShop(req) => gift_shop::receive(self, req, body, now_ms),
             PendingRpc::ProfileGifts(seq) => profile_gifts::receive(self, seq, body),
             PendingRpc::GiftCollections(seq) => profile_gifts::collections(self, seq, body),
+            PendingRpc::SubscriptionChange(key) => {
+                subscription_change::finish(self, key, Some(body));
+            }
             PendingRpc::StarsHistory(seq) => stars_history::receive(self, seq, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
@@ -6899,6 +6907,10 @@ impl TelegramClient {
             }
             PendingRpc::GetDefaultHistoryTtl | PendingRpc::SetDefaultHistoryTtl { .. } => {
                 history_cleanup::on_default_history_ttl_error(self, &error);
+                return;
+            }
+            PendingRpc::SubscriptionChange(key) => {
+                subscription_change::finish(self, key, None);
                 return;
             }
             PendingRpc::StarsSubscriptions(seq) => {

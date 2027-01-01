@@ -1,4 +1,4 @@
-//! Read-only account activity. Transaction pages cannot change the live Stars balance.
+//! Account activity. Transaction pages cannot change the live Stars balance.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -76,9 +76,13 @@ pub(super) fn subscriptions(c: &mut TelegramClient, page: StarsPage) {
     if !matches!(c.auth_stage, AuthStage::Authorized) {
         return;
     }
+    if super::subscription_change::sending(c) {
+        return;
+    }
     let Some(offset) = offset(&mut c.self_extended_profile.stars_subscriptions, page) else {
         return;
     };
+    c.self_extended_profile.subscription_review = None;
     let request = functions::payments::GetStarsSubscriptions {
         missing_balance: false,
         peer: enums::InputPeer::Self_(types::InputPeerSelf),
@@ -122,6 +126,11 @@ fn subscription(c: &TelegramClient, row: types::StarsSubscription) -> Option<Sta
         SubscriptionStatus::Renewing
     };
     Some(StarSubscription {
+        revision: c.stars_subscriptions_seq,
+        can_rejoin: row.can_refulfill
+            && !row.missing_balance
+            && !row.bot_canceled
+            && matches!(row.peer, enums::Peer::Channel(_)),
         id: row.id,
         status,
         until_date: row.until_date,
