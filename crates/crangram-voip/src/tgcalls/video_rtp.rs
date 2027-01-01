@@ -894,7 +894,7 @@ pub fn parse_rtcp_feedback(compound: &[u8]) -> Vec<RtcpFeedbackEvent> {
     events
 }
 
-fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
+pub(super) fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0usize;
     while i + 3 <= data.len() {

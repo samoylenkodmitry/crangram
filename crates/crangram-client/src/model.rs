@@ -3287,6 +3287,13 @@ pub enum ClientCommand {
         /// Request microphone capture.
         enabled: bool,
     },
+    /// Change camera publishing on the current verified conference visit only.
+    SetConferenceCamera {
+        /// Join generation from the visible panel.
+        visit: u64,
+        /// Only a local action may request camera access.
+        action: crate::ConferenceCameraAction,
+    },
     /// Fetch missing server blocks for the current authenticated visit.
     RefreshConference(u64),
     /// Send an end-to-end encrypted in-call text for the indicated visit.

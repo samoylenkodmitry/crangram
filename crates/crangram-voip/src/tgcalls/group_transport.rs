@@ -35,6 +35,8 @@ pub struct GroupAnswer {
     pub password: String,
     /// SHA-256 fingerprints from the authenticated join response.
     pub fingerprints: Vec<String>,
+    /// H.264 non-interleaved payload type negotiated in the video section.
+    pub camera_payload: Option<u8>,
     /// Datagram endpoints of the media server.
     pub candidates: Vec<GroupCandidate>,
 }
@@ -48,6 +50,9 @@ impl Drop for GroupAnswer {
 /// A controlled ICE endpoint and DTLS server for Telegram's group SFU.
 /// The owner supplies the clock and transports all datagrams.
 pub struct GroupTransport {
+    camera: Option<(u32, u8)>,
+    keyframe: bool,
+    bitrate: u32,
     origin: Instant,
     started: u64,
     ice: IceAgent,
@@ -85,6 +90,11 @@ impl GroupTransport {
             return Err(invalid_answer());
         }
         let source = offer.source().cast_unsigned();
+        let camera = offer
+            .camera_sources()
+            .zip(answer.camera_payload)
+            .filter(|(_, pt)| (96..=127).contains(pt) && *pt != OPUS_PAYLOAD_TYPE)
+            .map(|([primary, _], pt)| (primary.cast_unsigned(), pt));
         let (mut ice, dtls) = offer.into_transport(now)?;
         ice.add_local_candidate(
             Candidate::host(local, Protocol::Udp).map_err(|_| invalid_answer())?,
@@ -127,6 +137,9 @@ impl GroupTransport {
             return Err(invalid_answer());
         }
         let mut session = Self {
+            camera,
+            keyframe: true,
+            bitrate: super::session::DEFAULT_TX_VIDEO_BITRATE_BPS,
             origin: now,
             started,
             ice,
@@ -225,7 +238,20 @@ impl GroupTransport {
                     return Ok(None);
                 };
                 if is_rtcp_packet(data) {
-                    let _ = srtp.unprotect_rtcp(data, &mut self.scratch);
+                    if srtp.unprotect_rtcp(data, &mut self.scratch).is_ok() && self.camera.is_some()
+                    {
+                        for feedback in super::parse_rtcp_feedback(&self.scratch) {
+                            match feedback {
+                                super::RtcpFeedbackEvent::KeyframeRequest => self.keyframe = true,
+                                super::RtcpFeedbackEvent::RembBitrate(bps) => {
+                                    self.bitrate = bps.clamp(
+                                        super::session::MIN_TX_VIDEO_BITRATE_BPS,
+                                        super::session::MAX_TX_VIDEO_BITRATE_BPS,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else if let Ok(UnprotectOutcome::Rtp(packet)) =
                     srtp.unprotect_rtp(data, &mut self.scratch)
                     && packet.payload_type == OPUS_PAYLOAD_TYPE
@@ -254,6 +280,47 @@ impl GroupTransport {
         )?;
         self.timestamp = self.timestamp.wrapping_add(OPUS_FRAME_SAMPLES);
         self.out.push((remote, bytes));
+        Ok(())
+    }
+
+    /// Whether this offer has an H.264 camera source and a compatible answer.
+    #[must_use]
+    pub fn camera_supported(&self) -> bool {
+        self.camera.is_some()
+    }
+
+    /// Consume the pending keyframe request and read the peer's bitrate estimate.
+    pub fn camera_feedback(&mut self) -> (bool, u32) {
+        (std::mem::take(&mut self.keyframe), self.bitrate)
+    }
+
+    /// Queue one encrypted camera frame. The timestamp uses the H.264 RTP clock.
+    /// The caller supplies the verified membership for this visit.
+    pub fn send_camera(
+        &mut self,
+        crypto: &mut crate::conference::Conference,
+        annex_b: &[u8],
+        timestamp: u32,
+        now_ms: u64,
+    ) -> Result<(), TgCallsError> {
+        let (Some((source, pt)), Some(remote), Some(keys)) =
+            (self.camera, self.remote, &mut self.srtp)
+        else {
+            return Err(TgCallsError::Closed);
+        };
+        let Some(frame) = super::group_video::seal(crypto, annex_b, now_ms)? else {
+            self.keyframe = true;
+            return Ok(());
+        };
+        for (payload, last) in super::packetize_h264_annex_b(&frame) {
+            let marker = if last {
+                RtpMarker::Set
+            } else {
+                RtpMarker::Clear
+            };
+            let packet = keys.protect_rtp(source, pt, timestamp, marker, &payload)?;
+            self.out.push((remote, packet));
+        }
         Ok(())
     }
 

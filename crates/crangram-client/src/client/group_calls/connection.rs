@@ -102,9 +102,15 @@ pub(in crate::client) fn rejoin(c: &mut TelegramClient) {
     }
 }
 
+pub(in crate::client) enum MediaOffer {
+    AudioOnly,
+    WithCamera,
+}
+
 pub(in crate::client) fn offer_request(
     call: GroupCallRef,
     invite: Option<String>,
+    media: MediaOffer,
 ) -> Result<(GroupCallOffer, functions::phone::JoinGroupCall), String> {
     let mut entropy = Zeroizing::new([0; 32]);
     fill_random(&mut entropy[..]).map_err(|_| "Could not prepare a new call identity")?;
@@ -120,6 +126,11 @@ pub(in crate::client) fn offer_request(
             "fingerprint": offer.fingerprint(),
         }]
     });
+    if matches!(media, MediaOffer::WithCamera)
+        && let Some(sources) = offer.camera_sources()
+    {
+        params["ssrc-groups"] = json!([{"semantics":"FID","sources":sources}]);
+    }
     let request = functions::phone::JoinGroupCall {
         muted: true,
         video_stopped: true,
@@ -147,7 +158,7 @@ fn begin(
     if !c.link.is_ready() {
         return Err("Reconnect to join this room".into());
     }
-    let (offer, mut request) = offer_request(call, invite)?;
+    let (offer, mut request) = offer_request(call, invite, MediaOffer::AudioOnly)?;
     let seq = c.group_call_seq.wrapping_add(1);
     let sent = tracked_rpc(
         &mut c.link,

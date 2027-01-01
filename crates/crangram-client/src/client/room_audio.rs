@@ -1,5 +1,6 @@
 //! One event-driven audio transport per joined room.
 pub(super) mod answer;
+pub(super) mod camera;
 mod microphone;
 pub(super) mod sources;
 use std::time::Duration;
@@ -52,6 +53,7 @@ pub(super) struct Session {
     events: Receiver<()>,
     transport: GroupTransport,
     voice: GroupVoice,
+    camera: camera::Publisher,
     sources: sources::Sources,
     device: CallAudioBridge,
     pending_unmute: bool,
@@ -86,11 +88,16 @@ pub(super) fn start(
         .and_then(|answer| Session::new(room, visit, offer, answer));
     match session {
         Ok(session) => {
+            let camera = (session.encrypted
+                && session.transport.camera_supported()
+                && cranpose_services::camera_supported())
+            .then_some(crate::ConferenceCamera::Off);
             c.room_audio = Some(session);
             c.group_call.audio = Some(GroupAudioState {
                 visit,
                 ready: false,
                 microphone: false,
+                camera,
                 changing: false,
             });
         }
@@ -113,6 +120,7 @@ pub(super) fn membership_changed(c: &mut TelegramClient) {
         .is_some_and(|chat| chat.emojis.is_none())
     {
         mute(c);
+        camera::stop(c);
         if let Some(audio) = &mut c.group_call.audio {
             audio.ready = false;
         }
@@ -136,6 +144,9 @@ impl TelegramClient {
     }
 
     fn advance_group_audio(&mut self, visit: u64) -> Option<GroupAudioWake> {
+        if !self.app_lock.visible() || !self.group_call.open {
+            camera::stop(self);
+        }
         let session = self
             .room_audio
             .as_mut()
@@ -161,6 +172,11 @@ impl TelegramClient {
             .and_then(|conference| conference.audio_keys(visit));
         match session.drive(room, crypto) {
             Ok((ready, wait)) => {
+                if ready {
+                    camera::update(self);
+                } else {
+                    camera::stop(self);
+                }
                 if let Some(state) = &mut self.group_call.audio
                     && state.ready != ready
                 {
@@ -220,6 +236,7 @@ impl Session {
             events,
             transport,
             voice,
+            camera: camera::Publisher::default(),
             device,
             sources: sources::Sources::default(),
             pending_unmute: false,
@@ -269,7 +286,10 @@ impl Session {
         }
         let ready = self.transport.ready() && (!self.encrypted || keys.is_some());
         if ready {
-            self.render(room, keys, ms)?;
+            self.render(room, keys.as_deref_mut(), ms)?;
+            if let Some(crypto) = keys {
+                self.camera.publish(&mut self.transport, crypto, ms);
+            }
         }
         for (remote, packet) in self.transport.outgoing() {
             match self.socket.try_send_to(&packet, remote) {

@@ -43,9 +43,9 @@ const MAX_STUN_PROBES: usize = 16;
 const MAX_TURN_CLIENTS: usize = 4;
 const PLI_MIN_INTERVAL_MS: u64 = 500;
 const RR_REMB_INTERVAL_MS: u64 = 500;
-const DEFAULT_TX_VIDEO_BITRATE_BPS: u32 = 1_000_000;
-const MIN_TX_VIDEO_BITRATE_BPS: u32 = 250_000;
-const MAX_TX_VIDEO_BITRATE_BPS: u32 = 2_000_000;
+pub(super) const DEFAULT_TX_VIDEO_BITRATE_BPS: u32 = 1_000_000;
+pub(super) const MIN_TX_VIDEO_BITRATE_BPS: u32 = 250_000;
+pub(super) const MAX_TX_VIDEO_BITRATE_BPS: u32 = 2_000_000;
 
 /// STUN or TURN ICE server entry matching Telegram's `PhoneConnection::Webrtc`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -189,14 +189,33 @@ impl CallVideoPipeline {
         cam_frame: &CameraFrame,
         now_ms: u64,
     ) {
+        let keyframe = if tg.take_tx_keyframe_requested() {
+            KeyframeRequest::Force
+        } else {
+            KeyframeRequest::Auto
+        };
+        let bitrate = tg.tx_target_bitrate_bps();
+        self.encode_tx(cam_frame, now_ms, keyframe, bitrate, |bytes, timestamp| {
+            if let Err(err) = tg.push_video_annex_b(bytes, timestamp, now_ms) {
+                log::debug!("tgcalls video push failed: {err}");
+            }
+        });
+    }
+
+    pub(super) fn encode_tx(
+        &mut self,
+        cam_frame: &CameraFrame,
+        now_ms: u64,
+        keyframe: KeyframeRequest,
+        target_bps: u32,
+        mut send: impl FnMut(&[u8], u32),
+    ) {
         let start_ms = *self.tx_start_ms.get_or_insert(now_ms);
         let elapsed_ms = now_ms.saturating_sub(start_ms);
-        let force_keyframe = tg.take_tx_keyframe_requested();
 
         if !self.encoder_unavailable
             && let Some((tw, th)) = prepare_tx_nv12(cam_frame, &mut self.tx_nv12_buf)
         {
-            let target_bps = tg.tx_target_bitrate_bps();
             let needs_open = !matches!(self.encoder, Some((_, w, h)) if w == tw && h == th);
             if needs_open {
                 self.tx_bitrate_bps = target_bps;
@@ -234,11 +253,7 @@ impl CallVideoPipeline {
                     format: EncoderInputFormat::Nv12,
                     data: &self.tx_nv12_buf,
                     timestamp: Duration::from_millis(elapsed_ms),
-                    keyframe: if force_keyframe {
-                        KeyframeRequest::Force
-                    } else {
-                        KeyframeRequest::Auto
-                    },
+                    keyframe,
                 };
                 match enc.encode(frame) {
                     Ok(units) => {
@@ -249,9 +264,7 @@ impl CallVideoPipeline {
                             let rtp_ts =
                                 (unit.timestamp.as_millis() as u64).wrapping_mul(90) as u32;
                             self.tx_rtp_ts = rtp_ts;
-                            if let Err(err) = tg.push_video_annex_b(&unit.data, rtp_ts, now_ms) {
-                                log::debug!("tgcalls video push failed: {err}");
-                            }
+                            send(&unit.data, rtp_ts);
                         }
                         return;
                     }
@@ -275,9 +288,7 @@ impl CallVideoPipeline {
                     .wrapping_add(VIDEO_TX_FALLBACK_RTP_STEP_90KHZ)
             };
             self.tx_rtp_ts = rtp_ts;
-            if let Err(err) = tg.push_video_annex_b(&annex_b, rtp_ts, now_ms) {
-                log::debug!("tgcalls video push failed: {err}");
-            }
+            send(&annex_b, rtp_ts);
         }
     }
 }
@@ -328,7 +339,7 @@ pub(crate) fn handle_start_call(
     secret::request_dh_config(c);
 }
 
-fn format_camera_error(err: &CameraError) -> String {
+pub(super) fn format_camera_error(err: &CameraError) -> String {
     match err {
         CameraError::PermissionDenied => {
             "Camera permission denied — allow camera access for CranGram in system settings."

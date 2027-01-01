@@ -43,8 +43,29 @@ fn candidate(item: &Value) -> Option<GroupCandidate> {
     })
 }
 
+// The SFU chooses the dynamic payload ID. FU-A fragmentation needs RFC 6184
+// non-interleaved mode. An absent or incompatible offer leaves audio available.
+fn camera_payload(video: &Value) -> Option<u8> {
+    let codecs = video["payload-types"].as_array()?;
+    codecs.iter().find_map(|codec| {
+        let pt = u8::try_from(number(&codec["id"])?).ok()?;
+        let valid = (96..=127).contains(&pt)
+            && pt != crangram_voip::tgcalls::OPUS_PAYLOAD_TYPE
+            && codec["name"].as_str()?.eq_ignore_ascii_case("h264")
+            && number(&codec["clockrate"])? == crangram_voip::tgcalls::H264_CLOCK_RATE
+            && number(&codec["parameters"]["packetization-mode"])? == 1
+            && codecs
+                .iter()
+                .filter(|c| number(&c["id"]) == Some(u32::from(pt)))
+                .count()
+                == 1;
+        valid.then_some(pt)
+    })
+}
+
 pub(in crate::client) fn parse(updates: &enums::Updates) -> Option<GroupAnswer> {
     let mut value: Value = serde_json::from_str(parameters(updates)?).ok()?;
+    let camera_payload = camera_payload(&value["video"]);
     let transport = value.get_mut("transport")?;
     let fingerprints = transport["fingerprints"]
         .as_array()?
@@ -70,6 +91,7 @@ pub(in crate::client) fn parse(updates: &enums::Updates) -> Option<GroupAnswer> 
         return None;
     };
     Some(GroupAnswer {
+        camera_payload,
         ufrag,
         password,
         fingerprints,
