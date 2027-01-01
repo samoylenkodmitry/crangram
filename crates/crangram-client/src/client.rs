@@ -756,6 +756,7 @@ pub(crate) enum PendingRpc {
     UploadEditedLivePhotoVideo {
         upload_id: u64,
     },
+    CheckAlbumQuote(album_composer::quote::Request),
     SendAlbum {
         batch_id: u64,
     },
@@ -5811,6 +5812,9 @@ impl TelegramClient {
             PendingRpc::UploadEditedLivePhotoVideo { upload_id } => {
                 media_editor::on_live_photo_video_media_uploaded(self, upload_id, body);
             }
+            PendingRpc::CheckAlbumQuote(request) => {
+                album_composer::quote::received(self, request, body);
+            }
             PendingRpc::SendAlbum { batch_id } => {
                 album_composer::on_send_album_result(self, batch_id, body, now_ms);
             }
@@ -7997,6 +8001,10 @@ impl TelegramClient {
                 } else {
                     rich_documents::on_rpc_error(self, &pending, &error);
                 }
+                return;
+            }
+            PendingRpc::CheckAlbumQuote(request) => {
+                album_composer::quote::unavailable(self, request);
                 return;
             }
             PendingRpc::UploadAlbumMedia { batch_id, .. } | PendingRpc::SendAlbum { batch_id } => {
