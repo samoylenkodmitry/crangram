@@ -637,6 +637,17 @@ fn scheduled_retry(restart: bool) {
     let mut photo_id = 0;
     let mut sent = None;
     let mut app = forum_with(move |query| {
+        if let Ok(req) = functions::channels::GetMessages::from_bytes(query) {
+            return album_original(
+                req,
+                Some(super::forum::message(
+                    75,
+                    super::forum::DAY,
+                    "🦀 notes",
+                    Some(42),
+                )),
+            );
+        }
         if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(query) {
             assert_eq!(req.schedule_date, Some(at));
             let Some(enums::InputReplyTo::Message(reply)) = req.reply_to else {
@@ -853,6 +864,17 @@ fn album_quotes_survive_a_topic_switch_and_a_late_picker_cannot_reopen_a_closed_
     let chat = ChatId::Channel(FORUM);
     let mut photo_id = 0;
     let mut app = forum_with(move |data| {
+        if let Ok(req) = functions::channels::GetMessages::from_bytes(data) {
+            return album_original(
+                req,
+                Some(super::forum::message(
+                    75,
+                    super::forum::DAY,
+                    "🦀 notes",
+                    Some(42),
+                )),
+            );
+        }
         if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
             let Some(enums::InputReplyTo::Message(header)) = req.reply_to else {
                 panic!("missing quote")
@@ -1038,4 +1060,115 @@ fn an_invalid_or_unavailable_album_schedule_never_falls_back_to_immediate_delive
         .dispatch(ClientCommand::SetAlbumSchedule { chat, date: None });
     app.client.dispatch(ClientCommand::SendAlbum);
     assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
+}
+
+fn album_original(
+    req: functions::channels::GetMessages,
+    original: Option<enums::Message>,
+) -> Reply {
+    assert!(
+        matches!(req.channel, enums::InputChannel::InputChannel(ch) if ch.channel_id == super::forum::FORUM)
+    );
+    assert!(matches!(req.id.as_slice(), [enums::InputMessage::Id(id)] if id.id == 75));
+    Reply::Result(
+        types::messages::Messages {
+            messages: original.into_iter().collect(),
+            topics: vec![],
+            chats: vec![],
+            users: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn edited_deleted_protected_or_moved_album_quotes_keep_the_photos_for_retry() {
+    use crangram_client::{AttachmentReply, DraftReply, MessageQuote, client::DraftTarget};
+
+    use super::{
+        forum::{DAY, FORUM, message},
+        topic_actions::forum_with,
+    };
+
+    let chat = ChatId::Channel(FORUM);
+    let mut reformatted = message(75, DAY, "🦀 notes", Some(42));
+    if let enums::Message::Message(row) = &mut reformatted {
+        row.entities = Some(vec![enums::MessageEntity::Spoiler(
+            types::MessageEntitySpoiler {
+                offset: 3,
+                length: 5,
+            },
+        )]);
+    }
+    let mut protected = message(75, DAY, "🦀 notes", Some(42));
+    if let enums::Message::Message(row) = &mut protected {
+        row.noforwards = true;
+    }
+    let mut originals = [
+        Some(message(75, DAY, "🦀 words", Some(42))),
+        Some(reformatted),
+        Some(protected),
+        Some(message(75, DAY, "🦀 notes", Some(82))),
+        None,
+    ]
+    .into_iter();
+    let cases = originals.len();
+    let mut photo_id = 0;
+    let mut app = forum_with(move |query| {
+        if let Ok(req) = functions::channels::GetMessages::from_bytes(query) {
+            assert!(photo_id >= 2);
+            return album_original(
+                req,
+                originals.next().expect("no lookup after quote removal"),
+            );
+        }
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(query) {
+            assert_eq!(originals.len(), 0);
+            let Some(enums::InputReplyTo::Message(reply)) = req.reply_to else {
+                panic!("topic missing")
+            };
+            assert_eq!(reply.reply_to_msg_id, 42);
+            assert!(reply.quote_text.is_none());
+            assert_eq!(req.multi_media.len(), 2);
+            return receipt(&req.multi_media);
+        }
+        album_upload(query, &mut photo_id)
+    });
+    let target = DraftTarget {
+        chat,
+        topic_id: Some(42),
+    };
+    let reply = DraftReply::Local(AttachmentReply {
+        message_id: 75,
+        quote: MessageQuote::selected("🦀 notes", &[], 5, 10),
+    });
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: target.topic_id,
+    });
+    app.client.dispatch(ClientCommand::ComposeAlbum {
+        target,
+        reply: Some(reply.clone()),
+    });
+    submit_photos(&mut app, chat);
+    for attempt in 0..cases {
+        if attempt != 0 {
+            app.client.dispatch(ClientCommand::SendAlbum);
+        }
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .album_composer
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("quote"))
+        }));
+        let album = &app.client.snapshot_ref().album_composer;
+        assert!(!album.sending && album.paused);
+        assert_eq!(album.items.len(), 2);
+        assert_eq!(album.reply.as_ref(), Some(&reply));
+    }
+    app.client
+        .dispatch(ClientCommand::ClearAlbumReply { chat, reply });
+    app.client.dispatch(ClientCommand::SendAlbum);
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.status_message.is_some()));
 }

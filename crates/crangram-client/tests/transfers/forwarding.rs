@@ -512,6 +512,19 @@ fn quote_server(mut respond: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Sig
         {
             return Reply::Result(dialogs_reply());
         }
+        if let Ok(req) = functions::messages::GetMessages::from_bytes(body)
+            && matches!(req.id.as_slice(), [enums::InputMessage::Id(id)] if id.id == 42)
+        {
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![quoted_message()],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
         if let Ok(req) = functions::messages::GetHistory::from_bytes(body)
             && input_peer_user_id(&req.peer) == Some(77)
         {

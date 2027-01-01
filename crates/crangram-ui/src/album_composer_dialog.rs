@@ -199,6 +199,8 @@ pub(crate) fn AlbumComposerSlot(
                                     if st.sending {
                                         let uploaded = st.uploaded_count;
                                         let total_upload = st.total_count;
+                                        let quoted =
+                                            st.reply.as_ref().and_then(|r| r.quote()).is_some();
                                         Row(
                                             Modifier::empty().fill_max_width(),
                                             RowSpec::new()
@@ -215,9 +217,15 @@ pub(crate) fn AlbumComposerSlot(
                                                     2.0,
                                                 );
                                                 Text(
-                                                    format!(
-                                                        "Uploading album ({uploaded}/{total_upload})…",
-                                                    ),
+                                                    if uploaded < total_upload {
+                                                        format!(
+                                                            "Uploading album ({uploaded}/{total_upload})…"
+                                                        )
+                                                    } else if quoted {
+                                                        "Checking quote and sending album…".into()
+                                                    } else {
+                                                        "Sending album…".into()
+                                                    },
                                                     Modifier::empty()
                                                         .test_tag("album-composer-progress"),
                                                     text_style(

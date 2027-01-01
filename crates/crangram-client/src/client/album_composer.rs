@@ -1,5 +1,7 @@
 // Cooperative album upload & `messages.sendMultiMedia` orchestration (`M01`).
 
+pub(super) mod quote;
+
 use std::collections::HashMap;
 
 use crangram_mtproto::RpcErrorInfo;
@@ -603,6 +605,11 @@ fn prepare(c: &mut TelegramClient, payment: Option<AlbumPayment>) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
+    if let Err(reason) = quote::check_local(c, chat) {
+        c.album_store.state.error = Some(reason.into());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
     let choice = UploadChoice::from_draft(
         c.album_store.state.reply.clone(),
         crate::AttachmentKind::Media,
@@ -887,7 +894,7 @@ pub(super) fn on_upload_media_result(
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 
     if ready_to_send {
-        dispatch_send_multi_media(c, batch_id);
+        quote::submit(c, batch_id);
     }
 }
 

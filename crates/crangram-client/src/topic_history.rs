@@ -111,13 +111,7 @@ impl TopicHistory {
         if peer_to_chat_id(peer) != self.chat {
             return;
         }
-        let belongs = if self.topic_id == Self::GENERAL {
-            !matches!(reply, Some(enums::MessageReplyHeader::MessageReplyHeader(h)) if h.forum_topic)
-        } else {
-            matches!(reply, Some(enums::MessageReplyHeader::MessageReplyHeader(h))
-                if matches_thread(h, self.chat, self.topic_id))
-        };
-        if belongs {
+        if belongs(self.chat, self.topic_id, reply) {
             self.include(i64::from(id));
         }
     }
@@ -140,6 +134,15 @@ impl TopicHistory {
         if self.ids.remove(&local_id) {
             self.include(id);
         }
+    }
+}
+
+pub(crate) fn belongs(chat: ChatId, topic: i32, reply: Option<&enums::MessageReplyHeader>) -> bool {
+    if topic == TopicHistory::GENERAL {
+        !matches!(reply, Some(enums::MessageReplyHeader::MessageReplyHeader(h)) if h.forum_topic)
+    } else {
+        matches!(reply, Some(enums::MessageReplyHeader::MessageReplyHeader(h))
+            if matches_thread(h, chat, topic))
     }
 }
 

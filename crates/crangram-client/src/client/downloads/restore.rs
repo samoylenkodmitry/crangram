@@ -11,12 +11,15 @@ use super::{
     mark, open_target, percent,
 };
 use crate::{
-    client::{PendingRpc, TelegramClient, message_lookup::send},
+    client::{
+        PendingRpc, TelegramClient,
+        message_lookup::{Page, send},
+    },
     media::DownloadTarget,
     model::{ChatId, DirtySlices},
     storage::downloads::{self, Entry},
     stream_queue::PartsFor,
-    updates::{chat_protected, extract_chat_record},
+    updates::chat_protected,
 };
 
 pub(in crate::client) fn eligible(c: &TelegramClient, chat: ChatId, message_id: i64) -> bool {
@@ -221,27 +224,16 @@ pub(in crate::client) fn failed(c: &mut TelegramClient, request: i64) {
     }
 }
 
-fn source(
-    c: &TelegramClient,
-    file: &FileDownload,
-    messages: &[enums::Message],
-    chats: &[enums::Chat],
-) -> Option<DownloadTarget> {
+fn source(c: &TelegramClient, file: &FileDownload, page: &Page) -> Option<DownloadTarget> {
     if chat_protected(file.chat, &c.chats)
-        || chats.iter().filter_map(extract_chat_record).any(|peer| {
-            peer.protected
-                && match file.chat {
-                    ChatId::Channel(id) => peer.is_channel && peer.id == id,
-                    ChatId::Group(id) => !peer.is_channel && peer.id == id,
-                    _ => false,
-                }
-        })
+        || page.protects(file.chat)
         || (cloud_message(c, file.chat, file.message_id).is_some() && !file.still_attached(c))
     {
         return None;
     }
     let now = unix_time_secs() as i32;
-    let found = messages
+    let found = page
+        .messages
         .iter()
         .filter_map(|message| crate::client::sync::visible_message(c, message, now))
         .find(|found| found.chat == file.chat && found.message.id == file.message_id)?;
@@ -256,18 +248,14 @@ fn source(
 }
 
 pub(in crate::client) fn received(c: &mut TelegramClient, request: i64, body: &[u8]) {
-    use enums::messages::Messages;
     let Some(at) = checking(c, request) else {
         return;
     };
-    let (messages, chats) = match Messages::from_bytes(body) {
-        Ok(Messages::Messages(rows)) => (rows.messages, rows.chats),
-        Ok(Messages::Slice(rows)) => (rows.messages, rows.chats),
-        Ok(Messages::ChannelMessages(rows)) => (rows.messages, rows.chats),
-        Ok(Messages::NotModified(_)) | Err(_) => return failed(c, request),
+    let Some(page) = Page::decode(body) else {
+        return failed(c, request);
     };
     let file = &c.file_downloads[at];
-    let Some(target) = source(c, file, &messages, &chats) else {
+    let Some(target) = source(c, file, &page) else {
         c.file_downloads.remove(at);
         save(c);
         c.status_banner = Some("The original file is no longer available".to_owned());
