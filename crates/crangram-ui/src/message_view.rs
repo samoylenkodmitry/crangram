@@ -5173,6 +5173,7 @@ pub(crate) fn ComposerArea(
                         if !disappearing {
                             ComposerFormatStrip(
                                 composer_state,
+                                crangram_client::rich_text::ComposeSyntax::Message,
                                 delivery_mode,
                                 can_schedule.then(|| {
                                     IdCallback::new(move |ts| {

@@ -307,6 +307,26 @@ fn formatting_a_reverse_selection_wraps_only_the_selected_text() {
         robot.shell_mut().ime_editor_state().expect("draft").text,
         "Hi 👋 **до встречи**!"
     );
+    for expected in ["Hi 👋 **<u>до встречи</u>**!", "Hi 👋 **до встречи**!"]
+    {
+        assert!(
+            robot
+                .shell_mut()
+                .on_key_event(&KeyEvent::key_down_with_modifiers(
+                    Key::U,
+                    "",
+                    Modifiers {
+                        ctrl: true,
+                        ..Modifiers::NONE
+                    }
+                ))
+        );
+        robot.wait_for_idle();
+        assert_eq!(
+            robot.shell_mut().ime_editor_state().expect("draft").text,
+            expected
+        );
+    }
 }
 
 #[test]

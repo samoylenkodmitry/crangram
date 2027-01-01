@@ -318,7 +318,9 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     };
     let conf_cmds = Rc::new(RefCell::new(Vec::new()));
     let conf_sink = Rc::clone(&conf_cmds);
-    let mut conf_robot = render(conf_snap, move |cmd| conf_sink.borrow_mut().push(cmd));
+    let mut conf_robot = render(conf_snap.clone(), move |cmd| {
+        conf_sink.borrow_mut().push(cmd)
+    });
     conf_robot
         .find_by_text("Encrypted Conference")
         .assert_exists();
@@ -340,6 +342,48 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
             .any(|c| matches!(c, ClientCommand::DiscardGroupCall))
     );
     drop(conf_robot);
+
+    // A joined call uses the conference text command and keeps the field until confirmation.
+    let room = conf_snap.group_call.room.as_mut().expect("room");
+    room.joined = true;
+    conf_snap.group_call.conference = Some(crangram_client::ConferenceChat {
+        visit: 42,
+        call_ref: room.call_ref,
+        verifying: false,
+        participants: 2,
+        emojis: Some(["🍏", "🐘", "🎲", "🐟"]),
+        reactions: Default::default(),
+        messages: Default::default(),
+        sending: false,
+        sent: None,
+    });
+    let sink = Rc::clone(&conf_cmds);
+    let mut joined = render(conf_snap, move |cmd| sink.borrow_mut().push(cmd));
+    joined.set_viewport(480, 960);
+    joined.wait_for_motion();
+    assert!(!joined.find_by_tag("fmt-code").exists());
+    for tag in [
+        "fmt-bold",
+        "fmt-italic",
+        "fmt-strike",
+        "fmt-spoiler",
+        "fmt-underline",
+    ] {
+        joined.find_by_tag(tag).assert_exists();
+    }
+    scroll_to(&mut joined, "conference-message-input", 920.0);
+    assert!(joined.find_by_tag("conference-message-input").click());
+    assert!(joined.shell_mut().on_paste("📄 План"));
+    joined.wait_for_motion();
+    assert!(joined.find_by_tag("fmt-underline").click());
+    joined.wait_for_motion();
+    assert!(joined.find_by_tag("conference-message-send").click());
+    joined.wait_for_motion();
+    assert!(conf_cmds.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SendConferenceText { visit: 42, text } if text == "📄 <u>План</u>"
+    )));
+    joined.find_by_text("📄 <u>План</u>").assert_exists();
+    drop(joined);
 
     // 3. Failed conference lookup state renders only the error with no stale room actions.
     let mut failed_snap = with_profile(conversation());

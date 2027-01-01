@@ -1,21 +1,25 @@
 //! Standalone conferences have a separate, visit-scoped encrypted conversation.
 mod reactions;
 
-use crangram_client::{ConferenceChat, ConferenceMessage, TextStyleKind};
+use crangram_client::{
+    ConferenceChat, ConferenceMessage, SendDeliveryMode, TextStyleKind,
+    rich_text::{ComposeSyntax, preview_text},
+};
 use cranpose::{
     LaunchedEffect, TextFieldBuffer,
     prelude::{
-        LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState, VerticalAlignment,
-        composable, key, remember, rememberMutableStateOf,
+        ImeAction, LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState,
+        VerticalAlignment, composable, key, remember, rememberMutableStateOf,
     },
     text::{AnnotatedString, FontWeight},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
+    composer_assist::{ComposerFormatStrip, try_format_shortcut_for},
     presentation::GroupCallViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{InputFieldSpec, PillButtonEnabled, StyledTextField},
+    widgets::{Callback, InputFieldSpec, PillButtonEnabled, StyledTextField},
 };
 
 #[composable]
@@ -102,19 +106,30 @@ fn ConferenceLine(message: &ConferenceMessage, palette: CrangramPalette) {
             text_style(13.0, FontWeight::BOLD, palette.accent_text),
         );
         let revealed = rememberMutableStateOf(|| false);
-        if !revealed.get()
-            && message
-                .entities
-                .iter()
-                .any(|span| matches!(span.kind, TextStyleKind::Spoiler))
-        {
+        let hidden = message
+            .entities
+            .iter()
+            .any(|span| matches!(span.kind, TextStyleKind::Spoiler));
+        if hidden {
+            let label = if revealed.get() {
+                "Hide spoilers"
+            } else {
+                "Show spoilers"
+            };
             PillButtonEnabled(
-                "Show hidden message".to_owned(),
+                label.to_owned(),
                 palette.surface_elevated,
                 palette.text_primary,
                 true,
+                Modifier::empty().content_description(label),
+                move || revealed.update(|shown| *shown = !*shown),
+            );
+        }
+        if hidden && !revealed.get() {
+            Text(
+                preview_text(&message.text, &message.entities).into_owned(),
                 Modifier::empty(),
-                move || revealed.set(true),
+                text_style(15.0, FontWeight::NORMAL, palette.text_primary),
             );
         } else {
             let mut body = AnnotatedString::builder().append(&message.text);
@@ -156,9 +171,25 @@ fn Composer(
         }
     });
     let visit = chat.visit;
-    let draft = field.text();
     let sending = chat.sending;
-    let enabled = !sending && !busy && chat.emojis.is_some() && !draft.trim().is_empty();
+    let ready = !sending && !busy && chat.emojis.is_some();
+    let enabled = ready && !field.text().trim().is_empty();
+    let submit = Callback::new(move || {
+        let draft = field.text();
+        if !ready || draft.trim().is_empty() {
+            return;
+        }
+        pending.set(Some((sent, draft.clone())));
+        vm.get().on_send_conference_text(visit, draft);
+    });
+    ComposerFormatStrip(
+        field,
+        ComposeSyntax::Conference,
+        SendDeliveryMode::Normal,
+        None,
+        None,
+        palette,
+    );
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()
@@ -167,23 +198,25 @@ fn Composer(
         move || {
             StyledTextField(
                 field,
-                InputFieldSpec::single_line("Encrypted message…"),
+                InputFieldSpec::single_line("Encrypted message…")
+                    .with_ime_action(ImeAction::Send)
+                    .with_submit(submit.clone()),
                 Modifier::empty()
                     .weight(1.0)
-                    .test_tag("conference-message-input"),
+                    .test_tag("conference-message-input")
+                    .on_preview_key_event(move |event| {
+                        try_format_shortcut_for(event, field, ComposeSyntax::Conference)
+                    }),
                 palette,
             );
-            let submitted = draft.clone();
+            let send = submit.clone();
             PillButtonEnabled(
                 if sending { "Sending…" } else { "Send" }.to_owned(),
                 palette.accent,
                 palette.text_on_accent,
                 enabled,
                 Modifier::empty().test_tag("conference-message-send"),
-                move || {
-                    pending.set(Some((sent, submitted.clone())));
-                    vm.get().on_send_conference_text(visit, submitted.clone());
-                },
+                move || send.call(),
             );
         },
     );

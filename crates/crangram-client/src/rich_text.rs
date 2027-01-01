@@ -1,8 +1,11 @@
 //! HTML-to-Telegram rich text conversion and UTF-16 entity encoding.
 
+mod inline;
+
 use std::borrow::Cow;
 
 use crangram_tl::api::{enums, types};
+pub use inline::{ComposeSyntax, InlineFormat};
 
 use crate::model::{TextSpan, TextStyleKind};
 
@@ -446,17 +449,11 @@ pub fn encode_entities(text: &str, spans: &[TextSpan]) -> Vec<enums::MessageEnti
     encode_entities_with_users(text, spans, |_| None)
 }
 
-/// Converts UTF-8 byte-offset [`TextSpan`]s into Telegram UTF-16 [`enums::MessageEntity`] values,
-/// resolving peer-backed [`TextStyleKind::MentionName`] user IDs via `resolve_user`.
-#[must_use]
-pub fn encode_entities_with_users(
-    text: &str,
-    spans: &[TextSpan],
-    resolve_user: impl Fn(i64) -> Option<enums::InputUser>,
-) -> Vec<enums::MessageEntity> {
-    if spans.is_empty() || text.is_empty() {
-        return Vec::new();
-    }
+// The TL message writer and in-call JSON use the same UTF-16 offsets.
+pub(crate) fn entity_ranges<'a>(
+    text: &'a str,
+    spans: &'a [TextSpan],
+) -> impl Iterator<Item = (&'a TextSpan, i32, i32)> {
     let mut byte_to_utf16 = vec![0usize; text.len() + 1];
     let mut units = 0usize;
     for (byte_idx, ch) in text.char_indices() {
@@ -469,21 +466,33 @@ pub fn encode_entities_with_users(
     }
     byte_to_utf16[text.len()] = units;
 
+    spans.iter().filter_map(move |span| {
+        if span.start >= span.end || text.get(span.start..span.end).is_none() {
+            return None;
+        }
+        let start = byte_to_utf16[span.start];
+        let end = byte_to_utf16[span.end];
+        Some((
+            span,
+            i32::try_from(start).ok()?,
+            i32::try_from(end - start).ok()?,
+        ))
+    })
+}
+
+/// Converts UTF-8 byte-offset [`TextSpan`]s into Telegram UTF-16 [`enums::MessageEntity`] values,
+/// resolving peer-backed [`TextStyleKind::MentionName`] user IDs via `resolve_user`.
+#[must_use]
+pub fn encode_entities_with_users(
+    text: &str,
+    spans: &[TextSpan],
+    resolve_user: impl Fn(i64) -> Option<enums::InputUser>,
+) -> Vec<enums::MessageEntity> {
+    if spans.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(spans.len());
-    for span in spans {
-        if span.start >= span.end || span.end > text.len() {
-            continue;
-        }
-        let u16_start = byte_to_utf16[span.start];
-        let u16_end = byte_to_utf16[span.end];
-        if u16_start >= u16_end {
-            continue;
-        }
-        let (Ok(offset), Ok(length)) =
-            (i32::try_from(u16_start), i32::try_from(u16_end - u16_start))
-        else {
-            continue;
-        };
+    for (span, offset, length) in entity_ranges(text, spans) {
         let entity = match &span.kind {
             TextStyleKind::Bold => {
                 enums::MessageEntity::Bold(types::MessageEntityBold { offset, length })
@@ -561,14 +570,24 @@ pub fn encode_entities_with_users(
     out
 }
 
-/// Parses Telegram-flavored Markdown (`**bold**`, `__italic__`, `~~strike~~`, `` `code` ``,
+/// Parses Telegram-flavored Markdown (`**bold**`, `__italic__`, `<u>underline</u>`, `~~strike~~`, `` `code` ``,
 /// fenced ```` ```lang ```` blocks, `||spoiler||`, and `[label](url)`) into plain text and
 /// UTF-8 byte-offset [`TextSpan`]s.
 ///
 /// Unclosed delimiters are preserved verbatim so everyday prose is never corrupted.
 #[must_use]
 pub fn parse_markdown(input: &str) -> RichText {
-    if !input.contains(['*', '_', '~', '|', '`', '[']) {
+    parse_editor(input, ComposeSyntax::Message)
+}
+
+/// Parses the in-call composer without interpreting code or link destinations.
+#[must_use]
+pub fn parse_conference_text(input: &str) -> RichText {
+    parse_editor(input.trim(), ComposeSyntax::Conference)
+}
+
+fn parse_editor(input: &str, syntax: ComposeSyntax) -> RichText {
+    if !input.contains(['*', '_', '~', '|', '`', '[', '<']) {
         return RichText {
             text: input.to_owned(),
             entities: Vec::new(),
@@ -581,7 +600,8 @@ pub fn parse_markdown(input: &str) -> RichText {
 
     while i < bytes.len() {
         // 1. Fenced code block: ```lang\n...\n```
-        if input[i..].starts_with("```")
+        if syntax == ComposeSyntax::Message
+            && input[i..].starts_with("```")
             && let Some(rel_close) = input[i + 3..].find("```")
         {
             let inner = &input[i + 3..i + 3 + rel_close];
@@ -618,7 +638,8 @@ pub fn parse_markdown(input: &str) -> RichText {
         }
 
         // 2. Inline code: `...` (single line)
-        if bytes[i] == b'`'
+        if syntax == ComposeSyntax::Message
+            && bytes[i] == b'`'
             && let Some(rel_close) = input[i + 1..].find('`')
         {
             let inner = &input[i + 1..i + 1 + rel_close];
@@ -637,7 +658,8 @@ pub fn parse_markdown(input: &str) -> RichText {
         }
 
         // 3. Inline link or peer-backed mention: [label](url) / [Name](tg://user?id=123)
-        if bytes[i] == b'['
+        if syntax == ComposeSyntax::Message
+            && bytes[i] == b'['
             && let Some((label, url, consumed)) = parse_markdown_link(&input[i..])
         {
             let kind = if let Some(uid) = crate::parse_user_mention_url(url) {
@@ -647,23 +669,24 @@ pub fn parse_markdown(input: &str) -> RichText {
             } else {
                 TextStyleKind::Link(url.to_owned())
             };
-            append_inline(&mut text, &mut spans, label, kind);
+            append_inline(&mut text, &mut spans, label, kind, syntax);
             i += consumed;
             continue;
         }
 
-        // 4. Two-character paired inline styles: **bold**, __italic__, ~~strike~~, ||spoiler||
-        if let Some((delim, kind)) = paired_markdown_delimiter(&input[i..])
-            && let Some(rel_close) = find_closing_delimiter(&input[i + 2..], delim)
-        {
-            let inner = &input[i + 2..i + 2 + rel_close];
-            if !inner.is_empty()
-                && !inner.starts_with(char::is_whitespace)
-                && !inner.ends_with(char::is_whitespace)
-            {
-                append_inline(&mut text, &mut spans, inner, kind);
-                i += 2 + rel_close + 2;
-                continue;
+        if let Some(style) = InlineFormat::paired(&input[i..]) {
+            let (open, close) = style.markers();
+            let start = i + open.len();
+            if let Some(rel_close) = find_closing_delimiter(&input[start..], close) {
+                let inner = &input[start..start + rel_close];
+                if !inner.is_empty()
+                    && !inner.starts_with(char::is_whitespace)
+                    && !inner.ends_with(char::is_whitespace)
+                {
+                    append_inline(&mut text, &mut spans, inner, style.kind(), syntax);
+                    i = start + rel_close + close.len();
+                    continue;
+                }
             }
         }
 
@@ -680,9 +703,15 @@ pub fn parse_markdown(input: &str) -> RichText {
     }
 }
 
-fn append_inline(text: &mut String, spans: &mut Vec<TextSpan>, inner: &str, kind: TextStyleKind) {
+fn append_inline(
+    text: &mut String,
+    spans: &mut Vec<TextSpan>,
+    inner: &str,
+    kind: TextStyleKind,
+    syntax: ComposeSyntax,
+) {
     let start = text.len();
-    let nested = parse_markdown(inner);
+    let nested = parse_editor(inner, syntax);
     text.push_str(&nested.text);
     spans.push(TextSpan {
         start,
@@ -693,20 +722,6 @@ fn append_inline(text: &mut String, spans: &mut Vec<TextSpan>, inner: &str, kind
         child.start += start;
         child.end += start;
         spans.push(child);
-    }
-}
-
-fn paired_markdown_delimiter(rest: &str) -> Option<(&'static str, TextStyleKind)> {
-    if rest.starts_with("**") {
-        Some(("**", TextStyleKind::Bold))
-    } else if rest.starts_with("__") {
-        Some(("__", TextStyleKind::Italic))
-    } else if rest.starts_with("~~") {
-        Some(("~~", TextStyleKind::Strike))
-    } else if rest.starts_with("||") {
-        Some(("||", TextStyleKind::Spoiler))
-    } else {
-        None
     }
 }
 
@@ -947,14 +962,11 @@ fn markdown_range(
             continue;
         }
         let wrapper = match span.kind {
-            TextStyleKind::Bold => Some("**"),
-            TextStyleKind::Italic => Some("__"),
-            TextStyleKind::Strike => Some("~~"),
-            TextStyleKind::Spoiler => Some("||"),
             TextStyleKind::Link(_)
             | TextStyleKind::MentionName(_)
             | TextStyleKind::FormattedDate { .. } => Some("["),
-            _ => None,
+            TextStyleKind::Code | TextStyleKind::Pre { .. } => None,
+            _ => InlineFormat::of(&span.kind).map(|style| style.markers().0),
         };
         if wrapper.is_some_and(|marker| parents.contains(&marker)) {
             continue;
@@ -983,7 +995,10 @@ fn markdown_range(
 fn is_markdown_reconstructable(kind: &TextStyleKind, inner: &str) -> bool {
     match kind {
         TextStyleKind::Spoiler => !inner.trim().is_empty(),
-        TextStyleKind::Bold | TextStyleKind::Italic | TextStyleKind::Strike => {
+        TextStyleKind::Bold
+        | TextStyleKind::Italic
+        | TextStyleKind::Underline
+        | TextStyleKind::Strike => {
             !inner.is_empty()
                 && !inner.starts_with(char::is_whitespace)
                 && !inner.ends_with(char::is_whitespace)
@@ -993,8 +1008,7 @@ fn is_markdown_reconstructable(kind: &TextStyleKind, inner: &str) -> bool {
         TextStyleKind::Link(url) => !url.is_empty() && url != inner,
         TextStyleKind::MentionName(uid) => *uid > 0,
         TextStyleKind::FormattedDate { date, .. } => *date > 0,
-        TextStyleKind::Underline
-        | TextStyleKind::Mention
+        TextStyleKind::Mention
         | TextStyleKind::Hashtag
         | TextStyleKind::Cashtag
         | TextStyleKind::Blockquote
@@ -1004,37 +1018,25 @@ fn is_markdown_reconstructable(kind: &TextStyleKind, inner: &str) -> bool {
 }
 
 fn push_markdown_span(out: &mut String, inner: &str, kind: &TextStyleKind) {
+    if let Some(style) = InlineFormat::of(kind) {
+        let (open, close) = style.markers();
+        // Spaces around spoilers belong outside the markers in editable text.
+        let (start, end) = if style == InlineFormat::Spoiler {
+            (
+                inner.len() - inner.trim_start().len(),
+                inner.trim_end().len(),
+            )
+        } else {
+            (0, inner.len())
+        };
+        out.push_str(&inner[..start]);
+        out.push_str(open);
+        out.push_str(&inner[start..end]);
+        out.push_str(close);
+        out.push_str(&inner[end..]);
+        return;
+    }
     match kind {
-        TextStyleKind::Bold => {
-            out.push_str("**");
-            out.push_str(inner);
-            out.push_str("**");
-        }
-        TextStyleKind::Italic => {
-            out.push_str("__");
-            out.push_str(inner);
-            out.push_str("__");
-        }
-        TextStyleKind::Strike => {
-            out.push_str("~~");
-            out.push_str(inner);
-            out.push_str("~~");
-        }
-        TextStyleKind::Spoiler => {
-            // The composer treats spaces next to inline delimiters as literal markup.
-            let start = inner.len() - inner.trim_start().len();
-            let end = inner.trim_end().len();
-            out.push_str(&inner[..start]);
-            out.push_str("||");
-            out.push_str(&inner[start..end]);
-            out.push_str("||");
-            out.push_str(&inner[end..]);
-        }
-        TextStyleKind::Code => {
-            out.push('`');
-            out.push_str(inner);
-            out.push('`');
-        }
         TextStyleKind::Pre { language } => {
             out.push_str("```");
             out.push_str(language);
