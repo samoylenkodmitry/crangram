@@ -1,4 +1,5 @@
 //! Public client integration with a scripted Telegram connection.
+mod video;
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{

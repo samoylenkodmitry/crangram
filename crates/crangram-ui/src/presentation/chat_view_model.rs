@@ -1302,16 +1302,8 @@ impl ChatViewModel {
         {
             return;
         }
-        let internal = crangram_client::parse_telegram_link(url).is_some();
-        if !internal && crangram_client::validate_browser_url(url).is_none() {
-            return;
-        }
-        self.on_sponsored(&card.key, crangram_client::SponsoredAction::Open(target));
-        if internal {
-            self.on_open_telegram_link(url.to_owned());
-        } else {
-            self.on_open_external_link(url.to_owned(), self.chat, card.title.clone());
-        }
+        self.messages
+            .sponsor_link(&self.telegram, card, url, target);
     }
 
     pub(crate) fn on_report_messages(&self, chat: ChatId, message_ids: Vec<i32>) {

@@ -69,8 +69,53 @@ fn SponsorImage(bytes: &SharedBytes, modifier: Modifier) {
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Owner {
+    Chat(Handle<ChatViewModel>),
+    #[cfg(feature = "video")]
+    Player(Handle<crate::presentation::MediaPlayerViewModel>),
+}
+
+impl Owner {
+    fn on_sponsored(self, key: &crangram_client::SponsoredKey, action: Action) {
+        match self {
+            Self::Chat(vm) => vm.get().on_sponsored(key, action),
+            #[cfg(feature = "video")]
+            Self::Player(vm) => vm.get().sponsorship.act(key, action),
+        }
+    }
+    fn on_sponsored_link(self, card: &Card, url: &str, target: SponsoredTarget) {
+        match self {
+            Self::Chat(vm) => vm.get().on_sponsored_link(card, url, target),
+            #[cfg(feature = "video")]
+            Self::Player(vm) => vm.get().sponsorship.link(card, url),
+        }
+    }
+}
+
 #[composable]
-fn Body(card: &Arc<Card>, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
+pub(crate) fn Sponsor(
+    card: Arc<Card>,
+    area: Viewport,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    Offer(card, area, palette, Owner::Chat(vm));
+}
+
+#[cfg(feature = "video")]
+#[composable]
+pub(crate) fn PlayerOffer(
+    card: Arc<Card>,
+    area: Viewport,
+    palette: CrangramPalette,
+    vm: Handle<crate::presentation::MediaPlayerViewModel>,
+) {
+    Offer(card, area, palette, Owner::Player(vm));
+}
+
+#[composable]
+fn Body(card: &Arc<Card>, palette: CrangramPalette, vm: Owner) {
     let links = card
         .entities
         .iter()
@@ -89,8 +134,7 @@ fn Body(card: &Arc<Card>, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
                 LinkAnnotation::Clickable {
                     tag: format!("sponsored-link-{}", span.start),
                     handler: Rc::new(move || {
-                        vm.get()
-                            .on_sponsored_link(&card, &url, SponsoredTarget::Link);
+                        vm.on_sponsored_link(&card, &url, SponsoredTarget::Link);
                     }),
                 },
             ))
@@ -108,18 +152,13 @@ fn Body(card: &Arc<Card>, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
 }
 
 #[composable]
-pub(crate) fn Sponsor(
-    card: Arc<Card>,
-    area: Viewport,
-    palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
-) {
+fn Offer(card: Arc<Card>, area: Viewport, palette: CrangramPalette, vm: Owner) {
     key(card.key.clone(), || {
         let text = rememberMutableStateOf(|| Rect::EMPTY);
         if area.contains(text.get()) {
             let viewed = card.key.clone();
             LaunchedEffect(viewed.clone(), async move |_| {
-                vm.get().on_sponsored(&viewed, Action::Viewed);
+                vm.on_sponsored(&viewed, Action::Viewed);
             });
         }
         let bot = matches!(card.key.chat, ChatId::User(_));
@@ -150,8 +189,7 @@ pub(crate) fn Sponsor(
                         .fill_max_width()
                         .report_window_rect_state(text)
                         .clickable(move |_: Point| {
-                            vm.get()
-                                .on_sponsored_link(&action, &action.url, SponsoredTarget::Link);
+                            vm.on_sponsored_link(&action, &action.url, SponsoredTarget::Link);
                         }),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.)),
                     move || {
@@ -189,11 +227,7 @@ pub(crate) fn Sponsor(
                             .height(126.)
                             .test_tag("sponsored-preview")
                             .clickable(move |_: Point| {
-                                vm.get().on_sponsored_link(
-                                    &media,
-                                    &media.url,
-                                    SponsoredTarget::Media,
-                                );
+                                vm.on_sponsored_link(&media, &media.url, SponsoredTarget::Media);
                             }),
                     );
                 }
@@ -207,14 +241,13 @@ pub(crate) fn Sponsor(
                             .fill_max_width()
                             .test_tag("sponsored-open"),
                         move || {
-                            vm.get()
-                                .on_sponsored_link(&button, &button.url, SponsoredTarget::Link);
+                            vm.on_sponsored_link(&button, &button.url, SponsoredTarget::Link);
                         },
                     );
                 }
                 let report = card.can_report.then(|| {
                     let target = card.key.clone();
-                    Callback::new(move || vm.get().on_sponsored(&target, Action::Report))
+                    Callback::new(move || vm.on_sponsored(&target, Action::Report))
                 });
                 SponsorControls(
                     card.sponsor.as_ref(),

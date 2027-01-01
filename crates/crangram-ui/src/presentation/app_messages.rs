@@ -263,6 +263,35 @@ impl AppMessages {
         self.events.as_shared_flow()
     }
 
+    pub(crate) fn sponsor_link(
+        &self,
+        telegram: &TelegramRepository,
+        card: &crangram_client::SponsoredCard,
+        url: &str,
+        target: crangram_client::SponsoredTarget,
+    ) {
+        let internal = crangram_client::parse_telegram_link(url).is_some();
+        if !internal && crangram_client::validate_browser_url(url).is_none() {
+            return;
+        }
+        telegram.dispatch(ClientCommand::Sponsored(
+            card.key.clone(),
+            crangram_client::SponsoredAction::Open(target),
+        ));
+        if internal {
+            self.open_link(telegram, url.to_owned());
+        } else {
+            self.send(AppEvent::OpenExternalLink {
+                url: url.to_owned(),
+                title: None,
+                source: crangram_client::BrowserTabSource::Chat {
+                    chat: card.key.chat,
+                    chat_title: card.title.clone(),
+                },
+            });
+        }
+    }
+
     pub(crate) fn open_link(&self, telegram: &TelegramRepository, input: String) {
         use crangram_client::{ClientCommand, TelegramDeepLink, parse_telegram_link};
         match parse_telegram_link(&input) {

@@ -718,6 +718,143 @@ mod players {
         assert!(!robot.find_by_tag("round-video-controls").exists());
     }
 
+    fn sponsored_plan(chat: crangram_client::ChatId) -> Arc<crangram_client::VideoSchedule> {
+        use crangram_client::{SponsoredCard, SponsoredKey, VideoOffer, VideoSchedule};
+        let entry = |id: u8| VideoOffer {
+            card: Arc::new(SponsoredCard {
+                key: SponsoredKey {
+                    chat,
+                    random_id: Arc::from([id]),
+                },
+                title: format!("Offer {id}"),
+                text: "A channel promotion".into(),
+                recommended: false,
+                can_report: true,
+                entities: vec![],
+                url: "https://example.org/offer".into(),
+                button: "About".into(),
+                sponsor: None,
+                additional: None,
+                avatar: None,
+                preview: None,
+            }),
+            minimum: Duration::from_secs(3),
+            maximum: Duration::from_secs(10),
+        };
+        Arc::new(VideoSchedule {
+            chat,
+            start: Duration::from_secs(5),
+            between: Duration::from_secs(10),
+            offers: vec![entry(1), entry(2)],
+        })
+    }
+
+    #[test]
+    fn sponsored_video_counts_playback_excludes_buffering_and_cancels_on_close() {
+        use crangram_client::{ChatId, SponsoredAction};
+        use cranpose_services::{
+            LifecycleState, current_lifecycle_state, dispatch_lifecycle_state,
+        };
+        let initial = current_lifecycle_state();
+        dispatch_lifecycle_state(LifecycleState::Resumed);
+        install_players();
+        let size = FILM_BYTES + 914;
+        let mut clip = film(false);
+        if let MessageAttachment::Video { size_bytes, .. } = &mut clip {
+            *size_bytes = size;
+        }
+        let mut snap = snapshot_with_message(message_with_attachment(FILM, clip), 1.);
+        let chat = ChatId::Channel(700);
+        snap.active_chat = Some(chat);
+        snap.dialogs[0].id = chat;
+        snap.dialogs[0].is_channel = true;
+        let server = coroflow::MutableStateFlow::new(snap.clone());
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&calls);
+        let commands = PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+            .with_snapshots(server.as_state_flow());
+        let time = Rc::new(coroflow::TestScheduler::new());
+        let mut robot = support::render_commands(snap.clone(), commands, Some(Rc::clone(&time)));
+        let advance = |robot: &mut Robot, sec: u64| {
+            time.advance_time_by(Duration::from_secs(sec));
+            time.run_current();
+            // Buffering has an indeterminate animation. Settle composition and flow events.
+            robot.wait_for_idle();
+            time.run_current();
+            robot.wait_for_idle();
+        };
+        advance(&mut robot, 0);
+        assert!(robot.find_by_tag("video-card-45").click());
+        advance(&mut robot, 0);
+        let stream = take_stream(size).expect("fullscreen video");
+        assert!(
+            !calls
+                .borrow()
+                .iter()
+                .any(|c| matches!(c, ClientCommand::SponsoredPlayback(Some(_))))
+        );
+        let player = &stream.screen.sink;
+        player.set_playback_state(PlayerState::Ready);
+        player.notify_rendered_first_frame();
+        advance(&mut robot, 0);
+        assert!(
+            calls.borrow().iter().any(
+                |c| matches!(c,ClientCommand::SponsoredPlayback(Some((ch,FILM))) if *ch==chat)
+            )
+        );
+        snap.sponsored_video = Some(sponsored_plan(chat));
+        server.set(snap);
+        advance(&mut robot, 0);
+        advance(&mut robot, 3);
+        player.set_playback_state(PlayerState::Buffering);
+        advance(&mut robot, 0);
+        advance(&mut robot, 20);
+        assert!(!robot.find_by_tag("video-offer").exists());
+        player.set_playback_state(PlayerState::Ready);
+        player.set_progress(Duration::from_secs(120), Duration::from_secs(5400));
+        advance(&mut robot, 0);
+        advance(&mut robot, 2);
+        robot.find_by_text("Offer 1").assert_exists();
+        assert!(!robot.find_by_tag("video-offer-hide").exists());
+        advance(&mut robot, 3);
+        assert!(robot.find_by_tag("video-offer-hide").click());
+        advance(&mut robot, 9);
+        assert!(!robot.find_by_tag("video-offer").exists());
+        advance(&mut robot, 1);
+        robot.find_by_text("Offer 2").assert_exists();
+        advance(&mut robot, 10);
+        assert!(!robot.find_by_tag("video-offer").exists());
+        assert!(
+            robot
+                .shell_mut()
+                .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+        );
+        advance(&mut robot, 0);
+        let calls = calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|cmd| matches!(cmd, ClientCommand::SponsoredPlayback(Some(_))))
+                .count(),
+            1
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::SponsoredPlayback(None)))
+        );
+        let seen = calls
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::Sponsored(key, SponsoredAction::Viewed) => Some(&*key.random_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(seen, [&[1][..], &[2][..]]);
+        drop(robot);
+        dispatch_lifecycle_state(initial);
+    }
+
     #[test]
     fn video_time_link_opens_once_at_the_requested_second_and_copies_the_current_position() {
         use crangram_client::ChatId;

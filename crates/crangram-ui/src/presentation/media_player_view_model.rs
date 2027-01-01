@@ -195,6 +195,8 @@ pub(crate) struct SaveActions {
 }
 
 pub(crate) struct MediaPlayerViewModel {
+    #[cfg(feature = "video")]
+    pub(crate) sponsorship: super::video_sponsorship::VideoSponsorship,
     // Session-local metadata only. No stream or media bytes survive player dismissal.
     positions: RefCell<HashMap<VideoKey, Duration>>,
     telegram: TelegramRepository,
@@ -205,7 +207,11 @@ pub(crate) struct MediaPlayerViewModel {
 }
 
 impl MediaPlayerViewModel {
-    pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
+    pub(crate) fn new(
+        scope: MainScope,
+        telegram: TelegramRepository,
+        #[cfg(feature = "video")] messages: std::rc::Rc<super::AppMessages>,
+    ) -> Self {
         let state = MutableStateFlow::new(MediaPlaybackState::default());
 
         let save_actions = combine3(
@@ -322,6 +328,12 @@ impl MediaPlayerViewModel {
         });
 
         Self {
+            #[cfg(feature = "video")]
+            sponsorship: super::video_sponsorship::VideoSponsorship::new(
+                &scope,
+                telegram.clone(),
+                messages,
+            ),
             positions: RefCell::default(),
             save_actions,
             comment_jumps: MutableSharedFlow::new(0, 1),

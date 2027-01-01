@@ -390,6 +390,8 @@ pub use proxy_diagnostics::{
 };
 pub mod qr;
 mod reporting;
+mod video_schedule;
+pub use video_schedule::{VideoOffer, VideoSchedule, VideoWindow};
 mod sponsored;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
 pub use sponsored::{
