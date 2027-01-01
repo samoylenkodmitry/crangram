@@ -4,6 +4,7 @@ CranGram is a pure-Rust Telegram client (MTProto 2.0, Cloud Chats, Secret Chats 
 
 ## Core rules (aligned with Cranpose and cranpose-showcase)
 
+- Use Cranpose and coroflow APIs or add the missing shared API upstream. Avoid hardcoded workarounds, sleeps and polling.
 - You are the repository's sole owner: take every change from root cause to pushed, CI-green, and merged. Never leave work on a local branch.
 - Handle all platforms, always: Linux, macOS, Windows, iOS, Android, and CranOS (`target_os = "hermit", target_vendor = "cranos"` / `target_os = "zkvm"`).
 - **Zero platform `#[cfg]` crutches in application code.** Every OS concern (TCP/UDP/DNS sockets, clock, entropy, durable blob storage, push tokens, notifications, audio input/output, clipboard, file/image pickers, share sheet, lifecycle, theme) lives inside Cranpose (`cranpose-services` / `cranpose-audio`). If a capability is missing, add it to Cranpose, merge it there, and update the pin here.
