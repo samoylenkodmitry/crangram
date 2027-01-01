@@ -1398,6 +1398,44 @@ fn microphone_prompt(robot: &mut support::Robot) -> Arc<MicrophonePrompt> {
 }
 
 #[test]
+fn composer_requests_the_microphone_before_recording_and_requires_a_new_tap_after_settings() {
+    use cranpose_services::MicrophonePermission;
+    let _serial = SPEECH_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = SpeechGuard;
+    let previous = cranpose_services::current_lifecycle_state();
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    let starts = Rc::new(RefCell::new(0));
+    let count = Rc::clone(&starts);
+    let mut robot = render(conversation(), move |command| {
+        if matches!(command, ClientCommand::StartVoiceRecording) {
+            *count.borrow_mut() += 1;
+        }
+    });
+    robot.set_viewport(390, 844);
+    let mic = microphone_prompt(&mut robot);
+    for answer in [MicrophonePermission::Denied, MicrophonePermission::Blocked] {
+        assert!(robot.find_by_tag("composer-mic-btn").click());
+        robot.wait_for_motion();
+        mic.answer(answer);
+        robot.wait_for_motion();
+    }
+    assert_eq!(mic.requests.load(Ordering::Acquire), 2);
+    assert!(robot.find_by_tag("composer-mic-btn").click());
+    robot.wait_for_motion();
+    assert_eq!(mic.settings.load(Ordering::Acquire), 1);
+    mic.answer(MicrophonePermission::Granted);
+    robot.wait_for_motion();
+    assert_eq!(*starts.borrow(), 0);
+    assert!(robot.find_by_tag("composer-mic-btn").click());
+    robot.wait_for_motion();
+    assert_eq!(*starts.borrow(), 1);
+    drop(robot);
+    dispatch_lifecycle_state(previous);
+}
+
+#[test]
 fn repeated_microphone_denials_release_the_voice_button_and_restore_typing() {
     use cranpose_services::MicrophonePermission;
     with_voice_search(|robot, time, backend, _| {

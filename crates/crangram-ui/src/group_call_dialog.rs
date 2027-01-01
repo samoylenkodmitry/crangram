@@ -29,6 +29,7 @@ use cranpose_services::unix_time_secs;
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    microphone_control::{OnMicrophoneRevoked, rememberMicrophoneControl},
     presentation::GroupCallViewModel,
     quiet_tap::QuietTap as _,
     switch_row::ChoiceRow,
@@ -46,6 +47,9 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
         GroupCallViewModel::new(scope, services.get().telegram.clone())
     });
     let state = vm.get().state().collectAsStateWithLifecycle().get();
+    if let Some(audio) = state.audio.filter(|audio| audio.microphone) {
+        OnMicrophoneRevoked(move || vm.get().on_toggle_microphone(audio));
+    }
     if !state.open {
         return;
     }
@@ -457,6 +461,13 @@ fn ActiveRoomBody(
     let is_conference = room.kind == GroupCallKind::Conference;
     let state = vm.get().state().collectAsStateWithLifecycle().get();
     if let Some(audio) = state.audio {
+        let unmute = if !audio.microphone && audio.ready && !audio.changing && !busy {
+            Some(rememberMicrophoneControl(audio.visit, move || {
+                vm.get().on_toggle_microphone(audio);
+            }))
+        } else {
+            None
+        };
         let label = if !audio.ready {
             "Connecting audio…"
         } else if audio.changing {
@@ -464,7 +475,7 @@ fn ActiveRoomBody(
         } else if audio.microphone {
             "Mute"
         } else {
-            "Unmute"
+            unmute.map_or("Unmute", |control| control.label("Unmute"))
         };
         PillButtonEnabled(
             label.to_owned(),
@@ -480,7 +491,13 @@ fn ActiveRoomBody(
             },
             audio.ready && !audio.changing && (!busy || audio.microphone),
             Modifier::empty().test_tag("group-call-self-mute"),
-            move || vm.get().on_toggle_microphone(audio),
+            move || {
+                if let Some(control) = unmute {
+                    control.press();
+                } else if audio.microphone {
+                    vm.get().on_toggle_microphone(audio);
+                }
+            },
         );
         #[cfg(feature = "video")]
         if is_conference && audio.ready && audio.can_watch {

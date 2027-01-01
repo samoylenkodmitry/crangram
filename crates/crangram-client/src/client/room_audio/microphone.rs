@@ -27,7 +27,14 @@ pub(in crate::client) fn change(c: &mut TelegramClient, request: super::Request)
     };
     if !enabled {
         mute(c);
-    } else if !state.ready || state.microphone || state.changing || !c.group_call.open {
+    } else if !state.ready
+        || state.microphone
+        || state.changing
+        || !c.group_call.open
+        || !c.app_lock.visible()
+        || cranpose_services::microphone_permission()
+            != cranpose_services::MicrophonePermission::Granted
+    {
         return;
     }
     let Some(session) = &mut c.room_audio else {
@@ -115,6 +122,7 @@ pub(in crate::client) fn confirmed(
         if enabled
             && std::mem::take(&mut session.pending_unmute)
             && state.ready
+            && c.app_lock.visible()
             && c.group_call.open
             && !c.audio.is_capturing()
         {

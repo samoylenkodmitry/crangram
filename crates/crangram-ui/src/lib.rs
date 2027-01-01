@@ -119,6 +119,7 @@ mod message_effect;
 mod message_removal;
 mod message_selection;
 mod message_view;
+mod microphone_control;
 mod mini_app_bridge;
 mod mini_app_device_ui;
 mod mini_apps_dock;

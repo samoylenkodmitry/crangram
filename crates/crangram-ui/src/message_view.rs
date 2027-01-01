@@ -84,6 +84,7 @@ use crate::{
         RichMessageBody, TimeAtEnd, VoiceMeta, rememberFirstReactions,
     },
     message_selection::{MessageSelection, SelectedIds, currentSelection, toggle_selected_id},
+    microphone_control::rememberMicrophoneControl,
     motion::{
         Entrance, TypingDots, Unfolding, arriving, colour_shift, entering, floating, popping,
         rememberLatest, rememberTouch, ring_colour,
@@ -5861,11 +5862,20 @@ fn ComposerInputOrRecordingSlot(
                 );
             }
             let send = send_cb.clone();
-            let kind = if has_text || slot.external_quote {
-                IconKind::Send
+            let microphone = if has_text || slot.external_quote {
+                None
             } else {
-                IconKind::Mic
+                let revision = composer_state.text_revision();
+                Some(rememberMicrophoneControl(
+                    (slot.chat_id, composer_state.id(), revision),
+                    move || {
+                        if composer_state.text_revision() == revision {
+                            vm.get().on_start_voice_recording();
+                        }
+                    },
+                ))
             };
+            let kind = microphone.map_or(IconKind::Send, |control| control.icon());
             let enabled = if has_text {
                 slot.can_submit
             } else {
@@ -5878,11 +5888,15 @@ fn ComposerInputOrRecordingSlot(
             } else {
                 IconButtonSpec::round(palette.surface, palette.text_muted, look.button)
             };
-            let mut button = Modifier::empty().test_tag(if has_text || slot.external_quote {
-                "composer-send-btn"
+            let mut button = if let Some(control) = microphone {
+                Modifier::empty()
+                    .test_tag("composer-mic-btn")
+                    .content_description(control.label("Record voice message"))
             } else {
-                "composer-mic-btn"
-            });
+                Modifier::empty()
+                    .test_tag("composer-send-btn")
+                    .content_description("Send message")
+            };
             if enabled
                 && has_text
                 && let Some(choose) = slot.choose_effect.clone()
@@ -5890,10 +5904,10 @@ fn ComposerInputOrRecordingSlot(
                 button = button.on_long_press("Choose a message effect", move || choose.call());
             }
             let press = move || {
-                if has_text {
+                if let Some(control) = microphone {
+                    control.press();
+                } else if has_text {
                     send.call();
-                } else {
-                    vm.get().on_start_voice_recording();
                 }
             };
             // The microphone is as clear as the other buttons. A message to send lights it up.
@@ -6071,6 +6085,9 @@ fn RecordingBar(
         .read(|state| state.is_bot_chat);
     let vr = recording.voice_recorder;
     let phase = vr.phase;
+    if phase == crangram_client::VoiceRecordingPhase::Recording {
+        crate::microphone_control::OnMicrophoneRevoked(move || vm.get().on_pause_voice_recording());
+    }
     let locked = vr.locked;
     let total_secs = vr.duration_secs.max(recording.recording_secs);
     let secs = if vr.trimmed_duration_secs > 0 {
@@ -6225,12 +6242,15 @@ fn RecordingBar(
                             move || vm.get().on_pause_voice_recording(),
                         );
                     } else {
+                        let resume = rememberMicrophoneControl((chat_id, phase), move || {
+                            vm.get().on_resume_voice_recording();
+                        });
                         PillButton(
-                            "Resume".to_owned(),
+                            resume.label("Resume").to_owned(),
                             palette.surface,
                             palette.text_primary,
                             Modifier::empty().test_tag("voice-record-resume-btn"),
-                            move || vm.get().on_resume_voice_recording(),
+                            move || resume.press(),
                         );
                         PillButtonEnabled(
                             if phase == crangram_client::VoiceRecordingPhase::PreviewPlaying {

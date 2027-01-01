@@ -84,9 +84,10 @@ impl AudioOutputBackend for FakeSpeakerBackend {
     }
 }
 
-struct AudioGuard;
+struct AudioGuard(cranpose_services::LifecycleState);
 impl Drop for AudioGuard {
     fn drop(&mut self) {
+        cranpose_services::dispatch_lifecycle_state(self.0);
         clear_platform_input();
         clear_platform_output();
     }
@@ -201,7 +202,8 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
     set_platform_output(Arc::new(FakeSpeakerBackend {
         rendered_samples: Arc::clone(&rendered),
     }));
-    let _audio_guard = AudioGuard;
+    let _audio_guard = AudioGuard(cranpose_services::current_lifecycle_state());
+    cranpose_services::dispatch_lifecycle_state(cranpose_services::LifecycleState::Resumed);
 
     let sent_voice = Arc::new(Mutex::new(Option::<(bool, i32)>::None));
     let sent_c = Arc::clone(&sent_voice);
@@ -283,6 +285,13 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
     assert_eq!(paused.phase, VoiceRecordingPhase::Paused);
     assert!(paused.has_audio);
     assert_eq!(paused.waveform.len(), 32);
+
+    // A delayed second start must preserve the current recording and its waveform.
+    app.client.dispatch(ClientCommand::StartVoiceRecording);
+    app.client.tick();
+    let preserved = &app.client.snapshot_ref().voice_recorder;
+    assert_eq!(preserved.phase, VoiceRecordingPhase::Paused);
+    assert_eq!(preserved.waveform, paused.waveform);
 
     // 2. Preview playback + seek inside preview + pause preview.
     app.client
