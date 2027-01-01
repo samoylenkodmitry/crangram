@@ -13,7 +13,11 @@ use super::{
 
 const CHAT: ChatId = ChatId::Channel(FORUM);
 
-fn incoming(date: i32, text: Option<&str>, topic: Option<i32>) -> types::UpdateDraftMessage {
+pub(super) fn incoming(
+    date: i32,
+    text: Option<&str>,
+    topic: Option<i32>,
+) -> types::UpdateDraftMessage {
     let draft = match text {
         None => enums::DraftMessage::Empty(types::DraftMessageEmpty {
             date: Some(date),

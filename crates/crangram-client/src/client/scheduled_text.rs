@@ -1,6 +1,6 @@
 //! A scheduled send has no optimistic bubble. Only a matching server update confirms it.
 
-use super::{DraftTarget, PendingRpc, TelegramClient, text_request::TextRequest};
+use super::{DispatchFeedback, DraftTarget, PendingRpc, TelegramClient, text_request::TextRequest};
 use crate::{ChatId, DirtySlices, ScheduledSend};
 
 pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
@@ -9,40 +9,30 @@ pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
 
 pub(super) fn send(
     c: &mut TelegramClient,
-    chat: ChatId,
-    delivery: crate::SendDeliveryMode,
+    request: super::scheduled::Submission,
     req: TextRequest,
-) {
-    if c.active_chat != Some(chat) || c.scheduled_send == ScheduledSend::Pending {
-        return;
+    revision: Option<u64>,
+) -> DispatchFeedback {
+    let chat = request.target.chat;
+    if !request.target.is_active(c) || c.scheduled_send == ScheduledSend::Pending {
+        return DispatchFeedback::KeepDraft;
     }
-    if let Err(reason) = super::scheduled::validate_single(c, chat, delivery) {
+    if let Err(reason) = super::scheduled::validate_single(c, chat, request.delivery) {
         failed(c, chat, reason.into());
-        return;
+        return DispatchFeedback::KeepDraft;
     }
-    let random_id = req.random_id();
-    match req.submit(&mut c.link) {
-        Ok((id, text)) => {
-            let target = DraftTarget::active(c, chat);
-            let owns_draft = target.conflict(c).is_none()
-                && target.text(c).is_none_or(|draft| {
-                    draft.trim() == text || crate::parse_markdown(draft.trim()).text == text
-                });
-            c.pending_rpcs.insert(
-                id,
-                PendingRpc::ScheduleText {
-                    request: super::scheduled::Submission {
-                        target,
-                        delivery,
-                        random_id,
-                    },
-                    revision: owns_draft.then(|| target.revision(c)),
-                },
-            );
+    match req.send(&mut c.link) {
+        Ok(id) => {
+            c.pending_rpcs
+                .insert(id, PendingRpc::ScheduleText { request, revision });
             c.scheduled_send = ScheduledSend::Pending;
             c.mark_dirty_slices(DirtySlices::SCHEDULED);
+            DispatchFeedback::Handled
         }
-        Err(reason) => failed(c, chat, reason),
+        Err(reason) => {
+            failed(c, chat, reason);
+            DispatchFeedback::KeepDraft
+        }
     }
 }
 
@@ -67,7 +57,15 @@ pub(super) fn on_result(
     now_ms: u64,
 ) {
     let target = request.target;
-    let receipt = super::scheduled::process_receipt(c, request, body, now_ms);
+    let mut cleared = None;
+    let receipt = super::scheduled::process_receipt(c, request, body, now_ms, |c| {
+        // Apply a confirmed clear before processing Telegram's echo in the same batch.
+        // A different cloud revision delivered alongside it must still win.
+        if revision == Some(target.revision(c)) && target.conflict(c).is_none() {
+            target.clear(c);
+            cleared = Some(target.revision(c));
+        }
+    });
     let Some(receipt) = receipt else {
         fail_for(
             c,
@@ -76,10 +74,7 @@ pub(super) fn on_result(
         );
         return;
     };
-    let unchanged = revision == Some(target.revision(c)) && target.conflict(c).is_none();
-    if unchanged {
-        target.clear(c);
-    }
+    let unchanged = cleared == Some(target.revision(c)) && target.conflict(c).is_none();
     if target.is_active(c) {
         c.scheduled_send = if unchanged {
             ScheduledSend::Confirmed
