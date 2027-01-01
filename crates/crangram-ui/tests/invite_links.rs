@@ -64,12 +64,13 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
             expire_date: None,
             usage_limit: Some(10),
             usage: 2,
-            requested: 0,
+            requested: 2,
             revoked: false,
             permanent: true,
             request_needed: false,
         }],
         revoked_links: vec![],
+        request_link: Some("https://t.me/+primary".into()),
         request_query: String::new(),
         pending_requests: vec![PendingJoinRequestView {
             user_id: 801,
@@ -152,8 +153,23 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
         } if *chat == group
     )));
 
-    // 3. Switch to Requests tab, approve Ada, and load more pending requests.
-    assert!(robot.find_by_tag("invites-tab-requests").click());
+    // The action on a link and its bulk confirmation must name the same queue.
+    scroll_to(&mut robot, "invite-review-0", 700.0);
+    assert!(robot.find_by_tag("invite-review-0").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::ReviewInviteRequests { chat, link: Some(link) }
+        if *chat == group && link == "https://t.me/+primary"
+    )));
+    assert!(!robot.find_by_tag("join-request-search").exists());
+    assert!(robot.find_by_tag("join-requests-decline-all").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Confirm Decline All").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::DecideAllJoinRequests { chat, link: Some(link), decision: JoinRequestDecision::Decline }
+        if *chat == group && link == "https://t.me/+primary"
+    )));
     robot.wait_for_motion();
     assert!(robot.find_by_tag("join-request-approve-801").click());
     robot.wait_for_motion();

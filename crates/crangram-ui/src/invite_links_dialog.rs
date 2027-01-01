@@ -128,8 +128,13 @@ pub(crate) fn ChatInvitesDialog(
     let request_needed = rememberMutableStateOf(|| false);
     let confirm_revoke = rememberMutableStateOf(|| None::<String>);
     let confirm_delete = rememberMutableStateOf(|| None::<String>);
-    let search = rememberKeyed(state.chat, |_| SearchInput::new(&state.request_query));
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let search = rememberKeyed((state.chat, state.request_link.is_some()), |_| {
+        SearchInput::new(&state.request_query)
+    });
+    let scroll = rememberKeyed(
+        (state.chat, tab.get(), state.request_link.is_some()),
+        |_| ScrollState::new(0.0),
+    );
 
     let chat = state.chat;
     crate::glass::GlassDialog(
@@ -275,6 +280,7 @@ pub(crate) fn ChatInvitesDialog(
                                     InviteLinksSection(
                                         chat,
                                         &s,
+                                        tab,
                                         confirm_revoke,
                                         confirm_delete,
                                         vm,
@@ -412,6 +418,7 @@ fn CreateInviteSection(
 fn InviteLinksSection(
     chat: ChatId,
     state: &ChatInvitesState,
+    tab: cranpose::MutableState<InvitesTab>,
     confirm_revoke: cranpose::MutableState<Option<String>>,
     confirm_delete: cranpose::MutableState<Option<String>>,
     vm: Handle<ChatInvitesViewModel>,
@@ -434,6 +441,7 @@ fn InviteLinksSection(
             text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
         );
         for (idx, item) in state.active_links.iter().cloned().enumerate() {
+            let review = (item.request_needed || item.requested > 0).then(|| item.link.clone());
             InviteLinkRow(
                 chat,
                 idx,
@@ -444,6 +452,22 @@ fn InviteLinksSection(
                 vm,
                 palette,
             );
+            if let Some(link) = review {
+                PillButton(
+                    "Review requests for this link".into(),
+                    palette.accent_soft,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(format!("invite-review-{idx}")),
+                    move || {
+                        if !busy {
+                            vm.get().on_review_invite(chat, Some(link.clone()));
+                            tab.set(InvitesTab::Requests);
+                        }
+                    },
+                );
+            }
         }
         if state.has_more_active {
             PillButton(
@@ -677,31 +701,61 @@ fn JoinRequestsSection(
     vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
-    let busy = state.busy;
-    let loading_more = state.loading_more;
-    CollectFlow(
-        chat,
-        search_queries(snapshotFlow(move || search.field.text())),
-        move |query| vm.get().on_search_requests(chat, query),
-    );
-    StyledSearchField(
-        search,
-        "Search requests".into(),
-        None,
-        Modifier::empty()
-            .fill_max_width()
-            .test_tag("join-request-search"),
-        palette,
-        Some(Callback::new(move || {
-            search.field.set_text("");
-        })),
-        Some(Callback::new(move || {
-            vm.get().on_search_requests(chat, search.field.text());
-        })),
-    );
-    let waiting = search
-        .field
-        .with_text(|text| text.trim() != state.request_query);
+    let busy = !state.can_review_requests();
+    let loading_more = state.loading_more || state.loading || state.busy;
+    if let Some(link) = &state.request_link {
+        let title = state
+            .active_links
+            .iter()
+            .find(|row| row.link == *link)
+            .and_then(|row| row.title.as_deref());
+        Text(
+            title.map_or_else(|| link.clone(), |name| format!("{name} · {link}")),
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("join-request-invite"),
+            text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+        );
+        let changing = state.busy;
+        PillButton(
+            "Show all requests".into(),
+            palette.surface,
+            palette.accent_text,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("join-request-clear-invite"),
+            move || {
+                if !changing {
+                    vm.get().on_review_invite(chat, None);
+                }
+            },
+        );
+    } else {
+        CollectFlow(
+            chat,
+            search_queries(snapshotFlow(move || search.field.text())),
+            move |query| vm.get().on_search_requests(chat, query),
+        );
+        StyledSearchField(
+            search,
+            "Search requests".into(),
+            None,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("join-request-search"),
+            palette,
+            Some(Callback::new(move || {
+                search.field.set_text("");
+            })),
+            Some(Callback::new(move || {
+                vm.get().on_search_requests(chat, search.field.text());
+            })),
+        );
+    }
+    let waiting = state.request_link.is_none()
+        && search
+            .field
+            .with_text(|text| text.trim() != state.request_query);
     let filtered = !state.request_query.is_empty();
     if waiting || state.pending_requests.is_empty() {
         let message = if waiting || state.loading {
@@ -723,8 +777,8 @@ fn JoinRequestsSection(
         return;
     }
 
-    if !filtered && !state.loading {
-        BulkJoinActions(chat, busy, vm, palette);
+    if !filtered && !busy {
+        BulkJoinActions(chat, state.request_link.clone(), vm, palette);
     }
 
     for req in state.pending_requests.iter().cloned() {
@@ -756,19 +810,25 @@ fn JoinRequestsSection(
 #[composable]
 fn BulkJoinActions(
     chat: ChatId,
-    busy: bool,
+    link: Option<String>,
     vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
-    let confirm_bulk = rememberKeyed(chat, |_| {
+    let confirm_bulk = rememberKeyed((chat, link.clone()), |_| {
         cranpose::prelude::mutableStateOf(None::<JoinRequestDecision>)
     });
     if let Some(decision) = confirm_bulk.get() {
-        let (prompt, button) = match decision {
-            JoinRequestDecision::Approve => {
+        let (prompt, button) = match (decision, link.is_some()) {
+            (JoinRequestDecision::Approve, true) => {
+                ("Approve all requests for this link?", "Confirm Approve All")
+            }
+            (JoinRequestDecision::Decline, true) => {
+                ("Decline all requests for this link?", "Confirm Decline All")
+            }
+            (JoinRequestDecision::Approve, false) => {
                 ("Approve all pending join requests?", "Confirm Approve All")
             }
-            JoinRequestDecision::Decline => {
+            (JoinRequestDecision::Decline, false) => {
                 ("Decline all pending join requests?", "Confirm Decline All")
             }
         };
@@ -777,7 +837,8 @@ fn BulkJoinActions(
             button,
             palette,
             move || {
-                vm.get().on_decide_all_requests(chat, None, decision);
+                vm.get()
+                    .on_decide_all_requests(chat, link.clone(), decision);
                 confirm_bulk.set(None);
             },
             move || confirm_bulk.set(None),
@@ -795,9 +856,7 @@ fn BulkJoinActions(
                         .weight(1.0)
                         .test_tag("join-requests-approve-all"),
                     move || {
-                        if !busy {
-                            confirm_bulk.set(Some(JoinRequestDecision::Approve));
-                        }
+                        confirm_bulk.set(Some(JoinRequestDecision::Approve));
                     },
                 );
                 PillButton(
@@ -808,9 +867,7 @@ fn BulkJoinActions(
                         .weight(1.0)
                         .test_tag("join-requests-decline-all"),
                     move || {
-                        if !busy {
-                            confirm_bulk.set(Some(JoinRequestDecision::Decline));
-                        }
+                        confirm_bulk.set(Some(JoinRequestDecision::Decline));
                     },
                 );
             },
