@@ -42,7 +42,7 @@ pub(crate) enum MediaRpcKind {
     GetFile,
     GetCdnFile,
     WebPart,
-    StreamChannels,
+    Broadcast,
 }
 
 pub(crate) struct MediaDcLink {
@@ -1009,7 +1009,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                         authorized = true;
                     } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id) {
                         match kind {
-                            MediaRpcKind::StreamChannels => stream_events.push((job_id, Ok(body))),
+                            MediaRpcKind::Broadcast => stream_events.push((job_id, Ok(body))),
                             MediaRpcKind::WebPart => web_events.push((job_id, Some(body))),
                             MediaRpcKind::GetFile => match enums::upload::File::from_bytes(&body) {
                                 Ok(file) => c.media.on_download_result(job_id, file),
@@ -1039,7 +1039,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                         lost = true;
                         log::warn!("importAuthorization failed on DC {dc_id}: {error}");
                     } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id) {
-                        if kind == MediaRpcKind::StreamChannels {
+                        if kind == MediaRpcKind::Broadcast {
                             stream_events.push((job_id, Err(error)));
                         } else if kind == MediaRpcKind::WebPart {
                             web_events.push((job_id, None));
@@ -1089,7 +1089,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     for (id, event) in stream_events {
         match event {
             Ok(bytes) => super::broadcast::receive(c, id, &bytes),
-            Err(error) => super::broadcast::fail(c, id, super::format_rpc_error(&error)),
+            Err(error) => super::broadcast::rpc_error(c, id, &error),
         }
     }
     for (id, body) in web_events {
@@ -1114,7 +1114,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     }
     for (next_dc, kind) in migrate_dcs {
         match kind {
-            MediaRpcKind::GetFile | MediaRpcKind::WebPart | MediaRpcKind::StreamChannels => {
+            MediaRpcKind::GetFile | MediaRpcKind::WebPart | MediaRpcKind::Broadcast => {
                 ensure_media_link(c, next_dc);
             }
             MediaRpcKind::GetCdnFile => ensure_cdn_link(c, next_dc),

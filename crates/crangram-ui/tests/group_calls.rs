@@ -379,3 +379,87 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
         ClientCommand::OpenConferenceCallLink(slug) if slug == "standAlone99"
     )));
 }
+
+#[cfg(feature = "video")]
+#[test]
+fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
+    let mut snap = broadcast();
+    let room = snap.group_call.room.as_mut().expect("room");
+    room.schedule_date = None;
+    room.joined = false;
+    let call = room.call_ref;
+    {
+        let mut robot = render(snap.clone(), |_| {});
+        assert!(!robot.find_by_tag("group-call-watch").exists());
+    }
+    snap.group_call.room.as_mut().expect("room").joined = true;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    {
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snap.clone(), move |cmd| sink.borrow_mut().push(cmd));
+        assert!(robot.find_by_tag("group-call-watch").click());
+        robot.wait_for_motion();
+    }
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::WatchBroadcast(target) if *target == call))
+    );
+    snap.group_call.broadcast = Some(crangram_client::BroadcastPlayback {
+        generation: 56,
+        retry: None,
+        current: None,
+        next: None,
+    });
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(!robot.find_by_tag("group-call-watch").exists());
+    robot
+        .find_by_tag("group-call-playback-status")
+        .assert_exists();
+    assert!(robot.find_by_tag("group-call-stop").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::StopBroadcast(56)))
+    );
+}
+
+#[cfg(feature = "video")]
+#[test]
+fn a_pending_broadcast_part_retries_once_after_the_protocol_delay() {
+    use crangram_client::{BroadcastPlayback, BroadcastRetry};
+    let mut snap = broadcast();
+    snap.group_call.broadcast = Some(BroadcastPlayback {
+        generation: 10,
+        current: None,
+        next: None,
+        retry: Some(BroadcastRetry {
+            request_id: 13,
+            at_ms: 118_000,
+        }),
+    });
+    let scheduler = Rc::new(coroflow::TestScheduler::new());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let _robot = support::render_with_scheduler(
+        snap,
+        move |cmd| {
+            if let ClientCommand::RetryBroadcastPart(id) = cmd {
+                sink.borrow_mut().push(id);
+            }
+        },
+        Some(Rc::clone(&scheduler)),
+    );
+    scheduler.run_current();
+    assert!(commands.borrow().is_empty());
+    scheduler.advance_time_by(BroadcastRetry::DELAY);
+    scheduler.run_current();
+    assert_eq!(&*commands.borrow(), &[13]);
+    scheduler.advance_time_by(BroadcastRetry::DELAY);
+    scheduler.run_current();
+    assert_eq!(&*commands.borrow(), &[13]);
+}

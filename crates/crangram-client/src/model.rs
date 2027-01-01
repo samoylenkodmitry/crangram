@@ -3260,6 +3260,14 @@ pub enum ClientCommand {
     LoadGroupCallStreamChannels,
     /// Seeks broadcast replay timestamp in milliseconds (`None` returns to live edge, `C02`).
     SeekGroupCallReplay(Option<i64>),
+    /// Play the selected position of a joined RTMP broadcast.
+    WatchBroadcast(crate::GroupCallRef),
+    /// Remove the part that the player has finished.
+    BroadcastPartEnded(u64),
+    /// Retry an unavailable stream segment after Telegram’s prescribed delay.
+    RetryBroadcastPart(u64),
+    /// Release queued media for this playback session.
+    StopBroadcast(u64),
     /// Sends a free comment to the active live stream (`phone.sendGroupCallMessage`, `L884`).
     SendGroupCallComment {
         /// Plain text comment body.

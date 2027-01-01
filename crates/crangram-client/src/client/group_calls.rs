@@ -468,7 +468,7 @@ pub(crate) fn on_join_room_result(
         room.self_muted = muted == JoinMutedPolicy::JoinMuted;
         c.group_call.status_message = Some(match mode {
             GroupCallJoinMode::Speaker => "Joined room".into(),
-            GroupCallJoinMode::ListenerViewer => "Watching live broadcast".into(),
+            GroupCallJoinMode::ListenerViewer => "Joined as a viewer".into(),
         });
     }
     c.mark_dirty_slices(DirtySlices::CALL);
@@ -518,6 +518,7 @@ pub(crate) fn on_leave_room_result(c: &mut TelegramClient, call_id: i64, body: &
         room.self_muted = true;
         room.self_hand_raised = false;
         room.screen_sharing_active = false;
+        super::broadcast::cancel(c);
         c.group_call.status_message = Some("Left room".into());
     }
     c.mark_dirty_slices(DirtySlices::CALL);
@@ -1157,6 +1158,11 @@ pub(crate) fn handle_seek_replay(c: &mut TelegramClient, timestamp_ms: Option<i6
         return;
     }
     room.replay_timestamp_ms = room.replay_position(timestamp_ms);
+    let call = room.call_ref;
+    if c.group_call.broadcast.is_some() {
+        super::broadcast::cancel(c);
+        super::broadcast::play(c, call);
+    }
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
@@ -1273,7 +1279,8 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     let changed = c.group_call.loading
         || c.group_call.busy
         || c.group_call.participants_loading
-        || c.group_call.stream_channels_loading;
+        || c.group_call.stream_channels_loading
+        || c.group_call.broadcast.is_some();
     c.group_call.loading = false;
     c.group_call.busy = false;
     c.group_call.participants_loading = false;

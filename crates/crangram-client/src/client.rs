@@ -1355,7 +1355,7 @@ pub(crate) enum PendingRpc {
         call_id: i64,
         action: crate::ScheduledReminderAction,
     },
-    GetGroupCallStreamChannels {
+    Broadcast {
         id: u64,
     },
     SendGroupCallMessage {
@@ -3153,6 +3153,10 @@ impl TelegramClient {
             ClientCommand::LoadGroupCallStreamChannels => {
                 broadcast::refresh(self);
             }
+            ClientCommand::WatchBroadcast(call) => broadcast::play(self, call),
+            ClientCommand::BroadcastPartEnded(id) => broadcast::advance(self, id),
+            ClientCommand::RetryBroadcastPart(id) => broadcast::retry(self, id),
+            ClientCommand::StopBroadcast(generation) => broadcast::stop(self, generation),
             ClientCommand::SeekGroupCallReplay(ts) => {
                 group_calls::handle_seek_replay(self, ts);
             }
@@ -6276,7 +6280,7 @@ impl TelegramClient {
                     self, call_id, action, body, now_ms,
                 );
             }
-            PendingRpc::GetGroupCallStreamChannels { id } => {
+            PendingRpc::Broadcast { id } => {
                 broadcast::receive(self, id, body);
             }
             PendingRpc::SendGroupCallMessage { call_id } => {
@@ -7206,8 +7210,8 @@ impl TelegramClient {
                 call_history::on_save_call_debug_error(self, call_id, &error);
                 return;
             }
-            PendingRpc::GetGroupCallStreamChannels { id } => {
-                broadcast::fail(self, id, format_rpc_error(&error));
+            PendingRpc::Broadcast { id } => {
+                broadcast::rpc_error(self, id, &error);
                 return;
             }
             PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {
