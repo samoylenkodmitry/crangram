@@ -3416,6 +3416,13 @@ pub enum ClientCommand {
     SeekGroupCallReplay(Option<i64>),
     /// Play a joined broadcast at the selected replay position or live.
     WatchBroadcast(crate::GroupCallRef),
+    /// Apply a player or viewer transport change to the active broadcast only.
+    SetBroadcastIntent {
+        /// Playback generation that emitted this action.
+        generation: u64,
+        /// Play or pause independently of buffering.
+        intent: crate::BroadcastIntent,
+    },
     /// Change the visible publishers for one broadcast session.
     ToggleBroadcastPublisher {
         /// Ignore taps from a prior visit.

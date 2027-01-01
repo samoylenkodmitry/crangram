@@ -495,9 +495,20 @@ impl BroadcastRetry {
     pub const DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 }
 
+/// The viewer's choice survives buffering and a replacement player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BroadcastIntent {
+    /// Start playback as soon as the segment is ready.
+    Play,
+    /// Prepare the selected position without starting audio or video.
+    Pause,
+}
+
 /// At most one part can wait ahead of the player.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BroadcastPlayback {
+    /// Transport intent for this visit. A seek changes the generation but keeps this choice.
+    pub intent: BroadcastIntent,
     /// A seek creates a new playback session.
     pub generation: u64,
     /// Camera, presentation or audio-only preference for this visit.

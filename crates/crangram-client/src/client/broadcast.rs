@@ -16,7 +16,7 @@ use super::{
     tracked_rpc,
     transfers::{self, MediaDcAuth, MediaRpcKind},
 };
-use crate::{DirtySlices, GroupCallRef, GroupCallStreamChannelView};
+use crate::{BroadcastIntent, DirtySlices, GroupCallRef, GroupCallStreamChannelView};
 
 #[derive(Default)]
 pub(super) struct Discovery {
@@ -209,12 +209,63 @@ pub(super) fn play(c: &mut TelegramClient, call: GroupCallRef) {
     let at = playback_start(room, edge);
     c.group_call.broadcast = Some(crate::BroadcastPlayback {
         generation: c.broadcast.sequence.wrapping_add(1),
+        intent: BroadcastIntent::Play,
         source: crate::BroadcastSource::Auto,
         retry: None,
         current: None,
         next: None,
     });
     start(c, call, dc, Fetch::Media(at));
+}
+
+pub(super) fn set_intent(c: &mut TelegramClient, generation: u64, intent: BroadcastIntent) {
+    let Some(state) = c
+        .group_call
+        .broadcast
+        .as_mut()
+        .filter(|p| p.generation == generation)
+    else {
+        return;
+    };
+    if state.intent == intent {
+        return;
+    }
+    state.intent = intent;
+    // Pin the paused segment to the replay clock, including across a media DC change.
+    if intent == BroadcastIntent::Pause
+        && let Some(part) = &state.current
+        && let Some(room) = &mut c.group_call.room
+        && room.has_broadcast_timeline()
+    {
+        room.replay_timestamp_ms = Some(part.at_ms);
+    }
+    c.mark_dirty_slices(DirtySlices::CALL);
+}
+
+pub(super) fn seek(c: &mut TelegramClient) {
+    let Some(room) = c.group_call.room.as_ref() else {
+        return;
+    };
+    let (Some(edge), Some(dc)) = (room.live_edge_ms(), room.stream_dc_id) else {
+        return;
+    };
+    if c.group_call.broadcast.is_none() || !room.can_watch_broadcast() {
+        return;
+    }
+    let call = room.call_ref;
+    let replay = room.replay_timestamp_ms.map(|_| playback_start(room, edge));
+    // Delayed media and retry events belong to the previous player.
+    c.broadcast.request = None;
+    c.group_call.stream_channels_loading = false;
+    reset_clock(c);
+    if let Some(at) = replay {
+        c.broadcast.recovery = None;
+        start(c, call, dc, Fetch::Media(at));
+    } else {
+        // A paused or rewound viewer knows only a lower bound on the live edge.
+        // Refresh once on Go live, then follow the publisher's new clock.
+        load(c);
+    }
 }
 
 pub(super) fn advance(c: &mut TelegramClient, id: u64) {
@@ -248,7 +299,9 @@ fn buffer(c: &mut TelegramClient) {
         // A decoded part proves a lower bound for the edge, even after discovery.
         channel.last_timestamp_ms = channel.last_timestamp_ms.max(next);
     }
-    if room.replay_timestamp_ms.is_some() {
+    if room.replay_timestamp_ms.is_some()
+        || (state.intent == BroadcastIntent::Pause && room.has_broadcast_timeline())
+    {
         room.replay_timestamp_ms = Some(part.at_ms);
     }
     if state.next.is_none()
