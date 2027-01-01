@@ -1173,6 +1173,7 @@ fn TextSpoilerParticlesCanvas(seed: i64, dot_color: Color) {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct AttachmentContext {
+    pub(crate) forwarded: bool,
     pub(crate) local_document: Option<LocalDocument>,
     pub(crate) can_save: bool,
     pub(crate) chat: ChatId,
@@ -1547,6 +1548,59 @@ pub(crate) fn AttachmentView(
                 && vm.get().can_review_post(ctx.chat))
             .then(|| Callback::new(move || vm.get().on_review_invoice(ctx.message_id)));
             PaidPreviewCard(price, items, review, palette);
+        }
+        MessageAttachment::Giveaway {
+            title,
+            subtitle,
+            status,
+        } => {
+            use crangram_client::GiveawayStatus;
+            let source = ctx.message_id;
+            let active = !ctx.forwarded && vm.get().can_check_giveaway(ctx.chat, source);
+            Column(
+                Modifier::empty().width_in(0., ctx.max_width),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.)),
+                move || {
+                    InfoCardAttachment(
+                        InfoCardViewData {
+                            badge: "GIVEAWAY".into(),
+                            title: title.clone(),
+                            subtitle: subtitle.clone(),
+                            outgoing: ctx.outgoing,
+                        },
+                        palette,
+                    );
+                    if !active {
+                        return;
+                    }
+                    let (detail, label) = match &status {
+                        GiveawayStatus::Idle => (None, Some("Check status")),
+                        GiveawayStatus::Checking => (Some("Checking giveaway…"), None),
+                        GiveawayStatus::Answer(answer) => {
+                            (Some(answer.as_str()), Some("Refresh status"))
+                        }
+                        GiveawayStatus::Unavailable => {
+                            (Some("Giveaway status unavailable."), Some("Retry"))
+                        }
+                    };
+                    if let Some(text) = detail {
+                        Text(
+                            text.to_owned(),
+                            Modifier::empty().test_tag(format!("giveaway-status-{source}")),
+                            text_style(13., FontWeight::MEDIUM, palette.text_primary),
+                        );
+                    }
+                    if let Some(label) = label {
+                        crate::widgets::PillButton(
+                            label.into(),
+                            palette.surface_elevated,
+                            palette.accent_text,
+                            Modifier::empty().test_tag(format!("giveaway-check-{source}")),
+                            move || vm.get().on_check_giveaway(source),
+                        );
+                    }
+                },
+            );
         }
         MessageAttachment::InfoCard {
             badge,

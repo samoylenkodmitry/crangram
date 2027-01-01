@@ -68,6 +68,7 @@ mod folders;
 mod forum_manage;
 mod forwarding;
 mod gift_shop;
+mod giveaway;
 mod global_search;
 mod group_call_stream;
 mod group_calls;
@@ -1379,6 +1380,7 @@ pub(crate) enum PendingRpc {
         seq: u64,
     },
     PaymentReceipt(u64),
+    Giveaway(ChatId, i64),
     Checkout(u64),
     StarPayment {
         chat: ChatId,
@@ -4103,6 +4105,7 @@ impl TelegramClient {
             ClientCommand::OpenPaymentReceipt { chat, source } => {
                 payment_receipt::open(self, chat, source);
             }
+            ClientCommand::CheckGiveaway { chat, source } => giveaway::check(self, chat, source),
             ClientCommand::ClosePaymentReceipt => payment_receipt::close(self),
             ClientCommand::RefreshContactPolicy(chat) => contact_policy::refresh(self, chat),
             ClientCommand::ConfirmPrivateText { quote, text } => {
@@ -6333,6 +6336,7 @@ impl TelegramClient {
             PendingRpc::StartBot { seq } => {
                 bot_interactions::on_bot_started(self, seq, body, now_ms);
             }
+            PendingRpc::Giveaway(chat, source) => giveaway::finish(self, chat, source, Some(body)),
             PendingRpc::PaymentReceipt(seq) => payment_receipt::receive(self, seq, body),
             PendingRpc::StarPayment {
                 chat,
@@ -7693,6 +7697,10 @@ impl TelegramClient {
             }
             PendingRpc::Checkout(seq) => {
                 checkout::failed(self, seq, &error.message);
+                return;
+            }
+            PendingRpc::Giveaway(chat, source) => {
+                giveaway::finish(self, chat, source, None);
                 return;
             }
             PendingRpc::PaymentReceipt(seq) => {

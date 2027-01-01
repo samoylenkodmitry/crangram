@@ -9,6 +9,7 @@ mod contact_policy;
 mod downloads;
 mod fact_check;
 mod forwarding;
+mod giveaway;
 mod inactivity;
 mod member_directory;
 mod notifications;

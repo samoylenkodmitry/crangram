@@ -2254,6 +2254,7 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
             format!("Album · {} items", album.pages().len())
         }
         Some(MessageAttachment::PaidPreview { price, .. }) => format!("Locked media · {price}"),
+        Some(MessageAttachment::Giveaway { title, .. }) => format!("Giveaway: {title}"),
         Some(MessageAttachment::InfoCard { badge, title, .. }) => {
             if title.is_empty() {
                 badge.clone()
@@ -3044,20 +3045,28 @@ pub(crate) fn extract_media(
                 (None, None) => format!("{} winners", g.quantity),
             };
             (
-                Some(MessageAttachment::InfoCard {
-                    badge: "GIVEAWAY".to_owned(),
+                Some(MessageAttachment::Giveaway {
                     title,
-                    subtitle,
+                    subtitle: if g.only_new_subscribers {
+                        format!("{subtitle} · New subscribers only")
+                    } else {
+                        subtitle
+                    },
+                    status: crate::GiveawayStatus::Idle,
                 }),
                 None,
                 None,
             )
         }
         enums::MessageMedia::GiveawayResults(g) => (
-            Some(MessageAttachment::InfoCard {
-                badge: "GIVEAWAY".to_owned(),
-                title: format!("{} winners selected", g.winners_count),
+            Some(MessageAttachment::Giveaway {
+                title: if g.refunded {
+                    "Giveaway refunded".into()
+                } else {
+                    format!("{} winners selected", g.winners_count)
+                },
                 subtitle: g.prize_description.clone().unwrap_or_default(),
+                status: crate::GiveawayStatus::Idle,
             }),
             None,
             None,
