@@ -73,6 +73,8 @@ mod search_author;
 mod search_link;
 mod search_query;
 mod secret_sheet_view_model;
+mod star_approval;
+pub(crate) use star_approval::UNDO_WINDOW;
 mod settings_page;
 mod settings_view_model;
 mod shared_media_view_model;

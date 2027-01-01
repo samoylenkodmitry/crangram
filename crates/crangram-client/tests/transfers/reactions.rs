@@ -1,6 +1,8 @@
 //! Exercises chat-level allowed reactions, custom emoji resolution and sending,
 //! recent/available reaction catalogs, paginated participant lists, and default quick reaction (`M06`).
 
+mod star_review;
+
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{AllowedReactions, ChatId, ClientCommand, ReactionKind};

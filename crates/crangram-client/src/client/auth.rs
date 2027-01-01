@@ -412,6 +412,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.unread_alerts.clear();
     super::folders::clear_state(c);
     super::reactions::reset_memory(c);
+    c.star_reaction = Default::default();
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();
@@ -503,6 +504,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::search_history::clear(c);
     super::send_as::clear_state(c);
     super::reactions::clear_state(c);
+    c.star_reaction = Default::default();
     super::data_usage::clear_state(c);
     reset_in_memory_session_state(c);
     if let Err(err) = clear_secrets() {

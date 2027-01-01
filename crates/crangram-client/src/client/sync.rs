@@ -48,6 +48,7 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
     if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
         return;
     }
+    super::star_reaction::load_privacy(c);
     c.dialogs_loading = true;
     c.dialogs_offset_date = 0;
     c.dialogs_offset_id = 0;
@@ -164,6 +165,7 @@ pub(super) fn open_chat(
         super::effect_playback::cancel(c);
         super::ephemeral_media::on_chat_left(c, chat);
         super::giveaway::leave(c);
+        super::star_reaction::leave(c);
         super::payment_receipt::close(c);
         super::checkout::dismiss(c);
         super::discussion::close(c);
@@ -1606,6 +1608,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             if updated {
                 c.mark_dirty();
             }
+        }
+        enums::Update::PaidReactionPrivacy(update) => {
+            super::star_reaction::privacy(c, &update.private);
         }
         enums::Update::SavedReactionTags(_) => super::saved::refresh_tags(c),
         enums::Update::MessageReactions(u) => {

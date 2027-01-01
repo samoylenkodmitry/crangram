@@ -134,6 +134,7 @@ pub(crate) struct RecordingSlice {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReactionsSlice {
     pub(crate) active_chat_reactions: AllowedReactions,
+    pub(crate) stars: crangram_client::StarReactionState,
     pub(crate) catalog: ReactionCatalogView,
     pub(crate) message_reactions: Option<MessageReactionsListView>,
 }
@@ -246,6 +247,7 @@ fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
 fn reactions_slice_from(snap: &AppSnapshot) -> ReactionsSlice {
     ReactionsSlice {
         active_chat_reactions: snap.active_chat_reactions.clone(),
+        stars: snap.star_reactions.clone(),
         catalog: snap.reaction_catalog.clone(),
         message_reactions: snap.message_reactions.clone(),
     }

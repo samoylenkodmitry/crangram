@@ -2556,6 +2556,8 @@ pub struct AppSnapshot {
     pub dark_theme_override: Option<bool>,
     /// Active chat's allowed reaction policy.
     pub active_chat_reactions: crate::AllowedReactions,
+    /// Server permissions and the review of a channel Star reaction.
+    pub star_reactions: crate::StarReactionState,
     /// Synchronized reaction catalog (default quick reaction, recent, and available emojis).
     pub reaction_catalog: crate::ReactionCatalogView,
     /// Active transient RAM-only viewer for an open one-time photo, voice, or video message (`M21`).
@@ -2901,6 +2903,8 @@ pub enum ClientCommand {
         /// Message ID carrying the fact check.
         message_id: i64,
     },
+    /// Review a paid reaction independently of emoji toggles.
+    StarReaction(crate::StarAction),
     /// Toggles a standard or custom emoji reaction on a cloud message.
     ToggleReaction {
         /// Target chat.

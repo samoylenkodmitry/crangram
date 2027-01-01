@@ -5,6 +5,8 @@
 
 #[path = "support/scroll.rs"]
 mod scroll;
+#[path = "reactions/star_review.rs"]
+mod star_review;
 mod support;
 
 use std::{cell::RefCell, rc::Rc};

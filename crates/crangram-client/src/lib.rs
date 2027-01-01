@@ -248,6 +248,11 @@ pub use emoji_suggestions::{
 pub mod error;
 pub mod extended_profile;
 mod gift_shop;
+mod star_reaction;
+pub use star_reaction::{
+    StarAction, StarChannel, StarContribution, StarOptions, StarReactionState, StarReview,
+    StarSender, StarStep,
+};
 mod profile_gifts;
 pub use gift_shop::{
     AuctionBid, AuctionRound, AuctionWin, AuctionWins, BidReview, GiftAccess, GiftAction,
