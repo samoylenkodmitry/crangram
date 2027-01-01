@@ -1241,6 +1241,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         duration: crate::SnoozeDuration,
         until: i32,
+        notification: Option<crate::NotificationLink>,
     },
     SearchGroupMembers(Box<member_actions::MemberQueryPending>),
     InviteMembers {
@@ -4322,7 +4323,7 @@ impl TelegramClient {
                 archive_snooze::handle_update_archive_settings(self, patch);
             }
             ClientCommand::SnoozeDialog { chat, duration } => {
-                archive_snooze::handle_snooze_dialog(self, chat, duration);
+                archive_snooze::handle_snooze_dialog(self, chat, duration, None);
             }
             ClientCommand::SearchGroupMembers {
                 chat,
@@ -6409,8 +6410,16 @@ impl TelegramClient {
                 chat,
                 duration,
                 until,
+                notification,
             } => {
-                archive_snooze::on_snooze_dialog_result(self, chat, duration, until, body);
+                archive_snooze::on_snooze_dialog_result(
+                    self,
+                    chat,
+                    duration,
+                    until,
+                    notification,
+                    body,
+                );
             }
             PendingRpc::SearchGroupMembers(pending) => {
                 member_actions::on_search_result(self, *pending, body);

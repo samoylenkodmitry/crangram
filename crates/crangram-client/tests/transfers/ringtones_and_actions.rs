@@ -569,9 +569,29 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             lock(&disc_dc).push((req.msg_id, req.read_max_id));
             return Reply::Result(true.to_bytes());
         }
+        if let Ok(req) = GetNotifySettings::from_bytes(data)
+            && let enums::InputNotifyPeer::InputNotifyForumTopic(topic) = req.peer
+        {
+            assert_eq!(topic.top_msg_id, 9);
+            assert!(
+                matches!(topic.peer, enums::InputPeer::Channel(peer) if peer.channel_id == FORUM)
+            );
+            let mut server = super::dialogs::settings(0);
+            server.show_previews = Some(false);
+            server.stories_hide_sender = Some(true);
+            server.android_sound =
+                Some(enums::NotificationSound::None(types::NotificationSoundNone));
+            return Reply::Result(server.to_bytes());
+        }
         if let Ok(req) = UpdateNotifySettings::from_bytes(data) {
             let kind = match req.peer {
                 enums::InputNotifyPeer::InputNotifyForumTopic(t) => {
+                    assert_eq!(req.settings.show_previews, Some(false));
+                    assert_eq!(req.settings.stories_hide_sender, Some(true));
+                    assert!(matches!(
+                        req.settings.sound,
+                        Some(enums::NotificationSound::None(_))
+                    ));
                     format!("topic:{}", t.top_msg_id)
                 }
                 enums::InputNotifyPeer::InputNotifyPeer(_) => "peer".to_owned(),
@@ -743,6 +763,8 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
     );
     assert!(lock(&alerts.cancelled).contains(&dm_link.to_string()));
 
+    // Earlier read and reply actions already cancelled these IDs.
+    lock(&alerts.cancelled).clear();
     // A negative acknowledgement must leave both settings unchanged and allow a retry.
     for (link, reason) in [(dm_link, "mute duration"), (topic_link, "topic")] {
         app.client
@@ -768,6 +790,10 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
         assert!(snapshot.active_chat.is_none());
     }
     assert_eq!(lock(&mute_updates).len(), 2);
+    assert!(
+        lock(&alerts.cancelled).is_empty(),
+        "rejected mutes must not cancel alerts"
+    );
     lock(&mute_updates).clear();
 
     // 5. Mute(EightHours) on DM and topic sends UpdateNotifySettings, marks DM muted, and suppresses follow-up alerts.
@@ -783,7 +809,10 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             action: NotificationQuickAction::Mute(NotifyMutePreset::OneHour),
         });
     assert!(app.tick_until(|c| {
+        let cancelled = lock(&alerts.cancelled);
         lock(&mute_updates).len() == 2
+            && cancelled.contains(&topic_link.to_string())
+            && cancelled.contains(&dm_link.to_string())
             && c.snapshot_ref()
                 .dialogs
                 .iter()
@@ -806,6 +835,10 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             .expect("dm dialog")
             .muted
     );
+    let topic = &app.client.snapshot_ref().notify_settings.topic_alerts
+        [&(crangram_client::ChatId::Channel(FORUM), 9)];
+    assert_eq!(topic.show_previews, Some(false));
+    assert_eq!(topic.sound, Some(NotifySound::None));
     // Subsequent message from muted CHAT must NOT raise a new OS notification.
     lock(&alerts.posted).clear();
     app.deliver(

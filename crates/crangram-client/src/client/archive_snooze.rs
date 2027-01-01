@@ -123,6 +123,7 @@ pub(crate) fn handle_snooze_dialog(
     c: &mut TelegramClient,
     chat: ChatId,
     duration: SnoozeDuration,
+    notification: Option<crate::NotificationLink>,
 ) -> bool {
     if chat.is_secret()
         || c.notify_settings.resetting
@@ -153,6 +154,7 @@ pub(crate) fn handle_snooze_dialog(
             chat,
             duration,
             until,
+            notification,
         },
     ) {
         c.status_banner = Some(reason);
@@ -167,6 +169,7 @@ pub(crate) fn on_snooze_dialog_result(
     chat: ChatId,
     duration: SnoozeDuration,
     until: i32,
+    notification: Option<crate::NotificationLink>,
     body: &[u8],
 ) {
     if !matches!(bool::from_bytes(body), Ok(true)) {
@@ -175,6 +178,9 @@ pub(crate) fn on_snooze_dialog_result(
         return;
     }
     notify_settings::apply_snooze(c, chat, until);
+    if let Some(link) = notification {
+        c.posted_alerts.dismiss(link);
+    }
     c.status_banner = Some(match duration {
         SnoozeDuration::Off => "Notifications unmuted".into(),
         _ => format!("Notifications set to {}", duration.label()),

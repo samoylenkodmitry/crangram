@@ -544,6 +544,10 @@ pub(super) fn handle_action(
         return;
     }
     let tracked = c.posted_alerts.contains(link);
+    let await_mute = matches!(
+        (link.target, &action),
+        (Target::Message { .. }, NotificationQuickAction::Mute(_))
+    );
     let handled = match link.target {
         Target::Call(_) | Target::Story { .. } => return,
         Target::Secret(secret_id) => {
@@ -571,12 +575,13 @@ pub(super) fn handle_action(
             if matches!(action, NotificationQuickAction::InlineReply(_)) && !dialog.can_post {
                 return;
             }
-            apply_cloud_action(c, chat, id, scope, action)
+            apply_cloud_action(c, chat, id, scope, link, action)
         }
     };
     // A read can already have removed this alert along with older ones. After a
     // cold launch the platform still knows the ID even when the client does not.
-    if handled && (!tracked || c.posted_alerts.contains(link)) {
+    // Cloud mutes dismiss their exact notification only after a positive receipt.
+    if handled && !await_mute && (!tracked || c.posted_alerts.contains(link)) {
         c.posted_alerts.dismiss(link);
     }
 }
@@ -616,6 +621,7 @@ fn apply_cloud_action(
     chat: ChatId,
     msg_id: i32,
     scope: MessageScope,
+    link: NotificationLink,
     action: NotificationQuickAction,
 ) -> bool {
     let topic = scope.topic();
@@ -645,7 +651,9 @@ fn apply_cloud_action(
                 messaging::ReadSource::External,
             )
         }
-        NotificationQuickAction::Mute(preset) => apply_cloud_mute_action(c, chat, topic, preset),
+        NotificationQuickAction::Mute(preset) => {
+            apply_cloud_mute_action(c, chat, topic, link, preset)
+        }
         NotificationQuickAction::InlineReply(text) => {
             let root = match scope {
                 MessageScope::Reply(root) => Some(root),
@@ -660,13 +668,13 @@ fn apply_cloud_mute_action(
     c: &mut TelegramClient,
     chat: ChatId,
     topic: Option<i32>,
+    link: NotificationLink,
     preset: NotifyMutePreset,
 ) -> bool {
     if let Some(id) = topic {
-        let until = preset.mute_until(unix_time_secs() as i32);
-        return super::topic_actions::mute_from_notification(c, chat, id, until);
+        return super::topic_actions::mute_from_notification(c, chat, id, link, preset);
     }
-    super::archive_snooze::handle_snooze_dialog(c, chat, preset.into())
+    super::archive_snooze::handle_snooze_dialog(c, chat, preset.into(), Some(link))
 }
 
 fn apply_cloud_inline_reply(

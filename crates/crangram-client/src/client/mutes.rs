@@ -113,7 +113,12 @@ pub(super) fn observe_topics(c: &mut TelegramClient, topics: &[enums::ForumTopic
     }
 }
 
-fn observe_topic(c: &mut TelegramClient, chat: ChatId, id: i32, value: &types::PeerNotifySettings) {
+pub(super) fn observe_topic(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    id: i32,
+    value: &types::PeerNotifySettings,
+) {
     c.mutes.set(chat, Some(id), value.mute_until);
     super::ringtone_files::observe_settings(c, value);
     record_alerts(
@@ -148,6 +153,13 @@ pub(super) fn record_alerts(c: &mut TelegramClient, chat: ChatId, id: i32, alert
 
 // Telegram replaces the whole topic record. A change to one option must
 // retain every other option, including the deadline for a temporary mute.
+pub(super) fn topic_peer(peer: enums::InputPeer, id: i32) -> enums::InputNotifyPeer {
+    enums::InputNotifyPeer::InputNotifyForumTopic(types::InputNotifyForumTopic {
+        peer,
+        top_msg_id: id,
+    })
+}
+
 pub(super) fn topic_request(
     c: &TelegramClient,
     chat: ChatId,
@@ -167,10 +179,7 @@ pub(super) fn topic_request(
     }
     settings.mute_until = until;
     functions::account::UpdateNotifySettings {
-        peer: enums::InputNotifyPeer::InputNotifyForumTopic(types::InputNotifyForumTopic {
-            peer,
-            top_msg_id: id,
-        }),
+        peer: topic_peer(peer, id),
         settings,
     }
 }
@@ -199,10 +208,19 @@ pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySett
         enums::NotifyPeer::NotifyForumTopic(peer) => {
             let key = (peer_to_chat_id(&peer.peer), peer.top_msg_id);
             // A newer server preference supersedes an outstanding local change.
+            let mut confirmed = None;
             c.pending_rpcs.retain(|_, rpc| {
-                !matches!(rpc, super::PendingRpc::TopicAction(request)
-                if request.changes_alerts(Some(key)))
+                if let super::PendingRpc::TopicAction(request) = rpc
+                    && request.changes_alerts(Some(key))
+                {
+                    confirmed = request.confirmed_mute(until);
+                    return false;
+                }
+                true
             });
+            if let Some(link) = confirmed {
+                c.posted_alerts.dismiss(link);
+            }
             observe_topic(c, key.0, key.1, &update.notify_settings);
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
