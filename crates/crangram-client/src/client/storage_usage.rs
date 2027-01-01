@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     model::ChatId,
-    storage::{MEDIA_KEY_PREFIX, STORE_NAMESPACE},
+    storage::{CacheReferences, MEDIA_KEY_PREFIX, STORE_NAMESPACE, media_blob_key},
 };
 
 /// Cached media attributed to a single conversation.
@@ -28,9 +28,11 @@ pub struct ChatStorage {
 /// Local media payload sizes. Each file contributes to one category only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StorageUsage {
+    /// Account at the start of the scan. A confirmation belongs to this account only.
+    pub account: Option<crate::AccountKey>,
     /// Conversations in descending order of size.
     pub chats: Vec<ChatStorage>,
-    /// A single cached document referenced by multiple conversations.
+    /// Media referenced by several conversations or another signed-in account.
     pub shared_bytes: u64,
     /// Media without a known conversation, including files from past sessions.
     pub other_bytes: u64,
@@ -54,6 +56,7 @@ impl StorageUsage {
 /// Cache handles and message references for a measurement on the I/O dispatcher.
 pub struct StorageScan {
     store: BlobStoreRef,
+    account: Option<crate::AccountKey>,
     cache: Option<MediaCache>,
     unsent: HashSet<String>,
     documents: Vec<(i64, DocumentId)>,
@@ -92,6 +95,7 @@ impl StorageScan {
             .collect();
         Self {
             store: blob_store(),
+            account: client.session.account_key(),
             cache: client.media_cache.clone(),
             unsent: unsent_files(client),
             documents,
@@ -102,9 +106,21 @@ impl StorageScan {
     /// Reads only cache metadata. The client can continue receiving messages during the scan.
     #[must_use]
     pub fn measure(mut self) -> StorageUsage {
-        let mut usage = StorageUsage::default();
-        self.measure_documents(&mut usage);
-        self.measure_blobs(&mut usage);
+        let mut usage = StorageUsage {
+            account: self.account,
+            ..StorageUsage::default()
+        };
+        let Ok(keys) = self.store.list_keys(STORE_NAMESPACE) else {
+            usage.incomplete = true;
+            return usage;
+        };
+        let Ok(protected) = CacheReferences::load(self.account, &keys) else {
+            // Do not suggest clearing a chat if its exclusive bytes are unknown.
+            usage.incomplete = true;
+            return usage;
+        };
+        self.measure_documents(&mut usage, &protected);
+        self.measure_blobs(&mut usage, &protected, keys);
         usage.chats = self
             .dialogs
             .into_values()
@@ -116,7 +132,7 @@ impl StorageScan {
         usage
     }
 
-    fn measure_documents(&mut self, usage: &mut StorageUsage) {
+    fn measure_documents(&mut self, usage: &mut StorageUsage, protected: &CacheReferences) {
         let Some(cache) = &self.cache else {
             usage.incomplete = true;
             return;
@@ -127,7 +143,7 @@ impl StorageScan {
             let Some(bytes) = cache.stored_bytes(&id.uri()) else {
                 continue;
             };
-            match owner {
+            match owner.filter(|_| !id.shared_with_account(protected)) {
                 Some(key) => {
                     let Some(row) = self.dialogs.get_mut(&key) else {
                         continue;
@@ -143,11 +159,12 @@ impl StorageScan {
         usage.other_bytes += total.saturating_sub(accounted);
     }
 
-    fn measure_blobs(&mut self, usage: &mut StorageUsage) {
-        let Ok(keys) = self.store.list_keys(STORE_NAMESPACE) else {
-            usage.incomplete = true;
-            return;
-        };
+    fn measure_blobs(
+        &mut self,
+        usage: &mut StorageUsage,
+        protected: &CacheReferences,
+        keys: Vec<String>,
+    ) {
         for key in keys {
             let Some(media) = key.strip_prefix(MEDIA_KEY_PREFIX) else {
                 continue;
@@ -160,8 +177,10 @@ impl StorageScan {
                     continue;
                 }
             };
-            if self.unsent.contains(&key) {
+            if self.unsent.contains(&key) || protected.unsent.contains(&key) {
                 usage.unsent_bytes += bytes;
+            } else if protected.blobs.contains(&key) {
+                usage.shared_bytes += bytes;
             } else if let Some(row) = crate::storage::media_owner(media)
                 .and_then(|id| self.dialogs.get_mut(&id.stable_key()))
             {
@@ -197,6 +216,10 @@ pub(super) fn clear_chat(
     {
         return Ok(false);
     }
+    let store = blob_store();
+    let keys = store.list_keys(STORE_NAMESPACE)?;
+    let protected = CacheReferences::load(c.session.account_key(), &keys)?;
+    let mut index = crate::storage::MediaIndex::load(&c.session)?;
     let documents = document_owners(
         c.pending_doc_downloads
             .iter()
@@ -205,7 +228,11 @@ pub(super) fn clear_chat(
     let mut removed = HashSet::new();
     if let Some(cache) = &c.media_cache {
         for (document, owner) in documents {
-            if owner == Some(key) && !document.queued(c) && cache.contains(&document.uri()) {
+            if owner == Some(key)
+                && !document.queued(c)
+                && !document.shared_with_account(&protected)
+                && cache.contains(&document.uri())
+            {
                 cache.remove(&document.uri());
                 removed.insert(document);
             }
@@ -221,36 +248,34 @@ pub(super) fn clear_chat(
     for id in affected {
         downloads::mark(c, chat, id, FileState::Remote);
     }
-    let store = blob_store();
-    let unsent = unsent_files(c);
-    let mut changed = false;
-    for blob in store.list_keys(STORE_NAMESPACE)? {
+    let retained = downloads::retained_files(c);
+    let mut deleted = HashSet::new();
+    for blob in keys {
         if blob
             .strip_prefix(MEDIA_KEY_PREFIX)
             .and_then(crate::storage::media_owner)
             != Some(chat)
-            || unsent.contains(&blob)
+            || retained.contains(&blob)
+            || protected.unsent.contains(&blob)
+            || protected.blobs.contains(&blob)
         {
             continue;
         }
         store.remove(STORE_NAMESPACE, &blob)?;
         c.cached_media_keys.remove(&blob);
-        changed = true;
+        deleted.insert(blob);
     }
-    if changed {
+    if !deleted.is_empty() {
+        index.forget(&deleted);
         let motion: Vec<_> = c
             .pending_doc_downloads
             .iter()
             .filter_map(|(&(owner, id), target)| {
-                (owner == key
-                    && matches!(
-                        target,
-                        crate::media::DownloadTarget::CloudDocument {
-                            kind: crate::media::CloudDocKind::Motion { .. },
-                            ..
-                        }
-                    ))
-                .then_some(id)
+                if owner != key {
+                    return None;
+                }
+                let motion = target.motion_cache_key()?;
+                deleted.contains(&media_blob_key(&motion)).then_some(id)
             })
             .collect();
         for id in motion {
@@ -258,5 +283,5 @@ pub(super) fn clear_chat(
         }
         store.flush()?;
     }
-    Ok(changed || !removed.is_empty())
+    Ok(!deleted.is_empty() || !removed.is_empty())
 }

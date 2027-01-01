@@ -76,7 +76,7 @@ fn ConfirmClearChat(row: &ChatStorage, vm: Handle<SettingsViewModel>, palette: C
                 single_line_options(),
             );
             Text(
-                "Remove downloaded media for this chat from this device? Shared files stay. Pending transfers and unsent attachments stay too.",
+                "Remove downloaded media for this chat from this device? Files shared with other chats or accounts stay on this device. Pending transfers and unsent attachments stay too.",
                 Modifier::empty(),
                 text_style(15.0, FontWeight::NORMAL, palette.text_secondary),
             );

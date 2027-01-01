@@ -723,6 +723,7 @@ fn storage_reports_refresh_on_request_without_clearing_any_media() {
             title: "Field notes".into(),
             bytes: 3 * 1024,
         }],
+        account: None,
         shared_bytes: 1024,
         other_bytes: 512,
         unsent_bytes: 512,
@@ -921,4 +922,61 @@ fn storage_clear_confirms_one_chat_and_remeasures_after_dispatch() {
     robot.wait_for_motion();
     assert_eq!(events.borrow().as_slice(), &[chat]);
     robot.find_by_tag("storage-empty").assert_exists();
+}
+
+#[test]
+fn a_storage_confirmation_does_not_transfer_to_the_next_account() {
+    use std::sync::Arc;
+
+    use coroflow::{MutableStateFlow, TestScheduler};
+    use crangram_client::{
+        AccountKey, ChatId,
+        client::storage_usage::{ChatStorage, StorageUsage},
+    };
+    use crangram_mtproto::Environment;
+    let chat = ChatId::Group(7);
+    let mut snap = account_settings();
+    snap.accounts.active_account = Some(AccountKey::new(Environment::Production, 7));
+    let usage = MutableStateFlow::new(Arc::new(StorageUsage {
+        account: snap.accounts.active_account,
+        chats: vec![ChatStorage {
+            chat,
+            title: "Study group".into(),
+            bytes: 3072,
+        }],
+        ..StorageUsage::default()
+    }));
+    let updates = MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::ClearChatCache(_) | ClientCommand::ClearCache
+        ));
+    })
+    .with_storage_usage(usage.as_state_flow())
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = support::render_commands(snap.clone(), commands, Some(Rc::clone(&time)));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    support::open_settings(&mut robot);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-storage");
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(
+        robot
+            .find_by_tag(&format!("storage-chat-{}", chat.stable_key()))
+            .click()
+    );
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("chat-cache-confirmation").assert_exists();
+    snap.accounts.active_account = Some(AccountKey::new(Environment::Production, 8));
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("chat-cache-remove").exists());
+    assert!(!robot.find_by_tag("chat-cache-confirmation").exists());
 }

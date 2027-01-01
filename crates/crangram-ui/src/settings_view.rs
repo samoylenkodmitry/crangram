@@ -709,7 +709,7 @@ fn StatusRows(
             crate::widgets::ConfirmActionDialog(
                 confirm_clear_cache,
                 "cache-clear",
-                "Clear cached media? Unsent attachments will stay on this device.",
+                "Clear cached media for all accounts on this device? Unsent attachments will stay.",
                 "Confirm Clear",
                 palette,
                 move || vm.get().on_clear_cache(),

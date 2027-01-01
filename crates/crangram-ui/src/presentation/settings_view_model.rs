@@ -96,6 +96,24 @@ impl SettingsViewModel {
             initial,
         );
 
+        let storage = MutableStateFlow::new(StorageState::Unavailable);
+        let visible = storage.clone();
+        let accounts = telegram.accounts();
+        scope.launch(async move {
+            accounts
+                .map(|accounts| accounts.active_account)
+                .distinct_until_changed()
+                .collect(move |account| {
+                    if let StorageState::Ready(report) | StorageState::ConfirmClear { report, .. } =
+                        visible.value()
+                        && report.account != account
+                    {
+                        visible.set(StorageState::Unavailable);
+                    }
+                })
+                .await;
+        });
+
         Self {
             page: MutableStateFlow::new(super::SettingsPage::Overview),
             showing_folders: MutableStateFlow::new(false),
@@ -105,7 +123,7 @@ impl SettingsViewModel {
             appearance: services.appearance.clone(),
             inactivity_editor: MutableStateFlow::new(InactivityEditor::Closed),
             ui_state,
-            storage: MutableStateFlow::new(StorageState::Unavailable),
+            storage,
             scope,
         }
     }
@@ -194,7 +212,10 @@ impl SettingsViewModel {
         let target = self.storage.clone();
         let repo = self.telegram.clone();
         self.scope.launch(async move {
-            let usage = repo.storage_usage().await;
+            let usage = repo
+                .storage_usage()
+                .await
+                .filter(|report| report.account == repo.accounts().value().active_account);
             target.set(usage.map_or(StorageState::Unavailable, StorageState::Ready));
         });
     }
@@ -202,6 +223,7 @@ impl SettingsViewModel {
     pub(crate) fn on_request_clear_chat(&self, chat: ChatId) {
         if let StorageState::Ready(report) = self.storage.value()
             && !chat.is_secret()
+            && report.account == self.telegram.accounts().value().active_account
             && report.chats.iter().any(|row| row.chat == chat)
         {
             self.storage
@@ -216,10 +238,12 @@ impl SettingsViewModel {
     }
 
     pub(crate) fn on_confirm_clear_chat(&self, selected: ChatId) {
-        if let StorageState::ConfirmClear { chat, .. } = self.storage.value()
+        if let StorageState::ConfirmClear { report, chat } = self.storage.value()
             && chat == selected
         {
-            self.telegram.dispatch(ClientCommand::ClearChatCache(chat));
+            if report.account == self.telegram.accounts().value().active_account {
+                self.telegram.dispatch(ClientCommand::ClearChatCache(chat));
+            }
             self.on_refresh_storage();
         }
     }
