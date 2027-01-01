@@ -370,7 +370,17 @@ pub(crate) fn handle_update(
     };
 
     let now_secs = unix_time_secs() as i32;
-    let (input_settings, next_raw) = apply_patch(&raw, &patch, now_secs);
+    let mute_until = match patch.mute_preset {
+        Some(preset) => {
+            let Some(until) = preset.checked_until(now_secs) else {
+                set_error(c, "Choose a shorter mute duration");
+                return;
+            };
+            Some(until)
+        }
+        None => raw.mute_until,
+    };
+    let (input_settings, next_raw) = apply_patch(&raw, &patch, mute_until);
     let peer_seq = match target {
         NotifyTarget::Category(_) => 0,
         NotifyTarget::Peer(_) => c.notify_peer_seq,
@@ -1054,14 +1064,10 @@ fn apply_loaded_settings(
 fn apply_patch(
     raw: &types::PeerNotifySettings,
     patch: &NotifySettingsPatch,
-    now_secs: i32,
+    mute_until: Option<i32>,
 ) -> (types::InputPeerNotifySettings, types::PeerNotifySettings) {
     let show_previews = patch.show_previews.or(raw.show_previews);
     let silent = patch.silent.or(raw.silent);
-    let mute_until = patch
-        .mute_preset
-        .map(|preset| preset.mute_until(now_secs))
-        .or(raw.mute_until);
     let existing_sound = raw
         .other_sound
         .clone()

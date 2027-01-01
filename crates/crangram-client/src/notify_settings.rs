@@ -197,6 +197,8 @@ pub enum NotifyMutePreset {
     EightHours,
     /// Mute for 2 days.
     TwoDays,
+    /// Mute for the selected number of whole minutes.
+    Custom(crate::MuteInterval),
     /// Mute indefinitely (`mute_until = i32::MAX`).
     Forever,
 }
@@ -205,13 +207,11 @@ impl NotifyMutePreset {
     /// Converts this preset into Telegram's `mute_until` Unix timestamp.
     #[must_use]
     pub const fn mute_until(self, now_secs: i32) -> i32 {
-        match self {
-            Self::Unmuted => 0,
-            Self::OneHour => now_secs.saturating_add(3_600),
-            Self::EightHours => now_secs.saturating_add(28_800),
-            Self::TwoDays => now_secs.saturating_add(172_800),
-            Self::Forever => i32::MAX,
-        }
+        crate::SnoozeDuration::from_preset(self).mute_until(now_secs)
+    }
+
+    pub(crate) fn checked_until(self, now_secs: i32) -> Option<i32> {
+        crate::SnoozeDuration::from(self).checked_until(now_secs)
     }
 }
 

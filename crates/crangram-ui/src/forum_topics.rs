@@ -150,12 +150,14 @@ pub(crate) fn ForumTopicsPage(
                         },
                     );
                 }
-                crate::dialog_snooze::SnoozeControls(
-                    crate::dialog_snooze::SnoozeSurface::Topic,
-                    snooze_until,
-                    palette,
-                    move |duration| run(TopicAction::Snooze(duration)),
-                );
+                cranpose::prelude::key((chat_id, id), move || {
+                    crate::dialog_snooze::SnoozeControls(
+                        crate::dialog_snooze::SnoozeSurface::Topic,
+                        snooze_until,
+                        palette,
+                        move |duration| run(TopicAction::Snooze(duration)),
+                    )
+                });
                 let edit_title = row_title.clone();
                 QuickMenuItem(IconKind::Edit, "Edit topic", palette, move || {
                     menu.set(None);

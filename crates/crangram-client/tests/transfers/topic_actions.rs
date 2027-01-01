@@ -136,6 +136,7 @@ fn timed_mutes_update_only_the_acknowledged_topic_and_restore_group_settings() {
         SnoozeDuration::OneHour,
         SnoozeDuration::TwoDays,
         SnoozeDuration::EightHours,
+        SnoozeDuration::Custom(crangram_client::MuteInterval::from_minutes(45).expect("45 min")),
     ]
     .into_iter()
     .enumerate()

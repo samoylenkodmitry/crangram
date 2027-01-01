@@ -462,6 +462,25 @@ fn timed_snooze_validates_reply_and_archived_unread_mentions_surface_and_clear()
             .muted
     );
 
+    assert!(crangram_client::MuteInterval::from_minutes(0).is_none());
+    assert!(crangram_client::MuteInterval::from_minutes(u32::MAX).is_none());
+    let interval = crangram_client::MuteInterval::from_minutes(90).expect("finite mute");
+    let first = unix_time_secs() as i32;
+    app.client.dispatch(ClientCommand::SnoozeDialog {
+        chat: alice,
+        duration: SnoozeDuration::Custom(interval),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .dialog_snooze_deadlines
+            .iter()
+            .any(|row| row.chat == alice && row.mute_until != deadline.mute_until)
+    }));
+    let actual = app.client.snapshot_ref().dialog_snooze_deadlines[0].mute_until;
+    assert!((first..=unix_time_secs() as i32).contains(&(actual - 90 * 60)));
+    assert_eq!(lock(&notify_updates).last(), Some(&Some(actual)));
+
     // 3. Forever mute sends i32::MAX, then Off sends 0 and removes deadline.
     app.client.dispatch(ClientCommand::SnoozeDialog {
         chat: alice,
@@ -500,6 +519,14 @@ fn timed_snooze_validates_reply_and_archived_unread_mentions_surface_and_clear()
 
     // 5. Snooze label formatting checks.
     assert_eq!(format_snooze_label(1000, 1000), None);
+    assert_eq!(
+        format_snooze_label(1000 + 90 * 60, 1000).as_deref(),
+        Some("Snoozed 1h 30m")
+    );
+    assert_eq!(
+        format_snooze_label(1000 + 45 * 86400, 1000).as_deref(),
+        Some("Snoozed 45d")
+    );
     assert_eq!(
         format_snooze_label(1000 + 3600, 1000).as_deref(),
         Some("Snoozed 1h")

@@ -548,13 +548,16 @@ fn ExceptionsSubsection(
             move || {
                 for item in entries.iter().cloned() {
                     let sound_label = item.config.sound.label_with_ringtones(&ringtones);
-                    let status = if item.config.mute_until > 0 {
-                        "Muted"
-                    } else if item.config.silent {
-                        "Silent"
-                    } else {
-                        "Custom"
-                    };
+                    let status = cranpose::prelude::key(item.chat, || {
+                        crate::dialog_snooze::rememberMuteLabel(Some(item.config.mute_until))
+                    })
+                    .unwrap_or_else(|| {
+                        if item.config.silent {
+                            "Silent".into()
+                        } else {
+                            "Custom".into()
+                        }
+                    });
                     let chat = item.chat;
                     let key = chat.stable_key();
                     let row_resetting = reset_busy == Some(chat);
@@ -648,7 +651,7 @@ pub(crate) fn CategoryControls(
     let stories_muted = cfg.stories_muted;
     let stories_hide_sender = cfg.stories_hide_sender;
     let stories_sound_default = cfg.stories_sound != NotifySound::None;
-    let is_muted = cfg.mute_until > 0;
+    let schedule = crate::dialog_snooze::rememberMuteLabel(Some(cfg.mute_until));
 
     NotifyToggleRow(
         NotifyToggleSpec {
@@ -725,11 +728,10 @@ pub(crate) fn CategoryControls(
     }
 
     Text(
-        if is_muted {
-            "Mute schedule (Muted)"
-        } else {
-            "Mute schedule (Active)"
-        },
+        format!(
+            "Mute schedule ({})",
+            schedule.as_deref().unwrap_or("Active")
+        ),
         Modifier::empty(),
         text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
     );
@@ -794,6 +796,18 @@ pub(crate) fn CategoryControls(
             }
         },
     );
+
+    cranpose::prelude::key(target, move || {
+        crate::dialog_snooze::CustomMute("notify-mute", palette, interactive, move |interval| {
+            vm.get().on_update(
+                target,
+                NotifySettingsPatch {
+                    mute_preset: Some(NotifyMutePreset::Custom(interval)),
+                    ..NotifySettingsPatch::default()
+                },
+            );
+        });
+    });
 
     NotifyToggleRow(
         NotifyToggleSpec {

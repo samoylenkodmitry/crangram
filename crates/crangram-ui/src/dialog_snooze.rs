@@ -1,5 +1,6 @@
 //! Timed mute snooze selector and archived unread-mentions alert strip (`D04`).
 
+mod custom;
 use std::sync::Arc;
 
 use crangram_client::{ArchivedMentionSummary, ChatId, SnoozeDuration, format_snooze_label_now};
@@ -11,6 +12,7 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_coroflow::Handle;
+pub(crate) use custom::CustomMute;
 
 use crate::{
     icons::{IconKind, VectorIcon},
@@ -102,15 +104,17 @@ pub(crate) fn SnoozeChoicesSection(
     if chat_id.is_secret() {
         return;
     }
-    SnoozeControls(
-        SnoozeSurface::Dialog,
-        mute_until,
-        palette,
-        move |duration| {
-            vm.get().on_snooze(chat_id, duration);
-            on_dismiss.call();
-        },
-    );
+    cranpose::prelude::key(chat_id, move || {
+        SnoozeControls(
+            SnoozeSurface::Dialog,
+            mute_until,
+            palette,
+            move |duration| {
+                vm.get().on_snooze(chat_id, duration);
+                on_dismiss.call();
+            },
+        )
+    });
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -130,7 +134,7 @@ pub(crate) fn SnoozeControls(
         SnoozeSurface::Dialog => "dialog-snooze",
         SnoozeSurface::Topic => "topic-snooze",
     };
-    let badge = mute_until.and_then(format_snooze_label_now);
+    let badge = rememberMuteLabel(mute_until);
     Column(
         Modifier::empty()
             .fill_max_width()
@@ -181,8 +185,23 @@ pub(crate) fn SnoozeControls(
                     on_select.clone(),
                 );
             }
+            let select = on_select.clone();
+            CustomMute(prefix, palette, true, move |interval| {
+                select(SnoozeDuration::Custom(interval))
+            });
         },
     );
+}
+
+#[composable]
+pub(crate) fn rememberMuteLabel(until: Option<i32>) -> Option<String> {
+    let Some(until) = until.filter(|&time| time > 0) else {
+        return None;
+    };
+    if until != i32::MAX && !crate::deadline::rememberBeforeDeadline(Some(i64::from(until))) {
+        return None;
+    }
+    format_snooze_label_now(until)
 }
 
 #[composable]
