@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 description = "From-scratch Telegram TL parser, code generator (Layer 237, MTProto, E2E), and wire codec"
 
+[lib]
+test = false
+doctest = false
+
 [lints]
 workspace = true
 

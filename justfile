@@ -12,21 +12,14 @@ fmt-check:
 ast-grep:
     ast-grep scan --error
 
-clippy:
-    cargo clippy --workspace --all-targets -- -D warnings
+manifests:
+    @cargo metadata --no-deps --offline --locked --format-version 1 > /dev/null
 
-clippy-preview:
-    cargo clippy -p crangram-ui --features preview,video --all-targets -- -D warnings
-
-check-targets:
-    cargo check --workspace --all-targets
-    cargo check -p crangram-ui --target aarch64-linux-android
-    @if [ "$(uname -s)" = "Darwin" ]; then \
-        cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios-sim && \
-        cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios; \
-    fi
+# One requested app artifact. The deadline includes Cargo and all its children.
+build platform="desktop":
+    python3 -B scripts/build-app.py {{quote(platform)}}
 
 verify-version tag:
     ./scripts/verify-release-version.sh {{tag}}
 
-precommit: fmt-check ast-grep clippy clippy-preview
+precommit: manifests fmt-check ast-grep

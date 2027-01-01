@@ -46,6 +46,17 @@ pub enum GroupCallJoinMode {
     ListenerViewer,
 }
 
+/// Media path selected for this participant by the main connection update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupCallMediaMode {
+    /// Interactive audio and video.
+    WebRtc,
+    /// Telegram sends individual participant streams.
+    ParticipantStreams,
+    /// Telegram sends one combined program.
+    Rtmp,
+}
+
 /// Host or self moderation action applied to a participant (`phone.editGroupCallParticipant`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupCallParticipantAction {
@@ -300,6 +311,8 @@ pub struct ActiveGroupCall {
     pub joined: bool,
     /// Mode used when joining (`Speaker` vs `ListenerViewer`).
     pub join_mode: GroupCallJoinMode,
+    /// Selected by the server for the joined session, independent of host settings.
+    pub media_mode: Option<GroupCallMediaMode>,
     /// Local WebRTC source ID used for `leaveGroupCall`.
     pub self_source: i32,
     /// Whether local microphone is currently muted.
@@ -352,18 +365,36 @@ impl ActiveGroupCall {
     pub fn can_watch_broadcast(&self) -> bool {
         self.joined
             && self.schedule_date.is_none()
-            && self.rtmp_stream
+            && self.media_mode == Some(GroupCallMediaMode::Rtmp)
             && self.stream_dc_id.is_some()
             && self.live_edge_ms().is_some()
+    }
+
+    /// Whether stream discovery or replay applies to this connection.
+    #[must_use]
+    pub fn has_broadcast_timeline(&self) -> bool {
+        match self.media_mode {
+            Some(GroupCallMediaMode::Rtmp) => true,
+            Some(GroupCallMediaMode::ParticipantStreams | GroupCallMediaMode::WebRtc) => false,
+            None => {
+                self.kind == GroupCallKind::LiveStream
+                    || self.rtmp_stream
+                    || !self.stream_channels.is_empty()
+            }
+        }
     }
 
     /// End of the available broadcast. Telegram uses channel 1 for unified RTMP.
     /// Other broadcasts may advertise multiple video sources.
     #[must_use]
     pub fn live_edge_ms(&self) -> Option<i64> {
+        if !self.has_broadcast_timeline() {
+            return None;
+        }
+        let unified = self.media_mode == Some(GroupCallMediaMode::Rtmp) || self.rtmp_stream;
         self.stream_channels
             .iter()
-            .filter(|ch| !self.rtmp_stream || ch.channel == 1)
+            .filter(|ch| !unified || ch.channel == 1)
             .map(|ch| ch.last_timestamp_ms)
             .filter(|at| *at > 0)
             .max()

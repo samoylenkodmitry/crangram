@@ -8,7 +8,8 @@ CranGram is a pure-Rust Telegram client (MTProto 2.0, Cloud Chats, Secret Chats 
 - Handle all platforms, always: Linux, macOS, Windows, iOS, Android, and CranOS (`target_os = "hermit", target_vendor = "cranos"` / `target_os = "zkvm"`).
 - **Zero platform `#[cfg]` crutches in application code.** Every OS concern (TCP/UDP/DNS sockets, clock, entropy, durable blob storage, push tokens, notifications, audio input/output, clipboard, file/image pickers, share sheet, lifecycle, theme) lives inside Cranpose (`cranpose-services` / `cranpose-audio`). If a capability is missing, add it to Cranpose, merge it there, and update the pin here.
 - Pure safe Rust only: zero `unsafe` (`unsafe_code = "deny"`), zero C/C++/FFI dependencies (no TDLib, OpenSSL, `ring`, `aws-lc-rs`, `libsqlite3-sys`, `libopus`) in CranGram crates.
-- Write integration tests and ViewModel/UI tests through public entry points (`coroflow::TestScheduler` for view models, `ProvideViewModelStore` with fake view models for UI subtrees). Never write unit tests of private implementation details.
+- No TDD or unit tests. Do not run tests for validation or as part of development. Only public integration tests or regressions for observed bugs are allowed. Keep them outside routine checks. Never repeat a build to check an edit.
+- Agents may use the connected Samsung tablet through ADB and the signed-in Telegram account. Select the Samsung explicitly. Send only to Saved Messages or clearly identified test chats. Never write to another person, a public group or any other chat. Preserve existing data and drafts. Keep account data out of logs and PRs.
 - Check branch/status at start and completion. Never use `git reset`; preserve work with a stash when needed.
 - Merge reviewed PRs straight into `main` without leaving stale worktrees. Use `GH_TOKEN=$(gh auth token --user samoylenkodmitry)` for GitHub CLI commands.
 
@@ -42,7 +43,8 @@ CranGram follows the Cranpose + `cranpose-showcase` layered architecture (`data`
 
 ## CI, packaging (`cranpose-build`), and releases
 
-- **Local gate:** Run `just precommit` (`fmt-check`, strict `ast-grep scan --error`, workspace `clippy`, and `crangram-ui --features preview` `clippy`) and `just check-targets` before pushing.
-- **GitHub CI (`.github/workflows/ci.yml`)** runs one job with a two-minute limit. It checks workspace manifests, repository tests, formatting and `ast-grep` rules. Local validation covers Rust integration tests, Clippy and target builds. A green CI run alone does not verify those checks.
+- **Local checks** use `just precommit` for formatting, architecture rules and locked manifests. Do not run builds, test suites, Clippy or target matrices for routine validation.
+- **Build limit** is one minute total. Reuse an installed app or existing artifact first. When a build is necessary, use one incremental build of the requested target through `just build`. Stop at the minute limit. Do not retry or split a long build into multiple runs. Report the actual result.
+- **GitHub CI** uses one source-only job with a two-minute limit. CI never runs tests or builds. A green check proves only that the source checks passed.
 - **Cross-platform packaging (`cranpose-build`):** `apps/crangram-app/CranposeBuild.toml` configures app metadata, binary targets, and `ios/Info.plist` (`../../ios/Info.plist` relative to `apps/crangram-app`). `.github/workflows/cranpose-build.yml` calls `samoylenkodmitry/cranpose-build/.github/workflows/apple.yml@v0.5.0` for GitHub-hosted Apple builds (`cranpose-build build --platform ios --manifest-path apps/crangram-app/Cargo.toml --package crangram-app --on github`).
 - **Tag-driven releases (`.github/workflows/release.yml`):** Pushing a `vX.Y.Z` tag on green `main` runs `scripts/verify-release-version.sh` to verify `[workspace.package]` `version` in `Cargo.toml` and `CFBundleShortVersionString` in `ios/Info.plist`, creates the GitHub Release, and attaches desktop archives (`linux-x86_64`, `macos-aarch64`, `windows-x86_64`) plus iOS bundles (unsigned `.ipa` and simulator `.app.zip`). Verify versions locally with `just verify-version vX.Y.Z`.

@@ -1313,10 +1313,7 @@ pub(crate) enum PendingRpc {
         chat: Option<ChatId>,
     },
     JoinGroupCall {
-        call_id: i64,
-        mode: crate::GroupCallJoinMode,
-        self_source: i32,
-        muted: crate::JoinMutedPolicy,
+        seq: u64,
     },
     LeaveGroupCall {
         call_id: i64,
@@ -1737,6 +1734,7 @@ pub struct TelegramClient {
     pub(crate) group_call: crate::GroupCallState,
     pub(crate) group_call_seq: u64,
     broadcast: broadcast::Discovery,
+    group_connection: Option<group_calls::connection::Connection>,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) next_call_ui_id: u64,
@@ -2221,6 +2219,7 @@ impl TelegramClient {
             group_call: crate::GroupCallState::default(),
             group_call_seq: 0,
             broadcast: broadcast::Discovery::default(),
+            group_connection: None,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
             next_call_ui_id: 1,
@@ -3124,7 +3123,7 @@ impl TelegramClient {
                 group_calls::handle_load_room(self, chat, call_ref);
             }
             ClientCommand::JoinGroupCall { mode, invite_hash } => {
-                group_calls::handle_join_room(self, mode, invite_hash);
+                group_calls::connection::join(self, mode, invite_hash);
             }
             ClientCommand::LeaveGroupCall => group_calls::handle_leave_room(self),
             ClientCommand::DiscardGroupCall => group_calls::handle_discard_room(self),
@@ -6228,21 +6227,8 @@ impl TelegramClient {
             PendingRpc::GetGroupCall { seq, chat } => {
                 group_calls::on_load_room_result(self, seq, chat, body);
             }
-            PendingRpc::JoinGroupCall {
-                call_id,
-                mode,
-                self_source,
-                muted,
-            } => {
-                group_calls::on_join_room_result(
-                    self,
-                    call_id,
-                    mode,
-                    self_source,
-                    muted,
-                    body,
-                    now_ms,
-                );
+            PendingRpc::JoinGroupCall { seq } => {
+                group_calls::connection::joined(self, seq, body, now_ms);
             }
             PendingRpc::LeaveGroupCall { call_id } => {
                 group_calls::on_leave_room_result(self, call_id, body, now_ms);
@@ -7218,8 +7204,11 @@ impl TelegramClient {
                 group_calls::on_sequenced_group_call_error(self, seq, &error);
                 return;
             }
+            PendingRpc::JoinGroupCall { seq } => {
+                group_calls::connection::rejected(self, seq, &error);
+                return;
+            }
             PendingRpc::CreateGroupCall { .. }
-            | PendingRpc::JoinGroupCall { .. }
             | PendingRpc::LeaveGroupCall { .. }
             | PendingRpc::DiscardGroupCall { .. }
             | PendingRpc::GetGroupCallParticipants { .. }

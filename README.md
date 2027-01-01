@@ -259,7 +259,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Recognize Saved Messages in recent searches | Tested | The account keeps its Saved Messages label after a status change. The list and recent searches use a dedicated icon. | [Client](crates/crangram-client/tests/transfers/saved_chat.rs) · [Search](crates/crangram-ui/tests/top_peers.rs) |
+| Recognize Saved Messages in recent searches | Tested | The account keeps its Saved Messages label after a status change. The list and recent searches use a dedicated icon. A separate [search change](crates/crangram-client/src/client/global_search.rs) matches the signed-in account before its history loads. The Samsung check found the missing result in 0.1.19. A device check of the fix remains open. | [Client](crates/crangram-client/tests/transfers/saved_chat.rs) · [Search](crates/crangram-ui/tests/top_peers.rs) |
 | Search local and remote contacts | Tested | The directory ignores late results and avoids duplicates. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Search by handle | Tested | A local username match works before remote completion. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Find public chats outside the chat list | Tested | Global search combines local matches with [Telegram directory](https://core.telegram.org/method/contacts.search) results. A channel or bot can open even if the message search returns nothing. Only a selection enters recent searches. | [UI](crates/crangram-ui/tests/directory_search.rs) · [Client](crates/crangram-client/tests/transfers/global_search.rs) |
@@ -936,7 +936,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Start and stop watching a broadcast | Tested | A joined viewer can start video in a room with a stream address. Stop applies to that visit. The UI test checks the commands. | [UI](crates/crangram-ui/tests/group_calls.rs) |
 | Load the next [combined audio and video segment](https://core.telegram.org/api/group-calls) | Tested | The client reads the stream header and queues one part ahead. A seek discards the old queue. The test checks the requested timestamps and the exact MP4 bytes. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Retry a segment before publication | Tested | The view model retries the same timestamp after the stream delay. A stopped player ignores the old retry. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
-| Join a live broadcast or replay | Partial | The player accepts combined RTMP segments. Live stream authorization and audio synchronization still need device checks. Separate participant streams remain open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Join a live broadcast or replay | Partial | The [join handler](crates/crangram-client/src/client/group_calls/connection.rs) reads the viewer’s media mode. The [player](crates/crangram-client/src/client/broadcast.rs) requests a new join for a lost stream and retries the missing part. Live authorization, reconnection and audio sync need device checks. Separate participant streams remain open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Comment during a live stream | Tested | Live stream comment overlay sends free comments (`phone.sendGroupCallMessage` without paid stars), supports admin deletion and renders remote paid highlights read-only. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Stream from an external broadcasting app | Tested | RTMP broadcast setup (`phone.getGroupCallStreamRtmpUrl`) masks the stream key by default, copies without revealing, supports explicit reveal/hide and rotates revoked keys. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Read group call history in chat | Tested | A service message identifies voice and video calls. Ended calls can show a duration. | [Client](crates/crangram-client/tests/media_playback.rs) |
@@ -1388,19 +1388,14 @@ update-desktop-database "$HOME/.local/share/applications"
 
 ## Tooling
 
-The comparison tests check area totals, status counts and local evidence links. They also compare the inventory totals with the Telegram schema and source code. The second command lists direct API references and unmatched methods.
+The source checks inspect locked manifests, formatting and architecture rules. They skip builds and tests. The inventory command lists direct API references and unmatched methods.
 
 ```sh
-python3 -m unittest discover -s scripts/ci -p test_parity_table.py
+just precommit
 python3 scripts/telegram_methods.py --details
 ```
 
-```sh
-just fmt-check
-just ast-grep
-just clippy
-just check-targets
-```
+The development build command targets one app artifact and stops after one minute. It uses Cargo's existing cache. A cold build can exceed that limit. Agents should use the installed app when possible. `just build` targets the desktop binary. `just build android` targets the ARM64 shared library with a configured Android toolchain.
 
 The [iOS launch test](platform/ios/tests/CranGramLaunchTests.swift) opens a simulator build on a new device. It checks the sign-in screen after a cold start and after a return from the Home Screen. It uses the XCTest runner from the pinned Cranpose checkout. It requires Xcode with an installed iOS simulator runtime.
 

@@ -151,7 +151,10 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
 
                             if let Some(room) = state.room.clone() {
                                 #[cfg(feature = "video")]
-                                if room.can_watch_broadcast() && !state.stream_channels_loading {
+                                if state.broadcast.is_some()
+                                    || (room.can_watch_broadcast()
+                                        && !state.stream_channels_loading)
+                                {
                                     broadcast_player::BroadcastPlayer(
                                         room.call_ref,
                                         state.broadcast.clone(),
@@ -734,7 +737,7 @@ fn ActiveRoomBody(
     }
 
     // Live broadcast stream channels & replay controls (C02).
-    if room.kind == GroupCallKind::LiveStream || !room.stream_channels.is_empty() {
+    if room.has_broadcast_timeline() {
         let edge = room.live_edge_ms();
         let replay = room.replay_position(room.replay_timestamp_ms);
         let title = match (edge, replay) {

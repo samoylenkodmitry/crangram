@@ -409,6 +409,7 @@ fn live_stream_comments_and_masked_rtmp_controls_dispatch_expected_commands() {
             participants_count: 85,
             joined: true,
             join_mode: GroupCallJoinMode::Speaker,
+            media_mode: Some(crangram_client::GroupCallMediaMode::Rtmp),
             self_source: 1,
             self_muted: false,
             self_hand_raised: false,

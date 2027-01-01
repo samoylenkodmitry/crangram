@@ -877,6 +877,7 @@ dependencies = [
  "log",
  "miniz_oxide 0.8.9",
  "mp4-track",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.27",
  "zeroize",

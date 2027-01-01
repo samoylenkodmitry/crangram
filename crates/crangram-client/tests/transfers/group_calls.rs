@@ -1,6 +1,8 @@
 //! Group calls, invitation links, scheduled rooms, participants, raise hand, host moderation (`C01`),
 //! and live broadcasts with viewer mode, screen sharing, recording indicators, and replay (`C02`).
 
+mod connection;
+
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
@@ -756,7 +758,7 @@ fn viewer(mut segment: impl FnMut(i64) -> Reply + Send + 'static) -> SignedIn {
             );
         }
         if JoinGroupCall::from_bytes(data).is_ok() {
-            return Reply::Result(empty_updates());
+            return connection::rtmp();
         }
         if let Ok(req) = crangram_tl::api::functions::upload::GetFile::from_bytes(data)
             && let enums::InputFileLocation::InputGroupCallStream(part) = req.location
@@ -793,11 +795,8 @@ fn viewer(mut segment: impl FnMut(i64) -> Reply + Send + 'static) -> SignedIn {
         invite_hash: None,
     });
     assert!(app.tick_until(|c| {
-        c.snapshot_ref()
-            .group_call
-            .room
-            .as_ref()
-            .is_some_and(|room| room.joined)
+        let state = &c.snapshot_ref().group_call;
+        !state.stream_channels_loading && state.room.as_ref().is_some_and(|room| room.joined)
     }));
     app.client.dispatch(ClientCommand::WatchBroadcast(call));
     app
@@ -924,7 +923,7 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
             );
         }
         if JoinGroupCall::from_bytes(data).is_ok() {
-            return Reply::Result(empty_updates());
+            return connection::rtmp();
         }
         if JoinGroupCallPresentation::from_bytes(data).is_ok() {
             lock(&scr_dc).push("start");
