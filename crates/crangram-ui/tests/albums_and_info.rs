@@ -716,8 +716,8 @@ fn channel_profile_reviews_the_source_and_target_before_moving_a_boost() {
 #[test]
 fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
     use crangram_client::{
-        BoostAction, BoostStep, ChannelBoost, GiveawayAction, GiveawayChannel, GiveawayOptions,
-        GiveawayPrize, GiveawayReview, GiveawayStep, PrepaidGiveaway,
+        BoostAction, BoostStep, ChannelBoost, GiveawayAccess, GiveawayAction, GiveawayChannel,
+        GiveawayOptions, GiveawayPrize, GiveawayReview, GiveawayStep, PrepaidGiveaway,
     };
     let channel = ChatId::Channel(505);
     let mut snap = profile();
@@ -765,12 +765,18 @@ fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
     let required = GiveawayChannel {
         id: 803,
         title: "Reports".into(),
-        username: "reports".into(),
+        access: GiveawayAccess::Public("reports".into()),
+    };
+    let private = GiveawayChannel {
+        id: 804,
+        title: "Local club".into(),
+        access: GiveawayAccess::PrivateGroup,
     };
     let options = GiveawayOptions {
         period: 86400,
         countries: 1,
-        channels: vec![required.clone()],
+        channel_limit: 2,
+        channels: vec![required.clone(), private.clone()],
     };
     snap.channel_boost = panel(
         103,
@@ -789,6 +795,11 @@ fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
         "country-AF",
         "giveaway-add-channel",
         "giveaway-require-803",
+        "giveaway-add-channel",
+        "giveaway-require-804",
+        "giveaway-private-cancel",
+        "giveaway-require-804",
+        "giveaway-private-confirm",
         "giveaway-prize",
     ] {
         assert!(robot.find_by_tag(tag).click(), "{tag}");
@@ -797,6 +808,7 @@ fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
     assert!(robot.shell_mut().on_paste("A signed print"));
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("giveaway-add-country").exists());
+    assert!(!robot.find_by_tag("giveaway-add-channel").exists());
     assert!(robot.find_by_tag("giveaway-options-done").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("giveaway-review").click());
@@ -812,7 +824,7 @@ fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
     };
     assert!(terms.new_members_only && !terms.show_winners);
     assert_eq!(terms.countries, ["AF"]);
-    assert_eq!(terms.channels, [required]);
+    assert_eq!(terms.channels, [required, private]);
     assert_eq!(terms.prize_description.as_deref(), Some("A signed print"));
     let reviewed = GiveawayStep::Review(GiveawayReview {
         prepaid: prize,
@@ -824,6 +836,9 @@ fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
     robot.find_by_text("New members only").assert_exists();
     robot
         .find_by_text("Eligible countries · Afghanistan")
+        .assert_exists();
+    robot
+        .find_by_text("Must join Private group · Local club")
         .assert_exists();
     robot
         .find_by_text("Must join Reports · @reports")

@@ -10,8 +10,8 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, active, show, tracked_rpc};
 use crate::{
-    BoostStep, ChatId, GiveawayAction, GiveawayChannel, GiveawayOptions, GiveawayPrize,
-    GiveawayReview, GiveawayStep, GiveawayTerms, PrepaidGiveaway, schedule_now,
+    BoostStep, ChatId, GiveawayAccess, GiveawayAction, GiveawayChannel, GiveawayOptions,
+    GiveawayPrize, GiveawayReview, GiveawayStep, GiveawayTerms, PrepaidGiveaway, schedule_now,
 };
 
 pub(crate) struct Request {
@@ -106,7 +106,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, revision: i64, action: GiveawayAc
                 );
                 return;
             }
-            if !valid_terms(options, &terms) {
+            if !valid_terms(c, channel, options, &terms) {
                 show(
                     c,
                     channel,
@@ -174,15 +174,28 @@ fn required_channel(c: &TelegramClient, host: ChatId, id: i64) -> Option<Giveawa
     {
         return None;
     }
-    let username = chat.username.as_ref().filter(|s| !s.trim().is_empty())?;
+    let access = match chat
+        .username
+        .as_ref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        Some(name) => GiveawayAccess::Public(name.clone()),
+        None if chat.is_broadcast => GiveawayAccess::PrivateChannel,
+        None => GiveawayAccess::PrivateGroup,
+    };
     Some(GiveawayChannel {
         id,
         title: chat.title.clone(),
-        username: username.clone(),
+        access,
     })
 }
 
-fn valid_terms(options: &GiveawayOptions, terms: &GiveawayTerms) -> bool {
+fn valid_terms(
+    c: &TelegramClient,
+    host: ChatId,
+    options: &GiveawayOptions,
+    terms: &GiveawayTerms,
+) -> bool {
     let countries = &terms.countries;
     let channels = &terms.channels;
     countries.len() <= options.countries as usize
@@ -190,10 +203,12 @@ fn valid_terms(options: &GiveawayOptions, terms: &GiveawayTerms) -> bool {
             !countries[..i].contains(code)
                 && crate::COUNTRIES.iter().any(|country| country.iso == code)
         })
-        && channels
-            .iter()
-            .enumerate()
-            .all(|(i, ch)| options.channels.contains(ch) && !channels[..i].contains(ch))
+        && channels.len() <= options.channel_limit as usize
+        && channels.iter().enumerate().all(|(i, ch)| {
+            !channels[..i].iter().any(|other| other.id == ch.id)
+                && options.channels.contains(ch)
+                && required_channel(c, host, ch.id).as_ref() == Some(ch)
+        })
         && terms.prize_description.as_deref().is_none_or(|text| {
             !text.is_empty() && text.trim() == text && !text.contains(char::is_control)
         })
@@ -211,6 +226,8 @@ fn options(c: &TelegramClient, host: ChatId, body: &[u8]) -> Option<GiveawayOpti
         crate::account_limits::quota(&object.value, "giveaway_period_max").filter(|n| *n > 0)?;
     let countries =
         crate::account_limits::quota(&object.value, "giveaway_countries_max").unwrap_or_default();
+    let channel_limit =
+        crate::account_limits::quota(&object.value, "giveaway_add_peers_max").unwrap_or_default();
     let mut channels: Vec<_> = c
         .chats
         .keys()
@@ -220,6 +237,7 @@ fn options(c: &TelegramClient, host: ChatId, body: &[u8]) -> Option<GiveawayOpti
     Some(GiveawayOptions {
         period,
         countries,
+        channel_limit,
         channels,
     })
 }

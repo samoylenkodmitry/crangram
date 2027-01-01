@@ -7,6 +7,7 @@ use crangram_client::{
 use cranpose::prelude::{Modifier, composable, key, rememberMutableStateOf};
 
 mod audience;
+mod channels;
 use super::{Boosts, Note};
 use crate::{
     schedule_picker::{SchedulePicker, delivery_label},
