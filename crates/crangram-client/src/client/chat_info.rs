@@ -14,7 +14,7 @@ use crate::{
         ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage, DirtySlices,
         MessageAttachment, SharedMediaItem, SharedMediaTab,
     },
-    updates::{expand_stripped_jpeg, extract_chat_message, message_preview},
+    updates::{expand_stripped_jpeg, message_preview},
 };
 
 const SHARED_MEDIA_LIMIT: i32 = 36;
@@ -388,6 +388,11 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    if let ChatId::Channel(channel) = chat
+        && let Some(limit) = full.available_min_id
+    {
+        super::revocation::hide_history(c, channel, limit);
+    }
     super::group_calls::record_chat_call(c, chat, full.call.as_ref());
     super::history_cleanup::record_peer_ttl(c, chat, full.ttl_period);
     c.transcribe_translate.set_peer_translations_state(
@@ -692,7 +697,7 @@ pub(crate) fn on_shared_media(
         .min();
     let mut items = Vec::with_capacity(messages.len());
     for raw in &messages {
-        if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
+        if let Some(extracted) = crate::client::sync::visible_message(c, raw, now_secs) {
             items.push(shared_item_from_message(&extracted.message, chat, tab));
         }
     }

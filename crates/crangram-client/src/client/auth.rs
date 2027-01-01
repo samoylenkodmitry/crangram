@@ -417,6 +417,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();
+    c.hidden_through.clear();
     c.interrupted_edits.clear();
     c.scheduled_edits.clear();
     c.pending_random_ids.clear();

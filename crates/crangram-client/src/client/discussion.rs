@@ -21,10 +21,7 @@ use crate::{
     DiscussionTarget, MessageAttachment, MessageReaction, PageSpan, PostComments, Posting,
     SharedBytes, TextSpan,
     media::encode_ogg_voice,
-    updates::{
-        build_poll_attachment, expand_stripped_jpeg, extract_chat_message, message_preview,
-        pending_webpage_id,
-    },
+    updates::{build_poll_attachment, expand_stripped_jpeg, message_preview, pending_webpage_id},
 };
 
 pub(crate) enum Request {
@@ -510,7 +507,7 @@ fn resolve(
         .as_ref()
         .is_some_and(|s| s.view.root_messages.is_empty())
         && let Some(raw) = forwarded_root
-        && let Some(mut extracted) = extract_chat_message(raw, &c.users, &c.chats, now)
+        && let Some(mut extracted) = crate::client::sync::visible_message(c, raw, now)
     {
         super::chat_settings::record_own_protection(c, &extracted);
         sync::register_extracted_media(c, &mut extracted);
@@ -569,7 +566,7 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         if matches!(span, PageSpan::Around(_)) && !endpoint.contains(msg) {
             continue;
         }
-        let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now) else {
+        let Some(mut extracted) = crate::client::sync::visible_message(c, msg, now) else {
             continue;
         };
         super::chat_settings::record_own_protection(c, &extracted);
@@ -690,25 +687,23 @@ pub(super) fn on_media_sent(c: &mut TelegramClient, chat: ChatId) {
     }
 }
 
-pub(super) fn on_delete(c: &mut TelegramClient, channel_id: i64, removed: &[i32]) {
+pub(super) fn on_delete(c: &mut TelegramClient, channel_id: i64, removed: impl Fn(i64) -> bool) {
     let Some(session) = &mut c.discussion else {
         return;
     };
     let target = session.view.target;
-    if channel_id == target.channel_id && target.post_id.is_some_and(|id| removed.contains(&id)) {
+    if channel_id == target.channel_id && target.post_id.is_some_and(|id| removed(i64::from(id))) {
         close(c);
         return;
     }
     let Some(endpoint) = session.endpoint.filter(|e| e.group_id == channel_id) else {
         return;
     };
-    if endpoint.root.is_some_and(|id| removed.contains(&id)) {
+    if endpoint.root.is_some_and(|id| removed(i64::from(id))) {
         close(c);
         return;
     }
-    remove_comments(c, |id| {
-        i32::try_from(id).is_ok_and(|message| removed.contains(&message))
-    });
+    remove_comments(c, removed);
 }
 
 pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {

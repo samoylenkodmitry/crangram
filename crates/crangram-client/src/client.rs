@@ -115,6 +115,7 @@ mod quote_jump;
 mod quoted_reply;
 mod reactions;
 mod reporting;
+mod revocation;
 mod rich_documents;
 mod ringtones;
 mod scheduled;
@@ -1680,6 +1681,7 @@ pub struct TelegramClient {
     pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
+    hidden_through: HashMap<i64, i32>,
     interrupted_edits: crate::storage::outbox::edits::Edits,
     scheduled_edits: crate::storage::outbox::edits::Edits,
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
@@ -2163,6 +2165,7 @@ impl TelegramClient {
             history_error: None,
             first_unread_id: None,
             channel_pts: HashMap::new(),
+            hidden_through: HashMap::new(),
             interrupted_edits: Default::default(),
             scheduled_edits: Default::default(),
             pending_random_ids: HashMap::new(),

@@ -14,7 +14,7 @@ use super::{PendingRpc, TelegramClient, chat_tools, expressions, messaging, sync
 use crate::{
     AuthStage, ChatId, DialogSummary, DirtySlices, GlobalCursor, GlobalFilters, GlobalHit,
     GlobalSearch, SearchPeers, SearchPhase,
-    updates::{extract_chat_message, message_date, message_preview},
+    updates::{message_date, message_preview},
 };
 
 const PAGE_SIZE: i32 = 20;
@@ -375,7 +375,7 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
     let needle = c.dialog_search.query.to_lowercase();
     let now_secs = unix_time_secs() as i32;
     for msg in &messages {
-        if let Some(extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs)
+        if let Some(extracted) = crate::client::sync::visible_message(c, msg, now_secs)
             && extracted.message.id > 0
             && known.insert((extracted.chat, extracted.message.id))
         {

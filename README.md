@@ -309,6 +309,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Dismiss a pin locally | Tested | A reader can restore the banner without unpinning for others. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
 | Unpin all messages | Tested | The action requires confirmation and allows retry. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
 | Clear history by date range | Tested | The dialog hides ranges for ineligible chat types. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
+| Respond to hidden channel history | Device | A [server cutoff](https://core.telegram.org/constructor/updateChannelAvailableMessages) removes posts through the last unavailable ID. Older responses skip those posts. Check the result from a second device. | [Cleanup](crates/crangram-client/src/client/revocation.rs) |
 | Set a default auto-delete timer | Tested | Settings loads and updates the global timer. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
 | Set a timer for one chat | Tested | The chat editor checks permissions before changing the timer. | [UI](crates/crangram-ui/tests/history_cleanup.rs) · [Client](crates/crangram-client/tests/transfers/history_cleanup.rs) |
 | Confirm deletion for both sides | In v0.1.20 | The confirmation shows a checkbox for deletion on both sides. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
@@ -624,6 +625,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Pan a zoomed original to every corner | Device | Verify edge clamping and the transition back to swipe navigation on phones. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
 | Keep the selected image during updates | Tested | History changes preserve the visible item. Deletion revokes an open menu. | [UI](crates/crangram-ui/tests/ux_gallery_profiles.rs) |
 | Authorize sharing of the current original | Tested | The platform handoff checks the active conversation and photo. | [Client](crates/crangram-client/tests/transfers/photos.rs) |
+| Close one-time media after remote deletion | Device | The client drops the open photo or recording when Telegram reports its deletion. Cross-device expiry still needs a device check. | [Viewer](crates/crangram-client/src/client/ephemeral_media.rs) |
 | View a one-time photo | Tested | The private picker preserves View Once and 1 to 30 second timers. Saved Messages and bot chats exclude disappearing photos and voice notes. It hides ordinary uploads while expiry is active. The client blocks ordinary disk caching and export. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) [Client](crates/crangram-client/tests/transfers/ephemeral_media.rs) |
 | Expire a timed photo | Tested | Expired media cannot reopen in the viewer. | [UI](crates/crangram-ui/tests/ephemeral_media.rs) |
 | Play a voice or video note once | Tested | Client tests cover expiry and cross-device updates. | [Client](crates/crangram-client/tests/transfers/ephemeral_media.rs) |
@@ -642,7 +644,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | --- | --- | --- | --- |
 | Keep a track available across chats | Tested | A cached track opens the persistent player bar. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Play before download completes | Tested | Playback can start while the client fetches later parts. | [UI](crates/crangram-ui/tests/media_playback.rs) |
-| Open the audio queue | Tested | The player builds a queue from the current track. | [UI](crates/crangram-ui/tests/audio_queue.rs) |
+| Open the audio queue | Tested | The player builds a queue from the current track. The main menu reopens saved queues. [Track recovery](crates/crangram-client/src/client/downloads/restore.rs) checks the source message after restart. | [UI](crates/crangram-ui/tests/audio_queue.rs) |
 | Shuffle the queue | Tested | The queue exposes a shuffle toggle. | [UI](crates/crangram-ui/tests/audio_queue.rs) |
 | Change repeat mode | Tested | The player cycles repeat options. | [UI](crates/crangram-ui/tests/audio_queue.rs) · [Client](crates/crangram-client/tests/audio_queue.rs) |
 | Restore the playback queue | Tested | The client covers persistence and excludes private secret history. | [Client](crates/crangram-client/tests/audio_queue.rs) |
@@ -1354,7 +1356,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
 | Share identity documents through Passport | Tested | Implements pure-Rust Telegram Passport crypto (`PBKDF2-HMAC-SHA512`, `AES-256-CBC`, `SHA-256`/`SHA-512`, PEM `RSA-OAEP-SHA1`), encrypted document vault (`account.getAllSecureValues`, `saveSecureValue`, `deleteSecureValue`), `tg://passport` link routing, and third-party bot request review (`account.getAuthorizationForm`, `acceptAuthorization`). | [Crypto](crates/crangram-crypto/tests/passport.rs) · [Client](crates/crangram-client/tests/transfers/passport.rs) · [UI](crates/crangram-ui/tests/passport.rs) |
-| Complete an age check | Eligibility | Settings asks Telegram for the [regional requirement](https://core.telegram.org/api/age-verification). The user can cancel or open the designated Mini App. The client rechecks server policy after the event. Entry from restricted content and device checks remain open. | [Client](crates/crangram-client/src/client/age_check.rs) · [Consent](crates/crangram-ui/src/mini_apps_ui.rs) |
+| Complete an age check | Eligibility | Settings asks Telegram for the [regional requirement](https://core.telegram.org/api/age-verification). The user can cancel or open the designated Mini App. The client rechecks server policy after the event. A tap on a restricted post checks current policy and requests only that post. Regional device checks remain open. | [Client](crates/crangram-client/src/client/age_check.rs) · [Consent](crates/crangram-ui/src/mini_apps_ui.rs) |
 | Review a third-party verification badge | Eligibility | Check the issuer and the explanation before trusting a badge. | — |
 | Use a collectible public address | Eligibility | Check entitlement before changing an assigned handle. | — |
 | Open a regional wallet integration | Eligibility | Availability depends on the provider and region. The Mini App guard rejects unsupported wallet targets. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |

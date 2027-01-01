@@ -315,8 +315,7 @@ fn reveal(
     item.restriction_reason = None;
     let message = enums::Message::Message(item);
     let now = cranpose_services::unix_time_secs() as i32;
-    let Some(mut parsed) = crate::updates::extract_chat_message(&message, &c.users, &c.chats, now)
-    else {
+    let Some(mut parsed) = super::sync::visible_message(c, &message, now) else {
         return set(c, State::Unavailable);
     };
     let Some(cover) = super::downloads::cloud_message(c, chat, id).cloned() else {

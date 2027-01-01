@@ -204,7 +204,7 @@ pub(super) fn revealed(c: &mut TelegramClient, chat: ChatId, source: i64) {
     }
 }
 
-pub(super) fn deleted(c: &mut TelegramClient, channel: Option<i64>, ids: &[i32]) {
+pub(super) fn deleted(c: &mut TelegramClient, channel: Option<i64>, removed: impl Fn(i64) -> bool) {
     let Some(v) = c.bot_store.checkout.as_ref() else {
         return;
     };
@@ -212,7 +212,7 @@ pub(super) fn deleted(c: &mut TelegramClient, channel: Option<i64>, ids: &[i32])
         ChatId::Channel(id) => Some(id),
         _ => None,
     };
-    if channel == chat && ids.iter().any(|id| i64::from(*id) == v.source) {
+    if channel == chat && removed(v.source) {
         dismiss(c);
     }
 }

@@ -592,6 +592,19 @@ pub(crate) fn on_chat_left(c: &mut TelegramClient, next_chat: Option<ChatId>) {
     }
 }
 
+pub(super) fn withdraw(c: &mut TelegramClient, removed: impl Fn(i64) -> bool) {
+    c.ephemeral_downloads.retain(|(_, id), _| !removed(*id));
+    if c.active_ephemeral
+        .as_ref()
+        .is_some_and(|s| removed(s.message_id))
+        && let Some(mut session) = c.active_ephemeral.take()
+    {
+        session.viewer.media_bytes = None;
+        c.media.cancel_download(&session.cache_key);
+        c.mark_dirty_slices(DirtySlices::EPHEMERAL_MEDIA);
+    }
+}
+
 pub(crate) fn clear_all(c: &mut TelegramClient) {
     if let Some(mut session) = c.active_ephemeral.take() {
         session.viewer.media_bytes = None;

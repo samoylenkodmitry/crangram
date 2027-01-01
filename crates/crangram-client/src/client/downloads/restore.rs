@@ -19,7 +19,7 @@ use crate::{
     model::{ChatId, DirtySlices},
     storage::downloads::{self, Entry},
     stream_queue::PartsFor,
-    updates::{chat_protected, extract_chat_message, extract_chat_record},
+    updates::{chat_protected, extract_chat_record},
 };
 
 pub(in crate::client) fn eligible(c: &TelegramClient, chat: ChatId, message_id: i64) -> bool {
@@ -173,7 +173,7 @@ pub(in crate::client) fn track(c: &mut TelegramClient, mut track: Track, body: &
     let now = unix_time_secs() as i32;
     let Some(source) = rows
         .iter()
-        .filter_map(|item| extract_chat_message(item, &c.users, &c.chats, now))
+        .filter_map(|item| crate::client::sync::visible_message(c, item, now))
         .find(|source| source.chat == chat && source.message.id == id)
     else {
         return reader.fail("The queued message is no longer available.");
@@ -262,7 +262,7 @@ fn source(
     let now = unix_time_secs() as i32;
     let found = messages
         .iter()
-        .filter_map(|message| extract_chat_message(message, &c.users, &c.chats, now))
+        .filter_map(|message| crate::client::sync::visible_message(c, message, now))
         .find(|found| found.chat == file.chat && found.message.id == file.message_id)?;
     let attachment = found.message.attachment.as_ref()?;
     let target = found.deferred_download?;

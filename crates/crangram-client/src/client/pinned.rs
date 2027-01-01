@@ -14,7 +14,7 @@ use super::{PendingRpc, TelegramClient, sync};
 use crate::{
     model::{ChatId, DirtySlices, MessagePinAction, PinnedMessageSummary, SearchPhase},
     pinned::{PinnedBucket, PinnedListState, PinnedScope},
-    updates::{extract_chat_message, message_preview},
+    updates::message_preview,
 };
 
 const PINNED_FETCH_LIMIT: i32 = 20;
@@ -243,7 +243,7 @@ pub(crate) fn on_page(
         if let Some(raw_id) = raw_message_id(raw) {
             min_id = Some(min_id.map_or(raw_id, |prev| prev.min(raw_id)));
         }
-        if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
+        if let Some(extracted) = crate::client::sync::visible_message(c, raw, now_secs) {
             let msg_id = extracted.message.id;
             page_items.push(PinnedMessageSummary {
                 message_id: msg_id,
@@ -764,14 +764,15 @@ pub(crate) fn prune_chat_ids(c: &mut TelegramClient, chat_key: i64, removed_ids:
     if removed_ids.is_empty() {
         return;
     }
+    prune_matching(c, |key, id| key == chat_key && removed_ids.contains(&id));
+}
+
+pub(super) fn prune_matching(c: &mut TelegramClient, removed: impl Fn(i64, i64) -> bool) {
     for (scope, bucket) in &mut c.pinned_messages {
-        if scope.chat_key != chat_key {
-            continue;
-        }
         let before = bucket.items.len();
         bucket
             .items
-            .retain(|msg| !removed_ids.contains(&msg.message_id));
+            .retain(|msg| !removed(scope.chat_key, msg.message_id));
         let removed = before.saturating_sub(bucket.items.len());
         bucket.total_count = bucket.total_count.saturating_sub(removed as u32);
     }

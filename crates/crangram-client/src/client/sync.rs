@@ -1340,78 +1340,15 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::transcribe_translate::on_update_transcribed_audio(c, u);
         }
         enums::Update::DeleteMessages(u) => {
-            super::checkout::deleted(c, None, &u.messages);
-            super::draft_reply::forget_matching(c, |key, reply| {
-                key > -ChatId::CHANNEL_OFFSET
-                    && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
-            });
-            let mut evicted = false;
-            let deleted = |chat: ChatId, id: i64| {
-                matches!(chat, ChatId::User(_) | ChatId::Group(_))
-                    && u.messages.contains(&(id as i32))
-            };
-            super::interrupted_edits::forget(c, |chat, id, _| deleted(chat, id));
-            downloads::restore::forget(c, deleted);
-            let mut touched_chats = Vec::new();
-            for (&chat_key, list) in &mut c.messages {
-                // A channel has its own message IDs and its own deletion update.
-                if chat_key > -ChatId::CHANNEL_OFFSET {
-                    let before = list.len();
-                    list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
-                    if list.len() != before {
-                        touched_chats.push(chat_key);
-                    }
-                }
-            }
-            for chat_key in touched_chats {
-                super::history_cleanup::refresh_cloud_dialog_preview(c, chat_key);
-            }
-            for &mid in &u.messages {
-                if let Some(active) = c.active_chat
-                    && c.transcribe_translate.evict_message(active, i64::from(mid))
-                {
-                    evicted = true;
-                }
-            }
-            if evicted {
-                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
-            }
+            super::revocation::messages(c, None, &u.messages);
             c.sync.apply_pts(u.pts);
-            c.mark_dirty();
+        }
+        enums::Update::ChannelAvailableMessages(u) => {
+            super::revocation::hide_history(c, u.channel_id, u.available_min_id);
         }
         enums::Update::DeleteChannelMessages(u) => {
-            super::checkout::deleted(c, Some(u.channel_id), &u.messages);
-            let key = ChatId::Channel(u.channel_id).stable_key();
-            super::draft_reply::forget_matching(c, |chat, reply| {
-                chat == key && i32::try_from(reply.id()).is_ok_and(|id| u.messages.contains(&id))
-            });
-            let deleted = |chat: ChatId, id: i64| {
-                chat == ChatId::Channel(u.channel_id) && u.messages.contains(&(id as i32))
-            };
-            super::interrupted_edits::forget(c, |chat, id, _| deleted(chat, id));
-            downloads::restore::forget(c, deleted);
-            super::discussion::on_delete(c, u.channel_id, &u.messages);
+            super::revocation::messages(c, Some(u.channel_id), &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
-            let chat = ChatId::Channel(u.channel_id);
-            let mut shrank = false;
-            if let Some(list) = c.messages.get_mut(&key) {
-                let before = list.len();
-                list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
-                shrank = list.len() != before;
-            }
-            if shrank {
-                super::history_cleanup::refresh_cloud_dialog_preview(c, key);
-            }
-            let mut evicted = false;
-            for &mid in &u.messages {
-                if c.transcribe_translate.evict_message(chat, i64::from(mid)) {
-                    evicted = true;
-                }
-            }
-            if evicted {
-                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
-            }
-            c.mark_dirty();
         }
         enums::Update::ReadHistoryInbox(u) => {
             let key = peer_to_chat_id(&u.peer).stable_key();
@@ -2197,7 +2134,7 @@ pub(crate) fn media_object_id(media: Option<&enums::MessageMedia>) -> Option<sup
     }
 }
 
-fn invalidate_replaced_media(
+pub(super) fn invalidate_replaced_media(
     c: &mut TelegramClient,
     chat: ChatId,
     msg_id: i64,
@@ -2262,13 +2199,28 @@ fn invalidate_replaced_media(
     c.cached_media_keys.remove(&media_blob_key(&thumb_key));
 }
 
+pub(super) fn visible_message(
+    c: &TelegramClient,
+    msg: &enums::Message,
+    now_secs: i32,
+) -> Option<crate::updates::ExtractedMessage> {
+    if let Some((ChatId::Channel(channel), id, _)) = message_date(msg)
+        && c.hidden_through
+            .get(&channel)
+            .is_some_and(|limit| id <= *limit)
+    {
+        return None;
+    }
+    extract_chat_message(msg, &c.users, &c.chats, now_secs)
+}
+
 pub(crate) fn ingest_message(
     c: &mut TelegramClient,
     msg: &enums::Message,
     now_secs: i32,
     origin: MessageOrigin,
 ) {
-    let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
+    let Some(mut extracted) = visible_message(c, msg, now_secs) else {
         return;
     };
     c.covered_messages

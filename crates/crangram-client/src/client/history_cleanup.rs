@@ -635,7 +635,7 @@ pub(crate) fn refresh_cloud_dialog_preview(c: &mut TelegramClient, key: i64) {
     }
 }
 
-fn is_cloud_row(message: &crate::model::ChatMessage) -> bool {
+pub(super) fn is_cloud_row(message: &crate::model::ChatMessage) -> bool {
     matches!(
         message.delivery,
         crate::DeliveryState::Sent | crate::DeliveryState::Read
