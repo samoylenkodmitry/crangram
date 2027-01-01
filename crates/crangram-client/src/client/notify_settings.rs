@@ -796,11 +796,25 @@ pub(crate) fn on_live_notify_update(
         _ => return,
     };
     // A late settings read cannot replace a newer change from another device.
+    let mut confirmed = None;
     c.pending_rpcs.retain(|_, rpc| match rpc {
         PendingRpc::GetNotifySettings(pending) => pending.target != target,
-        PendingRpc::SnoozeDialog { chat, .. } => NotifyTarget::Peer(*chat) != target,
+        PendingRpc::SnoozeDialog {
+            chat,
+            until,
+            notification,
+            ..
+        } if NotifyTarget::Peer(*chat) == target => {
+            if update.notify_settings.mute_until == Some(*until) {
+                confirmed = *notification;
+            }
+            false
+        }
         _ => true,
     });
+    if let Some(link) = confirmed {
+        c.posted_alerts.dismiss(link);
+    }
     let raw = update.notify_settings.clone();
     super::ringtone_files::observe_settings(c, &raw);
     c.raw_notify_settings.insert(target, raw.clone());

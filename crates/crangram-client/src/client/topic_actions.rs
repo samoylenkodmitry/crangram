@@ -1,15 +1,21 @@
 //! Actions on one topic in a forum. Only Telegram's acknowledgement changes the list.
-use crangram_tl::{TlDeserialize, api::functions};
+use crangram_tl::{
+    TlDeserialize,
+    api::{functions, types},
+};
 
 use super::{PendingRpc, TelegramClient, expressions, mutes, ringtone_files, tracked_rpc};
 use crate::{
-    ChatId, DirtySlices, NotifySound, TopicSound, model::TopicAction, notify_settings::TopicAlerts,
+    AuthStage, ChatId, DirtySlices, NotificationLink, NotifyMutePreset, NotifySound, TopicSound,
+    model::TopicAction, notify_settings::TopicAlerts,
 };
 
 #[derive(Clone, Copy)]
 enum Change {
     ReadThrough(i32),
-    MuteUntil(Option<i32>),
+    MuteUntil(i32),
+    LoadForMute(NotificationLink, NotifyMutePreset),
+    NotificationMute(NotificationLink, i32),
     Previews(Option<bool>),
     Sound(TopicSound),
     Reset,
@@ -20,7 +26,7 @@ impl Change {
         if matches!(self, Self::Reset) {
             return Some(TopicAlerts::default());
         }
-        if matches!(self, Self::ReadThrough(_) | Self::MuteUntil(_)) {
+        if !matches!(self, Self::Previews(_) | Self::Sound(_)) {
             return None;
         }
         let mut next = c
@@ -68,11 +74,11 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
             Change::ReadThrough(row.top_message)
         }
         TopicAction::MarkRead => return,
-        TopicAction::Mute => Change::MuteUntil(Some(i32::MAX)),
-        TopicAction::Unmute => Change::MuteUntil(Some(0)),
+        TopicAction::Mute => Change::MuteUntil(i32::MAX),
+        TopicAction::Unmute => Change::MuteUntil(0),
         TopicAction::Snooze(duration) => {
             let now = cranpose_services::unix_time_secs() as i32;
-            Change::MuteUntil(Some(duration.mute_until(now)))
+            Change::MuteUntil(duration.mute_until(now))
         }
         TopicAction::Previews(value) => Change::Previews(value),
         TopicAction::Sound(TopicSound::Ringtone(id))
@@ -100,9 +106,12 @@ pub(super) fn mute_from_notification(
     c: &mut TelegramClient,
     chat: ChatId,
     topic_id: i32,
-    until: i32,
+    link: NotificationLink,
+    preset: NotifyMutePreset,
 ) -> bool {
-    submit(c, chat, topic_id, Change::MuteUntil(Some(until)))
+    // A cold start has no reliable topic preferences. Read the full record
+    // before replacing it so mute cannot reset hidden previews or a tone.
+    submit(c, chat, topic_id, Change::LoadForMute(link, preset))
 }
 
 fn submit(c: &mut TelegramClient, chat: ChatId, topic_id: i32, change: Change) -> bool {
@@ -124,6 +133,14 @@ fn submit(c: &mut TelegramClient, chat: ChatId, topic_id: i32, change: Change) -
         change,
     });
     let result = match change {
+        Change::LoadForMute(..) => tracked_rpc(
+            &mut c.link,
+            &mut c.pending_rpcs,
+            &functions::account::GetNotifySettings {
+                peer: mutes::topic_peer(peer, topic_id),
+            },
+            pending,
+        ),
         Change::ReadThrough(read_max_id) => tracked_rpc(
             &mut c.link,
             &mut c.pending_rpcs,
@@ -136,7 +153,7 @@ fn submit(c: &mut TelegramClient, chat: ChatId, topic_id: i32, change: Change) -
         ),
         _ => {
             let until = match change {
-                Change::MuteUntil(value) => value,
+                Change::MuteUntil(value) | Change::NotificationMute(_, value) => Some(value),
                 Change::Reset => None,
                 _ => c.mutes.topic_deadline(chat, topic_id),
             };
@@ -158,7 +175,50 @@ impl Request {
             && topic.is_none_or(|key| key == (self.chat, self.topic_id))
     }
 
+    pub(super) fn confirmed_mute(self, deadline: Option<i32>) -> Option<NotificationLink> {
+        match self.change {
+            Change::NotificationMute(link, until) if Some(until) == deadline => Some(link),
+            _ => None,
+        }
+    }
+
+    fn mute_after_load(
+        self,
+        c: &mut TelegramClient,
+        body: &[u8],
+        link: NotificationLink,
+        preset: NotifyMutePreset,
+    ) {
+        if !matches!(c.auth_stage, AuthStage::Authorized)
+            || c.session.account_key() != Some(link.account_key())
+            || c.app_lock.hides_alerts()
+            || !c.app_lock.admits_content()
+            || c.notify_settings.resetting
+        {
+            return;
+        }
+        let Ok(settings) = types::PeerNotifySettings::from_bytes(body) else {
+            failed(c);
+            return;
+        };
+        mutes::observe_topic(c, self.chat, self.topic_id, &settings);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        let until = preset.mute_until(cranpose_services::unix_time_secs() as i32);
+        if !submit(
+            c,
+            self.chat,
+            self.topic_id,
+            Change::NotificationMute(link, until),
+        ) {
+            failed(c);
+        }
+    }
+
     pub(super) fn on_result(self, c: &mut TelegramClient, body: &[u8]) {
+        if let Change::LoadForMute(link, preset) = self.change {
+            self.mute_after_load(c, body, link, preset);
+            return;
+        }
         if !matches!(bool::from_bytes(body), Ok(true)) {
             failed(c);
             return;
@@ -169,7 +229,12 @@ impl Request {
             }
             _ => {
                 match self.change {
-                    Change::MuteUntil(until) => c.mutes.set(self.chat, Some(self.topic_id), until),
+                    Change::MuteUntil(until) | Change::NotificationMute(_, until) => {
+                        c.mutes.set(self.chat, Some(self.topic_id), Some(until));
+                        if let Some(link) = self.confirmed_mute(Some(until)) {
+                            c.posted_alerts.dismiss(link);
+                        }
+                    }
                     Change::Reset => c.mutes.set(self.chat, Some(self.topic_id), None),
                     _ => {}
                 }

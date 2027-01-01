@@ -10,9 +10,9 @@ use crate::{
     presentation::DialogListViewModel,
     schedule_picker::PickerDialog,
     search_dates::{DateRange, range},
-    search_filters::{FilterRow, KINDS},
+    search_filters::KINDS,
     theme::{CrangramPalette, text_style},
-    widgets::PillButton,
+    widgets::{PillButton, RadioRow},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -209,7 +209,7 @@ fn Options<T: Copy + PartialEq + std::fmt::Debug + 'static>(
     choose: impl Fn(T) + Copy + 'static,
 ) {
     for &(value, name) in choices {
-        FilterRow(
+        RadioRow(
             name.into(),
             format!("global-option-{value:?}").to_ascii_lowercase(),
             value == selected,

@@ -6,22 +6,20 @@ use cranpose::{
     DisposableEffect, LaunchedEffect,
     liquid::{LiquidSegmentedControl, LiquidTheme},
     prelude::{
-        Color, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Row, RowSpec, SemanticsWidgetRole, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, key, remember, rememberLazyListState,
-        rememberMutableStateOf,
+        Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState, VerticalAlignment,
+        composable, key, remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
 };
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, snapshotFlow};
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::{ChatViewModel, SearchAuthor, search_queries},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, InputFieldSpec, PillButton, StyledTextField, glass_modal_modifier,
-        single_line_options,
+        Callback, InputFieldSpec, PillButton, RadioRow, StyledTextField, glass_modal_modifier,
     },
 };
 
@@ -247,7 +245,7 @@ fn TypeList(
         move |scope| {
             scope.items(LazyItems::new(KINDS.len()), move |i| {
                 let (kind, label) = KINDS[i];
-                FilterRow(
+                RadioRow(
                     label.to_owned(),
                     format!("search-kind-{kind:?}").to_ascii_lowercase(),
                     filters.kind == kind,
@@ -321,7 +319,7 @@ fn SenderList(
         let keys = Arc::clone(&authors);
         if show_all {
             scope.item(move || {
-                FilterRow(
+                RadioRow(
                     "Everyone".into(),
                     "search-sender-all".into(),
                     selected.is_none(),
@@ -335,7 +333,7 @@ fn SenderList(
             move |i| {
                 let author = rows[i].clone();
                 let tag = format!("search-sender-{}", author.id.stable_key());
-                FilterRow(
+                RadioRow(
                     author.label.clone(),
                     tag,
                     selected == Some(author.id),
@@ -405,48 +403,4 @@ fn MemberFooter(
             );
         }
     }
-}
-
-#[composable]
-pub(crate) fn FilterRow(
-    label: String,
-    tag: String,
-    selected: bool,
-    palette: CrangramPalette,
-    on_click: impl Fn() + 'static,
-) {
-    Row(
-        Modifier::empty()
-            .test_tag(tag)
-            .fill_max_width()
-            .height_in(44.0, f32::INFINITY)
-            .background(if selected {
-                palette.accent_soft
-            } else {
-                Color::TRANSPARENT
-            })
-            .rounded_corners(12.0)
-            .selectable(selected, Some(SemanticsWidgetRole::RadioButton), on_click)
-            .padding_symmetric(12.0, 6.0),
-        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            TextWithOptions(
-                label.clone(),
-                Modifier::empty().weight(1.0),
-                text_style(
-                    15.0,
-                    FontWeight::MEDIUM,
-                    if selected {
-                        palette.accent_text
-                    } else {
-                        palette.text_primary
-                    },
-                ),
-                single_line_options(),
-            );
-            if selected {
-                VectorIcon(IconKind::Check, palette.accent_text, 18.0);
-            }
-        },
-    );
 }

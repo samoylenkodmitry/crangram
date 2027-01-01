@@ -550,6 +550,54 @@ fn topic_snooze_uses_the_touched_topic_and_keeps_the_list_open() {
 }
 
 #[test]
+fn topic_alerts_announce_separate_sound_and_preview_choices() {
+    use std::sync::Arc;
+
+    use crangram_client::{NotifySound, TopicAction, notify_settings::TopicAlerts};
+    let mut snap = forum();
+    let mut prefs = TopicAlerts::default();
+    prefs.show_previews = Some(false);
+    prefs.sound = Some(NotifySound::None);
+    Arc::make_mut(&mut snap.notify_settings.topic_alerts).insert((FORUM, 42), prefs);
+    let mut view = open(snap);
+    view.robot
+        .shell_mut()
+        .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+    assert!(view.robot.find_by_tag("forum-topic-42").long_press());
+    view.robot.wait_for_motion();
+    assert!(view.robot.find_by_text("Sound and previews").click());
+    view.robot.wait_for_motion();
+    let tree =
+        cranpose_testing::placed_semantics_from_shell(view.robot.shell_mut()).expect("screen");
+    for (tag, selected) in [
+        ("topic-preview-hide", true),
+        ("topic-preview-show", false),
+        ("topic-preview-group", false),
+        ("topic-sound-silent", true),
+        ("topic-sound-system", false),
+        ("topic-sound-group", false),
+    ] {
+        let row = tree.find_by_tag(tag).expect("choice");
+        assert_eq!(
+            row.widget_role,
+            Some(cranpose::SemanticsWidgetRole::RadioButton)
+        );
+        assert_eq!(row.selected, Some(selected));
+        assert!(row.focusable && row.clickable);
+    }
+    assert!(view.robot.find_by_tag("topic-preview-group").click());
+    view.robot.wait_for_motion();
+    assert!(view.sent.borrow().iter().any(|request| matches!(
+        request,
+        ClientCommand::TopicAction {
+            chat: FORUM,
+            topic_id: 42,
+            action: TopicAction::Previews(None)
+        }
+    )));
+}
+
+#[test]
 fn topic_actions_target_the_pressed_row_and_leave_the_list_open() {
     use crangram_client::TopicAction;
     for (topic_id, label, action) in [
