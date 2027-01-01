@@ -99,13 +99,19 @@ fn StreamFrame(
     }
     if let Some(current) = playback.current {
         let rotation = current.rotation as f32;
+        let aspect = cranpose::rememberPresentationState(&player).aspect_ratio();
+        // A quarter turn needs the full square to avoid clipping a rotated landscape frame.
+        let width_per_height = match (current.rotation, aspect) {
+            (0 | 180, Some(ratio)) if ratio > 1.0 => ratio,
+            _ => 1.0,
+        };
         let view = player.clone();
         BoxWithConstraints(Modifier::empty().fill_max_width(), move |scope| {
             ContentFrame(
                 view.clone(),
                 Modifier::empty()
                     .fill_max_width()
-                    .height(scope.max_width().0)
+                    .height(scope.max_width().0 / width_per_height)
                     .graphics_layer(move || GraphicsLayer {
                         rotation_z: rotation,
                         ..Default::default()
