@@ -72,6 +72,25 @@ fn sample_user(id: i64, first_name: &str, access_hash: i64) -> enums::User {
     }))
 }
 
+fn category(key: enums::InputPrivacyKey) -> PrivacySettingKind {
+    match key {
+        enums::InputPrivacyKey::PhoneNumber(_) => PrivacySettingKind::PhoneNumber,
+        enums::InputPrivacyKey::AddedByPhone(_) => PrivacySettingKind::PhoneDiscovery,
+        enums::InputPrivacyKey::StatusTimestamp(_) => PrivacySettingKind::LastSeen,
+        enums::InputPrivacyKey::PhoneCall(_) => PrivacySettingKind::Calls,
+        enums::InputPrivacyKey::ChatInvite(_) => PrivacySettingKind::Invites,
+        enums::InputPrivacyKey::ProfilePhoto(_) => PrivacySettingKind::ProfilePhotos,
+        enums::InputPrivacyKey::Forwards(_) => PrivacySettingKind::Forwards,
+        enums::InputPrivacyKey::VoiceMessages(_) => PrivacySettingKind::VoiceMessages,
+        enums::InputPrivacyKey::PhoneP2P(_) => PrivacySettingKind::CallPeerToPeer,
+        enums::InputPrivacyKey::About(_) => PrivacySettingKind::Bio,
+        enums::InputPrivacyKey::Birthday(_) => PrivacySettingKind::Birthday,
+        enums::InputPrivacyKey::SavedMusic(_) => PrivacySettingKind::ProfileMusic,
+        enums::InputPrivacyKey::StarGiftsAutoSave(_) => PrivacySettingKind::GiftDisplay,
+        enums::InputPrivacyKey::NoPaidMessages(_) => PrivacySettingKind::FreeMessages,
+    }
+}
+
 #[test]
 fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs_updates() {
     let loaded_keys = Arc::new(Mutex::new(Vec::<PrivacySettingKind>::new()));
@@ -82,17 +101,7 @@ fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs
 
     let mut app = SignedIn::new(move |data| {
         if let Ok(req) = GetPrivacy::from_bytes(data) {
-            let kind = match req.key {
-                enums::InputPrivacyKey::PhoneNumber(_) => PrivacySettingKind::PhoneNumber,
-                enums::InputPrivacyKey::AddedByPhone(_) => PrivacySettingKind::PhoneDiscovery,
-                enums::InputPrivacyKey::StatusTimestamp(_) => PrivacySettingKind::LastSeen,
-                enums::InputPrivacyKey::PhoneCall(_) => PrivacySettingKind::Calls,
-                enums::InputPrivacyKey::ChatInvite(_) => PrivacySettingKind::Invites,
-                enums::InputPrivacyKey::ProfilePhoto(_) => PrivacySettingKind::ProfilePhotos,
-                enums::InputPrivacyKey::Forwards(_) => PrivacySettingKind::Forwards,
-                enums::InputPrivacyKey::VoiceMessages(_) => PrivacySettingKind::VoiceMessages,
-                _ => return Reply::Silence,
-            };
+            let kind = category(req.key);
             lock(&loaded_dc).push(kind);
             let (rules, users) = if kind == PrivacySettingKind::PhoneNumber {
                 (
@@ -125,17 +134,7 @@ fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs
             );
         }
         if let Ok(req) = SetPrivacy::from_bytes(data) {
-            let kind = match req.key {
-                enums::InputPrivacyKey::PhoneNumber(_) => PrivacySettingKind::PhoneNumber,
-                enums::InputPrivacyKey::AddedByPhone(_) => PrivacySettingKind::PhoneDiscovery,
-                enums::InputPrivacyKey::StatusTimestamp(_) => PrivacySettingKind::LastSeen,
-                enums::InputPrivacyKey::PhoneCall(_) => PrivacySettingKind::Calls,
-                enums::InputPrivacyKey::ChatInvite(_) => PrivacySettingKind::Invites,
-                enums::InputPrivacyKey::ProfilePhoto(_) => PrivacySettingKind::ProfilePhotos,
-                enums::InputPrivacyKey::Forwards(_) => PrivacySettingKind::Forwards,
-                enums::InputPrivacyKey::VoiceMessages(_) => PrivacySettingKind::VoiceMessages,
-                _ => return Reply::Silence,
-            };
+            let kind = category(req.key);
             let tags: Vec<String> = req
                 .rules
                 .iter()
@@ -158,6 +157,9 @@ fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs
                             .collect();
                         format!("allow_users:{hashes:?}")
                     }
+                    enums::InputPrivacyRule::InputPrivacyValueAllowChatParticipants(c) => {
+                        format!("allow_chats:{:?}", c.chats)
+                    }
                     enums::InputPrivacyRule::InputPrivacyValueDisallowChatParticipants(c) => {
                         format!("disallow_chats:{:?}", c.chats)
                     }
@@ -168,6 +170,26 @@ fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs
                 })
                 .collect();
             lock(&saved_dc).push((kind, tags));
+            if kind == PrivacySettingKind::FreeMessages {
+                return Reply::Result(
+                    types::account::PrivacyRules {
+                        rules: vec![
+                            enums::PrivacyRule::PrivacyValueAllowContacts(
+                                types::PrivacyValueAllowContacts,
+                            ),
+                            enums::PrivacyRule::PrivacyValueAllowUsers(
+                                types::PrivacyValueAllowUsers { users: vec![901] },
+                            ),
+                            enums::PrivacyRule::PrivacyValueAllowChatParticipants(
+                                types::PrivacyValueAllowChatParticipants { chats: vec![555] },
+                            ),
+                        ],
+                        chats: vec![],
+                        users: vec![],
+                    }
+                    .to_bytes(),
+                );
+            }
             let reply_rules = types::account::PrivacyRules {
                 rules: vec![
                     enums::PrivacyRule::PrivacyValueAllowUsers(types::PrivacyValueAllowUsers {
@@ -284,6 +306,7 @@ fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs
             .privacy_settings
             .rule(kind)
             .expect("loaded rule");
+        let exempt = kind == PrivacySettingKind::FreeMessages;
         app.client
             .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
                 original: Arc::new(original.clone()),
@@ -291,14 +314,29 @@ fn privacy_loads_all_categories_preserves_cached_peers_rejects_unknown_and_syncs
                 audience: PrivacyAudience::MyContacts,
                 always_allow_users: vec![901],
                 never_allow_users: vec![],
-                always_allow_chats: vec![],
-                never_allow_chats: vec![555],
+                always_allow_chats: if exempt { vec![555] } else { vec![] },
+                never_allow_chats: if exempt { vec![] } else { vec![555] },
             }));
         app.client.tick();
         assert!(app.tick_until(|c| !c.snapshot_ref().privacy_settings.saving));
         let submitted = lock(&saved_rules);
         let (sent_kind, rules) = submitted.last().expect("saved category");
         assert_eq!(*sent_kind, kind);
+        if exempt {
+            assert_eq!(
+                rules,
+                &["allow_contacts", "allow_users:[99901]", "allow_chats:[555]"]
+            );
+            let saved = app
+                .client
+                .snapshot_ref()
+                .privacy_settings
+                .rule(kind)
+                .expect("fee exceptions");
+            assert_eq!(saved.always_allow_chats[0].id, 555);
+            assert_eq!(saved.always_allow_users[0].id, 901);
+            continue;
+        }
         assert_eq!(
             rules,
             &[

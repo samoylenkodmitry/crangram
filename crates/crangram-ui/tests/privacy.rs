@@ -84,8 +84,16 @@ fn save_exceptions(selected: PrivacySettingKind) {
     scroll_to(&mut robot, &category, 700.0);
     assert!(robot.find_by_tag(&category).click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("privacy-audience-nobody").click());
-    robot.wait_for_motion();
+    let audience = if selected == PrivacySettingKind::FreeMessages {
+        robot.find_by_tag("privacy-fee-info").assert_exists();
+        assert!(!robot.find_by_tag("privacy-audience-nobody").exists());
+        assert!(!robot.find_by_tag("privacy-add-never").exists());
+        PrivacyAudience::MyContacts
+    } else {
+        assert!(robot.find_by_tag("privacy-audience-nobody").click());
+        robot.wait_for_motion();
+        PrivacyAudience::Nobody
+    };
 
     // Add 25th contact (verifies no 24-contact truncation) + group chat into Always Allow.
     assert!(robot.find_by_tag("privacy-add-always").click());
@@ -106,7 +114,7 @@ fn save_exceptions(selected: PrivacySettingKind) {
             cmd,
             ClientCommand::SetPrivacySetting(update)
                 if update.kind == selected
-                    && update.audience == PrivacyAudience::Nobody
+                    && update.audience == audience
                     && update.always_allow_users == vec![25]
                     && update.always_allow_chats == vec![700]
         )),

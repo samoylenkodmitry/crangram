@@ -201,6 +201,9 @@ fn PrivacyCategoryList(
                 let summary = match (allow_n, never_n) {
                     _ if !rule.loaded && state.loading => "Loading…".into(),
                     _ if !rule.loaded => "Unavailable".into(),
+                    (count, _) if kind == PrivacySettingKind::FreeMessages => {
+                        format!("Extra exceptions: {count}")
+                    }
                     (0, 0) => rule.audience.label().to_owned(),
                     (a, 0) => format!("{} (+{a})", rule.audience.label()),
                     (0, n) => format!("{} (-{n})", rule.audience.label()),
@@ -266,7 +269,12 @@ fn PrivacyRuleEditor(
     });
     let picker_bucket = rememberMutableStateOf(|| None::<ExceptionBucket>);
 
-    let current_audience = audience.get();
+    let free_messages = kind == PrivacySettingKind::FreeMessages;
+    let current_audience = if free_messages {
+        PrivacyAudience::MyContacts
+    } else {
+        audience.get()
+    };
     let allow_u = always_users.get();
     let never_u = never_users.get();
     let allow_c = always_chats.get();
@@ -282,39 +290,69 @@ fn PrivacyRuleEditor(
                 match kind {
                     PrivacySettingKind::PhoneNumber => "Who can see my phone number?",
                     PrivacySettingKind::PhoneDiscovery => "Who can find me by my number?",
-                    _ => "Who can access this setting?",
+                    PrivacySettingKind::LastSeen => "Who can see when I was last online?",
+                    PrivacySettingKind::Calls => "Who can call me?",
+                    PrivacySettingKind::Invites => "Who can add me to groups or channels?",
+                    PrivacySettingKind::ProfilePhotos => "Who can see my profile photos?",
+                    PrivacySettingKind::Forwards => {
+                        "Who can link to my profile in forwarded messages?"
+                    }
+                    PrivacySettingKind::VoiceMessages => "Who can send me voice or video messages?",
+                    PrivacySettingKind::CallPeerToPeer => {
+                        "Who can connect directly to me during calls?"
+                    }
+                    PrivacySettingKind::Bio => "Who can see my bio?",
+                    PrivacySettingKind::Birthday => "Who can see my birthday?",
+                    PrivacySettingKind::ProfileMusic => "Who can see the songs on my profile?",
+                    PrivacySettingKind::GiftDisplay => {
+                        "Whose gifts should appear automatically on my profile?"
+                    }
+                    PrivacySettingKind::FreeMessages => "Who else can message me for free?",
                 },
                 Modifier::empty(),
                 text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
             );
-            let audiences = [
-                (PrivacyAudience::Everybody, "privacy-audience-everybody"),
-                (PrivacyAudience::MyContacts, "privacy-audience-contacts"),
-                (PrivacyAudience::Nobody, "privacy-audience-nobody"),
-            ]
-            .into_iter()
-            .filter(|(choice, _)| {
-                kind != PrivacySettingKind::PhoneDiscovery || *choice != PrivacyAudience::Nobody
-            })
-            .map(|(choice, tag)| (choice, Segment::tagged(choice.label(), tag)));
-            ChoiceRow(
-                audiences.collect(),
-                current_audience,
-                palette,
-                move |choice| {
-                    audience.set(choice);
-                },
-            );
-
+            if free_messages {
+                Text(
+                    "When paid messages are on, contacts and people you messaged first can already write for free. Add other people or groups here. Group exceptions apply to first contact through your posts.",
+                    Modifier::empty().test_tag("privacy-fee-info"),
+                    text_style(12.5, FontWeight::NORMAL, palette.text_secondary),
+                );
+            } else {
+                let audiences = [
+                    (PrivacyAudience::Everybody, "privacy-audience-everybody"),
+                    (PrivacyAudience::MyContacts, "privacy-audience-contacts"),
+                    (PrivacyAudience::Nobody, "privacy-audience-nobody"),
+                ]
+                .into_iter()
+                .filter(|(choice, _)| {
+                    kind != PrivacySettingKind::PhoneDiscovery || *choice != PrivacyAudience::Nobody
+                })
+                .map(|(choice, tag)| (choice, Segment::tagged(choice.label(), tag)));
+                ChoiceRow(
+                    audiences.collect(),
+                    current_audience,
+                    palette,
+                    move |choice| {
+                        audience.set(choice);
+                    },
+                );
+            }
             if kind != PrivacySettingKind::PhoneDiscovery {
                 ExceptionSection(
-                    "Always Allow",
+                    if free_messages {
+                        "No fee"
+                    } else {
+                        "Always Allow"
+                    },
                     "privacy-add-always",
                     allow_u.len() + allow_c.len(),
                     ExceptionBucket::AlwaysAllow,
                     picker_bucket,
                     palette,
                 );
+            }
+            if !free_messages && kind != PrivacySettingKind::PhoneDiscovery {
                 ExceptionSection(
                     "Never Allow",
                     "privacy-add-never",

@@ -136,6 +136,27 @@ pub(crate) fn handle_set_privacy(c: &mut TelegramClient, update: PrivacyRuleUpda
         return;
     }
 
+    // Paid messages use a contacts allowlist. Other audiences would change who pays.
+    let free_messages = update.kind == PrivacySettingKind::FreeMessages;
+    if free_messages
+        && (update.audience != PrivacyAudience::MyContacts
+            || !update.never_allow_users.is_empty()
+            || !update.never_allow_chats.is_empty()
+            || !previous.never_allow_users.is_empty()
+            || !previous.never_allow_chats.is_empty()
+            || previous.audience == PrivacyAudience::Everybody
+            || previous.disallow_bots
+            || previous.allow_bots
+            || previous.allow_close_friends
+            || previous.allow_premium)
+    {
+        c.privacy_settings.error = Some(
+            "Refresh free message exceptions. Only contacts and additional allowed senders are supported.".into(),
+        );
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    }
+
     let allow_users = match resolve_users(c, &update.always_allow_users) {
         Ok(users) => users,
         Err(missing_id) => {
@@ -209,7 +230,7 @@ pub(crate) fn handle_set_privacy(c: &mut TelegramClient, update: PrivacyRuleUpda
             types::InputPrivacyValueDisallowBots,
         ));
     }
-    tl_rules.push(match update.audience {
+    let base = match update.audience {
         PrivacyAudience::Everybody => {
             enums::InputPrivacyRule::InputPrivacyValueAllowAll(types::InputPrivacyValueAllowAll)
         }
@@ -219,7 +240,12 @@ pub(crate) fn handle_set_privacy(c: &mut TelegramClient, update: PrivacyRuleUpda
         PrivacyAudience::Nobody => enums::InputPrivacyRule::InputPrivacyValueDisallowAll(
             types::InputPrivacyValueDisallowAll,
         ),
-    });
+    };
+    if free_messages {
+        tl_rules.insert(0, base);
+    } else {
+        tl_rules.push(base);
+    }
 
     c.privacy_settings.saving = true;
     c.privacy_settings.error = None;

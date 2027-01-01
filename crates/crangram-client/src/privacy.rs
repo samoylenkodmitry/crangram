@@ -22,11 +22,23 @@ pub enum PrivacySettingKind {
     Forwards,
     /// Who can send me voice or video messages.
     VoiceMessages,
+    /// Who can use a direct connection during a call.
+    CallPeerToPeer,
+    /// Who can see the profile bio.
+    Bio,
+    /// Who can see the account birthday.
+    Birthday,
+    /// Who can see the music pinned to the profile.
+    ProfileMusic,
+    /// Whose gifts appear on the profile automatically.
+    GiftDisplay,
+    /// Additional senders who can message without a Stars fee.
+    FreeMessages,
 }
 
 impl PrivacySettingKind {
     /// Privacy categories in Settings display order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 14] = [
         Self::PhoneNumber,
         Self::PhoneDiscovery,
         Self::LastSeen,
@@ -35,6 +47,12 @@ impl PrivacySettingKind {
         Self::ProfilePhotos,
         Self::Forwards,
         Self::VoiceMessages,
+        Self::CallPeerToPeer,
+        Self::Bio,
+        Self::Birthday,
+        Self::ProfileMusic,
+        Self::GiftDisplay,
+        Self::FreeMessages,
     ];
 
     /// Human-readable label shown in Settings.
@@ -49,6 +67,12 @@ impl PrivacySettingKind {
             Self::ProfilePhotos => "Profile Photos",
             Self::Forwards => "Forwarded Messages",
             Self::VoiceMessages => "Voice Messages",
+            Self::CallPeerToPeer => "Peer-to-Peer Calls",
+            Self::Bio => "Bio",
+            Self::Birthday => "Birthday",
+            Self::ProfileMusic => "Profile Music",
+            Self::GiftDisplay => "Show Gifts Automatically",
+            Self::FreeMessages => "Free Message Exceptions",
         }
     }
 
@@ -64,6 +88,12 @@ impl PrivacySettingKind {
             Self::ProfilePhotos => "profile-photos",
             Self::Forwards => "forwards",
             Self::VoiceMessages => "voice-messages",
+            Self::CallPeerToPeer => "call-p2p",
+            Self::Bio => "bio",
+            Self::Birthday => "birthday",
+            Self::ProfileMusic => "profile-music",
+            Self::GiftDisplay => "gift-display",
+            Self::FreeMessages => "free-messages",
         }
     }
 
@@ -89,6 +119,20 @@ impl PrivacySettingKind {
             Self::VoiceMessages => {
                 enums::InputPrivacyKey::VoiceMessages(types::InputPrivacyKeyVoiceMessages)
             }
+            Self::CallPeerToPeer => {
+                enums::InputPrivacyKey::PhoneP2P(types::InputPrivacyKeyPhoneP2P)
+            }
+            Self::Bio => enums::InputPrivacyKey::About(types::InputPrivacyKeyAbout),
+            Self::Birthday => enums::InputPrivacyKey::Birthday(types::InputPrivacyKeyBirthday),
+            Self::ProfileMusic => {
+                enums::InputPrivacyKey::SavedMusic(types::InputPrivacyKeySavedMusic)
+            }
+            Self::GiftDisplay => {
+                enums::InputPrivacyKey::StarGiftsAutoSave(types::InputPrivacyKeyStarGiftsAutoSave)
+            }
+            Self::FreeMessages => {
+                enums::InputPrivacyKey::NoPaidMessages(types::InputPrivacyKeyNoPaidMessages)
+            }
         }
     }
 
@@ -104,7 +148,12 @@ impl PrivacySettingKind {
             enums::PrivacyKey::ProfilePhoto(_) => Some(Self::ProfilePhotos),
             enums::PrivacyKey::Forwards(_) => Some(Self::Forwards),
             enums::PrivacyKey::VoiceMessages(_) => Some(Self::VoiceMessages),
-            _ => None,
+            enums::PrivacyKey::PhoneP2P(_) => Some(Self::CallPeerToPeer),
+            enums::PrivacyKey::About(_) => Some(Self::Bio),
+            enums::PrivacyKey::Birthday(_) => Some(Self::Birthday),
+            enums::PrivacyKey::SavedMusic(_) => Some(Self::ProfileMusic),
+            enums::PrivacyKey::StarGiftsAutoSave(_) => Some(Self::GiftDisplay),
+            enums::PrivacyKey::NoPaidMessages(_) => Some(Self::FreeMessages),
         }
     }
 }
