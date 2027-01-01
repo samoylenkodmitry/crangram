@@ -415,8 +415,13 @@ fn review(c: &mut TelegramClient, chat: ChatId) {
         count: c.album_store.state.items.len(),
         quote,
     };
-    let error = if c.album_store.state.schedule.is_some() {
-        Some("Remove the schedule before sending paid media.")
+    let error = if let Some(reason) = c
+        .album_store
+        .state
+        .schedule
+        .and_then(|date| super::scheduled::validate_delivery(c, chat, date).err())
+    {
+        Some(reason)
     } else if !valid_price(c, chat, &payment) {
         Some("Check the current price and number of items before sending.")
     } else {
@@ -436,7 +441,7 @@ fn prepare(c: &mut TelegramClient, payment: Option<AlbumPayment>) {
     };
     let chat = route.chat();
     if let Some(approved) = &payment {
-        if !valid_price(c, chat, approved) || c.album_store.state.schedule.is_some() {
+        if !valid_price(c, chat, approved) {
             c.album_store.state.error = Some("Review the current price before sending.".into());
             c.mark_dirty_slices(DirtySlices::MESSAGES);
             return;
@@ -939,6 +944,12 @@ fn album_receipt(batch: &InFlightAlbum, updates: &enums::Updates) -> Option<Sche
                     if header.reply_to_top_id.or(header.reply_to_msg_id).map(i64::from) == Some(root))
             }),
         };
+        if receipt == ScheduleReceipt::Queued
+            && let Some(crate::ScheduleDate::At(expected)) = batch.schedule
+            && msg.date != expected
+        {
+            continue;
+        }
         if !matches_route || (count > 1 && msg.grouped_id.is_none()) {
             continue;
         }
@@ -947,6 +958,12 @@ fn album_receipt(batch: &InFlightAlbum, updates: &enums::Updates) -> Option<Sche
         }
         if !ids.contains(&msg.id) {
             ids.push(msg.id);
+        }
+    }
+    if batch.payment.is_some() {
+        let paid = super::contact_policy::receipt_ids(&batch.sent_ids, updates)?;
+        if paid.len() != count || paid.iter().any(|id| !ids.contains(id)) {
+            return None;
         }
     }
     group
@@ -969,7 +986,7 @@ pub(super) fn on_send_album_result(
         return;
     };
     let count = batch.ordered_item_ids.len();
-    let status = if batch.payment.is_some() {
+    let status = if batch.payment.is_some() && batch.schedule.is_none() {
         let result = enums::Updates::from_bytes(body).ok();
         let confirmed = result
             .as_ref()

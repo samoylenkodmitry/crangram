@@ -26,20 +26,45 @@ pub(crate) fn PaidMessageReview(
     dismiss: Callback,
     confirm: Callback,
 ) {
+    PaidDeliveryReview(recipient, amount, body, None, palette, dismiss, confirm);
+}
+
+#[composable]
+pub(crate) fn PaidDeliveryReview(
+    recipient: String,
+    amount: String,
+    body: String,
+    schedule: Option<crangram_client::ScheduleDate>,
+    palette: CrangramPalette,
+    dismiss: Callback,
+    confirm: Callback,
+) {
+    let (title, details, action) = match schedule {
+        Some(date) => (
+            format!("Schedule delivery to {recipient} for {amount}?"),
+            format!("{}\n{body}", crate::schedule_picker::schedule_label(date)),
+            format!("Pay {amount} and schedule"),
+        ),
+        None => (
+            format!("Send to {recipient} for {amount}?"),
+            body,
+            format!("Pay {amount} and send"),
+        ),
+    };
     InvoiceDialog("paid-text-review", palette, dismiss.clone(), move || {
         Text(
-            format!("Send to {recipient} for {amount}?"),
+            title.clone(),
             Modifier::empty(),
             text_style(17.0, FontWeight::BOLD, palette.text_primary),
         );
         Text(
-            body.clone(),
+            details.clone(),
             Modifier::empty().test_tag("paid-text-body"),
             text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
         );
         let pay = confirm.clone();
         PillButton(
-            format!("Pay {amount} and send"),
+            action.clone(),
             palette.accent,
             palette.text_on_accent,
             Modifier::empty()

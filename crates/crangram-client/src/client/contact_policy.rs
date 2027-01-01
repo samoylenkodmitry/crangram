@@ -184,29 +184,30 @@ pub(super) fn send_error(error: &crangram_mtproto::RpcErrorInfo) -> (bool, Strin
 
 pub(super) fn confirmed(sent: &[i64], response: &enums::Updates) -> bool {
     match response {
-        enums::Updates::Updates(v) => paid_receipts(sent, &v.updates),
-        enums::Updates::Combined(v) => paid_receipts(sent, &v.updates),
         enums::Updates::UpdateShortSentMessage(v) => sent.len() == 1 && v.out && v.id > 0,
-        _ => false,
+        _ => receipt_ids(sent, response).is_some(),
     }
 }
 
-fn paid_receipts(sent: &[i64], updates: &[enums::Update]) -> bool {
+pub(super) fn receipt_ids(sent: &[i64], response: &enums::Updates) -> Option<Vec<i32>> {
+    let updates = match response {
+        enums::Updates::Updates(v) => &v.updates,
+        enums::Updates::Combined(v) => &v.updates,
+        _ => return None,
+    };
     let mut ids = Vec::with_capacity(sent.len());
-    !sent.is_empty()
-        && sent.iter().all(|random_id| {
-            let Some(id) = updates.iter().find_map(|update| match update {
-                enums::Update::MessageId(v) if v.random_id == *random_id && v.id > 0 => Some(v.id),
-                _ => None,
-            }) else {
-                return false;
-            };
-            if ids.contains(&id) {
-                return false;
-            }
-            ids.push(id);
-            true
-        })
+    for random_id in sent {
+        let mut matches = updates.iter().filter_map(|update| match update {
+            enums::Update::MessageId(v) if v.random_id == *random_id => Some(v.id),
+            _ => None,
+        });
+        let id = matches.next()?;
+        if id <= 0 || ids.contains(&id) || matches.next().is_some() {
+            return None;
+        }
+        ids.push(id);
+    }
+    (!ids.is_empty()).then_some(ids)
 }
 
 pub(super) fn recheck_price(c: &mut TelegramClient, chat: ChatId) {

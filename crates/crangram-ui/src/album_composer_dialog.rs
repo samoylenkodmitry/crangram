@@ -54,10 +54,11 @@ pub(crate) fn AlbumComposerSlot(
             .map(|media| media.file_name.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        crate::paid_text::PaidMessageReview(
+        crate::paid_text::PaidDeliveryReview(
             review.recipient.clone(),
             total,
             format!("{count} {item} at {} each\n{names}", review.quote.amount()),
+            state.schedule,
             palette,
             crate::widgets::Callback::new(move || vm.get().on_cancel_payment(id)),
             crate::widgets::Callback::new(move || vm.get().on_confirm_payment(id)),
@@ -525,11 +526,9 @@ fn AlbumDelivery(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            let label = match schedule {
-                Some(ScheduleDate::At(at)) => crate::schedule_picker::delivery_label(at),
-                Some(ScheduleDate::WhenOnline) => "When online".to_owned(),
-                None => "Schedule".to_owned(),
-            };
+            let label = schedule
+                .map(crate::schedule_picker::schedule_label)
+                .unwrap_or_else(|| "Schedule".to_owned());
             PillButton(
                 label,
                 palette.surface,
@@ -596,7 +595,7 @@ fn AlbumSendControls(
                     crangram_client::ContactPolicy::Stars(_)
                 )
         });
-    if can_send && (!paid || scheduled) {
+    if can_send {
         AlbumDelivery(chat, schedule, vm, palette);
     }
     let mut button = Modifier::empty()
