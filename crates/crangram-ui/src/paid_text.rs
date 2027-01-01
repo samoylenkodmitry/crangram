@@ -10,6 +10,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     payment_receipt::InvoiceDialog,
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
@@ -17,7 +18,7 @@ use crate::{
 };
 
 #[composable]
-pub(crate) fn PaidTextReview(
+pub(crate) fn PaidMessageReview(
     recipient: String,
     amount: String,
     body: String,
@@ -83,7 +84,7 @@ pub(crate) fn PrivateTextBar(
         }
     });
     if let (Some(quote), Some(body)) = (state.quote, review.get()) {
-        PaidTextReview(
+        PaidMessageReview(
             recipient.into(),
             quote.amount(),
             body,
@@ -106,13 +107,25 @@ pub(crate) fn PrivateTextBar(
             .test_tag("contact-policy"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            StyledTextField(
-                draft,
-                InputFieldSpec::single_line("Message…"),
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("private-text-input"),
-                palette,
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                move || {
+                    if let Some(quote) = state.quote {
+                        VectorIconButtonWithModifier(
+                            IconKind::Attach,
+                            IconButtonSpec::round(palette.surface, palette.accent_text, 44.0),
+                            Modifier::empty().test_tag("private-media-attach"),
+                            move || vm.get().on_open_album_composer(quote.recipient),
+                        );
+                    }
+                    StyledTextField(
+                        draft,
+                        InputFieldSpec::single_line("Message…"),
+                        Modifier::empty().weight(1.0).test_tag("private-text-input"),
+                        palette,
+                    );
+                },
             );
             Row(
                 Modifier::empty().fill_max_width(),

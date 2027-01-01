@@ -417,3 +417,243 @@ fn insufficient_balance_and_unconfirmed_payment_keep_the_draft_until_a_receipt()
         assert_eq!(attempts.load(Ordering::SeqCst), index + 1);
     }
 }
+
+fn paid_photos(app: &mut SignedIn) -> crangram_client::AlbumPayment {
+    assert!(app.tick_until(|c| c.snapshot_ref().private_text.quote.is_some()));
+    app.client
+        .dispatch(ClientCommand::OpenAlbumComposer { chat: CHAT });
+    super::album_composer::submit_photos(app, CHAT);
+    app.client.tick();
+    app.client
+        .snapshot_ref()
+        .album_composer
+        .payment
+        .clone()
+        .expect("review before any upload")
+}
+
+fn album_ids(ids: impl Iterator<Item = i64>) -> Reply {
+    let updates = ids
+        .enumerate()
+        .map(|(index, random_id)| {
+            enums::Update::MessageId(types::UpdateMessageId {
+                random_id,
+                id: 91 + i32::try_from(index).expect("item index"),
+            })
+        })
+        .collect();
+    Reply::Result(
+        types::Updates {
+            updates,
+            users: vec![],
+            chats: vec![],
+            date: 1_700_000_501,
+            seq: 0,
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn a_paid_album_needs_one_review_and_a_receipt_per_item() {
+    use crangram_tl::api::functions::{messages::SendMultiMedia, upload::SaveFilePart};
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let parts = Arc::clone(&uploads);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let sends = Arc::clone(&attempts);
+    let mut photo = 100;
+    let mut app = SignedIn::new(move |query| {
+        if GetHistory::from_bytes(query).is_ok() {
+            return page(recipient(Some(7), false));
+        }
+        if GetFullUser::from_bytes(query).is_ok() {
+            return full(77, recipient(Some(7), false), Some(7), false);
+        }
+        if SaveFilePart::from_bytes(query).is_ok() {
+            parts.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Ok(req) = SendMultiMedia::from_bytes(query) {
+            assert_eq!(req.allow_paid_stars, Some(14));
+            assert!(matches!(req.peer,enums::InputPeer::User(u) if u.user_id == 77));
+            assert_eq!(req.multi_media.len(), 2);
+            assert_eq!(req.multi_media[0].message, "caption");
+            assert_ne!(req.multi_media[0].random_id, req.multi_media[1].random_id);
+            let n = sends.fetch_add(1, Ordering::SeqCst);
+            assert!(n < 2, "no replay");
+            return album_ids(req.multi_media.iter().take(n + 1).map(|m| m.random_id));
+        }
+        super::album_composer::album_upload(query, &mut photo)
+    });
+    let first = paid_photos(&mut app);
+    assert_eq!(first.amount().as_deref(), Some("14 Stars"));
+    assert_eq!(first.count, 2);
+    assert!(!app.client.snapshot_ref().album_composer.sending);
+    app.client
+        .dispatch(ClientCommand::CancelAlbumPayment(first.id));
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(first.id));
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().album_composer.sending);
+    app.client.dispatch(ClientCommand::SendAlbum);
+    app.client.tick();
+    let review = app
+        .client
+        .snapshot_ref()
+        .album_composer
+        .payment
+        .as_ref()
+        .expect("review")
+        .id;
+    let item_id = app.client.snapshot_ref().album_composer.items[0].id;
+    app.client.dispatch(ClientCommand::UpdateAlbumItemCaption {
+        item_id,
+        caption: "**caption**".into(),
+    });
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(review));
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().album_composer.sending);
+    for attempt in 0..2 {
+        app.client.dispatch(ClientCommand::SendAlbum);
+        app.client.tick();
+        let id = app
+            .client
+            .snapshot_ref()
+            .album_composer
+            .payment
+            .as_ref()
+            .expect("new review")
+            .id;
+        assert_ne!(id, review);
+        assert_eq!(uploads.load(Ordering::SeqCst), 2 * attempt);
+        app.client.dispatch(ClientCommand::ConfirmAlbumPayment(id));
+        app.client.dispatch(ClientCommand::ConfirmAlbumPayment(id));
+        app.client.tick();
+        assert!(app.client.snapshot_ref().album_composer.sending);
+        assert!(app.tick_until(|c| !c.snapshot_ref().album_composer.sending));
+        let state = &app.client.snapshot_ref().album_composer;
+        assert!(state.payment.is_none());
+        if attempt == 0 {
+            assert_eq!(state.items.len(), 2);
+            assert!(
+                state
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("confirm every item"))
+            );
+        } else {
+            assert!(state.items.is_empty());
+            assert!(state.chat.is_none());
+        }
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+fn review_photos(app: &mut SignedIn) -> crangram_client::AlbumPayment {
+    app.client.dispatch(ClientCommand::SendAlbum);
+    app.client.tick();
+    app.client
+        .snapshot_ref()
+        .album_composer
+        .payment
+        .clone()
+        .expect("new media approval")
+}
+
+#[test]
+fn paid_single_photo_rechecks_the_recipient_price_during_upload_and_on_rejection() {
+    use crangram_tl::api::functions::messages::{SendMedia, SendMultiMedia};
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let sends = Arc::clone(&attempts);
+    let mut prices = [7, 11, 13].into_iter();
+    let mut photo = 200;
+    let mut app = SignedIn::new(move |query| {
+        if GetHistory::from_bytes(query).is_ok() {
+            return page(recipient(Some(7), false));
+        }
+        if GetFullUser::from_bytes(query).is_ok() {
+            let price = prices.next().expect("requested refresh only");
+            return full(77, recipient(Some(7), false), Some(price), false);
+        }
+        assert!(SendMultiMedia::from_bytes(query).is_err());
+        if let Ok(req) = SendMedia::from_bytes(query) {
+            assert_eq!(req.message, "one photo");
+            assert!(matches!(req.peer,enums::InputPeer::User(u) if u.user_id==77));
+            assert!(req.silent);
+            let n = sends.fetch_add(1, Ordering::SeqCst);
+            assert!(n < 2, "no replay");
+            if n == 0 {
+                assert_eq!(req.allow_paid_stars, Some(11));
+                return Reply::Error(403, "ALLOW_PAYMENT_REQUIRED_13".into());
+            }
+            assert_eq!(req.allow_paid_stars, Some(13));
+            return album_ids(std::iter::once(req.random_id));
+        }
+        super::album_composer::album_upload(query, &mut photo)
+    });
+    let first = paid_photos(&mut app);
+    let [a, b] = app.client.snapshot_ref().album_composer.items.as_slice() else {
+        panic!("two photos")
+    };
+    let (keep, remove) = (a.id, b.id);
+    app.client
+        .dispatch(ClientCommand::RemoveAlbumItem { item_id: remove });
+    app.client.dispatch(ClientCommand::UpdateAlbumItemCaption {
+        item_id: keep,
+        caption: "one photo".into(),
+    });
+    app.client.dispatch(ClientCommand::SetAlbumSendSilence(
+        crangram_client::AlbumSendSilence::Silent,
+    ));
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(first.id));
+    let next = review_photos(&mut app);
+    assert_eq!(next.total(), Some(7));
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(next.id));
+    app.client
+        .dispatch(ClientCommand::RefreshContactPolicy(CHAT));
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().active_contact_policy == ContactPolicy::Stars(11)
+            && c.snapshot_ref().album_composer.error.is_some()
+    ));
+    assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    let changed = review_photos(&mut app);
+    assert_eq!(changed.total(), Some(11));
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(changed.id));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_contact_policy == ContactPolicy::Stars(13)));
+    assert_eq!(app.client.snapshot_ref().album_composer.items.len(), 1);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(changed.id));
+    let last = review_photos(&mut app);
+    assert_eq!(last.total(), Some(13));
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(last.id));
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn an_overflowing_album_price_cannot_authorize_an_upload() {
+    let mut app = SignedIn::new(|query| {
+        if GetHistory::from_bytes(query).is_ok() {
+            return page(recipient(Some(i64::MAX), false));
+        }
+        if GetFullUser::from_bytes(query).is_ok() {
+            return full(77, recipient(Some(i64::MAX), false), Some(i64::MAX), false);
+        }
+        assert!(crangram_tl::api::functions::upload::SaveFilePart::from_bytes(query).is_err());
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().private_text.quote.is_some()));
+    app.client
+        .dispatch(ClientCommand::OpenAlbumComposer { chat: CHAT });
+    super::album_composer::submit_photos(&mut app, CHAT);
+    app.client.tick();
+    let state = &app.client.snapshot_ref().album_composer;
+    assert!(state.error.is_some());
+    assert!(state.payment.is_none() && !state.sending);
+    assert_eq!(state.items.len(), 2);
+}

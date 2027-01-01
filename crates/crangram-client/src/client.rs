@@ -4617,6 +4617,8 @@ impl TelegramClient {
             ClientCommand::SetAlbumEffect { chat, effect_id } => {
                 album_composer::set_effect(self, chat, effect_id);
             }
+            ClientCommand::ConfirmAlbumPayment(id) => album_composer::confirm(self, id),
+            ClientCommand::CancelAlbumPayment(id) => album_composer::cancel(self, id),
             ClientCommand::SendAlbum => {
                 album_composer::send_album(self);
             }

@@ -389,3 +389,103 @@ fn the_attachment_tray_and_album_banner_keep_the_same_external_quote() {
     robot.wait_for_motion();
     assert_eq!(*sent.borrow(), [reply.clone(), reply]);
 }
+
+fn paid_chat() -> crangram_client::AppSnapshot {
+    let mut snap = conversation();
+    snap.active_contact_policy = crangram_client::ContactPolicy::Stars(7);
+    snap.private_text.quote = Some(crangram_client::PrivateTextQuote {
+        sender: crangram_client::ChatId::User(5),
+        recipient: CHAT,
+        stars: std::num::NonZeroU64::new(7).expect("price"),
+        revision: 19,
+    });
+    snap
+}
+
+#[test]
+fn a_paid_chat_opens_the_photo_picker_sheet_without_spending_or_losing_text() {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(paid_chat(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(330, 660);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("private-media-attach").click());
+    robot.wait_for_motion();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c,ClientCommand::ComposeAlbum {target,..} if target.chat==CHAT))
+    );
+    assert!(!sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::SendAlbum | ClientCommand::ConfirmPrivateText { .. }
+    )));
+}
+
+#[test]
+fn a_paid_album_shows_the_total_and_names_before_any_confirmation() {
+    let mut snap = paid_chat();
+    snap.album_composer = album().album_composer;
+    let quote = snap.private_text.quote.expect("price");
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("Review cost (2)").assert_exists();
+    assert!(robot.find_by_tag("album-composer-send").click());
+    robot.wait_for_motion();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::SendAlbum))
+    );
+    for id in [34, 35] {
+        snap.album_composer.payment = Some(crangram_client::AlbumPayment {
+            id,
+            quote,
+            recipient: "Chat".into(),
+            count: 2,
+        });
+        updates.set(snap.clone());
+        robot.wait_for_motion();
+        robot
+            .find_by_text("Send to Chat for 14 Stars?")
+            .assert_exists();
+        robot
+            .find_by_text("2 items at 7 Stars each\none.jpg\ntwo.mp4")
+            .assert_exists();
+        assert!(!robot.find_by_tag("album-composer-send").exists());
+        if id == 34 {
+            assert!(robot.find_by_tag("paid-text-cancel").click());
+            robot.wait_for_motion();
+            assert!(
+                sent.borrow()
+                    .iter()
+                    .any(|c| matches!(c, ClientCommand::CancelAlbumPayment(34)))
+            );
+            assert!(
+                !sent
+                    .borrow()
+                    .iter()
+                    .any(|c| matches!(c, ClientCommand::ConfirmAlbumPayment(_)))
+            );
+            snap.album_composer.payment = None;
+            updates.set(snap.clone());
+            robot.wait_for_motion();
+            assert!(robot.find_by_tag("album-composer-send").click());
+            robot.wait_for_motion();
+        } else {
+            assert!(robot.find_by_tag("paid-text-confirm").click());
+            robot.wait_for_motion();
+            assert!(
+                sent.borrow()
+                    .iter()
+                    .any(|c| matches!(c, ClientCommand::ConfirmAlbumPayment(35)))
+            );
+        }
+    }
+}

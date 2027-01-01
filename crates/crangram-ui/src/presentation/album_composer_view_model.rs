@@ -83,6 +83,16 @@ impl AlbumComposerViewModel {
         self.telegram.dispatch(ClientCommand::SendAlbum);
     }
 
+    pub(crate) fn on_confirm_payment(&self, id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmAlbumPayment(id));
+    }
+
+    pub(crate) fn on_cancel_payment(&self, id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::CancelAlbumPayment(id));
+    }
+
     pub(crate) fn on_close(&self) {
         self.telegram.dispatch(ClientCommand::CloseAlbumComposer);
     }
