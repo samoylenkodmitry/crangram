@@ -17,9 +17,9 @@ use std::{
 
 use crangram_client::{ClientCommand, decode_png};
 use cranpose_services::{
-    Camera, CameraError, CameraFrame, CameraLens, CameraLenses, CameraState, FrameFormat,
-    LensFacing, clear_platform_camera, publish_camera_frame, publish_camera_lenses,
-    publish_camera_state, set_platform_camera,
+    AudioFocus, Camera, CameraError, CameraFrame, CameraLens, CameraLenses, CameraState,
+    FrameFormat, LensFacing, clear_platform_camera, publish_audio_focus, publish_camera_frame,
+    publish_camera_lenses, publish_camera_state, set_platform_camera,
 };
 use support::{CHAT, conversation, render};
 
@@ -166,6 +166,19 @@ fn in_chat_round_video_recorder_flips_camera_and_sends_square_h264_mp4() {
 
     publish_camera_frame(solid_rgba_camera_frame(160, 120, [40, 200, 80, 255], 2));
     robot.wait_for_motion();
+
+    // Both events can arrive before the next UI frame. Only Resume may reopen the camera.
+    let starts = cam.starts.load(Ordering::Acquire);
+    let stops = cam.stops.load(Ordering::Acquire);
+    publish_audio_focus(AudioFocus::LostTransient);
+    publish_audio_focus(AudioFocus::Gained);
+    robot.wait_for_motion();
+    robot.find_by_text("Resume").assert_exists();
+    assert!(cam.stops.load(Ordering::Acquire) > stops);
+    assert_eq!(cam.starts.load(Ordering::Acquire), starts);
+    assert!(robot.find_by_tag("round-video-pause-btn").click());
+    robot.wait_for_motion();
+    assert!(cam.starts.load(Ordering::Acquire) > starts);
 
     // Send encodes square H.264 MP4 off the UI thread and dispatches SendRoundVideo.
     assert!(robot.find_by_tag("round-video-send-btn").click());

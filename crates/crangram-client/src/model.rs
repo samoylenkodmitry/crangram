@@ -3207,7 +3207,7 @@ pub enum ClientCommand {
         /// Round video note bytes and metadata.
         video: Box<crate::RoundVideoUpload>,
     },
-    /// Routes a platform audio focus change to voice note playback.
+    /// Routes audio focus changes to voice capture, preview and playback.
     VoiceAudioFocus(cranpose_services::AudioFocus),
     /// Toggles playback of a voice note message.
     ToggleVoicePlayback {
