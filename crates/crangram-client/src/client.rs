@@ -1313,10 +1313,7 @@ pub(crate) enum PendingRpc {
         chat: Option<ChatId>,
     },
     JoinGroupCall {
-        call_id: i64,
-        mode: crate::GroupCallJoinMode,
-        self_source: i32,
-        muted: crate::JoinMutedPolicy,
+        seq: u64,
     },
     LeaveGroupCall {
         call_id: i64,
@@ -1355,7 +1352,7 @@ pub(crate) enum PendingRpc {
         call_id: i64,
         action: crate::ScheduledReminderAction,
     },
-    GetGroupCallStreamChannels {
+    Broadcast {
         id: u64,
     },
     SendGroupCallMessage {
@@ -1737,6 +1734,7 @@ pub struct TelegramClient {
     pub(crate) group_call: crate::GroupCallState,
     pub(crate) group_call_seq: u64,
     broadcast: broadcast::Discovery,
+    group_connection: Option<group_calls::connection::Connection>,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) next_call_ui_id: u64,
@@ -2221,6 +2219,7 @@ impl TelegramClient {
             group_call: crate::GroupCallState::default(),
             group_call_seq: 0,
             broadcast: broadcast::Discovery::default(),
+            group_connection: None,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
             next_call_ui_id: 1,
@@ -3124,7 +3123,7 @@ impl TelegramClient {
                 group_calls::handle_load_room(self, chat, call_ref);
             }
             ClientCommand::JoinGroupCall { mode, invite_hash } => {
-                group_calls::handle_join_room(self, mode, invite_hash);
+                group_calls::connection::join(self, mode, invite_hash);
             }
             ClientCommand::LeaveGroupCall => group_calls::handle_leave_room(self),
             ClientCommand::DiscardGroupCall => group_calls::handle_discard_room(self),
@@ -3153,6 +3152,10 @@ impl TelegramClient {
             ClientCommand::LoadGroupCallStreamChannels => {
                 broadcast::refresh(self);
             }
+            ClientCommand::WatchBroadcast(call) => broadcast::play(self, call),
+            ClientCommand::BroadcastPartEnded(id) => broadcast::advance(self, id),
+            ClientCommand::RetryBroadcastPart(id) => broadcast::retry(self, id),
+            ClientCommand::StopBroadcast(generation) => broadcast::stop(self, generation),
             ClientCommand::SeekGroupCallReplay(ts) => {
                 group_calls::handle_seek_replay(self, ts);
             }
@@ -6224,21 +6227,8 @@ impl TelegramClient {
             PendingRpc::GetGroupCall { seq, chat } => {
                 group_calls::on_load_room_result(self, seq, chat, body);
             }
-            PendingRpc::JoinGroupCall {
-                call_id,
-                mode,
-                self_source,
-                muted,
-            } => {
-                group_calls::on_join_room_result(
-                    self,
-                    call_id,
-                    mode,
-                    self_source,
-                    muted,
-                    body,
-                    now_ms,
-                );
+            PendingRpc::JoinGroupCall { seq } => {
+                group_calls::connection::joined(self, seq, body, now_ms);
             }
             PendingRpc::LeaveGroupCall { call_id } => {
                 group_calls::on_leave_room_result(self, call_id, body, now_ms);
@@ -6276,7 +6266,7 @@ impl TelegramClient {
                     self, call_id, action, body, now_ms,
                 );
             }
-            PendingRpc::GetGroupCallStreamChannels { id } => {
+            PendingRpc::Broadcast { id } => {
                 broadcast::receive(self, id, body);
             }
             PendingRpc::SendGroupCallMessage { call_id } => {
@@ -7206,16 +7196,19 @@ impl TelegramClient {
                 call_history::on_save_call_debug_error(self, call_id, &error);
                 return;
             }
-            PendingRpc::GetGroupCallStreamChannels { id } => {
-                broadcast::fail(self, id, format_rpc_error(&error));
+            PendingRpc::Broadcast { id } => {
+                broadcast::rpc_error(self, id, &error);
                 return;
             }
             PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {
                 group_calls::on_sequenced_group_call_error(self, seq, &error);
                 return;
             }
+            PendingRpc::JoinGroupCall { seq } => {
+                group_calls::connection::rejected(self, seq, &error);
+                return;
+            }
             PendingRpc::CreateGroupCall { .. }
-            | PendingRpc::JoinGroupCall { .. }
             | PendingRpc::LeaveGroupCall { .. }
             | PendingRpc::DiscardGroupCall { .. }
             | PendingRpc::GetGroupCallParticipants { .. }

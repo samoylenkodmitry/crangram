@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **783 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **788 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 621 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 626 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -259,7 +259,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Recognize Saved Messages in recent searches | Tested | The account keeps its Saved Messages label after a status change. The list and recent searches use a dedicated icon. | [Client](crates/crangram-client/tests/transfers/saved_chat.rs) · [Search](crates/crangram-ui/tests/top_peers.rs) |
+| Recognize Saved Messages in recent searches | Tested | The account keeps its Saved Messages label after a status change. The list and recent searches use a dedicated icon. A separate [search change](crates/crangram-client/src/client/global_search.rs) matches the signed-in account before its history loads. The Samsung check found the missing result in 0.1.19. A device check of the fix remains open. | [Client](crates/crangram-client/tests/transfers/saved_chat.rs) · [Search](crates/crangram-ui/tests/top_peers.rs) |
 | Search local and remote contacts | Tested | The directory ignores late results and avoids duplicates. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Search by handle | Tested | A local username match works before remote completion. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Find public chats outside the chat list | Tested | Global search combines local matches with [Telegram directory](https://core.telegram.org/method/contacts.search) results. A channel or bot can open even if the message search returns nothing. Only a selection enters recent searches. | [UI](crates/crangram-ui/tests/directory_search.rs) · [Client](crates/crangram-client/tests/transfers/global_search.rs) |
@@ -908,7 +908,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Calls and live broadcasts
 
 <details>
-<summary>22 checks · C01–C03 C05</summary>
+<summary>26 checks · C01–C03 C05</summary>
 
 [Calls](https://core.telegram.org/api/calls) · [Group calls](https://core.telegram.org/api/group-calls) · [Group call verification](https://core.telegram.org/api/end-to-end/group-calls) · [Conference links](https://telegram.org/blog/group-calls-made-easy)
 
@@ -932,7 +932,11 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Find the [broadcast data center](https://core.telegram.org/api/group-calls) | Tested | The room uses the stream address from Telegram. The offline test observes the connection to a different data center. A missing route prevents a request to the home connection. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Refresh a broadcast after it starts | Tested | Refresh asks for new room details if the stream has no route yet. A late error from a previous visit leaves the current request intact. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Select a replay position | Tested | The viewer shows the time behind live. Back and Forward move from the selected position. Go live clears the selection. These tests cover the controls and room state. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
-| Join a live broadcast or replay | Partial | The room supports discovery and replay selection. Streaming media and synchronized playback remain open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Refresh a room with large text | Tested | The recording label and Refresh wrap onto separate lines at 320 points with 130% text. The room hides the reload action during playback so a refresh cannot discard the stream. | [UI](crates/crangram-ui/tests/group_calls.rs) |
+| Start and stop watching a broadcast | Tested | A joined viewer can start video in a room with a stream address. Stop applies to that visit. The UI test checks the commands. | [UI](crates/crangram-ui/tests/group_calls.rs) |
+| Load the next [combined audio and video segment](https://core.telegram.org/api/group-calls) | Tested | The client reads the stream header and queues one part ahead. A seek discards the old queue. The test checks the requested timestamps and the exact MP4 bytes. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Retry a segment before publication | Tested | The view model retries the same timestamp after the stream delay. A stopped player ignores the old retry. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Join a live broadcast or replay | Partial | The [join handler](crates/crangram-client/src/client/group_calls/connection.rs) reads the viewer’s media mode. The [player](crates/crangram-client/src/client/broadcast.rs) requests a new join for a lost stream and retries the missing part. Live authorization, reconnection and audio sync need device checks. Separate participant streams remain open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Comment during a live stream | Tested | Live stream comment overlay sends free comments (`phone.sendGroupCallMessage` without paid stars), supports admin deletion and renders remote paid highlights read-only. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Stream from an external broadcasting app | Tested | RTMP broadcast setup (`phone.getGroupCallStreamRtmpUrl`) masks the stream key by default, copies without revealing, supports explicit reveal/hide and rotates revoked keys. | [Client](crates/crangram-client/tests/transfers/parity_wave3b.rs) · [UI](crates/crangram-ui/tests/parity_wave3b.rs) |
 | Read group call history in chat | Tested | A service message identifies voice and video calls. Ended calls can show a duration. | [Client](crates/crangram-client/tests/media_playback.rs) |
@@ -1123,7 +1127,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>89 checks · E01–E03</summary>
+<summary>90 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1148,6 +1152,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Retry a product photo | Tested | The client rejects incomplete parts and changed sizes. Retry starts from the first byte. A late response cannot replace the picture on an edited invoice. | [Photo transfers](crates/crangram-client/tests/transfers/invoice_photos.rs) |
 | Receive protected media on an older invoice | Tested | A [delivery update](https://core.telegram.org/constructor/updateMessageExtendedMedia) replaces the locked preview on the matching invoice. The protected viewer opens the original. The purchase button disappears. | [Delivery](crates/crangram-client/tests/transfers/invoice_photos.rs) |
 | Review an unpaid invoice | Tested | Review order requests the [payment form](https://core.telegram.org/method/payments.getPaymentForm) for the selected message. The dialog identifies test orders and recurring payments. | [Client](crates/crangram-client/tests/transfers/checkout.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Identify the payment provider before sharing details | Tested | The review matches the [provider ID](https://core.telegram.org/constructor/payments.paymentForm) to a bot in the form. A missing or flagged identity leaves the contact warning in place. The provider URL and saved cards stay out of the review. | [Client](crates/crangram-client/tests/transfers/checkout.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Check item prices and discounts | Tested | The client checks the sum of signed line items against the original currency and amount. A changed price requires a new review. | [Invoice checks](crates/crangram-client/tests/transfers/checkout.rs) |
 | Review details before sharing | Tested | The form names the merchant. The buyer can edit the fields before sending. The [validation request](https://core.telegram.org/method/payments.validateRequestedInfo) includes only requested fields and disables saving. | [Consent](crates/crangram-ui/tests/bot_interactions.rs) · [Request](crates/crangram-client/tests/transfers/checkout.rs) |
 | Compare delivery options | Tested | The buyer selects a shipping option and sees the updated total. Editing the details invalidates the quote. Duplicate option IDs and overflowing totals fail validation. | [Options](crates/crangram-client/tests/transfers/checkout.rs) · [Selection](crates/crangram-ui/tests/bot_interactions.rs) |
@@ -1383,19 +1388,14 @@ update-desktop-database "$HOME/.local/share/applications"
 
 ## Tooling
 
-The comparison tests check area totals, status counts and local evidence links. They also compare the inventory totals with the Telegram schema and source code. The second command lists direct API references and unmatched methods.
+The source checks inspect locked manifests, formatting and architecture rules. They skip builds and tests. The inventory command lists direct API references and unmatched methods.
 
 ```sh
-python3 -m unittest discover -s scripts/ci -p test_parity_table.py
+just precommit
 python3 scripts/telegram_methods.py --details
 ```
 
-```sh
-just fmt-check
-just ast-grep
-just clippy
-just check-targets
-```
+The development build command targets one app artifact and stops after one minute. It uses Cargo's existing cache. A cold build can exceed that limit. Agents should use the installed app when possible. `just build` targets the desktop binary. `just build android` targets the ARM64 shared library with a configured Android toolchain.
 
 The [iOS launch test](platform/ios/tests/CranGramLaunchTests.swift) opens a simulator build on a new device. It checks the sign-in screen after a cold start and after a return from the Home Screen. It uses the XCTest runner from the pinned Cranpose checkout. It requires Xcode with an installed iOS simulator runtime.
 

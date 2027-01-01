@@ -46,6 +46,17 @@ pub enum GroupCallJoinMode {
     ListenerViewer,
 }
 
+/// Media path selected for this participant by the main connection update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupCallMediaMode {
+    /// Interactive audio and video.
+    WebRtc,
+    /// Telegram sends individual participant streams.
+    ParticipantStreams,
+    /// Telegram sends one combined program.
+    Rtmp,
+}
+
 /// Host or self moderation action applied to a participant (`phone.editGroupCallParticipant`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupCallParticipantAction {
@@ -300,6 +311,8 @@ pub struct ActiveGroupCall {
     pub joined: bool,
     /// Mode used when joining (`Speaker` vs `ListenerViewer`).
     pub join_mode: GroupCallJoinMode,
+    /// Selected by the server for the joined session, independent of host settings.
+    pub media_mode: Option<GroupCallMediaMode>,
     /// Local WebRTC source ID used for `leaveGroupCall`.
     pub self_source: i32,
     /// Whether local microphone is currently muted.
@@ -347,13 +360,41 @@ pub struct ActiveGroupCall {
 }
 
 impl ActiveGroupCall {
+    /// Whether a joined viewer can start playback from this room.
+    #[must_use]
+    pub fn can_watch_broadcast(&self) -> bool {
+        self.joined
+            && self.schedule_date.is_none()
+            && self.media_mode == Some(GroupCallMediaMode::Rtmp)
+            && self.stream_dc_id.is_some()
+            && self.live_edge_ms().is_some()
+    }
+
+    /// Whether stream discovery or replay applies to this connection.
+    #[must_use]
+    pub fn has_broadcast_timeline(&self) -> bool {
+        match self.media_mode {
+            Some(GroupCallMediaMode::Rtmp) => true,
+            Some(GroupCallMediaMode::ParticipantStreams | GroupCallMediaMode::WebRtc) => false,
+            None => {
+                self.kind == GroupCallKind::LiveStream
+                    || self.rtmp_stream
+                    || !self.stream_channels.is_empty()
+            }
+        }
+    }
+
     /// End of the available broadcast. Telegram uses channel 1 for unified RTMP.
     /// Other broadcasts may advertise multiple video sources.
     #[must_use]
     pub fn live_edge_ms(&self) -> Option<i64> {
+        if !self.has_broadcast_timeline() {
+            return None;
+        }
+        let unified = self.media_mode == Some(GroupCallMediaMode::Rtmp) || self.rtmp_stream;
         self.stream_channels
             .iter()
-            .filter(|ch| !self.rtmp_stream || ch.channel == 1)
+            .filter(|ch| !unified || ch.channel == 1)
             .map(|ch| ch.last_timestamp_ms)
             .filter(|at| *at > 0)
             .max()
@@ -365,6 +406,49 @@ impl ActiveGroupCall {
         let end = self.live_edge_ms()?;
         requested.filter(|at| (0..end).contains(at))
     }
+}
+
+/// A media part in a combined Telegram RTMP broadcast.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BroadcastPart {
+    /// Unique request ID. Stale player events must not consume another part.
+    pub id: u64,
+    /// Segment start on the Telegram media clock.
+    pub at_ms: i64,
+    /// Container type passed to the Cranpose player.
+    pub mime: &'static str,
+    /// Rotation from Telegram's stream event.
+    pub rotation: i32,
+    /// The combined audio and video without the Telegram envelope.
+    pub media: crate::SharedBytes,
+}
+
+/// A stream segment that the publisher has not made available yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BroadcastRetry {
+    /// Request whose retry is still valid.
+    pub request_id: u64,
+    /// Original position on the publisher's clock.
+    pub at_ms: i64,
+}
+
+impl BroadcastRetry {
+    /// Telegram specifies this delay for stream chunks, independently of normal RPC limits.
+    /// See <https://core.telegram.org/api/group-calls>.
+    pub const DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+}
+
+/// At most one part can wait ahead of the player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BroadcastPlayback {
+    /// A seek creates a new playback session.
+    pub generation: u64,
+    /// Pending retry for this playback only.
+    pub retry: Option<BroadcastRetry>,
+    /// Current part or a pending first load.
+    pub current: Option<BroadcastPart>,
+    /// Part to play after the current one.
+    pub next: Option<BroadcastPart>,
 }
 
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).
@@ -386,6 +470,8 @@ pub struct GroupCallState {
     pub participants_loading: bool,
     /// Whether `phone.getGroupCallStreamChannels` is in flight.
     pub stream_channels_loading: bool,
+    /// Playback only starts after an explicit request in a joined broadcast.
+    pub broadcast: Option<BroadcastPlayback>,
     /// Latest validation or RPC error message.
     pub error: Option<String>,
     /// Latest confirmed status message.

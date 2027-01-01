@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 description = "Pure-Rust Telegram VoIP engine (signaling, reflector UDP, Opus via opus-pure, DSP)"
 
+[lib]
+test = false
+doctest = false
+
 [lints]
 workspace = true
 

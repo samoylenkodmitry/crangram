@@ -1,14 +1,16 @@
 //! Stream discovery uses the data center of the broadcast. A reply belongs
 //! to one room visit, even when the person leaves and reopens the same call.
 
+mod segment;
+
 use crangram_tl::{
     TlDeserialize,
-    api::{functions, types},
+    api::{enums, functions, types},
 };
 
 use super::{
     PendingRpc, TelegramClient,
-    group_calls::input_group_call,
+    group_calls::{connection, input_group_call},
     tracked_rpc,
     transfers::{self, MediaDcAuth, MediaRpcKind},
 };
@@ -18,6 +20,14 @@ use crate::{DirtySlices, GroupCallRef, GroupCallStreamChannelView};
 pub(super) struct Discovery {
     sequence: u64,
     request: Option<Request>,
+    // A successful media part earns the next recovery attempt.
+    recovery: Option<Recovery>,
+}
+
+#[derive(Clone, Copy)]
+enum Recovery {
+    Rejoin(i64),
+    Resync,
 }
 
 #[derive(Clone, Copy)]
@@ -25,17 +35,70 @@ struct Request {
     call: GroupCallRef,
     dc: i16,
     id: u64,
+    kind: Fetch,
+}
+
+#[derive(Clone, Copy)]
+enum Fetch {
+    Channels,
+    Media(i64),
 }
 
 pub(super) fn cancel(c: &mut TelegramClient) {
+    connection::cancel_pending(c);
+    c.group_call.broadcast = None;
+    c.broadcast.recovery = None;
     c.broadcast.request = None;
     c.group_call.stream_channels_loading = false;
 }
 
+pub(super) fn route_changed(c: &mut TelegramClient) {
+    c.broadcast.request = None;
+    c.group_call.stream_channels_loading = false;
+    if connection::joining(c) {
+        // The join handler discovers channels once the whole update batch is applied.
+        return;
+    }
+    let available = c
+        .group_call
+        .room
+        .as_ref()
+        .is_some_and(|r| r.stream_dc_id.is_some() && r.has_broadcast_timeline());
+    if !available || !c.group_call.open {
+        cancel(c);
+    } else if c.group_call.broadcast.is_some() {
+        resync(
+            c,
+            "The broadcast changed servers. Refresh the stream.".into(),
+        );
+    } else {
+        load(c);
+    }
+}
+
+pub(super) fn discover_joined(c: &mut TelegramClient) {
+    // Pre-join channel replies may carry a different clock or a denied route.
+    c.broadcast.request = None;
+    c.group_call.stream_channels_loading = false;
+    c.group_call.error = None;
+    let Some(room) = &mut c.group_call.room else {
+        return;
+    };
+    if room.stream_dc_id.is_some() {
+        load(c);
+    } else {
+        let (chat, call) = (room.chat, room.call_ref);
+        super::group_calls::handle_load_room(c, chat, call);
+    }
+}
+
 pub(super) fn refresh(c: &mut TelegramClient) {
-    if c.group_call.open
+    if c.group_call.broadcast.is_none()
+        && c.group_call.open
         && !c.group_call.loading
+        && !c.group_call.busy
         && let Some(room) = &c.group_call.room
+        && room.has_broadcast_timeline()
     {
         if room.stream_dc_id.is_none() {
             super::group_calls::handle_load_room(c, room.chat, room.call_ref);
@@ -49,7 +112,11 @@ pub(super) fn load(c: &mut TelegramClient) {
     let Some(room) = c.group_call.room.as_ref() else {
         return;
     };
-    if !c.group_call.open || c.group_call.loading || c.group_call.stream_channels_loading {
+    if !c.group_call.open
+        || c.group_call.loading
+        || c.group_call.stream_channels_loading
+        || connection::joining(c)
+    {
         return;
     }
     let Some(dc) = room.stream_dc_id else {
@@ -58,27 +125,113 @@ pub(super) fn load(c: &mut TelegramClient) {
         c.mark_dirty_slices(DirtySlices::CALL);
         return;
     };
+    start(c, room.call_ref, dc, Fetch::Channels);
+}
+
+pub(super) fn stop(c: &mut TelegramClient, generation: u64) {
+    if c.group_call
+        .broadcast
+        .as_ref()
+        .is_some_and(|p| p.generation == generation)
+    {
+        cancel(c);
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
+}
+
+fn playback_start(room: &crate::ActiveGroupCall, edge: i64) -> i64 {
+    // Telegram's stream clock has one-second segments and a two-segment live buffer.
+    let target = room
+        .replay_timestamp_ms
+        .unwrap_or_else(|| edge.saturating_sub(2 * segment::DURATION_MS));
+    target.max(0) / segment::DURATION_MS * segment::DURATION_MS
+}
+
+pub(super) fn play(c: &mut TelegramClient, call: GroupCallRef) {
+    let Some(room) = c
+        .group_call
+        .room
+        .as_ref()
+        .filter(|room| room.call_ref == call)
+    else {
+        return;
+    };
+    if !room.can_watch_broadcast()
+        || c.group_call.busy
+        || !c.group_call.open
+        || c.group_call.loading
+        || c.broadcast.request.is_some()
+        || c.group_call.broadcast.is_some()
+    {
+        return;
+    }
+    let (Some(edge), Some(dc)) = (room.live_edge_ms(), room.stream_dc_id) else {
+        return;
+    };
+    let at = playback_start(room, edge);
+    c.group_call.broadcast = Some(crate::BroadcastPlayback {
+        generation: c.broadcast.sequence.wrapping_add(1),
+        retry: None,
+        current: None,
+        next: None,
+    });
+    start(c, call, dc, Fetch::Media(at));
+}
+
+pub(super) fn advance(c: &mut TelegramClient, id: u64) {
+    let Some(state) = &mut c.group_call.broadcast else {
+        return;
+    };
+    if !state.current.as_ref().is_some_and(|part| part.id == id) {
+        return;
+    }
+    state.current = state.next.take();
+    c.mark_dirty_slices(DirtySlices::CALL);
+    buffer(c);
+}
+
+fn buffer(c: &mut TelegramClient) {
+    let Some(room) = &mut c.group_call.room else {
+        return;
+    };
+    let Some(state) = &c.group_call.broadcast else {
+        return;
+    };
+    let (Some(part), Some(dc)) = (&state.current, room.stream_dc_id) else {
+        return;
+    };
+    let Some(next) = part.at_ms.checked_add(segment::DURATION_MS) else {
+        cancel(c);
+        return;
+    };
+    if let Some(channel) = room.stream_channels.iter_mut().find(|ch| ch.channel == 1) {
+        // A decoded part proves a lower bound for the edge, even after discovery.
+        channel.last_timestamp_ms = channel.last_timestamp_ms.max(next);
+    }
+    if room.replay_timestamp_ms.is_some() {
+        room.replay_timestamp_ms = Some(part.at_ms);
+    }
+    if state.next.is_none()
+        && state.retry.is_none()
+        && c.broadcast.request.is_none()
+        && c.broadcast.recovery.is_none()
+    {
+        let call = room.call_ref;
+        start(c, call, dc, Fetch::Media(next));
+    }
+}
+
+fn start(c: &mut TelegramClient, call: GroupCallRef, dc: i16, kind: Fetch) {
     let id = c.broadcast.sequence.wrapping_add(1);
     c.broadcast.sequence = id;
-    let call = room.call_ref;
-    c.broadcast.request = Some(Request { call, dc, id });
-    c.group_call.stream_channels_loading = true;
+    c.broadcast.request = Some(Request { call, dc, id, kind });
+    c.group_call.stream_channels_loading = matches!(kind, Fetch::Channels);
     c.group_call.error = None;
     c.mark_dirty_slices(DirtySlices::CALL);
     if !c.link.is_ready() {
         fail(c, id, "Reconnect to load the broadcast.".into());
     } else if dc == c.session.home_dc.bare_id() {
-        let req = functions::phone::GetGroupCallStreamChannels {
-            call: input_group_call(call),
-        };
-        if let Err(reason) = tracked_rpc(
-            &mut c.link,
-            &mut c.pending_rpcs,
-            &req,
-            PendingRpc::GetGroupCallStreamChannels { id },
-        ) {
-            fail(c, id, reason);
-        }
+        media_ready(c, dc);
     } else {
         if crangram_mtproto::dc_endpoint(c.session.env, crangram_mtproto::DcId(dc)).is_none() {
             fail(c, id, "The broadcast data center is unavailable.".into());
@@ -93,20 +246,42 @@ pub(super) fn media_ready(c: &mut TelegramClient, dc: i16) {
     let Some(request) = c.broadcast.request.filter(|req| req.dc == dc) else {
         return;
     };
+    match request.kind {
+        Fetch::Media(at) => send(c, request, &segment::request(request.call, at)),
+        Fetch::Channels => send(
+            c,
+            request,
+            &functions::phone::GetGroupCallStreamChannels {
+                call: input_group_call(request.call),
+            },
+        ),
+    }
+}
+
+fn send(c: &mut TelegramClient, request: Request, req: &impl crangram_tl::TlFunction) {
+    let Request { dc, id, .. } = request;
+    if dc == c.session.home_dc.bare_id() {
+        if let Err(reason) = tracked_rpc(
+            &mut c.link,
+            &mut c.pending_rpcs,
+            req,
+            PendingRpc::Broadcast { id },
+        ) {
+            fail(c, id, reason);
+        }
+        return;
+    }
     let Some(entry) = c.media_links.get_mut(&dc) else {
         return;
     };
     if entry.auth != MediaDcAuth::Authorized || !entry.link.is_ready() {
         return;
     }
-    let req = functions::phone::GetGroupCallStreamChannels {
-        call: input_group_call(request.call),
-    };
-    match entry.link.send_rpc(&req) {
+    match entry.link.send_rpc(req) {
         Ok(message) => {
             entry
                 .pending_rpcs
-                .insert(message, (request.id, MediaRpcKind::StreamChannels));
+                .insert(message, (id, MediaRpcKind::Broadcast));
         }
         Err(_) => media_failed(c, dc),
     }
@@ -122,29 +297,132 @@ pub(super) fn media_failed(c: &mut TelegramClient, dc: i16) {
     }
 }
 
-fn finish(c: &mut TelegramClient, id: u64) -> bool {
-    let Some(active) = c.broadcast.request.filter(|req| req.id == id) else {
-        return false;
-    };
-    cancel(c);
+fn finish(c: &mut TelegramClient, id: u64) -> Option<Fetch> {
+    let active = c.broadcast.request.filter(|req| req.id == id)?;
+    c.broadcast.request = None;
+    c.group_call.stream_channels_loading = false;
     c.mark_dirty_slices(DirtySlices::CALL);
-    c.group_call.open
+    (c.group_call.open
         && c.group_call.room.as_ref().is_some_and(|room| {
             room.call_ref == active.call && room.stream_dc_id == Some(active.dc)
-        })
+        }))
+    .then_some(active.kind)
+}
+
+pub(super) fn rpc_error(c: &mut TelegramClient, id: u64, error: &crangram_mtproto::RpcErrorInfo) {
+    let Some(request) = c.broadcast.request.filter(|r| r.id == id) else {
+        return;
+    };
+    let Fetch::Media(at_ms) = request.kind else {
+        fail(c, id, super::format_rpc_error(error));
+        return;
+    };
+    if finish(c, id).is_none() || c.group_call.broadcast.is_none() {
+        return;
+    }
+    if error.message == "TIME_TOO_BIG" || error.flood_wait_secs().is_some() {
+        if let Some(state) = &mut c.group_call.broadcast {
+            state.retry = Some(crate::BroadcastRetry {
+                request_id: id,
+                at_ms,
+            });
+        }
+    } else if matches!(
+        error.message.as_str(),
+        "GROUPCALL_JOIN_MISSING" | "GROUPCALL_FORBIDDEN"
+    ) {
+        if c.broadcast.recovery.is_some() {
+            connection::failed(
+                c,
+                "This broadcast is unavailable. Join again to retry.".into(),
+            );
+        } else {
+            c.broadcast.recovery = Some(Recovery::Rejoin(at_ms));
+            connection::rejoin(c);
+        }
+    } else {
+        resync(c, super::format_rpc_error(error));
+    }
+}
+
+fn resync(c: &mut TelegramClient, reason: String) {
+    if c.broadcast.recovery.is_some() {
+        cancel(c);
+        c.group_call.error = Some(reason);
+        return;
+    }
+    // Telegram requires a fresh clock after a redirect or a segment RPC error.
+    if let Some(state) = &mut c.group_call.broadcast {
+        state.current = None;
+        state.next = None;
+        state.retry = None;
+        state.generation = c.broadcast.sequence.wrapping_add(1);
+        c.broadcast.recovery = Some(Recovery::Resync);
+        load(c);
+    }
+}
+
+pub(super) fn retry(c: &mut TelegramClient, id: u64) {
+    let Some(room) = &c.group_call.room else {
+        return;
+    };
+    let Some(dc) = room.stream_dc_id else { return };
+    let Some(state) = &mut c.group_call.broadcast else {
+        return;
+    };
+    let Some(retry) = state.retry.filter(|r| r.request_id == id) else {
+        return;
+    };
+    let call = room.call_ref;
+    state.retry = None;
+    start(c, call, dc, Fetch::Media(retry.at_ms));
 }
 
 pub(super) fn fail(c: &mut TelegramClient, id: u64, reason: String) {
-    if finish(c, id) {
+    if finish(c, id).is_some() {
+        cancel(c);
         c.group_call.error = Some(reason);
     }
 }
 
 pub(super) fn receive(c: &mut TelegramClient, id: u64, body: &[u8]) {
-    if !finish(c, id) {
+    let Some(kind) = finish(c, id) else { return };
+    if let Fetch::Media(at) = kind {
+        let part = match enums::upload::File::from_bytes(body) {
+            Ok(enums::upload::File::File(file)) => segment::decode(&file.bytes, id, at),
+            Ok(enums::upload::File::CdnRedirect(_)) => {
+                resync(c, "The broadcast moved. Refresh the stream.".into());
+                return;
+            }
+            Err(_) => None,
+        };
+        let Some(part) = part else {
+            cancel(c);
+            c.group_call.error =
+                Some("Could not read this broadcast segment. Refresh the stream.".into());
+            return;
+        };
+        let Some(state) = &mut c.group_call.broadcast else {
+            return;
+        };
+        c.broadcast.recovery = None;
+        let size = part.media.len() as u64;
+        if state.current.is_none() {
+            state.current = Some(part);
+        } else {
+            state.next = Some(part);
+        }
+        super::data_usage::record_bytes(
+            c,
+            crate::MediaUsageKind::Videos,
+            crate::TransferDirection::Received,
+            size,
+        );
+        buffer(c);
         return;
     }
     let Ok(resp) = types::phone::GroupCallStreamChannels::from_bytes(body) else {
+        cancel(c);
         c.group_call.error = Some("Could not read the broadcast channels. Try again.".into());
         return;
     };
@@ -162,4 +440,17 @@ pub(super) fn receive(c: &mut TelegramClient, id: u64, body: &[u8]) {
         })
         .collect();
     room.replay_timestamp_ms = room.replay_position(room.replay_timestamp_ms);
+    if let Some(recovery) = c.broadcast.recovery {
+        let (Some(edge), Some(dc)) = (room.live_edge_ms(), room.stream_dc_id) else {
+            cancel(c);
+            c.group_call.error = Some("This broadcast no longer has a live stream.".into());
+            return;
+        };
+        let at = match recovery {
+            Recovery::Rejoin(at) => at,
+            Recovery::Resync => playback_start(room, edge),
+        };
+        let call = room.call_ref;
+        start(c, call, dc, Fetch::Media(at));
+    }
 }

@@ -1,11 +1,11 @@
-use dimpl::{KeyingMaterial, SrtpProfile};
+//! Public regressions for RTP rotation, packet loss and video negotiation.
 
-use super::{RtpMarker, SrtpContext, SrtpRole, parse_rtp};
-use crate::tgcalls::{
-    H264Depacketizer, IncomingVideoRtp, RtcpFeedbackEvent, VideoRtpReorderer, VideoRxCodec,
-    build_rtcp_nack, build_rtcp_pli, build_rtcp_remb, build_rtcp_rr, h264_enc::BaselineH264Encoder,
-    parse_rtcp_feedback,
+use crangram_voip::tgcalls::{
+    BaselineH264Encoder, H264Depacketizer, IncomingVideoRtp, RtcpFeedbackEvent, RtpMarker,
+    SrtpContext, SrtpRole, UnprotectOutcome, VideoRtpReorderer, VideoRxCodec, build_rtcp_nack,
+    build_rtcp_pli, build_rtcp_remb, build_rtcp_rr, parse_rtcp_feedback, parse_rtp,
 };
+use dimpl::{KeyingMaterial, SrtpProfile};
 
 fn build_rtp_with_extension(profile: u16, ext_bytes: &[u8]) -> Vec<u8> {
     let words = ext_bytes.len().div_ceil(4);
@@ -64,7 +64,7 @@ fn srtp_cvo_and_srtcp_feedback_round_trip() {
         )
         .expect("protect_rtp_with_cvo");
     let mut scratch = Vec::new();
-    let super::UnprotectOutcome::Rtp(rtp) = server
+    let UnprotectOutcome::Rtp(rtp) = server
         .unprotect_rtp(&wire_rtp, &mut scratch)
         .expect("unprotect")
     else {
@@ -196,10 +196,10 @@ fn h264_encoder_emits_distinct_sps_for_portrait_and_landscape() {
 
 #[test]
 fn negotiate_channels_answer_strips_transport_cc_and_keeps_remb_nack_rtx_cvo() {
-    use crate::tgcalls::{
-        FeedbackType, MediaContent, MediaKind, NegotiateChannels, PayloadType, RtpExtension,
-        SignalingCrypto, SignalingMessage, SsrcGroup, TgCallsConfig, TgCallsSession,
-        decode_signaling_message, encode_signaling_message, signaling::CallDirection,
+    use crangram_voip::tgcalls::{
+        CallDirection, FeedbackType, MediaContent, MediaKind, NegotiateChannels, PayloadType,
+        RtpExtension, SignalingCrypto, SignalingMessage, SsrcGroup, TgCallsConfig, TgCallsSession,
+        decode_signaling_message, encode_signaling_message,
     };
 
     let call_key = [0x3Cu8; 256];

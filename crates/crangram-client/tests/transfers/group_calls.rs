@@ -1,6 +1,8 @@
 //! Group calls, invitation links, scheduled rooms, participants, raise hand, host moderation (`C01`),
 //! and live broadcasts with viewer mode, screen sharing, recording indicators, and replay (`C02`).
 
+mod connection;
+
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
@@ -717,6 +719,162 @@ fn a_late_discovery_error_cannot_finish_another_visit_to_the_same_room() {
     assert!(state.open && state.stream_channels_loading && state.error.is_none());
 }
 
+fn live_bytes(offset: i32) -> Reply {
+    let mut part = crangram_tl::TlWriter::new();
+    part.write_u32(0xa12e810d);
+    part.write_str("mp4");
+    part.write_i32(1);
+    part.write_i32(1);
+    part.write_i32(offset);
+    part.write_str("unified");
+    part.write_i32(90);
+    part.write_i32(0);
+    part.write_raw(include_bytes!("../support/tone.mp4"));
+    Reply::Result(
+        types::upload::File {
+            r#type: enums::storage::FileType::FileUnknown(types::storage::FileUnknown),
+            mtime: 0,
+            bytes: part.into_bytes(),
+        }
+        .to_bytes(),
+    )
+}
+
+fn viewer(mut segment: impl FnMut(i64) -> Reply + Send + 'static) -> SignedIn {
+    let mut app = SignedIn::new(move |data| {
+        if GetGroupCall::from_bytes(data).is_ok() {
+            return broadcast_at(Some(2));
+        }
+        if GetGroupCallStreamChannels::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::phone::GroupCallStreamChannels {
+                    channels: vec![types::GroupCallStreamChannel {
+                        channel: 1,
+                        scale: 4,
+                        last_timestamp_ms: 120_721,
+                    }],
+                }
+                .to_bytes(),
+            );
+        }
+        if JoinGroupCall::from_bytes(data).is_ok() {
+            return connection::rtmp();
+        }
+        if let Ok(req) = crangram_tl::api::functions::upload::GetFile::from_bytes(data)
+            && let enums::InputFileLocation::InputGroupCallStream(part) = req.location
+        {
+            assert_eq!((req.offset, req.limit), (0, 1024 * 1024));
+            assert_eq!(part.video_channel, Some(1));
+            assert_eq!(part.video_quality, Some(2));
+            assert_eq!(part.scale, 0);
+            return segment(part.time_ms);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(open_broadcast());
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|room| room.live_edge_ms().is_some())
+    }));
+    let call = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .room
+        .as_ref()
+        .expect("room")
+        .call_ref;
+    app.client.dispatch(ClientCommand::WatchBroadcast(call));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().group_call.broadcast.is_none());
+    app.client.dispatch(ClientCommand::JoinGroupCall {
+        mode: GroupCallJoinMode::ListenerViewer,
+        invite_hash: None,
+    });
+    assert!(app.tick_until(|c| {
+        let state = &c.snapshot_ref().group_call;
+        !state.stream_channels_loading && state.room.as_ref().is_some_and(|room| room.joined)
+    }));
+    app.client.dispatch(ClientCommand::WatchBroadcast(call));
+    app
+}
+
+#[test]
+fn combined_stream_buffers_only_one_part_ahead_and_restarts_on_seek() {
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&times);
+    let mut app = viewer(move |at| {
+        lock(&sent).push(at);
+        live_bytes(0)
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .broadcast
+            .as_ref()
+            .is_some_and(|p| p.next.is_some())
+    }));
+    let playback = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .broadcast
+        .as_ref()
+        .expect("player");
+    let part = playback.current.as_ref().expect("playing");
+    assert_eq!(part.media.as_slice(), include_bytes!("../support/tone.mp4"));
+    assert_eq!(part.rotation, 90);
+    assert_eq!(part.mime, "video/mp4");
+    let first = part.id;
+    let old = playback.generation;
+    assert_eq!(&*lock(&times), &[118_000, 119_000]);
+    app.client
+        .dispatch(ClientCommand::BroadcastPartEnded(first));
+    app.client
+        .dispatch(ClientCommand::BroadcastPartEnded(first));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .broadcast
+            .as_ref()
+            .and_then(|p| p.next.as_ref())
+            .is_some_and(|part| part.at_ms == 120_000)
+    }));
+    app.client
+        .dispatch(ClientCommand::SeekGroupCallReplay(Some(63_400)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .broadcast
+            .as_ref()
+            .and_then(|p| p.next.as_ref())
+            .is_some_and(|part| part.at_ms == 64_000)
+    }));
+    app.client.dispatch(ClientCommand::StopBroadcast(old));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().group_call.broadcast.is_some());
+    app.client.dispatch(ClientCommand::CloseGroupCallSheet);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().group_call.broadcast.is_none());
+    assert_eq!(&*lock(&times), &[118_000, 119_000, 120_000, 63_000, 64_000]);
+}
+
+#[test]
+fn a_broken_stream_envelope_stops_without_publishing_media() {
+    let mut app = viewer(|_| live_bytes(i32::MAX));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("segment"))
+    }));
+    assert!(app.client.snapshot_ref().group_call.broadcast.is_none());
+}
+
 #[test]
 fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
     let screen_events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
@@ -765,7 +923,7 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
             );
         }
         if JoinGroupCall::from_bytes(data).is_ok() {
-            return Reply::Result(empty_updates());
+            return connection::rtmp();
         }
         if JoinGroupCallPresentation::from_bytes(data).is_ok() {
             lock(&scr_dc).push("start");
@@ -1158,4 +1316,54 @@ fn standalone_conference_call_creates_opens_by_slug_refuses_placeholder_join_and
     assert_eq!(lock(&opened_slugs).len(), slugs_before);
     assert_eq!(*lock(&created_count), created_before);
     assert_eq!(lock(&joined_ids).as_slice(), [CALL_ID]);
+}
+
+#[test]
+fn unavailable_live_media_keeps_the_timestamp_and_ignores_expired_retries() {
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&times);
+    let mut app = viewer(move |at| {
+        let mut requested = lock(&sent);
+        requested.push(at);
+        match requested.len() {
+            1 => Reply::Error(400, "TIME_TOO_BIG".into()),
+            2 => live_bytes(0),
+            _ => Reply::Error(420, "FLOOD_WAIT_1".into()),
+        }
+    });
+    let pending = |c: &crangram_client::TelegramClient| {
+        c.snapshot_ref()
+            .group_call
+            .broadcast
+            .as_ref()
+            .and_then(|p| p.retry)
+    };
+    assert!(app.tick_until(|c| pending(c).is_some()));
+    let first = pending(&app.client).expect("retry first segment");
+    app.client
+        .dispatch(ClientCommand::RetryBroadcastPart(first.request_id));
+    assert!(app.tick_until(|c| pending(c).is_some_and(|r| r.request_id != first.request_id)));
+    let second = pending(&app.client).expect("retry next segment");
+    let state = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .broadcast
+        .as_ref()
+        .expect("playback");
+    let generation = state.generation;
+    let active = state.current.as_ref().expect("first segment").id;
+    app.client
+        .dispatch(ClientCommand::BroadcastPartEnded(active));
+    app.client
+        .dispatch(ClientCommand::RetryBroadcastPart(first.request_id));
+    app.client.tick();
+    assert_eq!(pending(&app.client), Some(second));
+    app.client
+        .dispatch(ClientCommand::StopBroadcast(generation));
+    app.client
+        .dispatch(ClientCommand::RetryBroadcastPart(second.request_id));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().group_call.broadcast.is_none());
+    assert_eq!(&*lock(&times), &[118_000, 118_000, 119_000]);
 }

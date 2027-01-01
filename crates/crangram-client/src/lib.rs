@@ -147,8 +147,9 @@ pub use call_history::{
 };
 mod group_calls;
 pub use group_calls::{
-    ActiveGroupCall, GroupCallCommentItem, GroupCallCommentModeration, GroupCallInviteScope,
-    GroupCallJoinMode, GroupCallKind, GroupCallParticipantAction, GroupCallParticipantView,
+    ActiveGroupCall, BroadcastPart, BroadcastPlayback, BroadcastRetry, GroupCallCommentItem,
+    GroupCallCommentModeration, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
+    GroupCallMediaMode, GroupCallParticipantAction, GroupCallParticipantView,
     GroupCallRecordAction, GroupCallRef, GroupCallRtmpConfig, GroupCallScreenShareAction,
     GroupCallSettingsAction, GroupCallState, GroupCallStreamChannelView, JoinMutedPolicy,
     RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction, ScheduledReminderAction,

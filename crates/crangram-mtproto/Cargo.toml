@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 description = "Sans-I/O pure-Rust MTProto 2.0 transport, auth key exchange, session, and RPC multiplexer"
 
+[lib]
+test = false
+doctest = false
+
 [lints]
 workspace = true
 

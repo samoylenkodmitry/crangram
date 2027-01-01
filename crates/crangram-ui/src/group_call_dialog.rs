@@ -1,6 +1,9 @@
 //! Group calls, voice chats, invitation links, scheduled rooms, raise hand, host moderation (`C01`),
 //! and live broadcasts with viewer mode, screen sharing, recording indicators, and stream replay (`C02`).
 
+#[cfg(feature = "video")]
+mod broadcast_player;
+
 use crangram_client::{
     ActiveGroupCall, ChatId, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
     GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction,
@@ -148,11 +151,24 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                             }
 
                             if let Some(room) = state.room.clone() {
+                                #[cfg(feature = "video")]
+                                if state.broadcast.is_some()
+                                    || (room.can_watch_broadcast()
+                                        && !state.stream_channels_loading)
+                                {
+                                    broadcast_player::BroadcastPlayer(
+                                        room.call_ref,
+                                        state.broadcast.clone(),
+                                        vm,
+                                        palette,
+                                    );
+                                }
                                 ActiveRoomBody(
                                     room,
                                     state.busy,
                                     state.participants_loading,
                                     state.stream_channels_loading,
+                                    state.broadcast.is_some(),
                                     vm,
                                     palette,
                                 );
@@ -313,6 +329,7 @@ fn ActiveRoomBody(
     busy: bool,
     participants_loading: bool,
     stream_channels_loading: bool,
+    watching: bool,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
@@ -321,15 +338,15 @@ fn ActiveRoomBody(
     let chat = room.chat;
 
     // Live recording indicator & room summary banner.
-    Row(
+    FlowRow(
         Modifier::empty()
             .fill_max_width()
             .background(palette.surface)
             .rounded_corners(12.0)
             .padding(10.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+        FlowSpec::new()
+            .main_axis_spacing(8.0)
+            .cross_axis_spacing(6.0),
         move || {
             let count_text = format!(
                 "{} {}",
@@ -340,38 +357,33 @@ fn ActiveRoomBody(
                     "participants"
                 }
             );
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    Text(
-                        count_text.clone(),
-                        Modifier::empty().test_tag("group-call-count"),
-                        text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                    );
-                    if room.record_start_date.is_some() {
-                        Text(
-                            if room.record_video_active {
-                                "● REC VIDEO"
-                            } else {
-                                "● REC AUDIO"
-                            },
-                            Modifier::empty().test_tag("group-call-recording-badge"),
-                            text_style(11.5, FontWeight::BOLD, palette.danger_red),
-                        );
-                    }
-                },
+            Text(
+                count_text,
+                Modifier::empty().test_tag("group-call-count"),
+                text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
             );
-            PillButtonEnabled(
-                "Refresh".to_owned(),
-                palette.surface_elevated,
-                palette.accent_text,
-                !busy,
-                Modifier::empty().test_tag("group-call-refresh"),
-                move || vm.get().on_reload_room(chat, call_ref),
-            );
+            if room.record_start_date.is_some() {
+                Text(
+                    if room.record_video_active {
+                        "● REC VIDEO"
+                    } else {
+                        "● REC AUDIO"
+                    },
+                    Modifier::empty().test_tag("group-call-recording-badge"),
+                    text_style(11.5, FontWeight::BOLD, palette.danger_red),
+                );
+            }
+            // Reloading the room replaces its stream and discards the current player.
+            if !watching {
+                PillButtonEnabled(
+                    "Refresh".to_owned(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    !busy,
+                    Modifier::empty().test_tag("group-call-refresh"),
+                    move || vm.get().on_reload_room(chat, call_ref),
+                );
+            }
         },
     );
 
@@ -726,7 +738,7 @@ fn ActiveRoomBody(
     }
 
     // Live broadcast stream channels & replay controls (C02).
-    if room.kind == GroupCallKind::LiveStream || !room.stream_channels.is_empty() {
+    if room.has_broadcast_timeline() {
         let edge = room.live_edge_ms();
         let replay = room.replay_position(room.replay_timestamp_ms);
         let title = match (edge, replay) {
@@ -772,7 +784,7 @@ fn ActiveRoomBody(
                             .to_owned(),
                             palette.surface_elevated,
                             palette.accent_text,
-                            !stream_channels_loading,
+                            !stream_channels_loading && !watching,
                             Modifier::empty().test_tag("group-call-load-channels"),
                             move || vm.get().on_load_stream_channels(),
                         );

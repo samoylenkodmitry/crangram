@@ -386,6 +386,7 @@ fn review_order(quote: crangram_client::OrderQuote) -> crangram_client::Checkout
             },
             title: "Book".into(),
             seller: "@books_bot".into(),
+            provider: Some("@payments_bot".into()),
             lines: vec![
                 PriceLine {
                     label: "Guide".into(),
@@ -456,6 +457,33 @@ fn an_unpaid_invoice_opens_review_and_retry_cannot_invoke_a_callback() {
 }
 
 #[test]
+fn an_unidentified_provider_keeps_the_email_warning_without_naming_the_seller_as_provider() {
+    use crangram_client::{CheckoutStatus, OrderQuote};
+    let mut view = review_order(OrderQuote::Editing);
+    let CheckoutStatus::Review(order) = &mut view.status else {
+        panic!("order")
+    };
+    std::sync::Arc::make_mut(order).provider = None;
+    let mut snap = conversation();
+    snap.bot_chat.checkout = Some(view);
+    let mut robot = render(snap, |_| {});
+    assert!(!robot.find_by_text("Payment provider · @books_bot").exists());
+    assert!(robot.find_by_tag("order-field-Email").click());
+    assert!(robot.shell_mut().on_paste("delivery@example.invalid"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("order-review-details").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("The payment provider may receive your email")
+        .assert_exists();
+    assert!(
+        !robot
+            .find_by_text("@books_bot may receive your email")
+            .exists()
+    );
+}
+
+#[test]
 fn delivery_details_stay_local_until_the_buyer_confirms_the_recipient() {
     use crangram_client::OrderQuote;
     let mut snap = conversation();
@@ -466,6 +494,9 @@ fn delivery_details_stay_local_until_the_buyer_confirms_the_recipient() {
     robot.find_by_text("Test order").assert_exists();
     robot.find_by_text("Discount · -0.25 USD").assert_exists();
     robot.find_by_text("Subtotal · 1.25 USD").assert_exists();
+    robot
+        .find_by_text("Payment provider · @payments_bot")
+        .assert_exists();
     assert!(!robot.find_by_tag("order-field-Name").exists());
     assert!(!robot.find_by_tag("order-validate").exists());
     sent.borrow_mut().clear();
@@ -479,7 +510,7 @@ fn delivery_details_stay_local_until_the_buyer_confirms_the_recipient() {
         .assert_exists();
     robot.find_by_text("for @books_bot").assert_exists();
     robot
-        .find_by_text("provider may receive your email")
+        .find_by_text("@payments_bot may receive your email")
         .assert_exists();
     assert!(
         !sent
@@ -736,6 +767,7 @@ fn stars_payment_requires_a_second_step_with_the_recipient_and_amount() {
     item.flexible = false;
     item.fields.clear();
     item.provider_fields.clear();
+    item.provider = None;
     item.subtotal = "125 Stars".into();
     item.lines = vec![PriceLine {
         label: "Guide".into(),
