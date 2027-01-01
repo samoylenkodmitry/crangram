@@ -518,6 +518,28 @@ fn CoveredPage(message_id: i64, palette: CrangramPalette, reveal: Callback) {
     );
 }
 
+#[composable]
+pub(crate) fn zoomed_image(zoom: Option<ZoomState>, viewport: Size, pixels: Size) -> Modifier {
+    let mut modifier = Modifier::empty().fill_max_size();
+    if let Some(zoom) = zoom {
+        if pixels.width > 0.0 && pixels.height > 0.0 {
+            let fit = (viewport.width / pixels.width).min(viewport.height / pixels.height);
+            if fit > 0.0 {
+                zoom.set_content_bounds(
+                    viewport,
+                    Size::new(pixels.width * fit, pixels.height * fit),
+                );
+                // Pan uses layout units. Native zoom maps a source pixel
+                // to a physical display pixel. Smaller photos start at fit.
+                let native = 1.0 / (fit * density().density());
+                zoom.set_double_tap_scale(if native > 1.0 { native } else { 2.0 });
+            }
+        }
+        modifier = modifier.zoomable(zoom).graphics_layer(move || zoom.layer());
+    }
+    modifier
+}
+
 #[composable(no_skip)]
 fn GalleryPage(photo: GalleryItem, zoom: Option<ZoomState>, palette: CrangramPalette) {
     BoxWithConstraints(Modifier::empty().fill_max_size(), move |scope| {
@@ -531,23 +553,7 @@ fn GalleryPage(photo: GalleryItem, zoom: Option<ZoomState>, palette: CrangramPal
         if let Some(ImageLoadState::Ready(bitmap)) = &image {
             pixels = Size::new(bitmap.width() as f32, bitmap.height() as f32);
         }
-        let mut modifier = Modifier::empty().fill_max_size();
-        if let Some(zoom) = zoom {
-            if pixels.width > 0.0 && pixels.height > 0.0 {
-                let fit = (viewport.width / pixels.width).min(viewport.height / pixels.height);
-                if fit > 0.0 {
-                    zoom.set_content_bounds(
-                        viewport,
-                        Size::new(pixels.width * fit, pixels.height * fit),
-                    );
-                    // Pan uses layout units. Native zoom maps a source pixel
-                    // to a physical display pixel. Smaller photos start at fit.
-                    let native = 1.0 / (fit * density().density());
-                    zoom.set_double_tap_scale(if native > 1.0 { native } else { 2.0 });
-                }
-            }
-            modifier = modifier.zoomable(zoom).graphics_layer(move || zoom.layer());
-        }
+        let modifier = zoomed_image(zoom, viewport, pixels);
         Box(
             modifier,
             BoxSpec::new().content_alignment(Alignment::CENTER),

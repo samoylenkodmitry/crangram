@@ -114,7 +114,7 @@ pub(super) fn loads_by_parts(attachment: &MessageAttachment) -> bool {
             size_bytes,
             mime_type,
             ..
-        } => !is_gif || (*size_bytes > 0 && mime_type.eq_ignore_ascii_case("video/mp4")),
+        } => !is_gif || storage::gif_supports_ranges(mime_type, *size_bytes),
         MessageAttachment::Audio {
             mime_type, title, ..
         } => playable_mime(mime_type, title) != OGG_MIME,
