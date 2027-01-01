@@ -560,6 +560,7 @@ impl MediaPlayerViewModel {
                             downloaded: *downloaded,
                         },
                         Some(position),
+                        None,
                     );
                 }
                 MessageAttachment::VoiceNote { ogg_bytes, .. } => {
@@ -595,7 +596,7 @@ impl MediaPlayerViewModel {
             return;
         }
         if !req.is_round {
-            self.on_open_video_fullscreen(req);
+            self.on_open_video_fullscreen(req, None);
             return;
         }
         let mut next = self.state.value();
@@ -621,15 +622,30 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
-    pub(crate) fn on_open_video_fullscreen(&self, req: VideoPlayRequest) {
-        self.open_video(req, None);
+    pub(crate) fn on_open_video_fullscreen(
+        &self,
+        req: VideoPlayRequest,
+        reader: Option<MediaStream>,
+    ) {
+        self.open_video(req, None, reader);
     }
 
-    fn open_video(&self, req: VideoPlayRequest, position: Option<Duration>) {
+    fn open_video(
+        &self,
+        req: VideoPlayRequest,
+        position: Option<Duration>,
+        reader: Option<MediaStream>,
+    ) {
         if self.private_playback() {
             return;
         }
-        let stream = self.stream(req.chat, req.message_id, req.size_bytes);
+        let stream = reader
+            .filter(|stream| {
+                req.is_gif
+                    && stream.is_of(req.chat, req.message_id)
+                    && u64::try_from(req.size_bytes).ok() == Some(stream.size())
+            })
+            .unwrap_or_else(|| self.stream(req.chat, req.message_id, req.size_bytes));
         let key = (req.chat, req.message_id, stream.size(), req.duration_secs);
         let start = position
             .or_else(|| self.positions.borrow_mut().remove(&key))
@@ -648,8 +664,16 @@ impl MediaPlayerViewModel {
             duration_secs: req.duration_secs,
         };
         let prev = self.state.value();
+        // A silent loop leaves the current track and its transport commands alone.
+        let (active_audio, audio_toggle_nonce) = if video.is_gif {
+            (prev.active_audio, prev.audio_toggle_nonce)
+        } else {
+            (None, 0)
+        };
         self.state.set(MediaPlaybackState {
             active_video: Some(video),
+            active_audio,
+            audio_toggle_nonce,
             audio_queue: prev.audio_queue,
             video_captions_enabled: prev.video_captions_enabled,
             ..Default::default()
