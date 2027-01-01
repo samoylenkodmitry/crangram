@@ -263,10 +263,9 @@ pub(crate) enum PendingRpc {
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
     ScheduledChange(ChatId, crate::ScheduledId, Option<scheduled::DeliveryCheck>),
-    ScheduleAttachment(DraftTarget, crate::SendDeliveryMode),
+    ScheduleAttachment(scheduled::Submission),
     ScheduleText {
-        delivery: crate::SendDeliveryMode,
-        target: DraftTarget,
+        request: scheduled::Submission,
         revision: Option<u64>,
     },
     ForwardMessage(forwarding::Delivery),
@@ -5420,15 +5419,11 @@ impl TelegramClient {
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
             PendingRpc::ScheduledChange(..) => scheduled::on_change(self, req_msg_id, body, now_ms),
-            PendingRpc::ScheduleAttachment(target, delivery) => {
-                scheduled::on_attachment_result(self, target, delivery, body, now_ms);
+            PendingRpc::ScheduleAttachment(request) => {
+                scheduled::on_attachment_result(self, request, body, now_ms);
             }
-            PendingRpc::ScheduleText {
-                target,
-                revision,
-                delivery,
-            } => {
-                scheduled_text::on_result(self, target, delivery, revision, body, now_ms);
+            PendingRpc::ScheduleText { request, revision } => {
+                scheduled_text::on_result(self, request, revision, body, now_ms);
             }
             PendingRpc::DiscussionSearch(request) => {
                 discussion::search::receive(self, request, body);
@@ -6987,8 +6982,8 @@ impl TelegramClient {
                 self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
             }
-            PendingRpc::ScheduleText { target, .. } => {
-                scheduled_text::fail_for(self, target, format_rpc_error(&error));
+            PendingRpc::ScheduleText { request, .. } => {
+                scheduled_text::fail_for(self, request.target, format_rpc_error(&error));
                 return;
             }
             PendingRpc::DiscussionSearch(_) => {

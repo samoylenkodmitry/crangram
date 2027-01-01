@@ -192,29 +192,8 @@ pub(super) fn send_error(error: &crangram_mtproto::RpcErrorInfo) -> (bool, Strin
 pub(super) fn confirmed(sent: &[i64], response: &enums::Updates) -> bool {
     match response {
         enums::Updates::UpdateShortSentMessage(v) => sent.len() == 1 && v.out && v.id > 0,
-        _ => receipt_ids(sent, response).is_some(),
+        _ => crate::updates::receipts::receipt_ids(sent, response).is_some(),
     }
-}
-
-pub(super) fn receipt_ids(sent: &[i64], response: &enums::Updates) -> Option<Vec<i32>> {
-    let updates = match response {
-        enums::Updates::Updates(v) => &v.updates,
-        enums::Updates::Combined(v) => &v.updates,
-        _ => return None,
-    };
-    let mut ids = Vec::with_capacity(sent.len());
-    for random_id in sent {
-        let mut matches = updates.iter().filter_map(|update| match update {
-            enums::Update::MessageId(v) if v.random_id == *random_id => Some(v.id),
-            _ => None,
-        });
-        let id = matches.next()?;
-        if id <= 0 || ids.contains(&id) || matches.next().is_some() {
-            return None;
-        }
-        ids.push(id);
-    }
-    (!ids.is_empty()).then_some(ids)
 }
 
 pub(super) fn recheck_price(c: &mut TelegramClient, chat: ChatId) {

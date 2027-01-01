@@ -1,6 +1,7 @@
 //! Layer 237 TL update conversion, UTF-16 entity mapping, sync state, and base64url encoding.
 
 mod gift_receipt;
+pub(crate) mod receipts;
 pub(crate) mod replies;
 pub(crate) use gift_receipt::gift_name;
 mod service_event;

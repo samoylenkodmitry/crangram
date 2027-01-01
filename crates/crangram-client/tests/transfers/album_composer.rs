@@ -933,18 +933,18 @@ fn album_quotes_survive_a_topic_switch_and_a_late_picker_cannot_reopen_a_closed_
 }
 
 fn queued_album(at: i32, topics: [i32; 2]) -> Reply {
-    let updates = topics
-        .into_iter()
-        .zip([24, 25])
-        .map(|(topic, id)| {
-            let mut message = super::forum::message(id, at, "Photo", Some(topic));
-            if let enums::Message::Message(m) = &mut message {
-                m.out = true;
-                m.grouped_id = Some(87);
-            }
-            enums::Update::NewScheduledMessage(types::UpdateNewScheduledMessage { message })
-        })
-        .collect();
+    queued_album_with_mappings(at, topics, vec![])
+}
+
+fn queued_album_with_mappings(at: i32, topics: [i32; 2], mut updates: Vec<enums::Update>) -> Reply {
+    updates.extend(topics.into_iter().zip([24, 25]).map(|(topic, id)| {
+        let mut message = super::forum::message(id, at, "Photo", Some(topic));
+        if let enums::Message::Message(m) = &mut message {
+            m.out = true;
+            m.grouped_id = Some(87);
+        }
+        enums::Update::NewScheduledMessage(types::UpdateNewScheduledMessage { message })
+    }));
     Reply::Result(
         types::Updates {
             updates,
@@ -966,7 +966,7 @@ fn scheduled_album_requires_every_photo_in_the_captured_topic_and_keeps_its_date
     let at = i32::try_from(schedule_now() + 3600).expect("future");
     let date = Some(ScheduleDate::At(at));
     let mut photo_id = 0;
-    let mut retried = false;
+    let mut attempt = 0;
     let mut app = forum_with(move |data| {
         if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(data) {
             assert_eq!(req.schedule_date, Some(at));
@@ -975,9 +975,21 @@ fn scheduled_album_requires_every_photo_in_the_captured_topic_and_keeps_its_date
             assert!(
                 matches!(req.reply_to, Some(enums::InputReplyTo::Message(header)) if header.reply_to_msg_id == 42)
             );
-            let topics = if retried { [42, 42] } else { [42, 91] };
-            retried = true;
-            return queued_album(at, topics);
+            attempt += 1;
+            let topics = if attempt == 1 { [42, 91] } else { [42, 42] };
+            let ids = if attempt == 2 { [24, 26] } else { [24, 25] };
+            let mappings = req
+                .multi_media
+                .iter()
+                .zip(ids)
+                .map(|(item, id)| {
+                    enums::Update::MessageId(types::UpdateMessageId {
+                        random_id: item.random_id,
+                        id,
+                    })
+                })
+                .collect();
+            return queued_album_with_mappings(at, topics, mappings);
         }
         album_upload(data, &mut photo_id)
     });
@@ -1008,6 +1020,9 @@ fn scheduled_album_requires_every_photo_in_the_captured_topic_and_keeps_its_date
             .as_deref()
             .is_some_and(|message| message.contains("confirm"))
     );
+    app.client.dispatch(ClientCommand::SendAlbum);
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.error.is_some()));
+    assert_eq!(app.client.snapshot_ref().album_composer.items.len(), 2);
     app.client.dispatch(ClientCommand::SendAlbum);
     assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
     let snap = app.client.snapshot_ref();
