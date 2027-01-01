@@ -4,8 +4,7 @@ use crangram_client::{MIN_VOICE_TRIM_SPAN, clamp_voice_trim_range};
 use cranpose::{
     prelude::{
         Brush, Canvas, Column, ColumnSpec, CornerRadii, LinearArrangement, Modifier, Point, Rect,
-        Row, RowSpec, Size, Slider, SliderSpec, Text, VerticalAlignment, composable,
-        rememberMutableStateOf,
+        Row, RowSpec, Size, SliderSpec, Text, VerticalAlignment, composable,
     },
     text::FontWeight,
 };
@@ -14,35 +13,9 @@ use cranpose_coroflow::Handle;
 use crate::{
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
+    voice_slider::VoiceSlider,
     widgets::{PillButton, PillButtonEnabled},
 };
-
-// Only a completed gesture should restart the decoder or rescan the recorded samples.
-#[composable]
-pub(crate) fn VoiceSlider(
-    modifier: Modifier,
-    value: f32,
-    limits: (f32, f32),
-    spec: SliderSpec,
-    commit: impl Fn(f32) + 'static,
-    draw: impl Fn(f32) + 'static,
-) {
-    let pending = rememberMutableStateOf(|| None::<f32>);
-    let current = pending.get().unwrap_or(value).clamp(limits.0, limits.1);
-    Slider(
-        modifier,
-        current,
-        move |next| pending.set(Some(next)),
-        move || {
-            if let Some(next) = pending.get_non_reactive() {
-                pending.set(None);
-                commit(next.clamp(limits.0, limits.1));
-            }
-        },
-        spec,
-        move |scope| draw(scope.value()),
-    );
-}
 
 #[derive(Clone, Copy)]
 enum TrimEdge {

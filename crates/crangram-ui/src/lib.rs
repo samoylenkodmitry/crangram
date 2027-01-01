@@ -199,6 +199,7 @@ mod unread_alerts_overlay;
 mod upload_content;
 mod veil;
 mod verification_form;
+mod voice_slider;
 mod voice_trim_controls;
 mod wake;
 mod wallpaper;

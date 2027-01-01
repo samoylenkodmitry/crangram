@@ -1,6 +1,6 @@
 // Rich text entity rendering, media attachments, lightbox, waveform scrub, and wrapped reactions.
 
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc};
 
 use crangram_client::model::{
     ChatId, LocalDocument, MessageAttachment, MessageReaction, SharedBytes, TextSpan, TextStyleKind,
@@ -23,8 +23,8 @@ use cranpose::{
     },
 };
 use cranpose_animation::{
-    AnimationSpec, Easing, RepeatMode, StartOffset, animateColorAsState, animateFloatAsState,
-    infiniteRepeatable, rememberInfiniteTransition, tween,
+    AnimationSpec, RepeatMode, StartOffset, animateColorAsState, infiniteRepeatable,
+    rememberInfiniteTransition,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
@@ -2080,7 +2080,31 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
     } else {
         palette.text_muted
     };
-    let clamped_progress = data.progress.clamp(0.0, 1.0);
+    let chat = data.chat;
+    let message_id = data.message_id;
+    let waiting = data
+        .media_vm
+        .get()
+        .state()
+        .collectAsStateWithLifecycle()
+        .read(|state| state.pending_voice(chat, message_id));
+    let active = data.playing || data.progress > 0.0;
+    // A drag on an unopened note chooses a start time without playing audio.
+    let cue = key(
+        (
+            chat,
+            message_id,
+            data.duration_secs,
+            active,
+            waiting.is_some(),
+        ),
+        || rememberMutableStateOf(|| None::<f32>),
+    );
+    let selected = cue.get();
+    let clamped_progress = waiting
+        .or(selected)
+        .unwrap_or(data.progress)
+        .clamp(0.0, 1.0);
     let total_secs = data.duration_secs.max(0) as u32;
     let time_label = if data.playing || clamped_progress > 0.0 {
         let elapsed = (total_secs as f32 * clamped_progress).round() as u32;
@@ -2092,15 +2116,8 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
     } else {
         format_duration(total_secs)
     };
-    let chat = data.chat;
-    let message_id = data.message_id;
     let meta_opt = data.meta;
-    let progress = animateFloatAsState(
-        clamped_progress,
-        tween(240, Easing::LinearEasing),
-        "voice progress",
-    );
-    let waveform_size = remember(|| Rc::new(Cell::new(Size::default()))).with(Rc::clone);
+    let waveform = Rc::new(data.waveform);
 
     Row(
         Modifier::empty().width_in(216.0, 264.0),
@@ -2109,13 +2126,20 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             PlayButton(
-                if data.playing {
+                Modifier::empty().test_tag(format!("voice-play-{message_id}")),
+                if waiting.is_some() {
+                    IconKind::Close
+                } else if data.playing {
                     IconKind::Pause
                 } else {
                     IconKind::Play
                 },
-                if data.playing {
+                if waiting.is_some() {
+                    "Cancel pending voice playback"
+                } else if data.playing {
                     "Pause voice note"
+                } else if selected.is_some() {
+                    "Play voice note from selected time"
                 } else if clamped_progress > 0.0 {
                     "Resume voice note"
                 } else {
@@ -2123,74 +2147,75 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
                 },
                 40.0,
                 palette,
-                move || data.media_vm.get().on_voice(chat, message_id),
+                move || data.media_vm.get().on_voice(chat, message_id, selected),
             );
-            let bars_col = data.waveform.clone();
+            let bars_col = Rc::clone(&waveform);
             let dur_col = time_label.clone();
             let meta_col = meta_opt.clone();
-            let wf_size = Rc::clone(&waveform_size);
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
                 move || {
-                    let bars = bars_col.clone();
-                    let sz_report = Rc::clone(&wf_size);
-                    let sz_read = Rc::clone(&wf_size);
-                    Canvas(
+                    let samples = Rc::clone(&bars_col);
+                    crate::voice_slider::VoiceSlider(
                         Modifier::empty()
                             .fill_max_width()
-                            .height(28.0)
-                            .report_size(sz_report)
-                            .clickable(move |pt: Point| {
-                                let w = sz_read.get().width;
-                                if w > 0.0 {
-                                    vm.get().on_seek_voice_playback(
-                                        chat,
-                                        message_id,
-                                        (pt.x / w).clamp(0.0, 1.0),
+                            .height(36.0)
+                            .content_description("Voice note position")
+                            .test_tag(format!("voice-waveform-{message_id}")),
+                        clamped_progress,
+                        (0.0, 1.0),
+                        cranpose::prelude::SliderSpec::new()
+                            .enabled(waiting.is_none() && total_secs > 0),
+                        move |fraction| {
+                            if active {
+                                vm.get().on_seek_voice_playback(chat, message_id, fraction);
+                            } else {
+                                cue.set((fraction > 0.0 && fraction < 1.0).then_some(fraction));
+                            }
+                        },
+                        move |head| {
+                            let bars = Rc::clone(&samples);
+                            Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                                let size = scope.size();
+                                let count = if bars.is_empty() {
+                                    24
+                                } else {
+                                    bars.len().min(36)
+                                };
+                                let step = size.width / count as f32;
+                                let bar_w = (step * 0.58).clamp(2.0, 4.0);
+                                for idx in 0..count {
+                                    let amp = if bars.is_empty() {
+                                        0.35
+                                    } else {
+                                        bars[idx * bars.len() / count].clamp(0.12, 1.0)
+                                    };
+                                    let h = (size.height * amp).max(3.0);
+                                    let played = (head * count as f32 - idx as f32).clamp(0.0, 1.0);
+                                    let rect = Rect::from_origin_size(
+                                        Point {
+                                            x: idx as f32 * step,
+                                            y: (size.height - h) * 0.5,
+                                        },
+                                        Size {
+                                            width: bar_w,
+                                            height: h,
+                                        },
+                                    );
+                                    scope.draw_round_rect_at(
+                                        rect,
+                                        Brush::solid(mix(idle_bar, active_bar, played)),
+                                        CornerRadii::uniform(bar_w * 0.5),
                                     );
                                 }
-                            }),
-                        move |scope| {
-                            let size = scope.size();
-                            let head = progress.get();
-                            let count = if bars.is_empty() {
-                                24
-                            } else {
-                                bars.len().min(36)
-                            };
-                            let step = size.width / count as f32;
-                            let bar_w = (step * 0.58).clamp(2.0, 4.0);
-                            for idx in 0..count {
-                                let amp = if bars.is_empty() {
-                                    0.35
-                                } else {
-                                    bars[idx * bars.len() / count].clamp(0.12, 1.0)
-                                };
-                                let h = (size.height * amp).max(3.0);
-                                let played = (head * count as f32 - idx as f32).clamp(0.0, 1.0);
-                                let rect = Rect::from_origin_size(
-                                    Point {
-                                        x: idx as f32 * step,
-                                        y: (size.height - h) * 0.5,
-                                    },
-                                    Size {
-                                        width: bar_w,
-                                        height: h,
-                                    },
-                                );
-                                scope.draw_round_rect_at(
-                                    rect,
-                                    Brush::solid(mix(idle_bar, active_bar, played)),
-                                    CornerRadii::uniform(bar_w * 0.5),
-                                );
-                            }
+                            });
                         },
                     );
                     let dur_row = dur_col.clone();
                     let meta_row = meta_col.clone();
                     let speed_val = data.speed;
-                    let show_speed = data.playing || clamped_progress > 0.0;
+                    let show_speed = active;
                     let speed_label = if (speed_val - 1.5).abs() < 0.05 {
                         "1.5x"
                     } else if (speed_val - 2.0).abs() < 0.05 {

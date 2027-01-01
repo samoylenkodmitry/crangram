@@ -335,6 +335,87 @@ fn ready_note(snapshot: &mut AppSnapshot) {
 }
 
 #[test]
+fn a_waveform_selects_a_start_time_before_play_and_can_cancel_pending_audio() {
+    let initial = reply_to_note();
+    let server = coroflow::MutableStateFlow::new(initial.clone());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let commands = PreviewCommands::new(move |command| match command {
+        ClientCommand::DownloadDocument {
+            chat: CHAT,
+            message_id: 391,
+        } => sink.borrow_mut().push(None),
+        ClientCommand::PlayVoiceAt {
+            chat: CHAT,
+            message_id: 391,
+            position,
+        } => sink.borrow_mut().push(Some(position.as_secs_f32())),
+        ClientCommand::ToggleVoicePlayback { .. } | ClientCommand::SeekVoicePlayback { .. } => {
+            panic!("an unopened note has no active player")
+        }
+        _ => {}
+    })
+    .with_snapshots(server.as_state_flow());
+    let mut robot = support::render_commands(initial, commands, None);
+    assert!(robot.find_by_tag("voice-waveform-391").click());
+    robot.wait_for_idle();
+    assert!(log.borrow().is_empty());
+    assert!(robot.find_by_tag("voice-play-391").click());
+    robot.wait_for_idle();
+    assert_eq!(&*log.borrow(), &[None]);
+    assert!(robot.find_by_tag("voice-play-391").click());
+    robot.wait_for_idle();
+    let mut next = server.value();
+    ready_note(&mut next);
+    server.set(next);
+    robot.wait_for_idle();
+    assert_eq!(&*log.borrow(), &[None]);
+
+    assert!(robot.find_by_tag("voice-waveform-391").click());
+    robot.wait_for_idle();
+    assert!(robot.find_by_tag("voice-play-391").click());
+    robot.wait_for_idle();
+    assert!(matches!(log.borrow().as_slice(), [None, Some(at)] if (*at - 65.0).abs() < 1.0));
+}
+
+#[test]
+fn dragging_a_playing_note_seeks_once_without_toggling_it() {
+    let mut snap = reply_to_note();
+    ready_note(&mut snap);
+    if let Some(MessageAttachment::VoiceNote { playing, .. }) =
+        &mut snap.active_messages[0].attachment
+    {
+        *playing = true;
+    }
+    let seeks = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seeks);
+    let mut robot = render(snap, move |command| match command {
+        ClientCommand::SeekVoicePlayback {
+            chat: CHAT,
+            message_id: 391,
+            fraction,
+        } => sink.borrow_mut().push(fraction),
+        ClientCommand::ToggleVoicePlayback { .. } | ClientCommand::PlayVoiceAt { .. } => {
+            panic!("seek changed playback")
+        }
+        _ => {}
+    });
+    let bounds = robot
+        .find_by_tag("voice-waveform-391")
+        .bounds()
+        .expect("voice waveform");
+    let y = bounds.y + bounds.height * 0.5;
+    robot.drag(
+        bounds.x + bounds.width * 0.1,
+        y,
+        bounds.x + bounds.width * 0.8,
+        y,
+    );
+    robot.wait_for_idle();
+    assert!(matches!(seeks.borrow().as_slice(), [value] if (*value - 0.8).abs() < 0.02));
+}
+
+#[test]
 fn a_reply_seeks_the_original_voice_note_once_when_its_data_arrives() {
     let initial = reply_to_note();
     let server = coroflow::MutableStateFlow::new(initial.clone());

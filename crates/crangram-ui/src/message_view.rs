@@ -6138,7 +6138,7 @@ fn RecordingBar(
                         text_style(13.5, FontWeight::BOLD, dot_color),
                     );
                     let wf_canvas = Rc::clone(&wf_row);
-                    crate::voice_trim_controls::VoiceSlider(
+                    crate::voice_slider::VoiceSlider(
                         Modifier::empty()
                             .weight(1.0)
                             .height(40.0)

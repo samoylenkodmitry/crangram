@@ -440,7 +440,7 @@ fn shared_media_offers_an_older_page_and_plays_a_loaded_voice_note() {
         waveform: vec![],
         playing: false,
         progress: 0.0,
-        ogg_bytes: None,
+        ogg_bytes: Some(crangram_client::SharedBytes::from(vec![1, 2, 3])),
     });
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);

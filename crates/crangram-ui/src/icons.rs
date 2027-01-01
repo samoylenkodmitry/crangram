@@ -347,6 +347,7 @@ pub(crate) fn AccentIconButtonEnabled(
 /// The play button of a bubble. It lies on glass, so it has no lens of its own.
 #[composable]
 pub(crate) fn PlayButton(
+    modifier: Modifier,
     kind: IconKind,
     description: &'static str,
     size: f32,
@@ -356,7 +357,7 @@ pub(crate) fn PlayButton(
     let touch = rememberTouch();
     let surface = pebble(
         touch
-            .lift(Modifier::empty(), 0.13)
+            .lift(modifier, 0.13)
             .size_points(size, size)
             .content_description(description),
         size * 0.5,
