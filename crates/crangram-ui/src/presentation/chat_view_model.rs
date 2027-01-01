@@ -1230,40 +1230,58 @@ impl ChatViewModel {
         }
     }
 
-    pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
+    pub(crate) fn round_video_destination(
+        &self,
+        chat: ChatId,
+    ) -> Option<(
+        super::app_messages::RoundVideoTarget,
+        crangram_client::AttachmentOptions,
+    )> {
+        use super::app_messages::RoundVideoTarget;
         let (target, options) = self.attachment(chat, AttachmentKind::Media);
-        let draft_target = match target {
-            AttachmentTarget::Chat(draft) => draft,
-            _ => self.ui_state.value().draft_target(chat),
+        let target = match target {
+            AttachmentTarget::Chat(draft) => RoundVideoTarget::Chat(draft),
+            AttachmentTarget::Quoted(draft, selection) => {
+                RoundVideoTarget::Quoted(draft, selection)
+            }
+            AttachmentTarget::Discussion(thread) => RoundVideoTarget::Discussion(thread),
+            _ => return None,
         };
-        self.messages
-            .send(AppEvent::PickRoundVideo(draft_target, options));
+        Some((target, options))
+    }
+
+    pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
+        if let Some((target, options)) = self.round_video_destination(chat) {
+            self.messages
+                .send(AppEvent::PickRoundVideo(target, options));
+        }
     }
 
     pub(crate) fn on_send_recorded_round_video(
         &self,
         chat: ChatId,
+        destination: (
+            super::app_messages::RoundVideoTarget,
+            crangram_client::AttachmentOptions,
+        ),
         video: crangram_client::EncodedCameraVideo,
-    ) {
-        let (target, options) = self.attachment(chat, AttachmentKind::Media);
-        let draft_target = match target {
-            AttachmentTarget::Chat(draft) => draft,
-            _ => self.ui_state.value().draft_target(chat),
-        };
+    ) -> bool {
+        if self.round_video_destination(chat).as_ref() != Some(&destination) {
+            return false;
+        }
+        let (target, options) = destination;
         let upload = crangram_client::RoundVideoUpload {
             file_name: "video_note.mp4".to_owned(),
             mime_type: "video/mp4".to_owned(),
             bytes: video.bytes,
             duration_secs: video.duration_secs,
-            width: i32::try_from(video.width).unwrap_or(240),
-            height: i32::try_from(video.height).unwrap_or(240),
+            width: i32::try_from(video.width).unwrap_or_default(),
+            height: i32::try_from(video.height).unwrap_or_default(),
             delivery: options.delivery,
             reply: options.reply,
         };
-        self.telegram.dispatch(ClientCommand::SendRoundVideo {
-            target: draft_target,
-            video: Box::new(upload),
-        });
+        self.telegram.dispatch(target.command(upload));
+        true
     }
 
     pub(crate) fn on_send_attachment(

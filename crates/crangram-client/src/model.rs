@@ -3172,6 +3172,15 @@ pub enum ClientCommand {
         /// Normalized end offset (`0.0..=1.0`, `> start`).
         end: f32,
     },
+    /// Sends a circular note as a reply to a selection from another chat.
+    SendQuotedRoundVideo {
+        /// Composer and topic selected before the picker or encoder opened.
+        target: crate::client::DraftTarget,
+        /// Selection to revalidate before upload.
+        selection: crate::SelectedQuote,
+        /// Encoded note with its delivery mode.
+        video: Box<crate::RoundVideoUpload>,
+    },
     /// Uploads and sends a circular Telegram round video note (`M14`).
     SendRoundVideo {
         /// Destination captured when the user chose the video note.

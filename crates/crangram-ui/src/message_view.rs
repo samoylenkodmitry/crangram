@@ -4782,7 +4782,9 @@ pub(crate) fn ComposerArea(
     let on_open_reply = bindings.on_open_reply;
     let show_emojis = bindings.show_emojis;
     let show_attach = bindings.show_attach;
-    let recording_round_video = rememberMutableStateOf(|| false);
+    let recording_round_video = key((chat_id, composer_state.id()), || {
+        rememberMutableStateOf(|| false)
+    });
     let recording = bindings.recording;
     let input_placeholder = bindings.input_placeholder;
     let input_test_tag = bindings.input_test_tag;
@@ -5713,12 +5715,14 @@ fn ComposerInputOrRecordingSlot(
     }
     if slot.recording_round_video.get() {
         let round_toggle = slot.recording_round_video;
-        crate::round_video_recorder::RoundVideoRecorderBar(
-            slot.chat_id,
-            palette,
-            vm,
-            Callback::new(move || round_toggle.set(false)),
-        );
+        key((slot.chat_id, slot.composer_state.id()), || {
+            crate::round_video_recorder::RoundVideoRecorderBar(
+                slot.chat_id,
+                palette,
+                vm,
+                Callback::new(move || round_toggle.set(false)),
+            );
+        });
         return;
     }
 

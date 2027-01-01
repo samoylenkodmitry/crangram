@@ -401,10 +401,21 @@ pub(crate) fn tick(c: &mut TelegramClient) {
     }
 }
 
+impl RoundVideoUpload {
+    pub(super) fn take_options(&mut self) -> AttachmentOptions {
+        AttachmentOptions {
+            delivery: self.delivery,
+            kind: AttachmentKind::Media,
+            reply: self.reply.take(),
+        }
+    }
+}
+
 pub(crate) fn handle_send_round_video(
     c: &mut TelegramClient,
     target: super::DraftTarget,
-    video: RoundVideoUpload,
+    mut video: RoundVideoUpload,
+    selection: Option<crate::SelectedQuote>,
 ) {
     let chat = target.chat;
     if target != super::DraftTarget::active(c, chat) {
@@ -412,6 +423,29 @@ pub(crate) fn handle_send_round_video(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
+    let choice = match selection {
+        Some(selection) => super::transfers::UploadChoice::Quoted {
+            selection,
+            kind: AttachmentKind::Media,
+            delivery: video.delivery,
+        },
+        None => super::transfers::UploadChoice::Local(video.take_options()),
+    };
+    match choice.prepare(c, target) {
+        Ok(reply) => enqueue_round_video(c, chat, video, reply),
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
+    }
+}
+
+pub(super) fn enqueue_round_video(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    video: RoundVideoUpload,
+    reply: UploadReplyOptions,
+) {
     if video.bytes.is_empty() {
         c.status_banner = Some("Choose a non-empty video file for the round video note.".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
@@ -434,12 +468,6 @@ pub(crate) fn handle_send_round_video(
     } else {
         width
     };
-    let options = AttachmentOptions {
-        delivery: video.delivery,
-        kind: AttachmentKind::Media,
-        reply: video.reply,
-    };
-    let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
     let random_id = random_i64();
     let Some(visibility) = reply.stage(c, chat, random_id) else {
         return;

@@ -147,6 +147,7 @@ pub(super) fn reject_extra_send(c: &mut TelegramClient, cmd: &crate::ClientComma
         | Cmd::ReplyToStory { peer: chat, .. }
         | Cmd::SendDice { chat, .. } => *chat,
         Cmd::SendRoundVideo { target, .. }
+        | Cmd::SendQuotedRoundVideo { target, .. }
         | Cmd::SendEditedMedia { target, .. }
         | Cmd::SendEditedGif { target, .. } => target.chat,
         Cmd::SendEphemeralMedia(draft) => draft.chat,

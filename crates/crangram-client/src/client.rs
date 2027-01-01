@@ -2847,7 +2847,14 @@ impl TelegramClient {
                 voice_recorder::handle_set_trim(self, start, end);
             }
             ClientCommand::SendRoundVideo { target, video } => {
-                voice_recorder::handle_send_round_video(self, target, *video);
+                voice_recorder::handle_send_round_video(self, target, *video, None);
+            }
+            ClientCommand::SendQuotedRoundVideo {
+                target,
+                selection,
+                video,
+            } => {
+                voice_recorder::handle_send_round_video(self, target, *video, Some(selection));
             }
             ClientCommand::ToggleVoicePlayback { chat, message_id } => {
                 messaging::handle_voice_playback(self, chat, message_id, None);

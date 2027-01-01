@@ -222,6 +222,12 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 reply,
             );
         }
+        DiscussionAction::SendRoundVideo(mut video) if endpoint.posting == Posting::Allowed => {
+            let reply = transfers::UploadReplyOptions::new(c, video.take_options(), |id| {
+                endpoint.upload_reply_ids(id)
+            });
+            super::voice_recorder::enqueue_round_video(c, endpoint.group_chat(), *video, reply);
+        }
         DiscussionAction::SendVoice { reply_to_id } if endpoint.posting == Posting::Allowed => {
             let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
                 return;

@@ -45,6 +45,30 @@ pub(crate) struct EditorTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RoundVideoTarget {
+    Chat(DraftTarget),
+    Quoted(DraftTarget, crangram_client::SelectedQuote),
+    Discussion(DiscussionTarget),
+}
+
+impl RoundVideoTarget {
+    pub(crate) fn command(self, upload: crangram_client::RoundVideoUpload) -> ClientCommand {
+        let video = Box::new(upload);
+        match self {
+            Self::Chat(target) => ClientCommand::SendRoundVideo { target, video },
+            Self::Quoted(target, selection) => ClientCommand::SendQuotedRoundVideo {
+                target,
+                selection,
+                video,
+            },
+            Self::Discussion(target) => {
+                ClientCommand::Discussion(target, DiscussionAction::SendRoundVideo(video))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentTarget {
     Chat(DraftTarget),
     Quoted(DraftTarget, crangram_client::SelectedQuote),
@@ -59,7 +83,7 @@ pub(crate) enum AttachmentTarget {
     Ringtone,
     Album(ChatId),
     MediaEditor(EditorTarget),
-    RoundVideo(DraftTarget),
+    RoundVideo(RoundVideoTarget),
     ReplaceMessageMedia {
         chat: ChatId,
         message_id: i64,
@@ -167,19 +191,16 @@ impl AttachmentTarget {
                     delivery: target.delivery,
                 }),
             },
-            Self::RoundVideo(target) => ClientCommand::SendRoundVideo {
-                target,
-                video: Box::new(crangram_client::RoundVideoUpload {
-                    file_name,
-                    mime_type,
-                    bytes,
-                    duration_secs: 0,
-                    width: 384,
-                    height: 384,
-                    reply: options.reply,
-                    delivery: options.delivery,
-                }),
-            },
+            Self::RoundVideo(target) => target.command(crangram_client::RoundVideoUpload {
+                file_name,
+                mime_type,
+                bytes,
+                duration_secs: 0,
+                width: 384,
+                height: 384,
+                reply: options.reply,
+                delivery: options.delivery,
+            }),
             Self::ReplaceMessageMedia {
                 chat,
                 message_id,
@@ -207,7 +228,7 @@ pub(crate) enum AppEvent {
         target: EditorTarget,
         gif: GifPreview,
     },
-    PickRoundVideo(DraftTarget, AttachmentOptions),
+    PickRoundVideo(RoundVideoTarget, AttachmentOptions),
     PickContactPhoto {
         user_id: i64,
         action: ContactPhotoAction,

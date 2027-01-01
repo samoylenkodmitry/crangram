@@ -50,6 +50,51 @@ fn round_video_encodes_playable_square_h264_mp4_with_avcc_config() {
 }
 
 #[test]
+fn one_minute_video_survives_the_old_thirty_second_cutoff_and_a_long_pause() {
+    use std::time::Duration;
+
+    use crangram_client::{MAX_CAPTURED_VIDEO_FRAMES, camera_capture::RoundVideoCapture};
+    use cranpose_services::{CameraFrame, FrameFormat};
+
+    let mut note = RoundVideoCapture::default();
+    let frame = CameraFrame::new(8, 4, FrameFormat::Rgba8, 90, 1, vec![255; 8 * 4 * 4])
+        .expect("landscape camera frame");
+    let step = Duration::from_millis(100);
+    let pause = Duration::from_secs(90);
+    let mut now = Duration::ZERO;
+    note.record(&frame, now).expect("first frame");
+    for sample in 1..=600 {
+        if sample == 300 {
+            let snapshot = note.snapshot();
+            let before = note.elapsed();
+            now += pause;
+            note.record(&frame, now).expect("camera during encode");
+            assert_eq!(note.elapsed(), before);
+            drop(snapshot);
+            note.resume();
+            note.record(&frame, now).expect("resume");
+            assert_eq!(note.elapsed(), before);
+        }
+        now += step;
+        note.record(&frame, now).expect("camera publication");
+    }
+    let frames = note.snapshot();
+    assert_eq!(note.elapsed(), RoundVideoCapture::LIMIT);
+    assert!(frames.len() <= MAX_CAPTURED_VIDEO_FRAMES);
+    assert!(
+        frames
+            .iter()
+            .all(|frame| (frame.width, frame.height) == (4, 4))
+    );
+    assert!(
+        frames
+            .windows(2)
+            .all(|pair| pair[0].timestamp_ms < pair[1].timestamp_ms)
+    );
+    assert!(frames.last().is_some_and(|last| last.timestamp_ms > 59_000));
+}
+
+#[test]
 fn dual_camera_compositor_renders_pip_inset_border_and_story_video() {
     let primary = solid_frame(160, 120, [20, 60, 220, 255], 0);
     let pip = solid_frame(80, 80, [230, 30, 30, 255], 0);
