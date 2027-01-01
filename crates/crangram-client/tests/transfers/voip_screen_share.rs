@@ -390,6 +390,35 @@ fn native_call_ui_reports_incoming_call_and_applies_os_actions() {
         "OS-originated mute must not echo back into set_call_muted"
     );
 
+    // The OS may repeat a hold. Neither releasing it nor an old control may open the mic.
+    for held in [true, true, false] {
+        s.client
+            .dispatch(ClientCommand::HandleCallUiEvent(CallUiEvent::SetHeld {
+                call_id: 4_242,
+                held,
+            }));
+        s.client.tick();
+        assert!(
+            s.client
+                .snapshot_ref()
+                .active_call
+                .as_ref()
+                .is_some_and(|call| call.held == held && call.muted)
+        );
+    }
+    s.client.dispatch(ClientCommand::SetCallMuted {
+        visit: 9_999,
+        state: CallMuteState::Unmuted,
+    });
+    s.client.tick();
+    assert!(
+        s.client
+            .snapshot_ref()
+            .active_call
+            .as_ref()
+            .is_some_and(|call| call.muted)
+    );
+
     // In-app mute toggle syncs the new state back to the OS call UI.
     s.client.dispatch(ClientCommand::ToggleCallMute);
     assert!(s.tick_until(|c| {
@@ -405,6 +434,22 @@ fn native_call_ui_reports_incoming_call_and_applies_os_actions() {
             .unwrap_or_else(std::sync::PoisonError::into_inner),
         vec![(4_242, CallMuteState::Unmuted)]
     );
+
+    for held in [true, false] {
+        s.client
+            .dispatch(ClientCommand::HandleCallUiEvent(CallUiEvent::SetHeld {
+                call_id: 4_242,
+                held,
+            }));
+        s.client.tick();
+        assert!(
+            s.client
+                .snapshot_ref()
+                .active_call
+                .as_ref()
+                .is_some_and(|call| call.held == held && call.muted == held)
+        );
+    }
 
     // Ending from the native call UI hangs up and dismisses the OS call screen.
     s.client

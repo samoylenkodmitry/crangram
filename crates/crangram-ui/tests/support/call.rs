@@ -3,6 +3,8 @@ use crangram_voip::protocol::{CallId, CallMedia, CallState};
 
 pub(super) fn incoming() -> VoipCallView {
     VoipCallView {
+        visit: 1,
+        held: false,
         call_id: Some(CallId(1)),
         peer_name: "Caller".into(),
         peer_user_id: 1,

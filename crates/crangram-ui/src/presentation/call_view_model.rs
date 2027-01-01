@@ -102,8 +102,9 @@ impl CallViewModel {
         self.telegram.dispatch(ClientCommand::HangupCall);
     }
 
-    pub(crate) fn on_toggle_mute(&self) {
-        self.telegram.dispatch(ClientCommand::ToggleCallMute);
+    pub(crate) fn on_mute(&self, visit: u64, state: crangram_client::model::CallMuteState) {
+        self.telegram
+            .dispatch(ClientCommand::SetCallMuted { visit, state });
     }
 
     pub(crate) fn on_toggle_speaker(&self) {

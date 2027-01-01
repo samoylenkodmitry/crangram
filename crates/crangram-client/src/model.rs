@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
+pub use cranpose_services::CallMuteState;
 use cranpose_services::{DecodedFrames, ProgressiveMedia};
 pub use verification::{CodeDelivery, ResendMethod, ResendOption};
 
@@ -1552,6 +1553,10 @@ impl fmt::Debug for RemoteVideoStream {
 /// Live VoIP call snapshot rendered by the Call overlay / full-screen view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoipCallView {
+    /// Stable system call identity, including the time before a server ID exists.
+    pub visit: u64,
+    /// Whether the system has placed this call on hold.
+    pub held: bool,
     /// Telegram assigns this ID before ringing or when it acknowledges an outgoing call.
     pub call_id: Option<CallId>,
     /// Peer display name.
@@ -3240,6 +3245,13 @@ pub enum ClientCommand {
     HangupCall,
     /// Toggles local call microphone mute.
     ToggleCallMute,
+    /// Applies an explicit microphone choice only to its original call.
+    SetCallMuted {
+        /// Local identity from the call controls.
+        visit: u64,
+        /// The microphone state requested by this control.
+        state: CallMuteState,
+    },
     /// Toggles call speakerphone route.
     ToggleCallSpeaker,
     /// Selects a specific call audio output route (`Earpiece`, `Speaker`, `Headset`, `Bluetooth`, `C03`).
