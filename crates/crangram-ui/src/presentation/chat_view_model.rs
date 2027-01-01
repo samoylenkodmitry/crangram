@@ -2585,30 +2585,40 @@ impl ChatViewModel {
             .dispatch(ClientCommand::InvokeEphemeralCallback { chat, msg_id, data });
     }
 
+    pub(crate) fn can_schedule_voice(&self) -> bool {
+        self.discussion_target.is_none() && !self.chat.is_secret()
+    }
+
     pub(crate) fn on_stop_and_send_voice_recording(&self, chat: ChatId) {
-        if let Some(target) = self.discussion_target {
-            let reply_to_id = match self.composer_mode.value() {
-                ComposerMode::Reply { message_id, .. } => Some(message_id),
-                _ => None,
+        let mode = self.voice_expiry.value();
+        let command = if let Some(target) = self.discussion_target {
+            let (_, options) = self.attachment(chat, AttachmentKind::Media);
+            ClientCommand::Discussion(target, DiscussionAction::SendVoiceWithOptions(options))
+        } else if mode.is_ephemeral() {
+            if self.delivery_mode.value() != SendDeliveryMode::Normal
+                || !matches!(self.composer_mode.value(), ComposerMode::Normal)
+            {
+                self.on_pause_voice_recording();
+                return;
+            }
+            ClientCommand::StopAndSendEphemeralVoiceRecording { chat, mode }
+        } else {
+            let Some((destination, _)) = self.editor_target(chat) else {
+                return;
             };
-            if reply_to_id.is_some() {
+            ClientCommand::SendVoiceRecording {
+                target: destination.draft,
+                reply: destination.reply,
+                delivery: destination.delivery,
+            }
+        };
+        if self.telegram.dispatch_with_feedback(command) == DispatchFeedback::Handled {
+            self.voice_expiry.set(EphemeralMediaMode::Standard);
+            self.delivery_mode.set(SendDeliveryMode::Normal);
+            if self.discussion_target.is_some() {
                 self.composer_mode.set(ComposerMode::Normal);
             }
-            self.telegram.dispatch(ClientCommand::Discussion(
-                target,
-                DiscussionAction::SendVoice { reply_to_id },
-            ));
-            return;
         }
-        let mode = self.voice_expiry.value();
-        if mode.is_ephemeral() && matches!(chat, ChatId::User(_)) {
-            self.voice_expiry.set(EphemeralMediaMode::Standard);
-            self.telegram
-                .dispatch(ClientCommand::StopAndSendEphemeralVoiceRecording { chat, mode });
-            return;
-        }
-        self.telegram
-            .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
     }
 
     pub(crate) fn on_seek_voice_playback(&self, chat: ChatId, message_id: i64, fraction: f32) {

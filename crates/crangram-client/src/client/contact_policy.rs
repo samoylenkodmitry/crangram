@@ -138,7 +138,9 @@ pub(super) fn disconnect(c: &mut TelegramClient) {
 pub(super) fn reject_extra_send(c: &mut TelegramClient, cmd: &crate::ClientCommand) -> bool {
     use crate::ClientCommand as Cmd;
     let chat = match cmd {
-        Cmd::SendExistingDocument { chat, .. }
+        Cmd::StopAndSendVoiceRecording { chat }
+        | Cmd::StopAndSendEphemeralVoiceRecording { chat, .. }
+        | Cmd::SendExistingDocument { chat, .. }
         | Cmd::SendInlineBotResult { chat, .. }
         | Cmd::SendInlineGif { chat, .. }
         | Cmd::SendChecklistItemReply { chat, .. }
@@ -146,7 +148,8 @@ pub(super) fn reject_extra_send(c: &mut TelegramClient, cmd: &crate::ClientComma
         | Cmd::SendSharedText { chat, .. }
         | Cmd::ReplyToStory { peer: chat, .. }
         | Cmd::SendDice { chat, .. } => *chat,
-        Cmd::SendRoundVideo { target, .. }
+        Cmd::SendVoiceRecording { target, .. }
+        | Cmd::SendRoundVideo { target, .. }
         | Cmd::SendQuotedRoundVideo { target, .. }
         | Cmd::SendEditedMedia { target, .. }
         | Cmd::SendEditedGif { target, .. } => target.chat,

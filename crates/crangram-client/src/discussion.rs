@@ -113,6 +113,8 @@ pub enum DiscussionAction {
         /// Optional specific comment ID to reply to within the thread.
         reply_to_id: Option<i64>,
     },
+    /// Send a recorded comment with its selected excerpt and notification preference.
+    SendVoiceWithOptions(crate::AttachmentOptions),
     /// Send an existing Telegram sticker or saved GIF document into the thread.
     SendExistingDocument {
         /// Telegram document ID.
