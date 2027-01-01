@@ -7,6 +7,7 @@ use cranpose::{LaunchedEffect, MutableState, prelude::*};
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum MessageSelection {
     Actions(ChatId, i64),
+    Delete(crate::message_removal::Removal),
     Forward(ChatId, Vec<i32>),
 }
 
@@ -14,6 +15,7 @@ impl MessageSelection {
     pub(crate) fn chat(&self) -> ChatId {
         match self {
             Self::Actions(chat, _) | Self::Forward(chat, _) => *chat,
+            Self::Delete(review) => review.chat,
         }
     }
 }
@@ -80,6 +82,9 @@ pub(crate) fn currentSelection(
     let valid = selection.chat() == chat
         && match &selection {
             MessageSelection::Actions(_, id) => rows.iter().any(|m| m.id == *id),
+            MessageSelection::Delete(review) => {
+                review.ids.iter().all(|id| rows.iter().any(|m| m.id == *id))
+            }
             MessageSelection::Forward(_, ids) => {
                 !ids.is_empty()
                     && ids.iter().all(|id| {

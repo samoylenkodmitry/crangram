@@ -15,6 +15,26 @@ use crate::{
 
 const MAX_DELETE_HISTORY_PAGES: u8 = 32;
 
+impl TelegramClient {
+    /// Current deletion rights for messages. Posting permission grants no moderation rights.
+    pub fn message_deletion_rights(&self, chat: ChatId) -> crate::MessageDeletionRights {
+        let for_everyone = capabilities_for(self, chat).can_revoke_for_everyone
+            && !matches!(chat, ChatId::User(id) if !self.users.contains_key(&id));
+        let own_messages = match chat {
+            ChatId::Group(id) | ChatId::Channel(id) => self
+                .chats
+                .get(&id)
+                .is_some_and(|peer| !peer.left && !peer.history_forbidden && !peer.is_broadcast),
+            _ => false,
+        };
+        crate::MessageDeletionRights {
+            for_me: !matches!(chat, ChatId::Channel(_)),
+            for_everyone,
+            own_messages,
+        }
+    }
+}
+
 pub(crate) fn capabilities_for(c: &TelegramClient, chat: ChatId) -> HistoryCleanupCapabilities {
     match chat {
         ChatId::User(uid) => {
@@ -342,10 +362,29 @@ pub(crate) fn on_chat_ttl_updated(
     body: &[u8],
     now_ms: u64,
 ) {
-    sync::handle_updates_bytes(c, body, now_ms);
-    record_peer_ttl(c, chat, (period > 0).then_some(period));
-    c.status_banner = Some(if period > 0 {
-        format!("Auto-delete set to {}", format_auto_delete_ttl(period))
+    let confirmed = enums::Updates::from_bytes(body).is_ok_and(|updates| {
+        let matches_chat = |update: &enums::Update| {
+            matches!(update, enums::Update::PeerHistoryTtl(ttl) if crate::updates::peer_to_chat_id(&ttl.peer) == chat)
+        };
+        let present = match &updates {
+            enums::Updates::Updates(batch) => batch.updates.iter().any(matches_chat),
+            enums::Updates::Combined(batch) => batch.updates.iter().any(matches_chat),
+            enums::Updates::UpdateShort(single) => matches_chat(&single.update),
+            _ => false,
+        };
+        sync::process_updates(c, updates, now_ms);
+        present
+    });
+    let actual = capabilities_for(c, chat).auto_delete_ttl;
+    c.status_banner = Some(if !confirmed {
+        "Telegram did not confirm the auto-delete timer. Reopen chat info to check it.".into()
+    } else if actual != period {
+        format!(
+            "Telegram reports a different auto-delete timer ({})",
+            format_auto_delete_ttl(actual)
+        )
+    } else if actual > 0 {
+        format!("Auto-delete set to {}", format_auto_delete_ttl(actual))
     } else {
         "Auto-delete turned off".into()
     });
@@ -490,7 +529,7 @@ fn delete_secret_history(
     }
 }
 
-fn prune_secret_local(
+pub(super) fn prune_secret_local(
     c: &mut TelegramClient,
     cid: i32,
     scope: HistoryDeleteScope,
@@ -521,6 +560,7 @@ fn prune_secret_local(
     }
     for id in removed {
         c.secret_expiry_ms.remove(&(cid, id));
+        crate::storage::remove_media(&format!("sec_{cid}_{id}"));
     }
     secret::persist_secret_messages(c, cid);
     refresh_secret_dialog_preview(c, cid);

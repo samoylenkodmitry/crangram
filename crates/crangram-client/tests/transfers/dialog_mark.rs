@@ -563,6 +563,7 @@ fn dialog_preview_thumbnail_hides_spoilers_and_protected_media_and_clears_on_del
     // 4. Normal photo populates the thumbnail; deleting it clears the stale thumbnail.
     let mut visible_photo = super::forum::message(44, 44, "Visible photo", Some(9));
     if let enums::Message::Message(ref mut msg) = visible_photo {
+        msg.out = true;
         msg.media = Some(stripped_photo_media(604, false));
     }
     app.deliver(

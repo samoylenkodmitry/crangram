@@ -47,7 +47,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **798 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **799 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -72,7 +72,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | --- | ---: | --- |
 | Tested | 623 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 38 | CranGram implements part of the workflow. The row names the remaining check. |
-| Device | 43 | Verification requires a platform service, a device or live delivery. |
+| Device | 44 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
@@ -321,8 +321,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Clear history by date range | Tested | The dialog hides ranges for ineligible chat types. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
 | Respond to hidden channel history | Device | A [server cutoff](https://core.telegram.org/constructor/updateChannelAvailableMessages) removes posts through the last unavailable ID. Older responses skip those posts. Check the result from a second device. | [Cleanup](crates/crangram-client/src/client/revocation.rs) |
 | Set a default auto-delete timer | Tested | Settings loads and updates the global timer. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
-| Set a timer for one chat | Tested | The chat editor checks permissions before changing the timer. | [UI](crates/crangram-ui/tests/history_cleanup.rs) · [Client](crates/crangram-client/tests/transfers/history_cleanup.rs) |
-| Confirm deletion for both sides | In v0.1.20 | The confirmation shows a checkbox for deletion on both sides. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
+| Set a timer for one chat | Tested | The chat editor checks permissions before changing the timer. The client now compares the requested period with the server update for that chat. | [UI](crates/crangram-ui/tests/history_cleanup.rs) · [Client](crates/crangram-client/tests/transfers/history_cleanup.rs) |
+| Choose who can still see selected messages | Device | The review offers only the audiences available for the full selection. Cancel keeps the selection. Verify permission changes on synthetic messages in a test group. | [Telegram](https://core.telegram.org/method/messages.deleteMessages) · [Review](crates/crangram-ui/src/message_removal.rs) · [Client](crates/crangram-client/src/client/messaging.rs) |
+| Confirm history deletion for both sides | In v0.1.20 | The confirmation shows a checkbox for deletion on both sides. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 
 </details>
 

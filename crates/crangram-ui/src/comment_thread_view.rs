@@ -623,8 +623,19 @@ fn DiscussionPane(
                 Some(MessageSelection::Forward(_, ids)) => {
                     ids.iter().any(|id| post.id == i64::from(*id))
                 }
+                Some(MessageSelection::Delete(review)) => review.ids.contains(&post.id),
                 None => selected_ids.get().contains(source, post.id),
             }));
+    let scopes = vm
+        .get()
+        .deletion_scopes()
+        .collectAsStateWithLifecycle()
+        .get();
+    let deletion = if is_root {
+        crangram_client::MessageDeletionRights::default()
+    } else {
+        scopes.for_chat(group_chat)
+    };
     let rows = if is_root { &root_arc } else { &messages_arc };
     let selection = currentSelection(selected_msg, selected_ids, source, rows);
     let action_message = match &selection {
@@ -1189,14 +1200,14 @@ fn DiscussionPane(
                         .filter_map(|m| m.forward_id(source))
                         .collect();
                     let can_forward = !forward_ids.is_empty();
-                    let delete_ids: Vec<i64> = msgs_sel
-                        .iter()
-                        .filter(|m| {
-                            !is_root && active_selection.contains(&m.id) && (can_send || m.outgoing)
-                        })
-                        .map(|m| m.id)
-                        .collect();
-                    let can_delete = !delete_ids.is_empty();
+                    let review = crate::message_removal::Removal::prepare(
+                        group_chat,
+                        vm,
+                        deletion,
+                        msgs_sel.iter().filter(|m| active_selection.contains(&m.id)),
+                    )
+                    .filter(|review| review.ids.len() == selected_count);
+                    let can_delete = review.is_some();
                     SelectionActionBar(
                         SelectionBarProps {
                             selected_count,
@@ -1215,8 +1226,7 @@ fn DiscussionPane(
                                 selected_ids.set(SelectedIds::default());
                             }),
                             on_delete: Callback::new(move || {
-                                vm.get().on_delete_messages(group_chat, delete_ids.clone());
-                                selected_ids.set(SelectedIds::default());
+                                selected_msg.set(review.clone().map(MessageSelection::Delete));
                             }),
                             on_cancel: Callback::new(move || {
                                 selected_ids.set(SelectedIds::default());
@@ -1268,10 +1278,20 @@ fn DiscussionPane(
         crate::forward_dialog::ForwardDialog(source, ids, deps.services, palette, move || {
             selected_msg.set(None);
         });
+    } else if let Some(MessageSelection::Delete(review)) = selection {
+        crate::message_removal::RemovalDialog(
+            review,
+            deletion,
+            selected_msg,
+            selected_ids,
+            palette,
+            vm,
+        );
     } else if let Some(msg) = action_message {
         MessageActionsDialog(
             MessageActionsContext {
                 chat_id: source,
+                deletion,
                 msg,
                 is_secret: false,
                 can_post: !is_root && can_send,
