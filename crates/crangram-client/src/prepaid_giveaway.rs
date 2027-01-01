@@ -1,4 +1,4 @@
-//! Prepaid prizes are separate from purchases. Telegram assigns their value and winner count.
+//! Telegram supplies the prizes, winner counts and prices for giveaway setup.
 
 /// An existing prize attached to a specific channel or supergroup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,7 +11,45 @@ pub struct PrepaidGiveaway {
     pub prize: GiveawayPrize,
 }
 
-/// Value of a prepaid giveaway.
+/// Type of prize to look up in Telegram's catalogue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GiveawayCategory {
+    /// Premium subscriptions with a fixed duration.
+    Premium,
+    /// Stars distributed to a specified number of winners.
+    Stars,
+}
+
+/// One purchase option and its exact server quote. Hosts select an index in
+/// the current list. They cannot submit a currency or a total.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GiveawayOffer {
+    /// Prize per winner or total Stars pool.
+    pub prize: GiveawayPrize,
+    /// Winner count from the offer.
+    pub quantity: i32,
+    /// Currency and amount formatted with the Telegram minor unit exponent.
+    pub price: String,
+    /// Telegram's Stars allocation per winner, when applicable.
+    pub per_user_stars: Option<i64>,
+    /// Boosts granted for one year by a Stars giveaway.
+    pub yearly_boosts: Option<i32>,
+    pub(crate) currency: String,
+    pub(crate) amount: i64,
+    pub(crate) store_product: Option<String>,
+    pub(crate) store_quantity: Option<i32>,
+}
+
+/// A purchase still requires review of a separate Telegram payment form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GiveawayPurchase {
+    /// Selected fixed price and prize.
+    pub offer: GiveawayOffer,
+    /// Reviewed audience, end time and any extra prize.
+    pub terms: GiveawayTerms,
+}
+
+/// Value of a giveaway.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GiveawayPrize {
     /// Months of Premium per winner.
@@ -92,19 +130,33 @@ pub enum GiveawayStep {
     Setup(PrepaidGiveaway, GiveawayOptions),
     /// Explicit review of the selected prize and its terms.
     Review(GiveawayReview),
+    /// Server offers for this host, with the current eligibility rules.
+    Offers(Vec<GiveawayOffer>, GiveawayOptions),
+    /// Select the audience and end time for a new prize.
+    PurchaseSetup(GiveawayOffer, GiveawayOptions),
+    /// Show the entire order before opening checkout.
+    PurchaseReview(GiveawayPurchase),
+    /// Fetch the catalogue or revalidate the complete order before checkout.
+    Pricing,
     /// Revalidate the selected prize and launch once.
     Starting,
     /// The response included the giveaway post for this chat.
     Published,
 }
 
-/// Profile intents for a prepaid giveaway.
+/// Profile intents for prepaid and new giveaways.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiveawayAction {
     /// Fetch this channel's prepaid prizes.
     Open,
     /// Select a prize by its Telegram ID.
     Select(i64),
+    /// Check purchase availability and load the requested prices.
+    Prices(GiveawayCategory),
+    /// Select a quoted option from this panel revision.
+    PickOffer(usize),
+    /// Request an invoice. This cannot authorize a payment.
+    Checkout,
     /// Review the timing and eligibility choices.
     Review(GiveawayTerms),
     /// Use the reviewed prize once.

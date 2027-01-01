@@ -1,8 +1,8 @@
-//! Pick the audience and time before reviewing an already paid prize.
+//! Show the prize and audience before a prepaid launch or a new purchase.
 
 use crangram_client::{
-    BoostAction, GiveawayAction, GiveawayOptions, GiveawayPrize, GiveawayStep, GiveawayTerms,
-    PrepaidGiveaway, schedule_now,
+    BoostAction, GiveawayAction, GiveawayCategory, GiveawayOffer, GiveawayOptions, GiveawayPrize,
+    GiveawayStep, GiveawayTerms, schedule_now,
 };
 use cranpose::prelude::{Modifier, composable, key, rememberMutableStateOf};
 
@@ -15,10 +15,9 @@ use crate::{
     widgets::{CheckOption, PillButton, PillButtonEnabled},
 };
 
-fn label(p: PrepaidGiveaway) -> String {
-    let n = p.quantity;
+fn label(prize: GiveawayPrize, n: i32) -> String {
     let winners = if n == 1 { "winner" } else { "winners" };
-    match p.prize {
+    match prize {
         GiveawayPrize::Premium(months) => {
             let unit = if months == 1 { "month" } else { "months" };
             format!("{n} {winners} · {months} {unit} of Premium each")
@@ -34,13 +33,34 @@ pub(super) fn Content(step: &GiveawayStep, revision: i64, vm: Boosts, palette: C
         GiveawayStep::Loading => Note("Checking prepaid giveaways…".into(), palette),
         GiveawayStep::Starting => Note("Starting the giveaway…".into(), palette),
         GiveawayStep::Published => Note("Telegram published the giveaway.".into(), palette),
+        GiveawayStep::Pricing => Note("Checking eligibility and prices…".into(), palette),
         GiveawayStep::Choose(prizes) => {
+            for (kind, title, tag) in [
+                (
+                    GiveawayCategory::Premium,
+                    "Check Premium prices",
+                    "giveaway-premium-prices",
+                ),
+                (
+                    GiveawayCategory::Stars,
+                    "Check Stars prices",
+                    "giveaway-stars-prices",
+                ),
+            ] {
+                PillButton(
+                    title.into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty().fill_max_width().test_tag(tag),
+                    move || act(GiveawayAction::Prices(kind)),
+                );
+            }
             if prizes.is_empty() {
                 Note("This chat has no prepaid giveaways.".into(), palette);
             }
             for prize in prizes {
                 let id = prize.id;
-                Note(label(*prize), palette);
+                Note(label(prize.prize, prize.quantity), palette);
                 PillButton(
                     "Set up giveaway".into(),
                     palette.surface,
@@ -52,34 +72,57 @@ pub(super) fn Content(step: &GiveawayStep, revision: i64, vm: Boosts, palette: C
                 );
             }
         }
+        GiveawayStep::Offers(rows, _) => {
+            for (index, offer) in rows.iter().enumerate() {
+                key(index, || {
+                    Note(quote(offer), palette);
+                    PillButton(
+                        "Set up giveaway".into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag(format!("giveaway-offer-{index}")),
+                        move || act(GiveawayAction::PickOffer(index)),
+                    );
+                });
+            }
+        }
+        GiveawayStep::PurchaseSetup(offer, options) => {
+            key(revision, || {
+                Setup(quote(offer), options, revision, vm, palette)
+            });
+        }
+        GiveawayStep::PurchaseReview(order) => {
+            PurchaseDetails(order, palette);
+            Note("Telegram publishes the giveaway when payment succeeds. Checkout lets you review the invoice before paying.".into(), palette);
+            PillButton(
+                "Review invoice".into(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("giveaway-checkout"),
+                move || act(GiveawayAction::Checkout),
+            );
+        }
         GiveawayStep::Setup(prize, options) => {
-            key(revision, || Setup(*prize, options, revision, vm, palette));
+            key(revision, || {
+                Setup(
+                    label(prize.prize, prize.quantity),
+                    options,
+                    revision,
+                    vm,
+                    palette,
+                )
+            });
         }
         GiveawayStep::Review(review) => {
-            Note(label(review.prepaid), palette);
             Note(
-                format!("Ends {}", delivery_label(review.terms.until)),
+                label(review.prepaid.prize, review.prepaid.quantity),
                 palette,
             );
-            Note(
-                if review.terms.new_members_only {
-                    "New members only"
-                } else {
-                    "All members"
-                }
-                .into(),
-                palette,
-            );
-            Note(
-                if review.terms.show_winners {
-                    "Winners will be public"
-                } else {
-                    "Winners will stay private"
-                }
-                .into(),
-                palette,
-            );
-            audience::Summary(&review.terms, palette);
+            Terms(&review.terms, palette);
             Note(
                 "This uses the prepaid prize and publishes a post in this chat.".into(),
                 palette,
@@ -98,8 +141,49 @@ pub(super) fn Content(step: &GiveawayStep, revision: i64, vm: Boosts, palette: C
 }
 
 #[composable]
+pub(crate) fn PurchaseDetails(order: &crangram_client::GiveawayPurchase, palette: CrangramPalette) {
+    Note(quote(&order.offer), palette);
+    Terms(&order.terms, palette);
+}
+
+fn quote(offer: &GiveawayOffer) -> String {
+    let mut details = label(offer.prize, offer.quantity);
+    if let Some(each) = offer.per_user_stars {
+        details.push_str(&format!(" · {each} Stars each"));
+    }
+    if let Some(boosts) = offer.yearly_boosts {
+        details.push_str(&format!(" · {boosts} boosts for one year"));
+    }
+    format!("{details} · {}", offer.price)
+}
+
+#[composable]
+fn Terms(terms: &GiveawayTerms, palette: CrangramPalette) {
+    Note(format!("Ends {}", delivery_label(terms.until)), palette);
+    Note(
+        if terms.new_members_only {
+            "New members only"
+        } else {
+            "All members"
+        }
+        .into(),
+        palette,
+    );
+    Note(
+        if terms.show_winners {
+            "Winners will be public"
+        } else {
+            "Winners will stay private"
+        }
+        .into(),
+        palette,
+    );
+    audience::Summary(terms, palette);
+}
+
+#[composable]
 fn Setup(
-    prize: PrepaidGiveaway,
+    prize: String,
     options: &GiveawayOptions,
     revision: i64,
     vm: Boosts,
@@ -110,7 +194,7 @@ fn Setup(
     let choosing = rememberMutableStateOf(|| false);
     let new_only = rememberMutableStateOf(|| false);
     let public = rememberMutableStateOf(|| false);
-    Note(label(prize), palette);
+    Note(prize, palette);
     if choosing.get() {
         SchedulePicker(
             end.get(),

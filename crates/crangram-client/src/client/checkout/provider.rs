@@ -19,7 +19,26 @@ use crate::{
     client::{PendingRpc, TelegramClient, sync, tracked_rpc},
 };
 
-type Source = (ChatId, i64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Source {
+    Message(ChatId, i64),
+    Giveaway(ChatId),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Charge {
+    session: u64,
+    pub(super) state: Outcome,
+    pub(super) giveaway: Option<Arc<super::GiveawayOrder>>,
+}
+
+fn source(c: &TelegramClient, view: &crate::Checkout) -> Source {
+    if c.bot_store.giveaway_order.is_some() {
+        Source::Giveaway(view.chat)
+    } else {
+        Source::Message(view.chat, view.source)
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Form {
@@ -80,10 +99,7 @@ fn active(c: &TelegramClient, session: u64) -> Option<(&Form, &Arc<InvoiceReview
         _ => return None,
     };
     (view.session == session
-        && !c
-            .bot_store
-            .provider_payments
-            .contains_key(&(view.chat, view.source))
+        && !c.bot_store.provider_payments.contains_key(&source(c, view))
         && matches!(c.auth_stage, AuthStage::Authorized)
         && c.session.user_id == Some(form.account)
         && c.app_lock.visible()
@@ -254,8 +270,8 @@ fn submit(c: &mut TelegramClient, session: u64, credentials: enums::InputPayment
     let Some(view) = &c.bot_store.checkout else {
         return;
     };
-    let key = (view.chat, view.source);
-    let Some(invoice) = super::input(c, key.0, key.1) else {
+    let key = source(c, view);
+    let Some(invoice) = super::input(c, view.chat, view.source) else {
         return super::dismiss(c);
     };
     let mut rpc = payments::SendPaymentForm {
@@ -286,9 +302,14 @@ fn submit(c: &mut TelegramClient, session: u64, credentials: enums::InputPayment
     rpc.requested_info_id.zeroize();
     c.bot_store.saved_form = None;
     let outcome = if result.is_ok() {
-        c.bot_store
-            .provider_payments
-            .insert(key, (session, Outcome::Sending));
+        c.bot_store.provider_payments.insert(
+            key,
+            Charge {
+                session,
+                state: Outcome::Sending,
+                giveaway: c.bot_store.giveaway_order.clone(),
+            },
+        );
         Outcome::Sending
     } else {
         Outcome::Rejected("The payment could not start. Reconnect and reopen this invoice.")
@@ -297,28 +318,33 @@ fn submit(c: &mut TelegramClient, session: u64, credentials: enums::InputPayment
 }
 
 fn display(c: &mut TelegramClient, key: Source, state: Outcome) {
-    if let Some(v) = c
-        .bot_store
+    if c.bot_store
         .checkout
-        .as_mut()
-        .filter(|v| (v.chat, v.source) == key)
+        .as_ref()
+        .is_some_and(|view| source(c, view) == key)
+        && let Some(v) = c.bot_store.checkout.as_mut()
     {
-        v.status = CheckoutStatus::Provider(state);
+        v.status = match &c.bot_store.giveaway_order {
+            Some(order) => order.result(state),
+            None => CheckoutStatus::Provider(state),
+        };
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
 
 fn complete(c: &mut TelegramClient, key: Source, session: u64, result: Outcome) -> bool {
-    let Some((seq, state)) = c.bot_store.provider_payments.get_mut(&key) else {
+    let Some(charge) = c.bot_store.provider_payments.get_mut(&key) else {
         return false;
     };
-    if *seq != session || *state != Outcome::Sending {
+    if charge.session != session || charge.state != Outcome::Sending {
         return false;
     }
-    if matches!(result, Outcome::Rejected(_)) {
+    if matches!(result, Outcome::Rejected(_))
+        || (charge.giveaway.is_some() && result == Outcome::Paid)
+    {
         c.bot_store.provider_payments.remove(&key);
     } else {
-        *state = result.clone();
+        charge.state = result.clone();
     }
     display(c, key, result);
     true
@@ -426,11 +452,11 @@ pub(in crate::client) fn disconnected(c: &mut TelegramClient) {
     {
         super::dismiss(c);
     }
-    let active = c.bot_store.checkout.as_ref().map(|v| (v.chat, v.source));
+    let active = c.bot_store.checkout.as_ref().map(|v| source(c, v));
     let mut changed = false;
-    for (key, (_, state)) in &mut c.bot_store.provider_payments {
-        if *state == Outcome::Sending {
-            *state = Outcome::Unconfirmed;
+    for (key, charge) in &mut c.bot_store.provider_payments {
+        if charge.state == Outcome::Sending {
+            charge.state = Outcome::Unconfirmed;
             changed |= active.as_ref() == Some(key);
         }
     }

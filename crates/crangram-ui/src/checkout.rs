@@ -108,6 +108,11 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
         }
         CheckoutStatus::Saved(saved) => provider::PaymentMethod(saved, session, vm, palette),
         CheckoutStatus::Provider(result) => provider::PaymentResult(result, palette),
+        CheckoutStatus::Giveaway(order, result) => {
+            Detail("Giveaway payment".into(), palette);
+            crate::channel_boost_dialog::PurchaseDetails(order, palette);
+            provider::PaymentResult(result, palette);
+        }
         CheckoutStatus::Payment(state) => {
             let message = payment_message(*state);
             Detail(message.into(), palette);
