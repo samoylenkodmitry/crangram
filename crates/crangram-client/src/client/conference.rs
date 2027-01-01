@@ -12,7 +12,7 @@ use crangram_tl::{
 };
 use crangram_voip::{conference::Conference, tgcalls::GroupCallOffer};
 use cranpose_services::{fill_random, monotonic_nanos};
-pub(super) use messages::{incoming, send};
+pub(super) use messages::{incoming, react, refresh_reactions, send};
 pub(super) use updates::{blocks, refresh};
 use zeroize::Zeroize;
 
@@ -71,7 +71,7 @@ enum Operation {
     Join,
     Page(usize),
     Publish { height: i32, block: Vec<u8> },
-    Send(ConferenceMessage),
+    Send(ConferenceMessage, messages::Origin),
     Leave,
 }
 
@@ -218,6 +218,7 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
         participants: crypto.participants(),
         emojis: crypto.fingerprint(),
         messages: Default::default(),
+        reactions: Default::default(),
         sending: false,
         sent: None,
     });
@@ -243,6 +244,10 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
     if let Some((old_height, block)) = interrupted {
         updates::publish(c, old_height, block)?;
     }
+    messages::refresh_reactions(c);
+    if !c.reaction_catalog_loading {
+        super::reactions::load_account_catalog(c);
+    }
     Ok(())
 }
 
@@ -250,10 +255,11 @@ pub(super) fn response(c: &mut TelegramClient, req: Request, body: &[u8], now_ms
     if c.conference.as_ref().is_none_or(|v| v.id != req.id) {
         return;
     }
-    if let Operation::Send(message) = req.operation {
+    if let Operation::Send(message, origin) = req.operation {
         messages::confirmed(
             c,
             matches!(bool::from_bytes(body), Ok(true)).then_some(message),
+            origin,
         );
         return;
     }
@@ -339,7 +345,7 @@ pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInf
         return;
     }
     match req.operation {
-        Operation::Send(_) => messages::confirmed(c, None),
+        Operation::Send(_, origin) => messages::confirmed(c, None, origin),
         Operation::Publish { height, block }
             if visit.active.as_ref().and_then(|a| a.crypto.height()) == Some(height)
                 && error.code >= 500 =>

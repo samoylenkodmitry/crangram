@@ -3296,6 +3296,13 @@ pub enum ClientCommand {
         /// Unformatted text. Never pass this to the broadcast comment RPC.
         text: String,
     },
+    /// Send one catalogue reaction through the encrypted conference channel.
+    SendConferenceReaction {
+        /// Current conference visit.
+        visit: u64,
+        /// The client resolves the glyph and checks account access before encryption.
+        reaction: crate::ReactionKind,
+    },
     /// Leaves the currently joined group call or live broadcast (`phone.leaveGroupCall`).
     LeaveGroupCall,
     /// Discards/ends the room for all participants (`phone.discardGroupCall`, host action).

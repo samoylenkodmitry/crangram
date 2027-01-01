@@ -102,6 +102,25 @@ impl GroupCallViewModel {
             .dispatch(ClientCommand::SendConferenceText { visit, text });
     }
 
+    pub(crate) fn reactions(&self) -> StateFlow<crate::data::ReactionsSlice> {
+        self.telegram.reactions()
+    }
+
+    pub(crate) fn emoji_media(
+        &self,
+    ) -> StateFlow<std::sync::Arc<crangram_client::EffectsDiceEmojiState>> {
+        self.telegram.effects_dice_emoji()
+    }
+
+    pub(crate) fn on_reload_reactions(&self) {
+        self.telegram.dispatch(ClientCommand::LoadReactionCatalog);
+    }
+
+    pub(crate) fn on_react(&self, visit: u64, reaction: crangram_client::ReactionKind) {
+        self.telegram
+            .dispatch(ClientCommand::SendConferenceReaction { visit, reaction });
+    }
+
     pub(crate) fn on_leave(&self) {
         self.telegram.dispatch(ClientCommand::LeaveGroupCall);
     }
