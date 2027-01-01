@@ -747,7 +747,10 @@ pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) 
             stream.size(),
             PartsFor::Playback,
         ) {
-            Ok((media, _)) => stream.play_parts(media),
+            Ok((media, _)) => {
+                c.media.observe_video(&target, stream);
+                stream.play_parts(media);
+            }
             Err(reason) => stream.fail(reason),
         }
         return;
@@ -772,7 +775,17 @@ pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) 
         return;
     }
     match downloads::open(c, message, stream.size(), PartsFor::Playback) {
-        Ok((media, _)) => stream.play_parts(media),
+        Ok((media, _)) => {
+            if let Some(target) = c.pending_doc_downloads.get(&key)
+                && target
+                    .alternatives()
+                    .and_then(crate::VideoAlternatives::primary)
+                    .is_some()
+            {
+                c.media.observe_video(target, stream);
+            }
+            stream.play_parts(media);
+        }
         Err(reason) => stream.fail(reason),
     }
 }

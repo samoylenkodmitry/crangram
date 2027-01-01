@@ -12,6 +12,39 @@ pub struct VideoQuality {
     pub size: u64,
 }
 
+impl VideoQuality {
+    /// Chooses among the verified files for one Telegram MP4. Pass the duration
+    /// adjusted for playback speed so faster playback requires more bandwidth.
+    #[must_use]
+    pub fn for_bandwidth(
+        choices: &[Self],
+        duration: std::time::Duration,
+        bits_per_second: u32,
+        tracks: &cranpose_services::TrackSelectionParameters,
+    ) -> Option<Self> {
+        if choices.len() < 2 || duration.is_zero() {
+            return None;
+        }
+        let variants: Vec<_> = choices
+            .iter()
+            .enumerate()
+            .map(|(index, quality)| {
+                let bits = u128::from(quality.size) * 8;
+                let bitrate = (bits * std::time::Duration::from_secs(1).as_nanos())
+                    .div_ceil(duration.as_nanos());
+                cranpose_services::AbrVariant {
+                    index,
+                    bitrate: u32::try_from(bitrate).unwrap_or(u32::MAX),
+                    width: None,
+                    height: Some(quality.pixels),
+                }
+            })
+            .collect();
+        let index = cranpose_services::select_abr_variant(&variants, bits_per_second, tracks)?;
+        choices.get(index).copied()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Rendition {
     pub(crate) quality: VideoQuality,

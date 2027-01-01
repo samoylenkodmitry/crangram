@@ -35,6 +35,7 @@ struct Shared {
     size: u64,
     source: Mutex<Source>,
     qualities: MutableStateFlow<Arc<[VideoQuality]>>,
+    bandwidth: MutableStateFlow<Option<u32>>,
     selection: Option<(i64, VideoQuality)>,
     primary_id: std::sync::OnceLock<i64>,
     found: Condvar,
@@ -83,6 +84,7 @@ impl MediaStream {
             size,
             source: Mutex::default(),
             qualities: MutableStateFlow::new(Arc::from([])),
+            bandwidth: MutableStateFlow::new(None),
             primary_id: std::sync::OnceLock::new(),
             selection: None,
             found: Condvar::new(),
@@ -91,6 +93,20 @@ impl MediaStream {
 
     pub(crate) fn pending_reader(&self) -> PendingStream {
         PendingStream(Arc::downgrade(&self.0))
+    }
+
+    /// Measured Telegram video throughput in bits per second. A complete local
+    /// file, a new reader or a disconnected route has no active measurement.
+    pub fn video_bandwidth(&self) -> StateFlow<Option<u32>> {
+        self.0.bandwidth.as_state_flow()
+    }
+
+    pub(crate) fn observe_bandwidth(&self, rate: Option<u32>) {
+        let active = match self.0.lock().clone() {
+            Source::Parts(media) => !media.is_whole() && media.loaded_bytes() < media.size(),
+            _ => false,
+        };
+        self.0.bandwidth.set(rate.filter(|_| active));
     }
 
     /// Available resolutions, with the original file first. An empty list means
@@ -120,7 +136,7 @@ impl MediaStream {
             .map_or_else(|| self.size(), |q| q.size)
     }
 
-    /// Returns the active manual choice, or no value for a new stream.
+    /// Returns the active rendition, or no value for a new stream.
     #[must_use]
     pub fn video_quality(&self) -> Option<VideoQuality> {
         self.0.selection.map(|(_, selection)| selection)
@@ -146,6 +162,7 @@ impl MediaStream {
             source: Mutex::default(),
             found: Condvar::new(),
             qualities: self.0.qualities.clone(),
+            bandwidth: MutableStateFlow::new(None),
             primary_id: std::sync::OnceLock::from(primary),
             selection: Some((primary, choice)),
         })))

@@ -596,8 +596,20 @@ fn telegram_quality_uses_distinct_files_renews_the_selected_reference_and_keeps_
         choices.iter().map(|v| v.pixels).collect::<Vec<_>>(),
         [1080, 432]
     );
+    let tracks = cranpose_services::TrackSelectionParameters::default();
+    let duration = Duration::from_secs(200);
+    let original_rate =
+        u32::try_from(choices[0].size * 8 / duration.as_secs()).expect("film bitrate");
+    let budget = original_rate * 2;
+    let choice = crangram_client::VideoQuality::for_bandwidth(&choices, duration, budget, &tracks);
+    assert_eq!(choice, Some(choices[0]));
+    // At double speed the original no longer fits with the player's headroom.
+    let accelerated =
+        crangram_client::VideoQuality::for_bandwidth(&choices, duration / 2, budget, &tracks)
+            .expect("automatic choice");
+    assert_eq!(accelerated, choices[1]);
     let switched = original
-        .with_video_quality(choices[1])
+        .with_video_quality(accelerated)
         .expect("alternative file");
     assert_eq!(switched.size(), (PART * 8) as u64);
     assert_eq!(switched.original_size(), original.size());
