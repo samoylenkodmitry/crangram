@@ -350,3 +350,70 @@ fn negotiate_channels_answer_strips_transport_cc_and_keeps_remb_nack_rtx_cvo() {
     assert!(video.payload_types.iter().any(|pt| pt.name == "rtx"));
     assert_eq!(video.ssrc_groups.len(), 1);
 }
+
+#[test]
+fn a_screen_needs_an_accepted_video_channel_and_signals_screencast_instead_of_camera() {
+    use crangram_voip::tgcalls::{
+        CallDirection, MediaKind, SignalingCrypto, SignalingMessage, TgCallsConfig, TgCallsSession,
+        decode_signaling_message, encode_signaling_message,
+    };
+
+    let call_key = [0x39; 256];
+    let mut sender = TgCallsSession::new(TgCallsConfig {
+        is_outgoing: true,
+        video_enabled: true,
+        rx_video_codecs: vec![VideoRxCodec::H264],
+        call_key,
+        entropy: [0x3a; 32],
+        now_unix_secs: 1_750_000_000,
+        now_ms: 1000,
+        ice_servers: Vec::new(),
+    })
+    .expect("session");
+    let mut peer = SignalingCrypto::new(call_key, CallDirection::Incoming);
+    sender.start_initial_setup(1000);
+    let mut offer = None;
+    for wire in sender.drain_signaling() {
+        for bytes in peer.decrypt_v2(&wire).expect("initial signals") {
+            if let Ok(SignalingMessage::NegotiateChannels(channels)) =
+                decode_signaling_message(&bytes)
+            {
+                offer = Some(channels);
+            }
+        }
+    }
+    assert!(!sender.can_send_video());
+    let mut offer = offer.expect("video offer");
+    let answer = SignalingMessage::NegotiateChannels(offer.clone());
+    let wire = peer.encrypt_reliable(&encode_signaling_message(&answer), 1001);
+    sender.handle_signaling(&wire, 1001).expect("accepted");
+    assert!(sender.can_send_video());
+
+    for (time, screen, expected) in [
+        (1002, true, ("inactive", "active")),
+        (1003, false, ("inactive", "inactive")),
+    ] {
+        sender.set_local_screen_active(screen);
+        sender.tick(time);
+        let mut received = None;
+        for wire in sender.drain_signaling() {
+            for bytes in peer.decrypt_v2(&wire).expect("outbound signals") {
+                if let Ok(SignalingMessage::MediaState(state)) = decode_signaling_message(&bytes) {
+                    received = Some(state);
+                }
+            }
+        }
+        let state = received.expect("screen state");
+        assert_eq!(
+            (state.video_state.as_str(), state.screencast_state.as_str()),
+            expected
+        );
+    }
+    offer
+        .contents
+        .retain(|track| track.kind == MediaKind::Audio);
+    let decline = SignalingMessage::NegotiateChannels(offer);
+    let wire = peer.encrypt_reliable(&encode_signaling_message(&decline), 1004);
+    sender.handle_signaling(&wire, 1004).expect("audio only");
+    assert!(!sender.can_send_video());
+}

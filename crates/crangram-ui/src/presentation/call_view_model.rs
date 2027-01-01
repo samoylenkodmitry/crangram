@@ -129,8 +129,9 @@ impl CallViewModel {
         self.telegram.dispatch(ClientCommand::ToggleCallVideo);
     }
 
-    pub(crate) fn on_toggle_screen_share(&self) {
-        self.telegram.dispatch(ClientCommand::ToggleCallScreenShare);
+    pub(crate) fn on_screen_share(&self, visit: u64, action: crangram_client::ScreenShareAction) {
+        self.telegram
+            .dispatch(ClientCommand::SetCallScreenShare { visit, action });
     }
 
     pub(crate) fn on_open_peer_info(&self, user_id: i64) {

@@ -83,6 +83,7 @@ mod group_calls;
 mod signals;
 pub use signals::ClientWake;
 mod room_audio;
+mod screen_stream;
 pub use room_audio::GroupAudioWake;
 mod device_locations;
 mod group_ephemeral;
@@ -1556,9 +1557,7 @@ pub(crate) struct ActiveCall {
     pub(crate) local_video_active: bool,
     pub(crate) camera_started: bool,
     pub(crate) last_camera_seq: u64,
-    pub(crate) screen_share_active: bool,
-    pub(crate) screen_stream_started: bool,
-    pub(crate) last_screen_seq: u64,
+    screen: Option<screen_stream::ScreenStream>,
     pub(crate) last_video_tx_ms: u64,
     video_events: Option<voip::VideoEvents>,
     pub(crate) pending_signaling: Vec<Vec<u8>>,
@@ -2563,6 +2562,7 @@ impl TelegramClient {
             }
             ClientCommand::Interrupted => {
                 room_audio::mute(self);
+                voip::stop_screen(self);
                 room_audio::screen_share::stop(self);
                 room_audio::camera::stop(self);
                 room_audio::viewer::stop(self);
@@ -3267,7 +3267,9 @@ impl TelegramClient {
                 voip::handle_trigger_network_handoff(self);
             }
             ClientCommand::ToggleCallVideo => voip::handle_toggle_call_video(self),
-            ClientCommand::ToggleCallScreenShare => voip::handle_toggle_call_screen_share(self),
+            ClientCommand::SetCallScreenShare { visit, action } => {
+                voip::change_screen(self, visit, action)
+            }
             ClientCommand::HandleCallUiEvent(event) => voip::handle_call_ui_event(self, event),
             ClientCommand::LoadCallHistory { filter, page } => {
                 call_history::handle_load_call_history(self, filter, page);
@@ -3340,7 +3342,9 @@ impl TelegramClient {
                 room_audio::screen_share::change(self, visit, action);
             }
             ClientCommand::ScreenCaptureEnded { reason } => {
-                room_audio::screen_share::ended(self, reason);
+                if !voip::capture_ended(self, reason.as_deref()) {
+                    room_audio::screen_share::ended(self, reason);
+                }
             }
             ClientCommand::ExportGroupCallInvite(scope) => {
                 group_calls::handle_export_invite(self, scope);
@@ -8908,7 +8912,7 @@ impl TelegramClient {
                     speaker: m.speaker,
                     peer_muted,
                     local_video_active: call.local_video_active,
-                    local_screen_share_active: call.screen_share_active,
+                    local_screen_share: voip::screen_state(call),
                     peer_video_active,
                     peer_video_rotation_deg,
                     remote_video: call

@@ -1597,8 +1597,8 @@ pub struct VoipCallView {
     pub peer_muted: bool,
     /// Whether local camera capture and H.264 transmission are active.
     pub local_video_active: bool,
-    /// Whether local screen capture streaming is active on this 1:1 call (`README.md:858`).
-    pub local_screen_share_active: bool,
+    /// Availability and progress of screen sharing on this visit.
+    pub local_screen_share: Option<crate::ScreenShareState>,
     /// Whether the remote peer signaled an active video stream.
     pub peer_video_active: bool,
     /// Clockwise rotation in degrees (`0`, `90`, `180`, `270`) reported by the remote peer.
@@ -3292,8 +3292,13 @@ pub enum ClientCommand {
     TriggerCallNetworkHandoff,
     /// Toggles local camera video transmission during an active call.
     ToggleCallVideo,
-    /// Toggles local 1:1 screen-sharing stream during an active call (`README.md:858`).
-    ToggleCallScreenShare,
+    /// Set screen capture for this private call only.
+    SetCallScreenShare {
+        /// Call identity shown during confirmation.
+        visit: u64,
+        /// A repeated Stop cannot start capture.
+        action: crate::ScreenShareAction,
+    },
     /// Applies an action received from the OS native call UI (CallKit / Android Telecom) (`README.md:868`).
     HandleCallUiEvent(cranpose_services::CallUiEvent),
     /// Loads 1:1 call history with `All` or `Missed` filter (`messages.search`, `C03`).
