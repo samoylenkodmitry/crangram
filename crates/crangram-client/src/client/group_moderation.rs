@@ -68,9 +68,7 @@ pub(super) fn refresh_rights(c: &mut TelegramClient, chat: ChatId) {
     state.can_add_admins = record.can_add_admins;
     state.can_manage_ranks = record.can_manage_ranks;
     state.is_creator = record.is_creator;
-    if let Some(defaults) = record.default_banned_rights {
-        state.default_restrictions = defaults;
-    }
+    state.default_restrictions = record.default_banned_rights.unwrap_or_default();
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 

@@ -57,6 +57,7 @@ pub(super) fn restore_foreground(c: &mut TelegramClient) {
     {
         c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
     }
+    super::peer_refresh::resume(c);
     let discussion = c
         .discussion
         .as_ref()
@@ -1237,6 +1238,35 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::DeleteEphemeralMessages(u) => {
             super::group_ephemeral::on_delete_update(c, u);
         }
+        enums::Update::UserName(u) => super::peer_refresh::names(c, u),
+        enums::Update::User(u) => super::peer_refresh::refresh(c, ChatId::User(u.user_id)),
+        enums::Update::Channel(u) => super::peer_refresh::refresh(c, ChatId::Channel(u.channel_id)),
+        enums::Update::ChatParticipant(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChatParticipantAdmin(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChatParticipantAdd(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChatParticipantDelete(u) => {
+            super::peer_refresh::refresh(c, ChatId::Group(u.chat_id))
+        }
+        enums::Update::ChannelParticipant(u) => {
+            super::peer_refresh::refresh(c, ChatId::Channel(u.channel_id))
+        }
+        enums::Update::ChatDefaultBannedRights(u) => {
+            let chat = peer_to_chat_id(&u.peer);
+            if let ChatId::Group(id) | ChatId::Channel(id) = chat
+                && let Some(rec) = c.chats.get_mut(&id)
+            {
+                rec.default_banned_rights =
+                    Some(crate::MemberRestrictions::from_tl(&u.default_banned_rights));
+                super::group_moderation::refresh_rights(c, chat);
+                super::peer_refresh::refresh(c, chat);
+            }
+        }
         enums::Update::LangPack(u) => super::localization::on_lang_pack_update(c, u),
         enums::Update::LangPackTooLong(u) => super::localization::on_lang_pack_too_long(c, u),
         enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
@@ -1942,6 +1972,13 @@ fn ingest_profiles(
                     rec.contact_policy = prev.contact_policy;
                 }
             }
+            if !matches!(user,enums::User::User(u) if u.min)
+                && c.users
+                    .get(&uid)
+                    .is_some_and(|old| old.photo_id != rec.photo_id)
+            {
+                super::peer_refresh::invalidate_photo(c, ChatId::User(uid));
+            }
             super::bot_management::record_special_bot_user(c, &rec);
             c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
@@ -1972,6 +2009,21 @@ fn ingest_profiles(
             {
                 continue;
             }
+            if c.chats
+                .get(&rec.id)
+                .is_some_and(|old| old.photo_id != rec.photo_id)
+            {
+                super::peer_refresh::invalidate_photo(c, cid);
+            }
+            if let Some(info) = c.chat_info.as_mut().filter(|info| info.chat == cid) {
+                info.title.clone_from(&rec.title);
+                info.username.clone_from(&rec.username);
+                info.verified = rec.verified;
+                if rec.participants_count.is_some() {
+                    info.member_count = rec.participants_count;
+                }
+                c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+            }
             let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
             let new_protected = rec.protected;
             if c.admin_log.chat == Some(cid) {
@@ -1983,6 +2035,8 @@ fn ingest_profiles(
             super::channel_revenue::check_owner(c, cid);
             super::channel_direct_messages::refresh_price(c, cid);
             super::group_moderation::refresh_rights(c, cid);
+            super::history_cleanup::refresh_chat_info_capabilities(c, cid);
+            super::invite_links::refresh_approval(c, cid, chat);
             if prev_protected != Some(new_protected) {
                 let protection = if new_protected {
                     super::chat_settings::ContentProtection::Protected
@@ -2004,6 +2058,10 @@ fn ingest_profiles(
 pub(super) fn apply_peer_avatar(c: &mut TelegramClient, chat: ChatId, bytes: &SharedBytes) {
     let key = chat.stable_key();
     c.avatar_cache.insert(key, bytes.clone());
+    if let Some(info) = c.chat_info.as_mut().filter(|info| info.chat == chat) {
+        info.avatar_bytes = Some(bytes.clone());
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    }
     if let Some(dialog) = c.dialogs.get_mut(&key) {
         dialog.avatar_bytes = Some(bytes.clone());
     }

@@ -283,6 +283,7 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     if let ChatId::User(uid) = chat
         && let Some(rec) = c.users.get(&uid)
     {
+        info.title = rec.display_name();
         info.username.clone_from(&rec.username);
         info.phone.clone_from(&rec.phone);
         info.verified = rec.verified;

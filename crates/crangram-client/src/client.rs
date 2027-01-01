@@ -101,6 +101,7 @@ mod paid_album;
 mod paid_recovery;
 mod passkeys;
 mod passport;
+mod peer_refresh;
 mod pinned;
 mod polls;
 mod privacy;
