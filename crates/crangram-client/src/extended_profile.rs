@@ -258,6 +258,23 @@ pub enum EmojiStatusList {
     Suggested,
     /// Statuses previously used by the current account.
     Recent,
+    /// Statuses from owned or hosted gifts.
+    Collectibles,
+}
+
+/// One collectible that Telegram allows this account to wear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectibleStatus {
+    /// Server ID for the gift. Several gifts may share an image.
+    pub id: i64,
+    /// Image document for the picker and active profile.
+    pub document_id: i64,
+    /// Visible gift name.
+    pub title: String,
+    /// Identifies this edition of the gift.
+    pub slug: String,
+    /// Revision of the collectible list.
+    pub revision: u64,
 }
 
 /// Progress and accessible labels for selectable custom emoji statuses.
@@ -270,6 +287,8 @@ pub enum StatusChoices {
     Loading(EmojiStatusList),
     /// The selected list and its usable documents in Telegram order.
     Ready(EmojiStatusList, Vec<crate::CustomEmojiMatch>),
+    /// Eligible collectibles in server order.
+    Collectibles(Vec<CollectibleStatus>),
     /// A user action can retry this list.
     Failed(EmojiStatusList),
 }

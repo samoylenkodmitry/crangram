@@ -418,13 +418,21 @@ fn failed_status_list_can_retry_or_switch_without_mutating_the_profile() {
         dialog.y + dialog.height - 16.0,
     );
     robot.find_by_text("Tap the list to retry.").assert_exists();
-    for tag in ["ext-status-recent", "ext-status-suggested"] {
+    for tag in [
+        "ext-status-recent",
+        "ext-status-suggested",
+        "ext-status-collectibles",
+    ] {
         assert!(robot.find_by_tag(tag).click());
         robot.wait_for_motion();
     }
     assert_eq!(
         *requests.borrow(),
-        [EmojiStatusList::Recent, EmojiStatusList::Suggested]
+        [
+            EmojiStatusList::Recent,
+            EmojiStatusList::Suggested,
+            EmojiStatusList::Collectibles
+        ]
     );
 }
 
@@ -1014,4 +1022,59 @@ fn a_collectible_transfer_shows_the_recipient_and_cost_before_confirmation() {
             "Check your gifts before trying again. Telegram did not confirm the transfer.",
         )
         .assert_exists();
+}
+
+#[test]
+fn shared_collectible_artwork_keeps_the_chosen_edition_until_explicit_save() {
+    use crangram_client::{CollectibleStatus, StatusChoices};
+    let snap = settings_snapshot(SelfExtendedProfileState {
+        loaded: true,
+        status_choices: StatusChoices::Collectibles(
+            [51, 52]
+                .into_iter()
+                .map(|id| CollectibleStatus {
+                    id,
+                    document_id: 911,
+                    title: "Duck".into(),
+                    slug: format!("Duck-{id}"),
+                    revision: 9,
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SetCollectibleStatus {
+            id,
+            revision,
+            until,
+        } = cmd
+        {
+            sink.borrow_mut().push((id, revision, until));
+        }
+        assert!(!matches!(
+            cmd,
+            ClientCommand::UpdateAccountEmojiStatus { .. }
+        ));
+    });
+    open_extended_profile_from_settings(&mut robot);
+    robot.set_viewport(320, 568);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    let bounds = robot
+        .find_by_tag("extended-profile-dialog")
+        .bounds()
+        .expect("dialog");
+    let bottom = bounds.y + bounds.height - 16.0;
+    scroll_to(&mut robot, "ext-status-gift-52", bottom);
+    robot.find_by_text("Duck · Duck-52").assert_exists();
+    assert!(robot.find_by_tag("ext-status-gift-52").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    scroll_to(&mut robot, "ext-emoji-status-save", bottom);
+    assert!(robot.find_by_tag("ext-emoji-status-save").click());
+    robot.wait_for_motion();
+    assert_eq!(*commands.borrow(), [(52, 9, None)]);
 }

@@ -114,6 +114,14 @@ impl ExtendedProfileViewModel {
         self.telegram.effects_dice_emoji()
     }
 
+    pub(crate) fn on_wear_gift(&self, id: i64, revision: u64, until: Option<i32>) {
+        self.telegram.dispatch(ClientCommand::SetCollectibleStatus {
+            id,
+            revision,
+            until,
+        });
+    }
+
     pub(crate) fn on_save_emoji_status(&self, document_id: Option<i64>, until: Option<i32>) {
         self.telegram
             .dispatch(ClientCommand::UpdateAccountEmojiStatus { document_id, until });

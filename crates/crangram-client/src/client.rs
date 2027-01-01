@@ -3344,6 +3344,13 @@ impl TelegramClient {
             ClientCommand::LoadStarsBalance => stars_balance::load(self),
             ClientCommand::LoadBusinessZone(chat) => business_zone::load(self, chat),
             ClientCommand::LoadEmojiStatuses(list) => emoji_status::load(self, list),
+            ClientCommand::SetCollectibleStatus {
+                id,
+                revision,
+                until,
+            } => {
+                extended_profile::set_collectible(self, id, revision, until);
+            }
             ClientCommand::LoadSelfExtendedProfile => {
                 extended_profile::handle_load_self_extended(self);
             }

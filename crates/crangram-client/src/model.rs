@@ -3875,6 +3875,15 @@ pub enum ClientCommand {
     LoadBusinessZone(ChatId),
     /// Requests selectable custom emoji for the profile status.
     LoadEmojiStatuses(crate::EmojiStatusList),
+    /// Wear a collectible from the account's current status picker.
+    SetCollectibleStatus {
+        /// Gift ID returned by Telegram.
+        id: i64,
+        /// Revision of the list that supplied this ID.
+        revision: u64,
+        /// Optional future expiry in Unix seconds.
+        until: Option<i32>,
+    },
     /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
     UpdateBirthday(Option<crate::ProfileBirthday>),
     /// Links or removes the logged-in user's personal channel (`account.updatePersonalChannel`, `D07`).

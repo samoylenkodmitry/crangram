@@ -1660,3 +1660,101 @@ mod business_address;
 mod business_hours;
 mod gifts;
 mod peer;
+
+#[test]
+fn a_collectible_status_uses_the_gift_id_and_current_permissions() {
+    use crangram_client::{EmojiStatusList, StatusChoices};
+    use crangram_tl::api::functions::account::GetCollectibleEmojiStatuses;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&calls);
+    let mut app = SignedIn::new(move |body| {
+        if GetFullUser::from_bytes(body).is_ok() {
+            return status_profile();
+        }
+        if GetCollectibleEmojiStatuses::from_bytes(body).is_ok() {
+            let statuses = [51, 52, 0, 52]
+                .into_iter()
+                .map(|id| {
+                    enums::EmojiStatus::Collectible(Box::new(types::EmojiStatusCollectible {
+                        collectible_id: id,
+                        document_id: 911,
+                        title: "Duck".into(),
+                        slug: format!("Duck-{id}"),
+                        pattern_document_id: 912,
+                        center_color: 0,
+                        edge_color: 0,
+                        pattern_color: 0,
+                        text_color: 0,
+                        until: None,
+                    }))
+                })
+                .collect();
+            return Reply::Result(types::account::EmojiStatuses { hash: 4, statuses }.to_bytes());
+        }
+        if let Ok(req) = UpdateEmojiStatus::from_bytes(body) {
+            let enums::EmojiStatus::InputEmojiStatusCollectible(status) = req.emoji_status else {
+                panic!("expected an input collectible")
+            };
+            lock(&sent).push((status.collectible_id, status.until));
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadSelfExtendedProfile);
+    assert!(app.tick_until(|c| c.snapshot_ref().self_extended_profile.loaded));
+    let load = |app: &mut SignedIn| {
+        app.client.dispatch(ClientCommand::LoadEmojiStatuses(
+            EmojiStatusList::Collectibles,
+        ));
+        app.client.tick();
+        assert!(app.tick_until(|c| matches!(
+            c.snapshot_ref().self_extended_profile.status_choices,
+            StatusChoices::Collectibles(_)
+        )));
+        let StatusChoices::Collectibles(items) = &app
+            .client
+            .snapshot_ref()
+            .self_extended_profile
+            .status_choices
+        else {
+            panic!("expected collectibles");
+        };
+        assert_eq!(items.iter().map(|v| v.id).collect::<Vec<_>>(), [51, 52]);
+        assert_eq!(items[1].slug, "Duck-52");
+        items[1].revision
+    };
+    let old = load(&mut app);
+    let revision = load(&mut app);
+    assert_ne!(old, revision);
+    let end = i32::try_from(crangram_client::schedule_now() + 3600).expect("expiry");
+    for (id, revision, until) in [
+        (52, old, None),
+        (911, revision, None),
+        (52, revision, Some(1)),
+    ] {
+        app.client.dispatch(ClientCommand::SetCollectibleStatus {
+            id,
+            revision,
+            until,
+        });
+        app.client.tick();
+    }
+    assert!(lock(&calls).is_empty());
+    app.client.dispatch(ClientCommand::SetCollectibleStatus {
+        id: 52,
+        revision,
+        until: Some(end),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .self_extended_profile
+            .emoji_status
+            .as_ref()
+            .is_some_and(|s| {
+                s.document_id == 911
+                    && s.collectible_title.as_deref() == Some("Duck")
+                    && s.until == Some(end)
+            })
+    }));
+    assert_eq!(*lock(&calls), [(52, Some(end))]);
+}
