@@ -8,9 +8,36 @@ use crate::{ChatId, NotificationLink, notification_link::Target};
 // Keep only the identifiers and dates needed to match read and deletion updates.
 #[derive(Default)]
 pub(super) struct PostedAlerts {
+    pub(super) waiting: Vec<Waiting>,
     messages: HashMap<ChatId, BTreeMap<i32, PostedMessage>>,
     secrets: HashMap<i32, NotificationLink>,
     call: Option<NotificationLink>,
+}
+
+// Never copy private previews while Telegram is still loading the account defaults.
+#[derive(Clone, Copy)]
+pub(super) enum Waiting {
+    Message {
+        chat: ChatId,
+        id: i32,
+        topic: Option<i32>,
+        date: i32,
+    },
+    Secret(i32),
+    Story {
+        peer: ChatId,
+        id: i32,
+    },
+}
+
+impl Waiting {
+    pub(super) fn chat(self) -> ChatId {
+        match self {
+            Self::Message { chat, .. } => chat,
+            Self::Secret(id) => ChatId::Secret(id),
+            Self::Story { peer, .. } => peer,
+        }
+    }
 }
 
 struct PostedMessage {
@@ -93,12 +120,16 @@ impl PostedAlerts {
     }
 
     pub(super) fn read_secret(&mut self, id: i32) {
+        self.waiting
+            .retain(|event| !matches!(*event, Waiting::Secret(secret) if secret == id));
         if let Some(link) = self.secrets.remove(&id) {
             cancel(link);
         }
     }
 
     pub(super) fn read(&mut self, chat: ChatId, topic: Option<i32>, through: Option<i32>) {
+        self.waiting.retain(|event| !matches!(*event, Waiting::Message { chat: peer, id, topic: scope, .. }
+            if peer == chat && (topic.is_none() || scope == topic) && through.is_none_or(|end| id <= end)));
         let Some(alerts) = self.messages.get_mut(&chat) else {
             return;
         };
@@ -115,6 +146,10 @@ impl PostedAlerts {
     }
 
     pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
+        self.waiting.retain(|event| {
+            !matches!(*event, Waiting::Message {chat, id, date, ..}
+            if deleted(chat, i64::from(id), date))
+        });
         self.messages.retain(|&chat, alerts| {
             alerts.retain(|&id, alert| {
                 if deleted(chat, i64::from(id), alert.date) {
@@ -128,6 +163,7 @@ impl PostedAlerts {
     }
 
     pub(super) fn clear(&mut self) {
+        self.waiting.clear();
         self.end_call();
         for (_, link) in self.secrets.drain() {
             cancel(link);

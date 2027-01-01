@@ -114,6 +114,8 @@ pub(in crate::client) fn read(c: &mut TelegramClient, peer: ChatId, through: i32
 }
 
 pub(super) fn dismiss(c: &mut TelegramClient, peer: ChatId, matches: impl Fn(i32) -> bool) {
+    c.posted_alerts.waiting.retain(|event| !matches!(*event,
+        crate::client::posted_alerts::Waiting::Story {peer: owner, id} if peer==owner && matches(id)));
     if c.stories
         .alerts
         .get(&peer)

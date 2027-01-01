@@ -4,8 +4,9 @@ use crangram_voip::protocol::CallId;
 use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
 
 use super::{
-    TelegramClient, chat_info, expressions, messaging, notify_settings, random_i64, scheduled,
-    secret,
+    TelegramClient, chat_info, expressions, messaging, notify_settings,
+    posted_alerts::Waiting,
+    random_i64, scheduled, secret,
     social::{self, Destination},
     sync,
 };
@@ -43,6 +44,91 @@ fn post(c: &TelegramClient, target: Target, title: &str, body: &str) -> Option<N
     Some(destination)
 }
 
+fn waiting(c: &mut TelegramClient, event: Waiting) -> bool {
+    let category = notify_settings::category_for_chat(c, event.chat());
+    let slot = c.notify_settings.category(category);
+    if slot.loaded || !slot.loading {
+        return false;
+    }
+    // A story or secret conversation replaces its previous alert. Messages keep
+    // their separate destinations even when they belong to the same topic.
+    if !matches!(event, Waiting::Message { .. }) {
+        c.posted_alerts.waiting.retain(|previous| {
+            matches!(*previous, Waiting::Message { .. }) || previous.chat() != event.chat()
+        });
+    }
+    c.posted_alerts.waiting.push(event);
+    true
+}
+
+pub(super) fn settings_ready(c: &mut TelegramClient) {
+    for event in std::mem::take(&mut c.posted_alerts.waiting) {
+        let chat = event.chat();
+        let slot = c
+            .notify_settings
+            .category(notify_settings::category_for_chat(c, chat));
+        if !slot.loaded {
+            if slot.loading {
+                c.posted_alerts.waiting.push(event);
+            }
+            continue;
+        }
+        match event {
+            Waiting::Message {
+                id, date, topic, ..
+            } => {
+                let key = chat.stable_key();
+                if c.viewing_message(chat, topic, i64::from(id))
+                    || notify_settings::effective_muted(c, chat, topic, unix_time_secs() as i32)
+                {
+                    continue;
+                }
+                let Some(row) = c.messages.get(&key).and_then(|rows| {
+                    rows.iter()
+                        .find(|m| m.id == i64::from(id) && m.date == date)
+                }) else {
+                    continue;
+                };
+                let title = if row.outgoing {
+                    "Reminder".to_owned()
+                } else {
+                    row.sender_name.clone()
+                };
+                let preview = crate::updates::message_preview(row);
+                message(c, chat, i64::from(id), date, topic, &title, &preview);
+            }
+            Waiting::Secret(id) => {
+                let title = c
+                    .dialogs
+                    .get(&chat.stable_key())
+                    .map_or_else(|| "CranGram".into(), |d| d.title.clone());
+                let label = if c.pending_secret_accepts.contains_key(&id) {
+                    "Secret chat request"
+                } else {
+                    "Encrypted message"
+                };
+                secret(c, id, &title, label);
+            }
+            Waiting::Story { peer, id } => {
+                if c.stories
+                    .state
+                    .viewer
+                    .as_ref()
+                    .is_none_or(|v| v.peer != peer)
+                    && c.stories.state.peers.iter().any(|p| {
+                        p.peer == peer
+                            && !p.muted
+                            && p.max_read_id < id
+                            && p.stories.iter().any(|s| s.id == id)
+                    })
+                {
+                    story(c, peer, id);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn incoming_call(c: &mut TelegramClient, id: i64, peer: &str) {
     if let Some(link) = post(c, Target::Call(CallId(id)), peer, "Incoming call") {
         c.posted_alerts.incoming(link);
@@ -51,7 +137,9 @@ pub(super) fn incoming_call(c: &mut TelegramClient, id: i64, peer: &str) {
 
 pub(super) fn secret(c: &mut TelegramClient, id: i32, peer: &str, body: &str) {
     let chat = ChatId::Secret(id);
-    if !c.viewing(chat) && !notify_settings::effective_muted(c, chat, None, unix_time_secs() as i32)
+    if !c.viewing(chat)
+        && !waiting(c, Waiting::Secret(id))
+        && !notify_settings::effective_muted(c, chat, None, unix_time_secs() as i32)
     {
         let body = if notify_settings::effective_show_previews(c, chat) {
             body
@@ -75,6 +163,15 @@ pub(super) fn message(
 ) {
     if let Ok(id) = i32::try_from(id)
         && id > 0
+        && !waiting(
+            c,
+            Waiting::Message {
+                chat,
+                id,
+                topic,
+                date,
+            },
+        )
     {
         let body = if notify_settings::effective_show_previews(c, chat) {
             body
@@ -88,6 +185,9 @@ pub(super) fn message(
 }
 
 pub(super) fn story(c: &mut TelegramClient, peer: ChatId, id: i32) {
+    if waiting(c, Waiting::Story { peer, id }) {
+        return;
+    }
     let Some(title) = notify_settings::story_sender(c, peer) else {
         return;
     };

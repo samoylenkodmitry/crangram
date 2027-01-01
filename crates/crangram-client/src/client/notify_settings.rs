@@ -31,9 +31,21 @@ pub(crate) struct NotifyUpdatePending {
 pub(super) fn resume(c: &mut TelegramClient) {
     for category in NotifyCategory::ALL {
         let slot = c.notify_settings.category(category);
-        if slot.loaded && !slot.busy && !slot.loading {
+        if !slot.busy && !slot.loading {
             handle_load_category(c, category);
         }
+    }
+    handle_load_reactions(c);
+}
+
+pub(super) fn load_missing(c: &mut TelegramClient) {
+    for category in NotifyCategory::ALL {
+        if !c.notify_settings.category(category).loaded {
+            handle_load_category(c, category);
+        }
+    }
+    if !c.notify_settings.reactions_loaded {
+        handle_load_reactions(c);
     }
 }
 
@@ -45,7 +57,7 @@ pub(crate) fn handle_load_all_categories(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_load_reactions(c: &mut TelegramClient) {
-    if c.notify_settings.reactions_loading {
+    if c.notify_settings.reactions_loading || c.notify_settings.reactions_busy {
         return;
     }
     if !c.link.is_ready() {
@@ -76,6 +88,10 @@ pub(crate) fn handle_update_reactions(c: &mut TelegramClient, config: ReactionsN
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     }
+    // A read that started before this edit cannot restore obsolete preferences.
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::GetReactionsNotifySettings));
+    c.notify_settings.reactions_loading = false;
     c.notify_settings.reactions_busy = true;
     c.notify_settings.error = None;
     c.notify_settings.status_message = None;
@@ -178,7 +194,8 @@ fn decode_reactions_settings(raw: &types::ReactionsNotifySettings) -> ReactionsN
 }
 
 pub(crate) fn handle_load_category(c: &mut TelegramClient, category: NotifyCategory) {
-    if c.notify_settings.category(category).loading {
+    let slot = c.notify_settings.category(category);
+    if slot.loading || slot.busy {
         return;
     }
     if !c.link.is_ready() {
@@ -268,6 +285,7 @@ pub(crate) fn on_load_result(c: &mut TelegramClient, pending: NotifyLoadPending,
         if let Some(slot) = slot_mut(&mut c.notify_settings, pending.target) {
             slot.loading = false;
         }
+        super::notifications::settings_ready(c);
         c.notify_settings.error =
             Some("Unexpected notification settings reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -288,6 +306,7 @@ pub(crate) fn on_load_error(
     if let Some(slot) = slot_mut(&mut c.notify_settings, pending.target) {
         slot.loading = false;
     }
+    super::notifications::settings_ready(c);
     c.notify_settings.error = Some(format_rpc_error(err));
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
@@ -691,6 +710,9 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
     }
     sync::recompute_folder_unreads(c);
     c.notify_settings.error = None;
+    c.pending_rpcs
+        .retain(|_, request| !matches!(request, PendingRpc::GetNotifySettings(_)));
+    super::notifications::settings_ready(c);
     c.notify_settings.status_message = Some("All notification settings reset to defaults".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::DIALOGS));
 }
@@ -728,6 +750,7 @@ pub(crate) fn on_live_notify_update(
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
     }
     sync_dialog_muted_states(c, now_secs);
+    super::notifications::settings_ready(c);
 }
 
 pub(crate) fn observe_dialog_settings(
@@ -829,10 +852,10 @@ pub(crate) fn effective_show_previews(c: &TelegramClient, chat: ChatId) -> bool 
         return show;
     }
     let category = category_for_chat(c, chat);
+    // A missing response cannot grant permission to expose private text.
     c.raw_notify_settings
         .get(&NotifyTarget::Category(category))
-        .and_then(|r| r.show_previews)
-        .unwrap_or(true)
+        .is_some_and(|raw| raw.show_previews.unwrap_or(true))
 }
 
 pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
@@ -857,6 +880,7 @@ pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    c.posted_alerts.waiting.clear();
     let mut changed = false;
     for category in NotifyCategory::ALL {
         let slot = c.notify_settings.category_mut(category);
@@ -865,6 +889,11 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
             slot.busy = false;
             changed = true;
         }
+    }
+    if c.notify_settings.reactions_loading || c.notify_settings.reactions_busy {
+        c.notify_settings.reactions_loading = false;
+        c.notify_settings.reactions_busy = false;
+        changed = true;
     }
     if c.notify_settings.peer.loading || c.notify_settings.peer.busy {
         c.notify_settings.peer.loading = false;
@@ -914,6 +943,7 @@ fn apply_loaded_settings(
         slot.config = config;
     }
     sync_dialog_muted_states(c, unix_time_secs() as i32);
+    super::notifications::settings_ready(c);
     c.notify_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }

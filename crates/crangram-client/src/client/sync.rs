@@ -106,6 +106,7 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
         return;
     }
     maybe_register_push(c);
+    super::notify_settings::load_missing(c);
     super::star_reaction::load_privacy(c);
     c.dialogs_loading = true;
     c.dialogs_offset_date = 0;

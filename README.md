@@ -1012,9 +1012,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Set defaults by conversation type | Tested | Settings covers private chats, groups, channels and stories. | [UI](crates/crangram-ui/tests/notify_settings.rs) · [Client](crates/crangram-client/tests/transfers/notify_settings.rs) |
+| Set defaults by conversation type | Tested | CranGram now requests private chat, group and channel defaults at sign-in. The client queues IDs while the initial request is pending. A read or deletion can remove a queued alert before delivery. The new startup path needs verification. | [UI](crates/crangram-ui/tests/notify_settings.rs) · [Client](crates/crangram-client/tests/transfers/notify_settings.rs) |
 | Set a timed mute | Tested | Per-chat preferences override the category default. | [UI](crates/crangram-ui/tests/notify_settings.rs) |
-| Hide notification text | Tested | The delivery path applies preview redaction. | [Client](crates/crangram-client/tests/transfers/notify_settings.rs) |
+| Hide notification text | Tested | The delivery path applies preview redaction. The client now hides message text if Telegram returns no preview policy. | [Client](crates/crangram-client/tests/transfers/notify_settings.rs) |
 | Manage exceptions and reset settings | Tested | The panel confirms reset and handles individual overrides. | [UI](crates/crangram-ui/tests/notify_settings.rs) |
 | Upload and assign a ringtone | Tested | The client covers selection, removal and live updates. | [Client](crates/crangram-client/tests/transfers/ringtones_and_actions.rs) |
 | Request notification permission | Tested | The UI waits for explicit input and records the platform answer. | [UI](crates/crangram-ui/tests/notification_taps.rs) |
