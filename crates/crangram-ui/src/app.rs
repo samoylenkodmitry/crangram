@@ -260,7 +260,11 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
                             } else if signed_in {
                                 AuthorizedShell(services, glass_vm, initial_overlays, colors);
                             } else {
-                                ViewModelStoreOwner(move || AuthView(services, colors));
+                                ViewModelStoreOwner(move || {
+                                    SwipeBackArea(Modifier::empty().fill_max_size(), move || {
+                                        AuthView(services, colors);
+                                    });
+                                });
                             }
                         },
                     );
@@ -1264,9 +1268,7 @@ fn SwipedDiscussion(ctx: ShellContext, width: f32, colors: CrangramPalette) {
             });
         },
         move || {
-            if left.has_moved() {
-                left.leave();
-            } else {
+            if !left.leaves() {
                 close();
             }
         },

@@ -40,6 +40,8 @@ use crate::{
     search_header::{DialogListHeader, HEADER_HEIGHT, SearchField},
     shared_folders_dialog::{SharedFoldersDialog, SharedFoldersDialogModel},
     side_drawer::{SideDrawer, rememberDrawer},
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, IdCallback, InputFieldSpec,
@@ -889,40 +891,28 @@ pub(crate) fn NewChatDialog(
                                 },
                             );
                             if !highlight_secret {
-                                FlowRow(
-                                    Modifier::empty().fill_max_width(),
-                                    FlowSpec::new()
-                                        .main_axis_spacing(6.0)
-                                        .cross_axis_spacing(6.0),
-                                    move || {
-                                        for (tab, label, tag) in [
-                                            (
-                                                NewChatTab::Contacts,
-                                                "Contacts",
-                                                "newchat-tab-contacts",
-                                            ),
-                                            (NewChatTab::Group, "Group", "newchat-tab-group"),
-                                            (NewChatTab::Channel, "Channel", "newchat-tab-channel"),
-                                            (NewChatTab::Link, "Join Link", "newchat-tab-link"),
-                                        ] {
-                                            let selected = current_tab == tab;
-                                            PillButton(
-                                                label.to_string(),
-                                                if selected {
-                                                    palette.accent
-                                                } else {
-                                                    palette.surface
-                                                },
-                                                if selected {
-                                                    palette.text_on_accent
-                                                } else {
-                                                    palette.text_secondary
-                                                },
-                                                Modifier::empty().test_tag(tag),
-                                                move || active_tab.set(tab),
-                                            );
-                                        }
-                                    },
+                                ChoiceRow(
+                                    vec![
+                                        (
+                                            NewChatTab::Contacts,
+                                            Segment::tagged("Contacts", "newchat-tab-contacts"),
+                                        ),
+                                        (
+                                            NewChatTab::Group,
+                                            Segment::tagged("Group", "newchat-tab-group"),
+                                        ),
+                                        (
+                                            NewChatTab::Channel,
+                                            Segment::tagged("Channel", "newchat-tab-channel"),
+                                        ),
+                                        (
+                                            NewChatTab::Link,
+                                            Segment::tagged("Join Link", "newchat-tab-link"),
+                                        ),
+                                    ],
+                                    current_tab,
+                                    palette,
+                                    move |choice| active_tab.set(choice),
                                 );
                             }
                             match current_tab {

@@ -29,6 +29,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::StoriesViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec,
@@ -1167,73 +1169,38 @@ fn StoryComposerDialog(
                         Modifier::empty(),
                         text_style(12.0, FontWeight::BOLD, palette.text_secondary),
                     );
-                    FlowRow(
-                        Modifier::empty().fill_max_width(),
-                        FlowSpec::new()
-                            .main_axis_spacing(8.0)
-                            .cross_axis_spacing(6.0),
-                        move || {
-                            for (secs, label) in STORY_EXPIRATION_PRESETS {
-                                let selected = period_secs.get() == *secs;
-                                let s = *secs;
-                                PillButton(
-                                    (*label).to_owned(),
-                                    if selected {
-                                        palette.accent
-                                    } else {
-                                        palette.surface
-                                    },
-                                    if selected {
-                                        palette.text_on_accent
-                                    } else {
-                                        palette.text_primary
-                                    },
-                                    Modifier::empty().test_tag(format!("story-period-{label}")),
-                                    move || period_secs.set(s),
-                                );
-                            }
-                        },
-                    );
+                    let periods = STORY_EXPIRATION_PRESETS
+                        .iter()
+                        .map(|&(secs, label)| {
+                            (
+                                secs,
+                                Segment::tagged(label, format!("story-period-{label}")),
+                            )
+                        })
+                        .collect();
+                    ChoiceRow(periods, period_secs.get(), palette, move |secs| {
+                        period_secs.set(secs)
+                    });
 
                     let overlays_open = show_overlays.get();
+                    SwitchRow(
+                        SwitchLabel::new("Pin to highlights", "story-composer-pin"),
+                        pinned.get(),
+                        palette,
+                        move |is_on| pinned.set(is_on),
+                    );
+                    SwitchRow(
+                        SwitchLabel::new("Protect from forwarding", "story-composer-noforwards"),
+                        noforwards.get(),
+                        palette,
+                        move |is_on| noforwards.set(is_on),
+                    );
                     FlowRow(
                         Modifier::empty().fill_max_width(),
                         FlowSpec::new()
                             .main_axis_spacing(8.0)
                             .cross_axis_spacing(6.0),
                         move || {
-                            PillButton(
-                                if pinned.get() {
-                                    "Pin to Highlights: ON"
-                                } else {
-                                    "Pin to Highlights: OFF"
-                                }
-                                .to_owned(),
-                                if pinned.get() {
-                                    palette.accent_soft
-                                } else {
-                                    palette.surface
-                                },
-                                palette.text_primary,
-                                Modifier::empty().test_tag("story-composer-pin"),
-                                move || pinned.set(!pinned.get()),
-                            );
-                            PillButton(
-                                if noforwards.get() {
-                                    "Protected: ON"
-                                } else {
-                                    "Protected: OFF"
-                                }
-                                .to_owned(),
-                                if noforwards.get() {
-                                    palette.accent_soft
-                                } else {
-                                    palette.surface
-                                },
-                                palette.text_primary,
-                                Modifier::empty().test_tag("story-composer-noforwards"),
-                                move || noforwards.set(!noforwards.get()),
-                            );
                             PillButton(
                                 if overlays_open {
                                     "Hide Overlays"
@@ -1575,33 +1542,18 @@ fn AudienceSelectorRow(
             StoryAudience::CloseFriends,
         ),
     ];
-    FlowRow(
-        Modifier::empty().fill_max_width(),
-        FlowSpec::new()
-            .main_axis_spacing(8.0)
-            .cross_axis_spacing(6.0),
-        move || {
-            for (label, slug, val) in &options {
-                let selected = audience.get() == *val;
-                let target = val.clone();
-                PillButton(
-                    (*label).to_owned(),
-                    if selected {
-                        palette.accent
-                    } else {
-                        palette.surface
-                    },
-                    if selected {
-                        palette.text_on_accent
-                    } else {
-                        palette.text_primary
-                    },
-                    Modifier::empty().test_tag(format!("{tag_prefix}-{slug}")),
-                    move || audience.set(target.clone()),
-                );
-            }
-        },
-    );
+    let choices = options
+        .into_iter()
+        .map(|(label, slug, choice)| {
+            (
+                choice,
+                Segment::tagged(label, format!("{tag_prefix}-{slug}")),
+            )
+        })
+        .collect();
+    ChoiceRow(choices, audience.get(), palette, move |choice| {
+        audience.set(choice)
+    });
 }
 
 // Valid minimal 1x1 PNG image used when publishing a text/card story without a picked file.

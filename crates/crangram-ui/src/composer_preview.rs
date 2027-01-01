@@ -17,6 +17,7 @@ use crate::{
     media_cards::{WebPageAttachment, WebPageViewData},
     presentation::ChatViewModel,
     schedule_picker::PickerDialog,
+    switch_row::ChoiceRow,
     theme::{CrangramPalette, text_style},
     widgets::{PillButton, single_line_options},
 };
@@ -232,20 +233,15 @@ fn PreviewMenu(
                     Modifier::empty(),
                     text_style(13.0, FontWeight::SEMI_BOLD, palette.text_secondary),
                 );
-                Row(
-                    Modifier::empty().fill_max_width(),
-                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
-                    move || {
-                        for (label, size) in [
-                            ("Auto", PreviewSize::Automatic),
-                            ("Small", PreviewSize::Small),
-                            ("Large", PreviewSize::Large),
-                        ] {
-                            Choice(label, layout.size == size, palette, move || {
-                                vm.get().links.on_size(size);
-                            });
-                        }
-                    },
+                ChoiceRow(
+                    vec![
+                        (PreviewSize::Automatic, "Auto".into()),
+                        (PreviewSize::Small, "Small".into()),
+                        (PreviewSize::Large, "Large".into()),
+                    ],
+                    layout.size,
+                    palette,
+                    move |size| vm.get().links.on_size(size),
                 );
             }
             Text(
@@ -253,16 +249,11 @@ fn PreviewMenu(
                 Modifier::empty(),
                 text_style(13.0, FontWeight::SEMI_BOLD, palette.text_secondary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
-                move || {
-                    for (label, above) in [("Above", true), ("Below", false)] {
-                        Choice(label, layout.above == above, palette, move || {
-                            vm.get().links.on_position(above);
-                        });
-                    }
-                },
+            ChoiceRow(
+                vec![(true, "Above".into()), (false, "Below".into())],
+                layout.above,
+                palette,
+                move |above| vm.get().links.on_position(above),
             );
             Row(
                 Modifier::empty().fill_max_width(),
@@ -289,14 +280,4 @@ fn PreviewMenu(
             );
         },
     );
-}
-
-#[composable]
-fn Choice(label: &'static str, active: bool, palette: CrangramPalette, click: impl Fn() + 'static) {
-    let (bg, fg) = if active {
-        (palette.accent, palette.text_on_accent)
-    } else {
-        (palette.surface, palette.text_primary)
-    };
-    PillButton(label.into(), bg, fg, Modifier::empty().weight(1.0), click);
 }

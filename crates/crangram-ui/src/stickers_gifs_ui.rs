@@ -22,6 +22,8 @@ use crate::{
     presentation::ChatViewModel,
     quiet_tap::QuietTap as _,
     sticker_cutout_panel::{PickedStickerFile, StickerCutoutControls, StickerCutoutPanel},
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -118,36 +120,27 @@ pub(crate) fn StickerPackManagerDialog(
                     },
                 );
 
-                Row(
-                    Modifier::empty().fill_max_width(),
-                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                    move || {
-                        for (kind, label, tag) in [
-                            (PackDialogTab::Installed, "Installed", "pack-tab-installed"),
-                            (PackDialogTab::Discover, "Discover", "pack-tab-discover"),
-                            (PackDialogTab::Create, "Create", "pack-tab-create"),
-                        ] {
-                            let selected = active_tab == kind;
-                            PillButton(
-                                label.into(),
-                                if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_secondary
-                                },
-                                Modifier::empty().test_tag(tag),
-                                move || {
-                                    tab.set(kind);
-                                    if kind == PackDialogTab::Discover {
-                                        vm.get().on_load_featured_stickers();
-                                    }
-                                },
-                            );
+                ChoiceRow(
+                    vec![
+                        (
+                            PackDialogTab::Installed,
+                            Segment::tagged("Installed", "pack-tab-installed"),
+                        ),
+                        (
+                            PackDialogTab::Discover,
+                            Segment::tagged("Discover", "pack-tab-discover"),
+                        ),
+                        (
+                            PackDialogTab::Create,
+                            Segment::tagged("Create", "pack-tab-create"),
+                        ),
+                    ],
+                    active_tab,
+                    palette,
+                    move |kind| {
+                        tab.set(kind);
+                        if kind == PackDialogTab::Discover {
+                            vm.get().on_load_featured_stickers();
                         }
                     },
                 );

@@ -24,6 +24,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::DataPortabilityViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -226,94 +228,46 @@ fn AccountExportSection(
                 Modifier::empty(),
                 text_style(13.5, FontWeight::BOLD, palette.text_primary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for (fmt, tag) in [
-                        (AccountExportFormat::Json, "export-fmt-json"),
-                        (AccountExportFormat::Html, "export-fmt-html"),
-                    ] {
-                        let sel = cur_fmt == fmt;
-                        PillButton(
-                            fmt.label().to_owned(),
-                            if sel { palette.accent } else { palette.surface },
-                            if sel {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(tag),
-                            move || controls.format.set(fmt),
-                        );
-                    }
-                },
+            ChoiceRow(
+                vec![
+                    (
+                        AccountExportFormat::Json,
+                        Segment::tagged(AccountExportFormat::Json.label(), "export-fmt-json"),
+                    ),
+                    (
+                        AccountExportFormat::Html,
+                        Segment::tagged(AccountExportFormat::Html.label(), "export-fmt-html"),
+                    ),
+                ],
+                cur_fmt,
+                palette,
+                move |choice| controls.format.set(choice),
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    let p = controls.inc_profile.get();
-                    let ct = controls.inc_contacts.get();
-                    PillButton(
-                        if p { "Profile: ON" } else { "Profile: OFF" }.to_owned(),
-                        if p {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        palette.text_primary,
-                        Modifier::empty().weight(1.0).test_tag("export-inc-profile"),
-                        move || controls.inc_profile.set(!p),
-                    );
-                    PillButton(
-                        if ct { "Contacts: ON" } else { "Contacts: OFF" }.to_owned(),
-                        if ct {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        palette.text_primary,
-                        Modifier::empty()
-                            .weight(1.0)
-                            .test_tag("export-inc-contacts"),
-                        move || controls.inc_contacts.set(!ct),
-                    );
-                },
+            SwitchRow(
+                SwitchLabel::new("Profile", "export-inc-profile"),
+                controls.inc_profile.get(),
+                palette,
+                move |is_on| controls.inc_profile.set(is_on),
+            );
+            SwitchRow(
+                SwitchLabel::new("Contacts", "export-inc-contacts"),
+                controls.inc_contacts.get(),
+                palette,
+                move |is_on| controls.inc_contacts.set(is_on),
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    let dl = controls.inc_dialogs.get();
-                    let ms = controls.inc_messages.get();
-                    PillButton(
-                        if dl { "Chats: ON" } else { "Chats: OFF" }.to_owned(),
-                        if dl {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        palette.text_primary,
-                        Modifier::empty().weight(1.0).test_tag("export-inc-dialogs"),
-                        move || controls.inc_dialogs.set(!dl),
-                    );
-                    PillButton(
-                        if ms { "Messages: ON" } else { "Messages: OFF" }.to_owned(),
-                        if ms {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        palette.text_primary,
-                        Modifier::empty()
-                            .weight(1.0)
-                            .test_tag("export-inc-messages"),
-                        move || controls.inc_messages.set(!ms),
-                    );
-                },
+            SwitchRow(
+                SwitchLabel::new("Chats", "export-inc-dialogs"),
+                controls.inc_dialogs.get(),
+                palette,
+                move |is_on| controls.inc_dialogs.set(is_on),
+            );
+            SwitchRow(
+                SwitchLabel::new("Messages", "export-inc-messages"),
+                controls.inc_messages.get(),
+                palette,
+                move |is_on| controls.inc_messages.set(is_on),
             );
 
             match &phase {

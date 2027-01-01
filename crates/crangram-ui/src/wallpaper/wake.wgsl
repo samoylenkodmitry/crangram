@@ -43,8 +43,11 @@ fn waves(at: vec2<f32>, flat_by: f32) -> vec2<f32> {
         if (q > BEFORE || q < BEHIND) {
             continue;
         }
-        // The next piece goes on with a front that passes the end of this one.
-        let past = select((root - s * long) / (0.05 + 0.55 * off), 0.0, is_first);
+        // The next piece goes on with a front that passes the end of this one. A finger that stops
+        // leaves no next piece, and the waves close around its last place.
+        let is_last = i + 1 == count || u[min(3 + i, count + 1)].w < 0.0;
+        let ends = is_first || (is_last && root > 0.0);
+        let past = select((root - s * long) / (0.012 + 0.50 * off), 0.0, ends);
         let tail = exp2(select(-9.0 * q, 1.15, q < 0.0) * q - 1.4427 * past * past);
         let high = mix(abs(old.w), abs(young.w), s) * min(age * 14.0, 1.0) * tail;
         let w = high * high;

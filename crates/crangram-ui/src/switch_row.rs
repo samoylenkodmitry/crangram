@@ -137,7 +137,7 @@ fn Switch(label: SwitchLabel, is_on: bool, on_change: Rc<dyn Fn(bool)>) {
 
 /// A short choice between values, each with its segment.
 #[composable]
-pub(crate) fn ChoiceRow<T: Copy + PartialEq + 'static>(
+pub(crate) fn ChoiceRow<T: Clone + PartialEq + 'static>(
     choices: Vec<(T, Segment)>,
     selected: T,
     palette: CrangramPalette,
@@ -145,6 +145,6 @@ pub(crate) fn ChoiceRow<T: Copy + PartialEq + 'static>(
 ) {
     let at = choices.iter().position(|(value, _)| *value == selected);
     let (values, segments): (Vec<T>, Vec<Segment>) = choices.into_iter().unzip();
-    let pick = Rc::new(move |at: usize| on_select(values[at]));
+    let pick = Rc::new(move |at: usize| on_select(values[at].clone()));
     SegmentedChoice(segments, at, palette, move |at| pick(at));
 }

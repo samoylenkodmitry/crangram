@@ -357,50 +357,24 @@ fn AutoDownloadRulesSection(
                 },
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    PillButton(
-                        if rules.video_preload_large {
-                            "Preload Video: ON"
-                        } else {
-                            "Preload Video: OFF"
-                        }
-                        .to_owned(),
-                        if rules.video_preload_large {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        palette.text_primary,
-                        Modifier::empty().weight(1.0).test_tag("data-preload-video"),
-                        move || {
-                            let mut next = draft.get();
-                            next.video_preload_large = !next.video_preload_large;
-                            draft.set(next);
-                        },
-                    );
-                    PillButton(
-                        if rules.phonecalls_less_data {
-                            "Less Call Data: ON"
-                        } else {
-                            "Less Call Data: OFF"
-                        }
-                        .to_owned(),
-                        if rules.phonecalls_less_data {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        palette.text_primary,
-                        Modifier::empty().weight(1.0).test_tag("data-less-calls"),
-                        move || {
-                            let mut next = draft.get();
-                            next.phonecalls_less_data = !next.phonecalls_less_data;
-                            draft.set(next);
-                        },
-                    );
+            SwitchRow(
+                SwitchLabel::new("Preload large videos", "data-preload-video"),
+                rules.video_preload_large,
+                palette,
+                move |is_on| {
+                    let mut next = draft.get();
+                    next.video_preload_large = is_on;
+                    draft.set(next);
+                },
+            );
+            SwitchRow(
+                SwitchLabel::new("Use less data for calls", "data-less-calls"),
+                rules.phonecalls_less_data,
+                palette,
+                move |is_on| {
+                    let mut next = draft.get();
+                    next.phonecalls_less_data = is_on;
+                    draft.set(next);
                 },
             );
 
@@ -440,34 +414,34 @@ fn CacheRetentionSection(
                 Modifier::empty().test_tag("data-cache-retention-label"),
                 text_style(13.5, FontWeight::BOLD, palette.text_primary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for (retention, tag) in [
-                        (CacheRetention::OneDay, "data-cache-retention-1d"),
-                        (CacheRetention::OneWeek, "data-cache-retention-1w"),
-                        (CacheRetention::OneMonth, "data-cache-retention-1m"),
-                        (CacheRetention::Forever, "data-cache-retention-forever"),
-                    ] {
-                        let selected = active == retention;
-                        PillButton(
-                            retention.label().to_owned(),
-                            if selected {
-                                palette.accent
-                            } else {
-                                palette.surface
-                            },
-                            if selected {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(tag),
-                            move || vm.get().on_set_cache_retention(retention),
-                        );
-                    }
-                },
+            ChoiceRow(
+                vec![
+                    (
+                        CacheRetention::OneDay,
+                        Segment::tagged(CacheRetention::OneDay.label(), "data-cache-retention-1d"),
+                    ),
+                    (
+                        CacheRetention::OneWeek,
+                        Segment::tagged(CacheRetention::OneWeek.label(), "data-cache-retention-1w"),
+                    ),
+                    (
+                        CacheRetention::OneMonth,
+                        Segment::tagged(
+                            CacheRetention::OneMonth.label(),
+                            "data-cache-retention-1m",
+                        ),
+                    ),
+                    (
+                        CacheRetention::Forever,
+                        Segment::tagged(
+                            CacheRetention::Forever.label(),
+                            "data-cache-retention-forever",
+                        ),
+                    ),
+                ],
+                active,
+                palette,
+                move |choice| vm.get().on_set_cache_retention(choice),
             );
             PillButton(
                 "Clean Expired Cache Now".to_owned(),

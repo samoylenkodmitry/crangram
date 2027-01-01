@@ -25,6 +25,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::BotManagementViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -317,128 +318,52 @@ fn ManagedBotCard(
             let b2b_on = bot.bot_to_bot_enabled;
             let manage_on = bot.can_manage_bots;
             let guard_on = bot.guard_enabled;
-            FlowRow(
-                Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(6.0)
-                    .cross_axis_spacing(6.0),
-                move || {
-                    PillButtonEnabled(
-                        if guest_on {
-                            "Guest Mentions: ON"
-                        } else {
-                            "Guest Mentions: OFF"
-                        }
-                        .to_owned(),
-                        if guest_on {
-                            palette.accent_soft
-                        } else {
-                            palette.surface_elevated
-                        },
-                        palette.accent_text,
-                        !busy,
-                        Modifier::empty().test_tag(format!("bot-toggle-guestchat-{bot_id}")),
-                        move || {
-                            vm.get().on_update_permissions(UpdateBotPermissionsRequest {
-                                bot_id,
-                                guest_chat: Some(if guest_on {
-                                    BotSettingToggle::Deny
-                                } else {
-                                    BotSettingToggle::Allow
-                                }),
-                                bot_to_bot: None,
-                                can_manage_bots: None,
-                                guard: None,
-                            });
-                        },
-                    );
-                    PillButtonEnabled(
-                        if b2b_on {
-                            "Bot-to-Bot: ON"
-                        } else {
-                            "Bot-to-Bot: OFF"
-                        }
-                        .to_owned(),
-                        if b2b_on {
-                            palette.accent_soft
-                        } else {
-                            palette.surface_elevated
-                        },
-                        palette.accent_text,
-                        !busy,
-                        Modifier::empty().test_tag(format!("bot-toggle-b2b-{bot_id}")),
-                        move || {
-                            vm.get().on_update_permissions(UpdateBotPermissionsRequest {
-                                bot_id,
-                                guest_chat: None,
-                                bot_to_bot: Some(if b2b_on {
-                                    BotSettingToggle::Deny
-                                } else {
-                                    BotSettingToggle::Allow
-                                }),
-                                can_manage_bots: None,
-                                guard: None,
-                            });
-                        },
-                    );
-                    PillButtonEnabled(
-                        if manage_on {
-                            "Delegate Sub-bots: ON"
-                        } else {
-                            "Delegate Sub-bots: OFF"
-                        }
-                        .to_owned(),
-                        if manage_on {
-                            palette.accent_soft
-                        } else {
-                            palette.surface_elevated
-                        },
-                        palette.accent_text,
-                        !busy,
-                        Modifier::empty().test_tag(format!("bot-toggle-manage-{bot_id}")),
-                        move || {
-                            vm.get().on_update_permissions(UpdateBotPermissionsRequest {
-                                bot_id,
-                                guest_chat: None,
-                                bot_to_bot: None,
-                                can_manage_bots: Some(if manage_on {
-                                    BotSettingToggle::Deny
-                                } else {
-                                    BotSettingToggle::Allow
-                                }),
-                                guard: None,
-                            });
-                        },
-                    );
-                    PillButtonEnabled(
-                        if guard_on {
-                            "Group Guard: ON"
-                        } else {
-                            "Group Guard: OFF"
-                        }
-                        .to_owned(),
-                        if guard_on {
-                            palette.accent_soft
-                        } else {
-                            palette.surface_elevated
-                        },
-                        palette.accent_text,
-                        !busy,
-                        Modifier::empty().test_tag(format!("bot-toggle-guard-{bot_id}")),
-                        move || {
-                            vm.get().on_update_permissions(UpdateBotPermissionsRequest {
-                                bot_id,
-                                guest_chat: None,
-                                bot_to_bot: None,
-                                can_manage_bots: None,
-                                guard: Some(if guard_on {
-                                    BotSettingToggle::Deny
-                                } else {
-                                    BotSettingToggle::Allow
-                                }),
-                            });
-                        },
-                    );
+            SwitchRow(
+                SwitchLabel::new("Guest mentions", format!("bot-toggle-guestchat-{bot_id}"))
+                    .enabled(!busy),
+                guest_on,
+                palette,
+                move |is_on| {
+                    vm.get().on_update_permissions(UpdateBotPermissionsRequest {
+                        guest_chat: Some(allowed(is_on)),
+                        ..untouched(bot_id)
+                    });
+                },
+            );
+            SwitchRow(
+                SwitchLabel::new("Bot-to-bot messages", format!("bot-toggle-b2b-{bot_id}"))
+                    .enabled(!busy),
+                b2b_on,
+                palette,
+                move |is_on| {
+                    vm.get().on_update_permissions(UpdateBotPermissionsRequest {
+                        bot_to_bot: Some(allowed(is_on)),
+                        ..untouched(bot_id)
+                    });
+                },
+            );
+            SwitchRow(
+                SwitchLabel::new("Delegate sub-bots", format!("bot-toggle-manage-{bot_id}"))
+                    .enabled(!busy),
+                manage_on,
+                palette,
+                move |is_on| {
+                    vm.get().on_update_permissions(UpdateBotPermissionsRequest {
+                        can_manage_bots: Some(allowed(is_on)),
+                        ..untouched(bot_id)
+                    });
+                },
+            );
+            SwitchRow(
+                SwitchLabel::new("Group guard", format!("bot-toggle-guard-{bot_id}"))
+                    .enabled(!busy),
+                guard_on,
+                palette,
+                move |is_on| {
+                    vm.get().on_update_permissions(UpdateBotPermissionsRequest {
+                        guard: Some(allowed(is_on)),
+                        ..untouched(bot_id)
+                    });
                 },
             );
 
@@ -561,4 +486,22 @@ fn ManagedBotCard(
             }
         },
     );
+}
+
+const fn allowed(is_on: bool) -> BotSettingToggle {
+    if is_on {
+        BotSettingToggle::Allow
+    } else {
+        BotSettingToggle::Deny
+    }
+}
+
+const fn untouched(bot_id: i64) -> UpdateBotPermissionsRequest {
+    UpdateBotPermissionsRequest {
+        bot_id,
+        guest_chat: None,
+        bot_to_bot: None,
+        can_manage_bots: None,
+        guard: None,
+    }
 }

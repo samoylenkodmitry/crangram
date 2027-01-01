@@ -452,10 +452,10 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
             .seed_options(c, topic.draft.as_ref());
         }
     }
+    super::mutes::observe_topics(c, &response.topics);
     let Some(list) = c.forum_topics.get_mut(&key) else {
         return;
     };
-    super::mutes::observe_topics(c, &response.topics);
     list.apply_page(
         response,
         &c.users,

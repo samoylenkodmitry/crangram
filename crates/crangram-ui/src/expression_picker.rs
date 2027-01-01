@@ -25,6 +25,8 @@ use crate::{
     motion::rememberTouch,
     presentation::{ChatViewModel, GifPreview},
     stickers_gifs_ui::StickerPackManagerDialog,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField,
@@ -115,39 +117,31 @@ pub(crate) fn ExpressionPickerPanel(
                     .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    for (kind, label, tag) in [
-                        (ExpressionTab::Emoji, "Emoji", "expr-tab-emoji"),
-                        (ExpressionTab::Stickers, "Stickers", "expr-tab-stickers"),
-                        (ExpressionTab::Gifs, "GIFs", "expr-tab-gifs"),
-                    ] {
-                        if is_secret && kind != ExpressionTab::Emoji {
-                            continue;
-                        }
-                        let selected = active_tab == kind;
-                        PillButton(
-                            label.to_string(),
-                            if selected {
-                                palette.accent
-                            } else {
-                                palette.surface
-                            },
-                            if selected {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_secondary
-                            },
-                            Modifier::empty().test_tag(tag),
-                            move || {
+                    if !is_secret {
+                        let tabs = vec![
+                            (
+                                ExpressionTab::Emoji,
+                                Segment::tagged("Emoji", "expr-tab-emoji"),
+                            ),
+                            (
+                                ExpressionTab::Stickers,
+                                Segment::tagged("Stickers", "expr-tab-stickers"),
+                            ),
+                            (
+                                ExpressionTab::Gifs,
+                                Segment::tagged("GIFs", "expr-tab-gifs"),
+                            ),
+                        ];
+                        Box(Modifier::empty().weight(1.0), BoxSpec::new(), move || {
+                            ChoiceRow(tabs.clone(), active_tab, palette, move |kind| {
                                 tab.set(kind);
                                 match kind {
                                     ExpressionTab::Emoji => {}
                                     ExpressionTab::Stickers => vm.get().on_load_sticker_sets(),
                                     ExpressionTab::Gifs => vm.get().on_load_saved_gifs(),
                                 }
-                            },
-                        );
-                    }
-                    if !is_secret {
+                            });
+                        });
                         PillButton(
                             "Packs".into(),
                             palette.surface,

@@ -18,10 +18,12 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{AppMessages, ProfileMediaViewModel},
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConfirmActionRow, CrangramVerticalScrollbar, InputFieldSpec,
-        PillButton, PillButtonEnabled, StyledTextField, glass_modal_modifier, single_line_options,
+        PillButtonEnabled, StyledTextField, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -400,38 +402,23 @@ fn PhotoHistorySection(
                 },
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    for vis in [
+            ChoiceRow(
+                vec![
+                    (
                         ProfilePhotoVisibility::Main,
+                        Segment::tagged(ProfilePhotoVisibility::Main.label(), "profile-vis-main"),
+                    ),
+                    (
                         ProfilePhotoVisibility::PublicFallback,
-                    ] {
-                        let active = selected_vis == vis;
-                        let tag = match vis {
-                            ProfilePhotoVisibility::Main => "profile-vis-main",
-                            ProfilePhotoVisibility::PublicFallback => "profile-vis-fallback",
-                        };
-                        PillButton(
-                            vis.label().to_owned(),
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.surface_elevated
-                            },
-                            if active {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_secondary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(tag),
-                            move || upload_visibility.set(vis),
-                        );
-                    }
-                },
+                        Segment::tagged(
+                            ProfilePhotoVisibility::PublicFallback.label(),
+                            "profile-vis-fallback",
+                        ),
+                    ),
+                ],
+                selected_vis,
+                palette,
+                move |choice| upload_visibility.set(choice),
             );
 
             Text(

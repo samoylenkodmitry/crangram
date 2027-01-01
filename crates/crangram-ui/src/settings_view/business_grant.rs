@@ -14,10 +14,9 @@ use super::{
 use crate::{
     payment_receipt::InvoiceDialog,
     presentation::{BusinessGrantEditor, SettingsViewModel},
+    switch_row::{SwitchLabel, SwitchRow},
     theme::CrangramPalette,
-    widgets::{
-        Callback, CheckPill, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-    },
+    widgets::{Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField},
 };
 
 #[composable]
@@ -127,15 +126,11 @@ fn Editor(
     if permissions.get() {
         for &right in Permission::ALL {
             key(right, || {
-                CheckPill(
-                    right.label().into(),
+                SwitchRow(
+                    SwitchLabel::new(right.label(), format!("bot-grant-{right:?}")),
                     form.permissions.contains(&right),
-                    p.surface,
-                    p.text_primary,
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag(format!("bot-grant-{right:?}")),
-                    move || editor.get().on_permission(right),
+                    p,
+                    move |_| editor.get().on_permission(right),
                 );
             });
         }

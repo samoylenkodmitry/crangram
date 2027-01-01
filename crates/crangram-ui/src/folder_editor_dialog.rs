@@ -18,6 +18,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::SettingsViewModel,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -560,58 +561,35 @@ fn FolderEditorForm(
             Modifier::empty(),
             text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
         );
-        FlowRow(
-            Modifier::empty().fill_max_width(),
-            FlowSpec::new()
-                .main_axis_spacing(6.0)
-                .cross_axis_spacing(6.0),
-            move || {
-                RuleToggleChip(
-                    "Contacts",
-                    "folder-flag-contacts",
-                    current.contacts,
-                    palette,
-                    move || {
-                        draft.update(|d| d.contacts = !d.contacts);
-                    },
-                );
-                RuleToggleChip(
-                    "Non-contacts",
-                    "folder-flag-non-contacts",
-                    current.non_contacts,
-                    palette,
-                    move || {
-                        draft.update(|d| d.non_contacts = !d.non_contacts);
-                    },
-                );
-                RuleToggleChip(
-                    "Groups",
-                    "folder-flag-groups",
-                    current.groups,
-                    palette,
-                    move || {
-                        draft.update(|d| d.groups = !d.groups);
-                    },
-                );
-                RuleToggleChip(
-                    "Channels",
-                    "folder-flag-broadcasts",
-                    current.broadcasts,
-                    palette,
-                    move || {
-                        draft.update(|d| d.broadcasts = !d.broadcasts);
-                    },
-                );
-                RuleToggleChip(
-                    "Bots",
-                    "folder-flag-bots",
-                    current.bots,
-                    palette,
-                    move || {
-                        draft.update(|d| d.bots = !d.bots);
-                    },
-                );
-            },
+        SwitchRow(
+            SwitchLabel::new("Contacts", "folder-flag-contacts"),
+            current.contacts,
+            palette,
+            move |is_on| draft.update(|rule| rule.contacts = is_on),
+        );
+        SwitchRow(
+            SwitchLabel::new("Non-contacts", "folder-flag-non-contacts"),
+            current.non_contacts,
+            palette,
+            move |is_on| draft.update(|rule| rule.non_contacts = is_on),
+        );
+        SwitchRow(
+            SwitchLabel::new("Groups", "folder-flag-groups"),
+            current.groups,
+            palette,
+            move |is_on| draft.update(|rule| rule.groups = is_on),
+        );
+        SwitchRow(
+            SwitchLabel::new("Channels", "folder-flag-broadcasts"),
+            current.broadcasts,
+            palette,
+            move |is_on| draft.update(|rule| rule.broadcasts = is_on),
+        );
+        SwitchRow(
+            SwitchLabel::new("Bots", "folder-flag-bots"),
+            current.bots,
+            palette,
+            move |is_on| draft.update(|rule| rule.bots = is_on),
         );
 
         Text(
@@ -619,40 +597,23 @@ fn FolderEditorForm(
             Modifier::empty(),
             text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
         );
-        FlowRow(
-            Modifier::empty().fill_max_width(),
-            FlowSpec::new()
-                .main_axis_spacing(6.0)
-                .cross_axis_spacing(6.0),
-            move || {
-                RuleToggleChip(
-                    "Exclude muted",
-                    "folder-flag-exclude-muted",
-                    current.exclude_muted,
-                    palette,
-                    move || {
-                        draft.update(|d| d.exclude_muted = !d.exclude_muted);
-                    },
-                );
-                RuleToggleChip(
-                    "Exclude read",
-                    "folder-flag-exclude-read",
-                    current.exclude_read,
-                    palette,
-                    move || {
-                        draft.update(|d| d.exclude_read = !d.exclude_read);
-                    },
-                );
-                RuleToggleChip(
-                    "Exclude archived",
-                    "folder-flag-exclude-archived",
-                    current.exclude_archived,
-                    palette,
-                    move || {
-                        draft.update(|d| d.exclude_archived = !d.exclude_archived);
-                    },
-                );
-            },
+        SwitchRow(
+            SwitchLabel::new("Exclude muted", "folder-flag-exclude-muted"),
+            current.exclude_muted,
+            palette,
+            move |is_on| draft.update(|rule| rule.exclude_muted = is_on),
+        );
+        SwitchRow(
+            SwitchLabel::new("Exclude read", "folder-flag-exclude-read"),
+            current.exclude_read,
+            palette,
+            move |is_on| draft.update(|rule| rule.exclude_read = is_on),
+        );
+        SwitchRow(
+            SwitchLabel::new("Exclude archived", "folder-flag-exclude-archived"),
+            current.exclude_archived,
+            palette,
+            move |is_on| draft.update(|rule| rule.exclude_archived = is_on),
         );
     }
 
@@ -838,32 +799,6 @@ fn FolderEditorForm(
                 },
             );
         },
-    );
-}
-
-#[composable]
-fn RuleToggleChip(
-    label: &'static str,
-    tag: &'static str,
-    active: bool,
-    palette: CrangramPalette,
-    on_toggle: impl Fn() + 'static,
-) {
-    crate::widgets::CheckPill(
-        label.to_owned(),
-        active,
-        if active {
-            palette.accent
-        } else {
-            palette.surface
-        },
-        if active {
-            palette.text_on_accent
-        } else {
-            palette.text_primary
-        },
-        Modifier::empty().test_tag(tag),
-        on_toggle,
     );
 }
 

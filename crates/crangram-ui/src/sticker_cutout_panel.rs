@@ -15,13 +15,14 @@ use cranpose::{
         VerticalAlignment, composable, mutableStateOf,
     },
     text::FontWeight,
-    widgets::{FlowRow, FlowSpec},
 };
 use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
 
 use crate::{
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
-    widgets::{PillButton, PillButtonEnabled},
+    widgets::PillButton,
 };
 
 #[derive(Clone)]
@@ -442,74 +443,31 @@ pub(crate) fn StickerCutoutPanel(
                         Modifier::empty(),
                         text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
                     );
-                    FlowRow(
-                        Modifier::empty().fill_max_width(),
-                        FlowSpec::new()
-                            .main_axis_spacing(6.0)
-                            .cross_axis_spacing(6.0),
-                        move || {
-                            for (label, value, tag) in [
-                                ("Tight", 22u8, "sticker-cutout-tol-low"),
-                                ("Auto", 36u8, "sticker-cutout-tol-med"),
-                                ("Wide", 58u8, "sticker-cutout-tol-high"),
-                            ] {
-                                let selected = tol == value;
-                                PillButtonEnabled(
-                                    label.to_owned(),
-                                    if selected {
-                                        palette.accent
-                                    } else {
-                                        palette.surface_elevated
-                                    },
-                                    if selected {
-                                        palette.text_on_accent
-                                    } else {
-                                        palette.text_secondary
-                                    },
-                                    true,
-                                    Modifier::empty().test_tag(tag),
-                                    move || controls.tolerance.set(value),
-                                );
-                            }
-                        },
+                    ChoiceRow(
+                        vec![
+                            (22u8, Segment::tagged("Tight", "sticker-cutout-tol-low")),
+                            (36u8, Segment::tagged("Auto", "sticker-cutout-tol-med")),
+                            (58u8, Segment::tagged("Wide", "sticker-cutout-tol-high")),
+                        ],
+                        tol,
+                        palette,
+                        move |choice| controls.tolerance.set(choice),
                     );
                     Text(
                         "White Sticker Outline",
                         Modifier::empty(),
                         text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
                     );
-                    FlowRow(
-                        Modifier::empty().fill_max_width(),
-                        FlowSpec::new()
-                            .main_axis_spacing(6.0)
-                            .cross_axis_spacing(6.0),
-                        move || {
-                            for (label, value) in [
-                                ("None", 0u8),
-                                ("Thin", 6u8),
-                                ("Medium", 12u8),
-                                ("Bold", 18u8),
-                            ] {
-                                let selected = outline == value;
-                                PillButtonEnabled(
-                                    label.to_owned(),
-                                    if selected {
-                                        palette.accent
-                                    } else {
-                                        palette.surface_elevated
-                                    },
-                                    if selected {
-                                        palette.text_on_accent
-                                    } else {
-                                        palette.text_secondary
-                                    },
-                                    true,
-                                    Modifier::empty()
-                                        .test_tag(format!("sticker-cutout-outline-{value}")),
-                                    move || controls.outline_px.set(value),
-                                );
-                            }
-                        },
+                    ChoiceRow(
+                        vec![
+                            (0u8, Segment::tagged("None", "sticker-cutout-outline-0")),
+                            (6u8, Segment::tagged("Thin", "sticker-cutout-outline-6")),
+                            (12u8, Segment::tagged("Medium", "sticker-cutout-outline-12")),
+                            (18u8, Segment::tagged("Bold", "sticker-cutout-outline-18")),
+                        ],
+                        outline,
+                        palette,
+                        move |choice| controls.outline_px.set(choice),
                     );
                 },
             );
