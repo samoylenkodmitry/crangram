@@ -42,7 +42,7 @@ fn settings_appearance_prefs_dispatches_accent_scale_motion_transparency_and_res
         .with_snapshots(snapshots.as_state_flow());
     let mut robot = render_commands(snap.clone(), commands, None);
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-appearance-prefs", 600.0);
     assert!(robot.find_by_tag("settings-appearance-prefs").click());

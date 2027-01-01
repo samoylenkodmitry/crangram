@@ -119,7 +119,7 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
     };
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
 
     // Import button stays hidden while opted out.

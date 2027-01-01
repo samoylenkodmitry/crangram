@@ -61,7 +61,7 @@ fn proxy_diagnostics_stale_recovery_per_network_and_add_proxy_dispatch_commands(
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-proxy-diagnostics", 600.0);
     assert!(robot.find_by_tag("settings-proxy-diagnostics").click());

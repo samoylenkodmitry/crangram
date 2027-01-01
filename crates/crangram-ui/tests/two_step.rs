@@ -13,7 +13,7 @@ use scroll::scroll_to;
 use support::{conversation, render};
 
 fn open_two_step_from_settings(robot: &mut support::Robot) {
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(robot);
     robot.wait_for_motion();
     let sheet = robot
         .find_by_tag("settings-sheet")

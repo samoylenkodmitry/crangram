@@ -7,7 +7,7 @@ use cranpose::{
 };
 
 use crate::{
-    live_glass::{is_clear, provide_glass_ground},
+    live_glass::{Ground, is_clear, provide_ground},
     theme::{CrangramPalette, text_style},
     widgets::single_line_options,
 };
@@ -23,6 +23,33 @@ pub(crate) fn GlassSheet(
     palette: CrangramPalette,
     on_dismiss: impl Fn() + 'static,
     content: impl Fn() + 'static,
+) {
+    Sheet(tag, palette, on_dismiss, move |sheet| {
+        SheetTitle(title, palette, sheet);
+        content();
+    });
+}
+
+/// Slides up with the rows that `content` makes. It gets the sheet, which a row sends away.
+#[composable]
+pub(crate) fn MenuSheet(
+    tag: &'static str,
+    palette: CrangramPalette,
+    on_dismiss: impl Fn() + 'static,
+    content: impl Fn(LiquidSheetState) + 'static,
+) {
+    Sheet(tag, palette, on_dismiss, move |sheet| {
+        content(sheet);
+        Spacer(Modifier::empty().height(10.0));
+    });
+}
+
+#[composable]
+fn Sheet(
+    tag: &'static str,
+    palette: CrangramPalette,
+    on_dismiss: impl Fn() + 'static,
+    content: impl Fn(LiquidSheetState) + 'static,
 ) {
     let sheet = rememberLiquidSheetState(false);
     let closing = sheet.clone();
@@ -40,8 +67,7 @@ pub(crate) fn GlassSheet(
         },
         on_dismiss,
         move || {
-            SheetTitle(title, palette, closing.clone());
-            provide_glass_ground(|| content());
+            provide_ground(Ground::Glass, || content(closing.clone()));
         },
     );
 }

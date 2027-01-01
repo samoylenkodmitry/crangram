@@ -82,6 +82,7 @@ impl Screen {
     /// Opens the settings and taps `tag` there, however far down it lies.
     fn choose(&mut self, tag: &str) {
         self.tap("chat-back");
+        self.tap("open-menu-btn");
         self.tap("open-settings-btn");
         scroll_to(&mut self.robot, tag, HEIGHT * 0.75);
         self.tap(tag);
@@ -160,7 +161,7 @@ fn a_chosen_background_shows_at_once_and_after_a_restart() {
         let saved = screen.saved.value();
         assert_eq!(
             saved,
-            format!("backdrop = {name}\ntint = blue\nswipe_right = read\nswipe_left = archive\n")
+            format!("backdrop = {name}\ntint = blue\nswipe_right = menu\nswipe_left = archive\n")
         );
         drop(screen);
         assert_eq!(app(&saved).wallpaper().source(), chosen.source());
@@ -177,7 +178,7 @@ fn a_tint_colours_the_glass_and_stays_after_a_restart() {
     let saved = screen.saved.value();
     assert_eq!(
         saved,
-        "backdrop = sand\ntint = coral\nswipe_right = read\nswipe_left = archive\n"
+        "backdrop = sand\ntint = coral\nswipe_right = menu\nswipe_left = archive\n"
     );
     drop(screen);
     let [red, _, blue] = app(&saved).bubble_tint();
@@ -251,6 +252,7 @@ fn a_tap_on_a_blank_part_of_a_page_turns_no_tile() {
     assert_eq!(screen.turned(), [], "the bar of the chat");
 
     screen.tap("chat-back");
+    screen.tap("open-menu-btn");
     screen.tap("open-settings-btn");
     scroll_to(&mut screen.robot, "glass-tint-blue", HEIGHT * 0.75);
     let caption = screen.robot.find_by_text("Glass colour").bounds();

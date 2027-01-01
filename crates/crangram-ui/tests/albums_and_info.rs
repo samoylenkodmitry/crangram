@@ -279,6 +279,8 @@ fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
     robot.wait_for_motion();
 
     // First clear tap asks for confirmation; second tap dispatches ClearChatHistory.
+    assert!(robot.find_by_tag("info-more").click());
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("info-clear-btn").click());
     robot.wait_for_motion();
     assert!(
@@ -651,6 +653,8 @@ fn channel_profile_reviews_the_source_and_target_before_moving_a_boost() {
     .with_snapshots(steps.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), actions, None);
     robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-more").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("chat-info-boost").click());
     robot.wait_for_motion();

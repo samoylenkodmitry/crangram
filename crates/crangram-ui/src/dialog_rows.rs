@@ -26,11 +26,11 @@ use cranpose::{
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
-    bubble_avatar::SavedAvatar,
+    bubble_avatar::{ListAvatar, SavedAvatar},
     chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
     data::{ChatSwipeAction, FolderLabel, FolderTags},
     drop_handler::{dropped_text_payload, send_dropped_items},
-    header_blur::{HeaderWords, ListGrows, ListVeil},
+    header_blur::ReportCover,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     message_view::MessagePaneDrop,
     motion::{
@@ -40,13 +40,20 @@ use crate::{
     presentation::{ChatList, DialogListViewModel, ListPlace},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, CrangramVerticalScrollbar, GlassHairline, PillButton,
-        content_image_key, single_line_options,
+        AvatarSpec, CrangramVerticalScrollbar, GlassHairline, PillButton, content_image_key,
+        single_line_options,
     },
 };
 
 const FIRST_SCREEN: usize = 14;
 const ROW_RADIUS: f32 = 18.0;
+const AVATAR: f32 = 46.0;
+/// The room beside a row. Two folders that lie side by side in a swipe keep no wide gap.
+pub(crate) const ROW_EDGE: f32 = 10.0;
+/// The names of the chats start here.
+pub(crate) const NAMES_AT: f32 = 66.0;
+// The light of a chosen row ends this far from the edge of the pane.
+const SELECTION_GAP: f32 = 2.0;
 // The last row can rise over the button that starts a chat.
 const UNDER_LAST: f32 = 84.0;
 // A list scrolled further than this holds its rows.
@@ -155,13 +162,15 @@ pub(crate) struct DialogRowsSpec {
     /// How far the search is, in a list of results.
     pub(crate) search: Option<SearchPhase>,
     pub(crate) connection: ConnectionStatus,
+    /// Whether the list is the one in front.
+    pub(crate) is_shown: bool,
 }
 
 /// What the lists of the pane share.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct DialogRowsContext {
-    /// The room under the system bar.
-    pub(crate) safe_top: f32,
+    /// Whether rows lie under the header.
+    pub(crate) is_covered: MutableState<bool>,
     /// The room under the header.
     pub(crate) top: f32,
     pub(crate) bottom: f32,
@@ -209,6 +218,7 @@ fn reveal_search_row(list: LazyListState, index: usize) {
 pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
     let DialogRowsContext { palette, vm, .. } = ctx;
     let which = spec.list;
+    let is_shown = spec.is_shown;
     let list = remember(move || {
         let place = vm.get().place_of(which);
         LazyListState::new(place.row, place.offset)
@@ -465,19 +475,16 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                     });
                                 }
                                 if idx + 1 < end {
-                                    GlassHairline(palette, 68.0, 14.0);
+                                    GlassHairline(palette, NAMES_AT, ROW_EDGE);
                                 }
                             },
                         );
                     },
                 );
             });
-            ListVeil(
-                list,
-                ListGrows::Down,
-                HeaderWords::line(ctx.safe_top),
-                palette,
-            );
+            if is_shown {
+                ReportCover(list, ctx.is_covered);
+            }
             if pulled > 6.0
                 && let Some(tab) = pull_archive.clone()
             {
@@ -897,7 +904,7 @@ fn DialogRow(
     };
     let row_modifier = touch.wash(
         crate::glass::selection(
-            place.fill_max_width().padding_symmetric(4.0, 1.0),
+            place.fill_max_width().padding_symmetric(SELECTION_GAP, 1.0),
             ROW_RADIUS,
             bg,
             presence,
@@ -963,7 +970,7 @@ fn DialogRow(
     };
     let row_modifier = touch
         .clickable(row_modifier, move |_: Point| on_click(chat_id))
-        .padding_each(12.0, 9.0, 12.0, 9.0);
+        .padding_symmetric(ROW_EDGE - SELECTION_GAP, 9.0);
     let swipe_dir = if ctx.message_id.is_none() && ctx.selection_box.is_none() {
         effective_row_swipe_direction(ctx.available_swipe, ctx.swipe_right, ctx.swipe_left)
     } else {
@@ -1070,14 +1077,14 @@ fn DialogRowContent(
             let avatar_dlg = dlg.clone();
             Box(avatar_mod, BoxSpec::new(), move || {
                 if avatar_dlg.is_saved_messages() {
-                    SavedAvatar(46.0);
+                    SavedAvatar(AVATAR);
                     return;
                 }
-                Avatar(
+                ListAvatar(
                     avatar_dlg.title.clone(),
                     AvatarSpec {
                         color_index: avatar_dlg.avatar_color,
-                        size: 46.0,
+                        size: AVATAR,
                         online: avatar_dlg.online,
                         is_secret: avatar_dlg.is_secret,
                         ring_color,

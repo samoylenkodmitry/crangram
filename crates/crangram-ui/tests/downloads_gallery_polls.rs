@@ -79,7 +79,7 @@ fn downloads_queue_supports_dragging_lower_entry_and_tapping_top_to_reorder_prio
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-downloads", 600.0);
     assert!(robot.find_by_tag("settings-downloads").click());

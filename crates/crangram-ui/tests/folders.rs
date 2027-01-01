@@ -66,7 +66,7 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-folders", 600.0);
     assert!(robot.find_by_tag("settings-folders").click());
@@ -263,7 +263,7 @@ fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
         let mut robot = render(labeled_folders(premium, enabled), move |cmd| {
             log.borrow_mut().push(cmd);
         });
-        assert!(robot.find_by_tag("open-settings-btn").click());
+        support::open_settings(&mut robot);
         robot.wait_for_motion();
         scroll_to(&mut robot, "settings-folders", 600.0);
         assert!(robot.find_by_tag("settings-folders").click());

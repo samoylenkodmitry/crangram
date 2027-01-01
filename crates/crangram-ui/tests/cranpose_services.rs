@@ -549,7 +549,7 @@ fn device_contacts_live_sync_dispatches_import_on_initial_load_and_edits() {
     assert_eq!(imports_2[1].len(), 2);
 
     // Settings card shows live device status and triggers refresh_contacts.
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-contacts-sync-now-btn", 600.0);
     robot
@@ -748,7 +748,7 @@ fn platform_passkey_login_and_registration_submit_credentials_without_manual_fie
     let mut reg_robot = render(reg_snap, move |cmd| reg_sink.borrow_mut().push(cmd));
     reg_robot.wait_for_motion();
 
-    assert!(reg_robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut reg_robot);
     reg_robot.wait_for_motion();
     scroll_to(&mut reg_robot, "settings-passkeys", 600.0);
     assert!(reg_robot.find_by_tag("settings-passkeys").click());
@@ -1470,6 +1470,7 @@ fn business_pin_needs_an_explicit_location_request_and_a_separate_publication() 
         }
     });
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-business-address",
         "business-address-text",

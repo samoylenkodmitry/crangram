@@ -45,7 +45,7 @@ fn settings_profile_media_checks_saves_toggles_and_reorders_usernames() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     click_in_list(&mut robot, "settings-sheet", "settings-profile-media");
 
@@ -136,7 +136,7 @@ fn settings_profile_media_manages_photo_history_visibility_and_2step_delete() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     click_in_list(&mut robot, "settings-sheet", "settings-profile-media");
 
@@ -214,7 +214,7 @@ fn stars_balance_is_requested_only_from_settings() {
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     robot.find_by_text("My Stars").assert_exists();
     assert!(
@@ -242,7 +242,7 @@ fn settings_hides_the_last_failure_until_requested_and_offers_retry() {
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     robot.find_by_text("My Stars").assert_exists();
     assert!(robot.find_by_tag("settings-stars-balance").click());
@@ -272,7 +272,7 @@ fn settings_shows_the_exact_fraction_and_blocks_a_second_request_while_loading()
         let commands = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&commands);
         let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-        assert!(robot.find_by_tag("open-settings-btn").click());
+        support::open_settings(&mut robot);
         robot.wait_for_motion();
         assert!(!robot.find_by_text("42.75 Stars · Refresh").exists());
         assert!(robot.find_by_tag("settings-stars-balance").click());
@@ -295,7 +295,7 @@ fn settings_shows_the_exact_fraction_and_blocks_a_second_request_while_loading()
 fn my_stars_opens_a_separate_history_page_and_can_return() {
     let snap = settings_snapshot(ProfileMediaState::default());
     let mut robot = render(snap, |_| {});
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("settings-stars-history").exists());
     assert!(robot.find_by_tag("settings-stars-balance").click());
@@ -326,7 +326,7 @@ fn transactions_show_refunds_and_keep_the_current_page_on_a_failed_load() {
     })
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), actions, None);
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("settings-stars-balance").click());
     robot.wait_for_motion();
@@ -410,6 +410,7 @@ fn subscriptions_keep_the_billing_period_and_retry_only_the_failed_page() {
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), actions, None);
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-stars-balance",
         "settings-stars-subscriptions",
@@ -464,7 +465,7 @@ fn account_limits_follow_the_active_plan_and_only_load_on_request() {
                 .filter(|cmd| matches!(cmd, ClientCommand::LoadAccountLimits))
                 .count()
         };
-        assert!(robot.find_by_tag("open-settings-btn").click());
+        support::open_settings(&mut robot);
         robot.wait_for_motion();
         robot
             .find_by_text(if premium {
@@ -525,7 +526,7 @@ fn limits_do_not_guess_the_plan_or_duplicate_pending_requests() {
                 sink.set(sink.get() + 1);
             }
         });
-        assert!(robot.find_by_tag("open-settings-btn").click());
+        support::open_settings(&mut robot);
         robot.wait_for_motion();
         assert!(robot.find_by_tag("settings-account-limits").click());
         robot.wait_for_motion();
@@ -543,7 +544,7 @@ fn business_settings_request_the_list_only_on_open_and_accept_a_custom_prefill()
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(
         !commands
@@ -598,6 +599,7 @@ fn business_link_recovery_requires_a_refresh_without_repeating_creation() {
         _ => {}
     });
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-business-links",
         "business-link-refresh",
@@ -643,6 +645,7 @@ fn business_link_edits_start_with_the_saved_text_and_delete_requires_confirmatio
         robot.wait_for_motion();
     };
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-business-links",
         "business-link-delete",
@@ -678,7 +681,7 @@ fn quick_replies_check_a_shortcut_before_showing_the_message_editor() {
             sink.borrow_mut().push(action);
         }
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(commands.borrow().is_empty());
     assert!(robot.find_by_tag("settings-quick-replies").click());
@@ -712,7 +715,7 @@ fn quick_editor() -> (
             sink.borrow_mut().push(action);
         }
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("settings-quick-replies").click());
     robot.wait_for_motion();
@@ -770,7 +773,7 @@ fn filtering_shortcuts_preserves_server_ids_and_only_opens_a_review() {
             sink.borrow_mut().push(action);
         }
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("settings-quick-replies").click());
     robot.wait_for_motion();
@@ -833,7 +836,7 @@ fn owners_can_move_or_rename_a_shortcut_and_cancel_deletion() {
                 sink.borrow_mut().push((review, change));
             }
         });
-        assert!(robot.find_by_tag("open-settings-btn").click());
+        support::open_settings(&mut robot);
         robot.wait_for_motion();
         assert!(robot.find_by_tag("settings-quick-replies").click());
         robot.wait_for_motion();
@@ -887,7 +890,7 @@ fn automatic_page(
             sink.borrow_mut().push(change);
         }
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("settings-automatic-replies").click());
     robot.wait_for_motion();
@@ -1053,7 +1056,7 @@ fn business_editor(
             sink.borrow_mut().push(cmd);
         }
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(robot.find_by_tag(tag).click());
     robot.wait_for_motion();
@@ -1264,7 +1267,7 @@ fn business_bot_settings_show_granted_access_and_send_only_a_confirmed_revocatio
         assert!(robot.find_by_tag(tag).click(), "{tag}");
         robot.wait_for_motion();
     };
-    click(&mut robot, "open-settings-btn");
+    support::open_settings(&mut robot);
     assert_eq!(*loads.borrow(), 0);
     click(&mut robot, "settings-business-bots");
     assert_eq!(*loads.borrow(), 1);
@@ -1303,6 +1306,7 @@ fn an_unknown_business_bot_result_allows_a_refresh_only() {
         _ => {}
     });
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-business-bots",
         "business-bots-refresh",
@@ -1331,6 +1335,7 @@ fn a_business_username_search_never_submits_a_grant() {
         _ => {}
     });
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-business-bots",
         "business-bot-username",
@@ -1371,7 +1376,7 @@ fn the_bot_grant_starts_empty_and_requires_review_of_the_chats_and_rights() {
         assert!(robot.find_by_tag(tag).click(), "{tag}");
         robot.wait_for_motion();
     };
-    tap(&mut robot, "open-settings-btn");
+    support::open_settings(&mut robot);
     tap(&mut robot, "settings-business-bots");
     robot.set_viewport(360, 800);
     robot.wait_for_motion();
@@ -1485,7 +1490,7 @@ fn business_access_edits_start_from_the_current_grant_and_require_review() {
         assert!(robot.find_by_tag(tag).click(), "{tag}");
         robot.wait_for_motion();
     };
-    tap(&mut robot, "open-settings-btn");
+    support::open_settings(&mut robot);
     tap(&mut robot, "settings-business-bots");
     robot.set_viewport(360, 800);
     robot.wait_for_motion();
@@ -1564,6 +1569,7 @@ fn my_stars_reviews_the_price_before_resuming_and_keeps_rejoining_separate() {
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), actions, None);
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-stars-balance",
         "settings-stars-subscriptions",

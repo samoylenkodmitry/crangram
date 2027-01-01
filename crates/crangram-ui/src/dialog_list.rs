@@ -18,16 +18,19 @@ use cranpose::{
     widgets::{DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{
-    CollectFlow, Handle, StateFlowCollect, rememberCoroutineScope, snapshotFlow, viewModel,
+    CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, rememberCoroutineScope,
+    snapshotFlow, viewModel,
 };
 
 use crate::{
-    data::AppServices,
+    data::{AppServices, ChatSwipeAction},
     dialog_batch_bar::{DialogBatchBar, DialogBatchSummaryBanner},
     dialog_rows::{DialogRows, DialogRowsContext, DialogRowsSpec},
     folder_tabs::{FolderTabsRow, FolderTurn, rememberFolderTurn},
+    header_blur::{HeaderVeil, HeaderWords},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
     list_actions::QuickMenuItem,
+    main_menu::MainMenu,
     message_view::MessagePaneDrop,
     motion::{Entrance, entering},
     presentation::{
@@ -36,6 +39,7 @@ use crate::{
     },
     search_header::{DialogListHeader, HEADER_HEIGHT, SearchField},
     shared_folders_dialog::{SharedFoldersDialog, SharedFoldersDialogModel},
+    side_drawer::{SideDrawer, rememberDrawer},
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, IdCallback, InputFieldSpec,
@@ -161,9 +165,10 @@ pub(crate) fn DialogListPane(
         .collectAsStateWithLifecycle()
         .get();
     let search_row = vm.get().search_row().collectAsStateWithLifecycle().get();
+    let is_covered = rememberMutableStateOf(|| false);
     let rows = DialogRowsContext {
         search_index: search_row.and_then(|row| state.result_index(row)),
-        safe_top: top_inset,
+        is_covered,
         top: header_size.get().height.max(top_inset),
         bottom,
         active_chat: state.active_chat,
@@ -192,13 +197,31 @@ pub(crate) fn DialogListPane(
     let shared_folders_state = Arc::clone(&state.shared_folders);
     let shared_folders_tabs = Arc::clone(&state.folders);
     let shared_folders_dialogs = Arc::clone(&state.visible_dialogs);
-    Box(modifier.fill_max_height(), BoxSpec::new(), move || {
-        // The rows run under the header and to the edges of the screen, as the chat does.
-        Box(
-            crate::glass::list_veil(Modifier::empty(), palette).fill_max_size(),
-            BoxSpec::new(),
-            || {},
+    let drawer = rememberDrawer();
+    let calls_shown = rememberMutableStateOf(|| false);
+    let is_pulled = look.swipe_right == ChatSwipeAction::Menu
+        && selected_chats.read(BTreeSet::is_empty)
+        && !search.open.get();
+    let under = drawer.clone();
+    let menu = move || {
+        MainMenu(
+            services,
+            messages,
+            under.clone(),
+            Callback::new(move || calls_shown.set(true)),
+            palette,
         );
+    };
+    let header_menu = {
+        let drawer = drawer.clone();
+        Callback::new(move || drawer.open())
+    };
+    // Beside an open chat the page slides under the edge of the pane.
+    let pane = match edge_mode {
+        SidebarEdgeMode::Split => modifier.fill_max_height().clip_to_bounds(),
+        SidebarEdgeMode::FullScreen => modifier.fill_max_height(),
+    };
+    let page = move || {
         if let Some(link) = state.link.clone() {
             Box(
                 Modifier::empty()
@@ -231,6 +254,7 @@ pub(crate) fn DialogListPane(
         } else {
             FolderPager(state.clone(), turn, rows);
         }
+        HeaderVeil(is_covered.get(), HeaderWords::line(top_inset));
 
         let can_start = !state.showing_search() && !empty_search && selected_chats.get().is_empty();
         Box(
@@ -248,8 +272,8 @@ pub(crate) fn DialogListPane(
             },
         );
 
-        let state = state.clone();
-        let search = search.clone();
+        let (state, search) = (state.clone(), search.clone());
+        let header_menu = header_menu.clone();
         Column(
             Modifier::empty()
                 .fill_max_width()
@@ -266,6 +290,7 @@ pub(crate) fn DialogListPane(
                     state.can_submit_search() && selected_chats.read(BTreeSet::is_empty),
                     palette,
                     vm,
+                    header_menu.clone(),
                     move || {
                         if has_tabs {
                             FolderTabsRow(
@@ -329,7 +354,25 @@ pub(crate) fn DialogListPane(
                 }
             },
         );
-    });
+    };
+    // The veil lies still under the page and the menu. The rows run under the header and to the edges
+    // of the screen, as the chat does.
+    Box(
+        crate::glass::list_veil(pane, palette),
+        BoxSpec::new(),
+        move || {
+            SideDrawer(drawer.clone(), is_pulled, menu.clone(), page.clone());
+        },
+    );
+    if calls_shown.get() {
+        ViewModelStoreOwner(move || {
+            crate::call_history_dialog::CallHistoryDialog(
+                services,
+                palette,
+                Callback::new(move || calls_shown.set(false)),
+            );
+        });
+    }
 
     if let Some(target) = quick_actions.get() {
         DialogQuickActionsModal(
@@ -399,6 +442,7 @@ fn found_chats(state: &DialogListUiState) -> DialogRowsSpec {
         loading: state.search_phase == SearchPhase::Loading,
         search: Some(state.search_phase),
         connection: state.connection.clone(),
+        is_shown: true,
     }
 }
 
@@ -447,6 +491,7 @@ fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsConte
                 loading: is_active && state.dialogs_loading,
                 search: None,
                 connection: state.connection.clone(),
+                is_shown: is_active,
             };
             key(folder, move || DialogRows(spec, page_rows));
         },

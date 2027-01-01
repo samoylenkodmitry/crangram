@@ -14,6 +14,14 @@ pub(crate) const CHAT: ChatId = ChatId::User(1);
 pub(crate) const SENT: &str = "Earlier message";
 pub(crate) const DRAFT: &str = "Unsent draft";
 
+/// Opens the settings from the menu beside the chat list.
+pub(crate) fn open_settings(robot: &mut Robot) {
+    for tag in ["open-menu-btn", "open-settings-btn"] {
+        assert!(robot.find_by_tag(tag).click(), "no {tag} on screen");
+        robot.wait_for_motion();
+    }
+}
+
 pub(crate) fn conversation() -> AppSnapshot {
     AppSnapshot {
         discussion: None,

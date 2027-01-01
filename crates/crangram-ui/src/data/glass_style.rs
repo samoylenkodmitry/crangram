@@ -17,8 +17,8 @@ impl GlassStyle {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Tinted => "Tinted",
-            Self::Clear => "Clear",
+            Self::Tinted => "Liquid glass",
+            Self::Clear => "Water drops",
         }
     }
 

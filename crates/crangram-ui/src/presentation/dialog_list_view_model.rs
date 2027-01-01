@@ -635,10 +635,6 @@ impl DialogListViewModel {
             .dispatch(ClientCommand::DiscardSecretChat { chat_id });
     }
 
-    pub(crate) fn on_open_settings(&self) {
-        self.messages.send(AppEvent::OpenSettings);
-    }
-
     pub(crate) fn on_open_new_chat(&self, highlight_secret: bool) {
         self.messages
             .send(AppEvent::OpenNewChat(if highlight_secret {

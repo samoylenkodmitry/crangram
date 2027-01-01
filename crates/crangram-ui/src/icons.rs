@@ -12,6 +12,7 @@ use cranpose_animation::animateColorAsState;
 use crate::{
     glass::{ACCENT_RIM, accent_circle, panel, pebble},
     line_icons::LineIcon,
+    live_glass::{Ground, current_ground},
     motion::{colour_shift, rememberTouch},
     theme::CrangramPalette,
 };
@@ -284,14 +285,18 @@ pub(crate) fn VectorIconButtonWithModifier(
         move || {
             let radius = spec.visual_size * 0.5;
             let visual_mod = Modifier::empty().size_points(spec.visual_size, spec.visual_size);
-            let visual_mod = if spec.bg.3 > 0.01 {
+            let has_ground = spec.bg.3 > 0.01;
+            let visual_mod = if has_ground && current_ground() == Ground::Page {
                 panel(visual_mod, radius, spec.bg)
             } else {
-                touch.wash(
-                    touch.lift(visual_mod, 0.13),
-                    radius,
-                    Color(spec.fg.0, spec.fg.1, spec.fg.2, 0.16),
-                )
+                // Only glass answers a finger by itself.
+                let lifted = touch.lift(visual_mod, 0.13);
+                let surface = if has_ground {
+                    panel(lifted, radius, spec.bg)
+                } else {
+                    lifted
+                };
+                touch.wash(surface, radius, spec.fg.with_alpha(0.16))
             };
             Box(
                 visual_mod,

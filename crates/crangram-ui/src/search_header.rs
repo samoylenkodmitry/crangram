@@ -89,6 +89,7 @@ pub(crate) fn DialogListHeader(
     can_submit: bool,
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
+    menu: Callback,
     tabs: impl Fn() + 'static,
 ) {
     let tabs = Callback::new(tabs);
@@ -112,7 +113,7 @@ pub(crate) fn DialogListHeader(
             if has_header {
                 let connection = connection.clone();
                 let search = search.clone();
-                let tabs = tabs.clone();
+                let (tabs, menu) = (tabs.clone(), menu.clone());
                 Box(
                     Modifier::empty()
                         .fill_max_size()
@@ -127,7 +128,7 @@ pub(crate) fn DialogListHeader(
                             search.clone(),
                             has_field,
                             palette,
-                            vm,
+                            menu.clone(),
                             tabs.clone(),
                         );
                     },
@@ -153,7 +154,7 @@ fn HeaderButtons(
     search: SearchField,
     has_field: bool,
     palette: CrangramPalette,
-    vm: Handle<DialogListViewModel>,
+    menu: Callback,
     tabs: Callback,
 ) {
     // The names pass under the two buttons, whose glass bends them.
@@ -165,13 +166,14 @@ fn HeaderButtons(
         RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let round = IconButtonSpec::round(palette.surface, palette.text_primary, BUTTON);
-            let connection = connection.clone();
+            let (connection, menu) = (connection.clone(), menu.clone());
             Box(Modifier::empty(), BoxSpec::new(), move || {
+                let menu = menu.clone();
                 VectorIconButtonWithModifier(
                     IconKind::Menu,
                     round,
-                    Modifier::empty().test_tag("open-settings-btn"),
-                    move || vm.get().on_open_settings(),
+                    Modifier::empty().test_tag("open-menu-btn"),
+                    move || menu.call(),
                 );
                 if connection != ConnectionStatus::Connected {
                     let connection = connection.clone();

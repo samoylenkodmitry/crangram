@@ -71,7 +71,7 @@ fn settings_switches_adds_signs_out_independently_and_enforces_free_limit() {
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("settings-accounts").click());
     robot.wait_for_motion();
@@ -119,7 +119,7 @@ fn settings_switches_adds_signs_out_independently_and_enforces_free_limit() {
     };
     let mut robot2 = render(snap2, move |cmd| sink2.borrow_mut().push(cmd));
     robot2.wait_for_motion();
-    assert!(robot2.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot2);
     robot2.wait_for_motion();
     assert!(robot2.find_by_tag("settings-accounts").click());
     robot2.wait_for_motion();
@@ -149,7 +149,7 @@ fn settings_switches_adds_signs_out_independently_and_enforces_free_limit() {
     };
     let mut robot3 = render(snap3, |_| {});
     robot3.wait_for_motion();
-    assert!(robot3.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot3);
     robot3.wait_for_motion();
     assert!(robot3.find_by_tag("settings-accounts").click());
     robot3.wait_for_motion();

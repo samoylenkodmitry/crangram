@@ -420,7 +420,7 @@ fn settings_saved_messages_opens_self_chat() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("settings-saved-messages").click());
     robot.wait_for_motion();

@@ -524,7 +524,7 @@ pub(crate) fn AutoDeleteDefaultsCard(services: Handle<AppServices>, palette: Cra
     };
 
     Column(
-        crate::glass::card(Modifier::empty().fill_max_width(), 18.0, palette).padding(12.0),
+        crate::row_group::group_part(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let loaded = state.loaded;

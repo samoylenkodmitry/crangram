@@ -54,6 +54,7 @@ mod instant_view_view_model;
 mod link_editor;
 mod localization_view_model;
 mod lock_view_model;
+mod main_menu_view_model;
 pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
 mod media_editor_view_model;
 mod media_player_view_model;
@@ -131,6 +132,7 @@ pub(crate) use inactivity_editor::InactivityEditor;
 pub(crate) use incoming_link_view_model::IncomingLinkViewModel;
 pub(crate) use instant_view_view_model::InstantViewViewModel;
 pub(crate) use localization_view_model::LocalizationViewModel;
+pub(crate) use main_menu_view_model::MainMenuViewModel;
 pub(crate) use media_editor_view_model::{
     AdjustmentKind, MediaEditorSession, MediaEditorViewModel, MotionChoice,
     summary_badge as media_editor_summary_badge,

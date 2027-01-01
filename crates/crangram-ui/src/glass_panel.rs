@@ -4,9 +4,9 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     liquid::{LiquidMotion, LiquidSlider},
     prelude::{
-        Alignment, BackHandler, Box, BoxSpec, Brush, Column, ColumnSpec, GraphicsLayer,
-        LinearArrangement, Modifier, Point, RoundedCornerShape, Row, RowSpec, ScrollState, Size,
-        Text, VerticalAlignment, composable, key, remember, rememberMutableStateOf, window_insets,
+        Alignment, BackHandler, Box, BoxSpec, Column, ColumnSpec, GraphicsLayer, LinearArrangement,
+        Modifier, Point, Row, RowSpec, ScrollState, Size, Text, VerticalAlignment, composable, key,
+        remember, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{AnimatedVisibility, fade_in, fade_out, slide_in_vertically, slide_out_vertically},
@@ -17,7 +17,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 use crate::{
     data::{GlassKnob, GlassTarget, GlassTuning, KnobGroup},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    live_glass::provide_shipped_glass,
+    live_glass::{Ground, provide_ground, provide_shipped_glass},
     motion::{Unfolding, colour_shift, rememberLatest},
     presentation::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel},
     tab_lens::SegmentedChoice,
@@ -77,8 +77,7 @@ pub(crate) fn GlassPanelSlot(
     );
 }
 
-// The panel is not made of glass and its buttons keep the shipped one, so it stays readable
-// whatever the sliders do.
+// The panel and its controls keep the shipped glass, so it stays readable whatever the sliders do.
 #[composable]
 fn PanelBody(
     vm: Handle<GlassViewModel>,
@@ -86,40 +85,45 @@ fn PanelBody(
     room: f32,
     palette: CrangramPalette,
 ) {
-    let shape = RoundedCornerShape::uniform(RADIUS);
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .rounded_corner_shape(shape)
-            .background(palette.sidebar_bg.with_alpha(1.0))
-            .border(1.0, Brush::solid(palette.divider), shape)
+        crate::glass::sheet(Modifier::empty().fill_max_width(), RADIUS, palette)
             // A touch on the panel stops here and does not reach the chat below.
             .clickable_with_indication(cranpose::prelude::Indication::NONE, |_: Point| {})
             .padding_symmetric(14.0, 10.0)
             .test_tag("glass-panel"),
         ColumnSpec::new(),
         move || {
-            PanelHeader(vm, state.panel, palette);
-            Unfolding(state.panel == GlassPanel::Open, move || {
-                Column(
-                    Modifier::empty().fill_max_width(),
-                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
-                    move || {
-                        SegmentedChoice(
-                            GlassTarget::ALL.map(GlassTarget::label).to_vec(),
-                            GlassTarget::ALL
-                                .iter()
-                                .position(|target| *target == state.target),
-                            palette,
-                            move |at| vm.get().on_target(GlassTarget::ALL[at]),
-                        );
-                        KnobList(vm, state.choice.tuning(), state.target, room, palette);
-                        PanelActions(vm, state, palette);
-                    },
-                );
-            });
+            provide_ground(Ground::Glass, || PanelContent(vm, state, room, palette));
         },
     );
+}
+
+#[composable]
+fn PanelContent(
+    vm: Handle<GlassViewModel>,
+    state: GlassPanelState,
+    room: f32,
+    palette: CrangramPalette,
+) {
+    PanelHeader(vm, state.panel, palette);
+    Unfolding(state.panel == GlassPanel::Open, move || {
+        Column(
+            Modifier::empty().fill_max_width(),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+            move || {
+                SegmentedChoice(
+                    GlassTarget::ALL.map(GlassTarget::label).to_vec(),
+                    GlassTarget::ALL
+                        .iter()
+                        .position(|target| *target == state.target),
+                    palette,
+                    move |at| vm.get().on_target(GlassTarget::ALL[at]),
+                );
+                KnobList(vm, state.choice.tuning(), state.target, room, palette);
+                PanelActions(vm, state, palette);
+            },
+        );
+    });
 }
 
 #[composable]
@@ -187,7 +191,7 @@ fn KnobList(
                 Modifier::empty()
                     .fill_max_width()
                     .vertical_scroll(scroll, false)
-                    .padding_each(2.0, 0.0, 14.0, 0.0),
+                    .padding_each(2.0, 0.0, 2.0, 0.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
                 move || {
                     for group in KnobGroup::ALL {

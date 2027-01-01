@@ -185,7 +185,7 @@ fn settings_frequent_peers_controls_toggle_and_confirm_clear_all() {
     snap.top_peers = sample_top_peers();
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
 
     scroll_to(&mut robot, "settings-top-peers-toggle", 700.0);

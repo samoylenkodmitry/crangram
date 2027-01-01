@@ -107,6 +107,7 @@ fn quick_reply_owner_can_cancel_then_remove_one_attachment() {
         }
     });
     for tag in [
+        "open-menu-btn",
         "open-settings-btn",
         "settings-quick-replies",
         "quick-part-remove-12",

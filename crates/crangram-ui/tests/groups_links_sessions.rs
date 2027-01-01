@@ -138,7 +138,7 @@ fn a_new_login_needs_explicit_review_before_permissions_appear() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-sessions-toggle");
 
@@ -172,7 +172,7 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-sessions-toggle", 600.0);
     assert!(robot.find_by_tag("settings-sessions-toggle").click());
@@ -380,7 +380,7 @@ fn account_inactivity_requires_confirmation_and_reports_the_server_value() {
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(initial, commands, None);
     robot.set_viewport(320, 640);
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-inactivity");
     robot
@@ -419,7 +419,7 @@ fn inactivity_retry_recovers_from_an_unavailable_setting_without_saving() {
         ClientCommand::SetInactivity { .. } | ClientCommand::LogOut => panic!("unexpected change"),
         _ => {}
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-inactivity");
     assert!(!robot.find_by_tag("inactivity-days").exists());
@@ -432,7 +432,7 @@ fn inactivity_retry_recovers_from_an_unavailable_setting_without_saving() {
 }
 
 fn open_blocked(robot: &mut support::Robot) {
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(robot);
     robot.wait_for_motion();
     tap_setting(robot, "settings-blocked");
 }
@@ -530,7 +530,7 @@ fn connected_sites(status: crangram_client::WebsiteStatus) -> crangram_client::A
 }
 
 fn open_websites(robot: &mut support::Robot) {
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(robot);
     robot.wait_for_motion();
     tap_setting(robot, "settings-websites");
 }
@@ -647,7 +647,7 @@ fn download_queue_targets_the_displayed_document_across_chats() {
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-downloads");
     robot.find_by_text("Field notes.pdf").assert_exists();
@@ -694,7 +694,7 @@ fn clearing_media_in_settings_requires_confirmation_and_can_be_cancelled() {
             .filter(|cmd| matches!(cmd, ClientCommand::ClearCache))
             .count()
     };
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-clear-cache");
     robot.find_by_tag("cache-clear-dialog").assert_exists();
@@ -737,7 +737,7 @@ fn storage_reports_refresh_on_request_without_clearing_any_media() {
     robot.set_viewport(320, 568);
     time.advance_until_idle();
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     time.advance_until_idle();
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-storage");
@@ -811,7 +811,7 @@ fn download_batches_target_only_running_or_paused_files_in_the_displayed_queue()
     let mut robot = support::render_commands(page.clone(), commands, None);
     robot.set_viewport(320, 568);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-downloads");
     assert!(robot.find_by_text("Resume all").bounds().is_none());
@@ -891,7 +891,7 @@ fn storage_clear_confirms_one_chat_and_remeasures_after_dispatch() {
     robot.set_viewport(320, 568);
     time.advance_until_idle();
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     time.advance_until_idle();
     robot.wait_for_motion();
     tap_setting(&mut robot, "settings-storage");

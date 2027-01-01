@@ -37,7 +37,7 @@ fn settings_passport_opens_unlocks_saves_and_confirms_delete() {
     let mut robot = render_commands(snap.clone(), commands, None);
 
     // Open Settings -> Telegram Passport.
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-passport", 600.0);
     assert!(robot.find_by_tag("settings-passport").click());

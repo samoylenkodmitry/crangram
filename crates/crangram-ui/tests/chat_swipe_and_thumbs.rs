@@ -53,7 +53,7 @@ fn chat_row_shows_media_preview_thumbnail_and_dispatches_default_swipe_actions()
     robot.find_by_tag(&thumb_tag).assert_exists();
     robot.find_by_text("Photo").assert_exists();
 
-    // 2. Swiping right on the chat row triggers default Read/Unread action (MarkChatRead).
+    // 2. Swiping right on the chat row pulls the menu out and leaves the chat alone.
     let row = robot
         .find_by_tag(&format!("dialog-swipe-{}", CHAT.stable_key()))
         .bounds()
@@ -61,14 +61,17 @@ fn chat_row_shows_media_preview_thumbnail_and_dispatches_default_swipe_actions()
     let mid_y = row.y + row.height * 0.5;
     robot.drag(row.x + 24.0, mid_y, row.x + row.width * 0.65, mid_y);
     robot.wait_for_motion();
+    robot.find_by_tag("side-drawer").assert_exists();
     assert!(
-        commands
+        !commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::MarkDialogRead(c) if *c == CHAT)),
-        "swiping right on an unread chat must dispatch MarkDialogRead, got: {:?}",
+            .any(|cmd| matches!(cmd, ClientCommand::MarkDialogRead(_))),
+        "the menu swipe sent {:?}",
         commands.borrow()
     );
+    assert!(robot.find_by_tag("side-drawer-close").click());
+    robot.wait_for_motion();
 
     // 3. Swiping left on the chat row triggers default Archive action (ToggleArchiveChat).
     commands.borrow_mut().clear();
@@ -113,7 +116,7 @@ fn configuring_chat_row_swipe_actions_in_appearance_updates_gesture_behavior() {
     robot.wait_for_motion();
 
     // Open Settings -> Appearance & Accessibility and switch left-swipe to Mute and right-swipe to Pin.
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-appearance-prefs", 600.0);
     assert!(robot.find_by_tag("settings-appearance-prefs").click());
@@ -194,7 +197,7 @@ fn configuring_chat_row_swipe_actions_in_appearance_updates_gesture_behavior() {
 }
 
 #[test]
-fn multi_folder_first_page_swipes_right_for_row_action_and_left_for_next_folder() {
+fn the_first_of_many_folders_swipes_right_for_the_menu_and_left_for_the_next_folder() {
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&commands);
 
@@ -225,15 +228,12 @@ fn multi_folder_first_page_swipes_right_for_row_action_and_left_for_next_folder(
         .expect("chat row bounds");
     let mid_y = row.y + row.height * 0.5;
 
-    // On folder 0 with a next folder, swiping right still runs the row action (MarkDialogUnread).
+    // On folder 0 with a next folder, swiping right still pulls the menu out.
     robot.drag(row.x + 24.0, mid_y, row.x + row.width * 0.65, mid_y);
     robot.wait_for_motion();
-    assert!(
-        commands
-            .borrow()
-            .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::MarkDialogUnread(c) if *c == ChatId::User(42)))
-    );
+    robot.find_by_tag("side-drawer").assert_exists();
+    assert!(robot.find_by_tag("side-drawer-close").click());
+    robot.wait_for_motion();
 
     // Swiping left on folder 0 yields to the HorizontalPager and switches to folder 2 instead of archiving!
     commands.borrow_mut().clear();

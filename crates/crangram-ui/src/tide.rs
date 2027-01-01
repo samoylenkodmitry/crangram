@@ -182,8 +182,12 @@ enum Pace {
 struct Motion {
     frame: TideFrame,
     light_target: [f32; 3],
+    // The light that the glass sees. It moves on while the wallpaper holds still.
+    glass_light: [f32; 3],
     surge_speed: f32,
     slosh: Slosh,
+    // A list moves, or the water in the glass still swings from it. The wallpaper holds still.
+    is_held: bool,
     quiet_for: f32,
     next_ring: usize,
     // How often a person tapped each square. The frame follows.
@@ -208,9 +212,31 @@ impl Motion {
         self.next_ring = (self.next_ring + 1) % RINGS;
     }
 
+    // A list that moves takes all frames for itself. A light or a ring would freeze on the water, so
+    // they go out.
+    fn hold(&mut self) {
+        if self.is_held {
+            return;
+        }
+        self.is_held = true;
+        self.surge_speed = 0.0;
+        self.frame.surge = 0.0;
+        self.frame.light[2] = 0.0;
+        self.frame.rings = [Ring::default(); RINGS];
+    }
+
     fn tap(&mut self, square: usize) {
         self.taps.0[square] += 1.0;
         self.quiet_for = 0.0;
+    }
+
+    // A light that is out starts where the pointer is.
+    fn light_from(&mut self, at: Point) {
+        for light in [&mut self.frame.light, &mut self.glass_light] {
+            if light[2] < 0.05 {
+                *light = [at.x, at.y, light[2]];
+            }
+        }
     }
 
     fn turn_squares(&mut self, seconds: f32) {
@@ -222,22 +248,21 @@ impl Motion {
     }
 
     fn step(&mut self, seconds: f32) {
+        follow_light(&mut self.glass_light, self.light_target, seconds);
+        self.slosh.step(seconds);
+        self.quiet_for += seconds;
+        if self.is_held {
+            self.is_held = self.slosh.is_moving();
+            return;
+        }
         self.turn_squares(seconds);
         let frame = &mut self.frame;
-        self.quiet_for += seconds;
         let drift = 1.0 - ((self.quiet_for - REST_AFTER) / REST_FADE).clamp(0.0, 1.0);
         let speed = TAU / DRIFT_PERIOD * drift * (1.0 + 0.8 * frame.energy);
         frame.drift = (frame.drift + speed * seconds) % TAU;
         frame.energy *= (-seconds / 1.1).exp();
 
-        let follow = 1.0 - (-seconds / 0.09).exp();
-        let fade = 1.0 - (-seconds / 0.22).exp();
-        for (index, target) in self.light_target.into_iter().enumerate() {
-            let rate = if index == 2 { fade } else { follow };
-            frame.light[index] += (target - frame.light[index]) * rate;
-        }
-
-        self.slosh.step(seconds);
+        follow_light(&mut frame.light, self.light_target, seconds);
         self.surge_speed += (-90.0 * frame.surge - 11.0 * self.surge_speed) * seconds;
         frame.surge = (frame.surge + self.surge_speed * seconds).clamp(-0.05, 0.05);
 
@@ -260,12 +285,11 @@ impl Motion {
 
     fn pace(&self) -> Pace {
         let frame = &self.frame;
-        let light_moves = self
-            .light_target
+        let light_moves = [frame.light, self.glass_light]
             .iter()
-            .zip(frame.light)
-            .any(|(target, now)| (target - now).abs() > 0.01);
-        if light_moves
+            .any(|light| is_apart(*light, self.light_target));
+        if self.is_held
+            || light_moves
             || self.slosh.is_moving()
             || frame.surge.abs() > 0.0004
             || self.surge_speed.abs() > 0.004
@@ -279,6 +303,22 @@ impl Motion {
             Pace::Resting
         }
     }
+}
+
+fn follow_light(light: &mut [f32; 3], target: [f32; 3], seconds: f32) {
+    let follow = 1.0 - (-seconds / 0.09).exp();
+    let fade = 1.0 - (-seconds / 0.22).exp();
+    for (index, (light, target)) in light.iter_mut().zip(target).enumerate() {
+        let rate = if index == 2 { fade } else { follow };
+        *light += (target - *light) * rate;
+    }
+}
+
+fn is_apart(light: [f32; 3], target: [f32; 3]) -> bool {
+    light
+        .iter()
+        .zip(target)
+        .any(|(light, target)| (target - light).abs() > 0.01)
 }
 
 /// Where a message enters or leaves the conversation.
@@ -352,6 +392,7 @@ impl Tide {
         }
         self.nudge(|motion| {
             motion.quiet_for = 0.0;
+            motion.hold();
             match axis {
                 Axis::Horizontal => motion.slosh.carry(amount, 0.0),
                 Axis::Vertical => motion.slosh.carry(0.0, amount),
@@ -408,9 +449,7 @@ impl Tide {
                 motion.stir(0.1);
                 motion.drop_ring(at, 0.4);
                 motion.light_target = [at.x, at.y, 1.0];
-                if motion.frame.light[2] < 0.05 {
-                    motion.frame.light = [at.x, at.y, motion.frame.light[2]];
-                }
+                motion.light_from(at);
             }),
             PointerEventKind::Move | PointerEventKind::Enter => self.nudge(|motion| {
                 let held = pressed || motion.light_target[2] > 0.9;
@@ -418,9 +457,7 @@ impl Tide {
                     motion.surge_speed += (at.y - motion.light_target[1]) * 0.5;
                 }
                 motion.quiet_for = 0.0;
-                if motion.frame.light[2] < 0.05 {
-                    motion.frame.light = [at.x, at.y, motion.frame.light[2]];
-                }
+                motion.light_from(at);
                 motion.light_target = [at.x, at.y, if held { 1.0 } else { HOVER_LIGHT }];
             }),
             PointerEventKind::Scroll => self.nudge(|motion| {
@@ -469,11 +506,13 @@ impl Tide {
             let motion = self.motion.borrow();
             let glass = GlassFrame {
                 slosh: motion.slosh.frame(),
-                light: motion.frame.light,
+                light: motion.glass_light,
             };
             (motion.frame, glass)
         };
-        self.frame.set(frame);
+        if self.frame.get_non_reactive() != frame {
+            self.frame.set(frame);
+        }
         // The drift of the wallpaper leaves the glass alone.
         if self.glass.get_non_reactive() != glass {
             self.glass.set(glass);

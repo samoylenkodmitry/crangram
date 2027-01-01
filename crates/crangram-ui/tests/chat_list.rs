@@ -129,7 +129,7 @@ fn the_folders_stand_between_the_menu_and_the_search() {
         robot.set_viewport(320, 568);
         robot.wait_for_motion();
         let mut at = |tag: &str| robot.find_by_tag(tag).bounds().expect("a place");
-        let (menu, search) = (at("open-settings-btn"), at("open-search-btn"));
+        let (menu, search) = (at("open-menu-btn"), at("open-search-btn"));
         let row = format!("dialog-swipe-{}", ChatId::User(1).stable_key());
         let (tab, first) = (at("tab-lens"), at(&row));
         assert!(tab.x >= menu.x + menu.width, "{tab:?} covers {menu:?}");

@@ -52,7 +52,7 @@ fn save_exceptions(selected: PrivacySettingKind) {
     snap.dialogs.push(group);
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
 
     scroll_to(&mut robot, "settings-privacy", 700.0);
@@ -133,7 +133,7 @@ fn the_editor_waits_for_server_exceptions_and_follows_remote_changes() {
         None,
         cranpose::prelude::EdgeInsets::default(),
     );
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-privacy", 700.0);
     assert!(robot.find_by_tag("settings-privacy").click());
@@ -201,7 +201,7 @@ fn narrow_privacy_editor_returns_to_the_selected_category() {
         support::render_with_insets(snap, crangram_ui::PreviewCommands::new(|_| {}), None, safe);
     robot.set_viewport(320, 400);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     settings::tap_setting(&mut robot, "settings-privacy");
     let sheet = robot.find_by_tag("privacy-sheet").bounds().expect("sheet");
@@ -247,7 +247,7 @@ fn a_hidden_phone_number_has_its_own_discovery_audience_without_exceptions() {
             log.borrow_mut().push(update);
         }
     });
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-privacy", 700.0);
     assert!(robot.find_by_tag("settings-privacy").click());

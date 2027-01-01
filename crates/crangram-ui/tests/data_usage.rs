@@ -37,7 +37,7 @@ fn data_usage_settings_rules_per_network_and_reset_dispatch_commands() {
     let sink = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
 
     scroll_to(&mut robot, "settings-data-usage", 600.0);

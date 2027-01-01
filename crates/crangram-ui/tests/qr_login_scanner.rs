@@ -67,7 +67,7 @@ fn settings_qr_scanner_decodes_live_nv12_camera_frame_and_approves_login_token()
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
     // 1. Open Settings -> Active Sessions -> Link Desktop Device (Scan QR).
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     scroll_to(&mut robot, "settings-sessions-toggle", 700.0);
     assert!(robot.find_by_tag("settings-sessions-toggle").click());

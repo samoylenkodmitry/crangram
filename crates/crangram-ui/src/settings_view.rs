@@ -24,6 +24,7 @@ mod inactivity;
 mod localization;
 pub(crate) mod notifications;
 mod offline_export_viewer;
+mod overview;
 mod passkeys;
 mod power_night_prefs;
 mod profile_media;
@@ -43,9 +44,9 @@ use crangram_mtproto::Environment;
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, ImeAction, KeyboardOptions, KeyboardType,
-        LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text, TextFieldState,
-        TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
-        window_insets,
+        LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, ScrollState, Text,
+        TextFieldState, TextObfuscationMode, TextWithOptions, VerticalAlignment, composable,
+        remember, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
@@ -53,18 +54,57 @@ use cranpose::{
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
+    bubble_avatar::BubbleAvatar,
     data::AppServices,
-    icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
-    look_picker::LookPicker,
+    icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{AppMessages, GlassViewModel, SettingsViewData, SettingsViewModel},
+    row_group::group_part,
     tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, CrangramVerticalScrollbar,
-        FocusRef, InputFieldSpec, PillButton, SecureFieldSpec, StyledSecureField, StyledTextField,
-        connection_label, glass_modal_modifier,
+        AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, FocusRef, InputFieldSpec,
+        PillButton, SecureFieldSpec, StyledSecureField, StyledTextField, connection_label,
+        single_line_options,
     },
 };
+
+/// A page that Settings opens over itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubPage {
+    Accounts,
+    AppLanguage,
+    Appearance,
+    Calls,
+    ChangePhone,
+    DataUsage,
+    DeleteAccount,
+    ExtendedProfile,
+    MiniApps,
+    Passkeys,
+    Portability,
+    ProfileMedia,
+    Proxy,
+    Translation,
+    TwoStep,
+    Watch,
+}
+
+/// What the parts of Settings share.
+#[derive(Clone, Copy, PartialEq)]
+struct SettingsContext {
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    vm: Handle<SettingsViewModel>,
+    glass_vm: Handle<GlassViewModel>,
+    page: MutableState<Option<SubPage>>,
+    palette: CrangramPalette,
+}
+
+impl SettingsContext {
+    fn open(self, page: SubPage) {
+        self.page.set(Some(page));
+    }
+}
 
 #[composable]
 pub(crate) fn SettingsDialog(
@@ -78,37 +118,21 @@ pub(crate) fn SettingsDialog(
     let vm = viewModel((), move |scope| {
         SettingsViewModel::new(scope, services.get().as_ref())
     });
-    let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
-    let contacts_sync = vm.get().contacts_sync().collectAsStateWithLifecycle().get();
-    let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
-    let show_api_editor = rememberMutableStateOf(|| false);
-    let show_profile_editor = rememberMutableStateOf(|| false);
-    let show_extended_profile = rememberMutableStateOf(|| false);
-    let show_two_step = rememberMutableStateOf(|| false);
-    let show_passkeys = rememberMutableStateOf(|| false);
-    let show_accounts = rememberMutableStateOf(|| false);
-    let show_change_phone = rememberMutableStateOf(|| false);
-    let show_delete_account = rememberMutableStateOf(|| false);
-    let show_profile_media = rememberMutableStateOf(|| false);
-    let reveal_api_id = rememberMutableStateOf(|| false);
-    let show_sessions = rememberMutableStateOf(|| false);
-    let show_translation = rememberMutableStateOf(|| false);
-    let show_data_usage = rememberMutableStateOf(|| false);
-    let show_proxy_diag = rememberMutableStateOf(|| false);
-    let show_portability = rememberMutableStateOf(|| false);
-    let show_appearance_prefs = rememberMutableStateOf(|| false);
-    let show_localization = rememberMutableStateOf(|| false);
-    let show_mini_apps = rememberMutableStateOf(|| false);
-    let show_call_history = rememberMutableStateOf(|| false);
-    let show_watch_companion = rememberMutableStateOf(|| false);
-    let confirm_terminate_others = rememberMutableStateOf(|| false);
-    let confirm_clear_cache = rememberMutableStateOf(|| false);
-    let confirm_logout = rememberMutableStateOf(|| false);
+    let page = rememberMutableStateOf(|| None::<SubPage>);
+    let ctx = SettingsContext {
+        services,
+        messages,
+        vm,
+        glass_vm,
+        page,
+        palette,
+    };
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     match vm.get().page().collectAsStateWithLifecycle().get() {
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
+            let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
             return websites::WebsitesDialog(data.websites, vm, palette);
         }
         crate::presentation::SettingsPage::BusinessHours => {
@@ -153,14 +177,6 @@ pub(crate) fn SettingsDialog(
         }
         crate::presentation::SettingsPage::Overview => {}
     }
-    if show_extended_profile.get() {
-        extended_profile::ExtendedProfileDialog(
-            services,
-            palette,
-            Callback::new(move || show_extended_profile.set(false)),
-        );
-        return;
-    }
     if vm
         .get()
         .showing_folders()
@@ -188,135 +204,8 @@ pub(crate) fn SettingsDialog(
         crate::privacy_dialog::PrivacyDialog(vm, palette);
         return;
     }
-    if show_translation.get() {
-        translation::TranslationSettingsSlot(
-            services,
-            palette,
-            Callback::new(move || show_translation.set(false)),
-        );
-        return;
-    }
-    if show_data_usage.get() {
-        data_usage::DataUsageDialog(
-            services,
-            palette,
-            Callback::new(move || show_data_usage.set(false)),
-        );
-        return;
-    }
-    if show_proxy_diag.get() {
-        proxy_diagnostics::ProxyDiagnosticsDialog(
-            services,
-            palette,
-            Callback::new(move || show_proxy_diag.set(false)),
-        );
-        return;
-    }
-    if show_portability.get() {
-        data_portability::DataPortabilityDialog(
-            services,
-            palette,
-            Callback::new(move || show_portability.set(false)),
-        );
-        return;
-    }
-    if show_appearance_prefs.get() {
-        appearance_prefs::AppearancePrefsDialog(
-            services,
-            palette,
-            Callback::new(move || show_appearance_prefs.set(false)),
-        );
-        return;
-    }
-    if show_localization.get() {
-        localization::LocalizationDialog(
-            services,
-            palette,
-            Callback::new(move || show_localization.set(false)),
-        );
-        return;
-    }
-    if show_mini_apps.get() {
-        let active_chat = services.get().telegram.active_chat().value();
-        crate::mini_apps_ui::AttachMenuBotsDialog(
-            services,
-            active_chat,
-            palette,
-            Callback::new(move || show_mini_apps.set(false)),
-        );
-        return;
-    }
-    if show_call_history.get() {
-        crate::call_history_dialog::CallHistoryDialog(
-            services,
-            palette,
-            Callback::new(move || show_call_history.set(false)),
-        );
-        return;
-    }
-    if show_watch_companion.get() {
-        crate::watch_companion_ui::WatchCompanionDialog(
-            services,
-            palette,
-            Callback::new(move || show_watch_companion.set(false)),
-        );
-        return;
-    }
-    if show_two_step.get() {
-        two_step::TwoStepDialog(
-            services,
-            palette,
-            Callback::new(move || show_two_step.set(false)),
-        );
-        return;
-    }
-    if show_passkeys.get() {
-        passkeys::PasskeysDialog(
-            services,
-            palette,
-            Callback::new(move || show_passkeys.set(false)),
-        );
-        return;
-    }
-    if show_accounts.get() {
-        accounts::AccountsDialog(
-            services,
-            palette,
-            Callback::new(move || show_accounts.set(false)),
-            Callback::new(move || {
-                show_accounts.set(false);
-                on_dismiss.call();
-            }),
-        );
-        return;
-    }
-    if show_change_phone.get() {
-        let current_phone = data.profile.as_ref().and_then(|p| p.phone.clone());
-        account_lifecycle::ChangePhoneDialog(
-            services,
-            current_phone,
-            palette,
-            Callback::new(move || show_change_phone.set(false)),
-        );
-        return;
-    }
-    if show_delete_account.get() {
-        account_lifecycle::DeleteAccountDialog(
-            services,
-            palette,
-            Callback::new(move || show_delete_account.set(false)),
-        );
-        return;
-    }
-    if show_profile_media.get() {
-        let initial_username = data.profile.as_ref().and_then(|p| p.username.clone());
-        profile_media::ProfileMediaDialog(
-            services,
-            messages,
-            initial_username,
-            palette,
-            Callback::new(move || show_profile_media.set(false)),
-        );
+    if let Some(open) = page.get() {
+        SubPageDialog(open, ctx, on_dismiss);
         return;
     }
     let notify_vm = viewModel((), move |scope| {
@@ -339,521 +228,86 @@ pub(crate) fn SettingsDialog(
     }
     let dismiss_bg = on_dismiss.clone();
     crate::glass::GlassDialog(
-        DialogSpec::default().with_alignment(Alignment::CENTER),
+        DialogSpec::default().with_window_insets(false),
         move |_| dismiss_bg.call(),
         move || {
-            let info = data.clone();
-            let contacts_sync_dialog = contacts_sync.clone();
-            let top_peers_dialog = top_peers.clone();
             let close = on_dismiss.clone();
             let tune_glass = on_tune_glass.clone();
-            Box(
-                glass_modal_modifier(
-                    Modifier::empty()
-                        .padding_symmetric(8.0, 0.0)
-                        .test_tag("settings-sheet")
-                        .width_in(0.0, 440.0)
-                        .height_in(0.0, 640.0),
-                    20.0,
-                    palette,
-                )
-                .clip_to_bounds(),
-                BoxSpec::new(),
-                move || {
-                    let info_col = info.clone();
-                    let contacts_sync_col = contacts_sync_dialog.clone();
-                    let top_peers_col = top_peers_dialog.clone();
-                    let close_col = close.clone();
-                    let tune_glass = tune_glass.clone();
-                    Column(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .vertical_scroll(scroll, false)
-                            .padding(20.0),
-                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
-                        move || {
-                            let info = info_col.clone();
-                            let close = close_col.clone();
-                            let close_hdr = close.clone();
-                            Row(
-                                Modifier::empty().fill_max_width(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    Text(
-                                        "Settings",
-                                        Modifier::empty(),
-                                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
-                                    );
-                                    let c = close_hdr.clone();
-                                    VectorIconButton(
-                                        IconKind::Close,
-                                        IconButtonSpec::round(
-                                            palette.surface,
-                                            palette.text_secondary,
-                                            34.0,
-                                        ),
-                                        move || c.call(),
-                                    );
-                                },
-                            );
-                            if let Some(profile) = info.profile.clone() {
-                                let saved_uid = profile.user_id;
-                                let close_saved = close.clone();
-                                ProfileCard(profile.clone(), palette, move || {
-                                    show_profile_editor.set(!show_profile_editor.get());
-                                });
-                                stars_balance::StarsBalanceRow(saved_uid, vm, palette);
-                                account_limits::LimitsRow(saved_uid, profile.premium, vm, palette);
-                                PillButton(
-                                    "Quick replies".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-quick-replies"),
-                                    move || vm.get().on_open_quick_replies(),
-                                );
-                                PillButton(
-                                    "Business chat links".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-business-links"),
-                                    move || vm.get().on_open_business_links(),
-                                );
-                                PillButton(
-                                    "Connected business bots".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-business-bots"),
-                                    move || vm.get().on_open_business_bots(),
-                                );
-                                PillButton(
-                                    "Automatic replies".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-automatic-replies"),
-                                    move || vm.get().on_open_business_replies(),
-                                );
-                                PillButton(
-                                    "Business address".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-business-address"),
-                                    move || vm.get().on_open_business_address(),
-                                );
-                                PillButton(
-                                    "Business hours".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-business-hours"),
-                                    move || vm.get().on_open_business_hours(),
-                                );
-                                PillButton(
-                                    "Accounts".to_string(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-accounts"),
-                                    move || show_accounts.set(true),
-                                );
-                                PillButton(
-                                    "Saved Messages".to_string(),
-                                    palette.accent_soft,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-saved-messages"),
-                                    move || {
-                                        vm.get().on_open_saved_messages(saved_uid);
-                                        close_saved.call();
-                                    },
-                                );
-                                if show_profile_editor.get() {
-                                    ProfileEditorCard(profile.clone(), palette, vm, move || {
-                                        show_profile_editor.set(false);
-                                    });
-                                }
-                                PillButton(
-                                    "Usernames & Profile Photos".to_string(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-profile-media"),
-                                    move || show_profile_media.set(true),
-                                );
-                                StatusRowsCard(
-                                    profile,
-                                    &info,
-                                    reveal_api_id,
-                                    confirm_clear_cache,
-                                    palette,
-                                    vm,
-                                );
-                            }
-                            crate::device_lock::LockSettings(palette);
-                            if info.profile.is_some() {
-                                PillButton(
-                                    "Change phone number".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-change-phone"),
-                                    move || show_change_phone.set(true),
-                                );
-                                PillButton(
-                                    "Account inactivity".into(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-inactivity"),
-                                    move || vm.get().on_open_inactivity(),
-                                );
-                            }
-                            ThemeSelector(info.dark_theme_override, palette, vm);
-                            LookPicker(vm, glass_vm, palette);
-                            let tune = tune_glass.clone();
-                            PillButton(
-                                "Tune Glass".to_string(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-tune-glass"),
-                                move || tune.call(),
-                            );
-                            PillButton(
-                                "Appearance & Accessibility".to_string(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-appearance-prefs"),
-                                move || show_appearance_prefs.set(true),
-                            );
-                            ActiveSessionsSection(
-                                Arc::clone(&info.sessions),
-                                info.sessions_loading,
-                                show_sessions,
-                                confirm_terminate_others,
-                                palette,
-                                vm,
-                            );
-                            PillButton(
-                                "Two-Step Verification".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-two-step"),
-                                move || show_two_step.set(true),
-                            );
-                            PillButton(
-                                "Passkeys".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-passkeys"),
-                                move || show_passkeys.set(true),
-                            );
-                            PillButton(
-                                "Telegram Passport".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-passport"),
-                                move || {
-                                    services
-                                        .get()
-                                        .telegram
-                                        .dispatch(crangram_client::ClientCommand::OpenPassport);
-                                },
-                            );
-                            PillButton(
-                                "Downloads".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-downloads"),
-                                move || vm.get().on_open_downloads(),
-                            );
-                            PillButton(
-                                "Storage usage".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-storage"),
-                                move || vm.get().on_open_storage(),
-                            );
-                            PillButton(
-                                "Blocked users".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-blocked"),
-                                move || vm.get().on_open_blocked(),
-                            );
-                            PillButton(
-                                "Connected websites".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-websites"),
-                                move || vm.get().on_open_websites(),
-                            );
-                            PillButton(
-                                "Extended Profile".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-extended-profile"),
-                                move || show_extended_profile.set(true),
-                            );
-                            crate::history_cleanup_dialog::AutoDeleteDefaultsCard(
-                                services, palette,
-                            );
-                            PillButton(
-                                "Chat folders".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-folders"),
-                                move || vm.get().on_open_folders(),
-                            );
-                            crate::contacts_manage_ui::ContactsSyncSettingsCard(
-                                contacts_sync_col.clone(),
-                                palette,
-                                vm,
-                            );
-                            PillButton(
-                                "Privacy & Security".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-privacy"),
-                                move || vm.get().on_open_privacy(),
-                            );
-                            crate::top_peers_settings_card::TopPeersSettingsCard(
-                                top_peers_col.clone(),
-                                palette,
-                                vm,
-                            );
-                            PillButton(
-                                "Language & Translation".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-translation"),
-                                move || show_translation.set(true),
-                            );
-                            PillButton(
-                                "Data & Auto-Download".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-data-usage"),
-                                move || show_data_usage.set(true),
-                            );
-                            PillButton(
-                                "Proxy & Diagnostics".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-proxy-diagnostics"),
-                                move || show_proxy_diag.set(true),
-                            );
-                            PillButton(
-                                "Export & History Import".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-data-portability"),
-                                move || show_portability.set(true),
-                            );
-                            PillButton(
-                                "App Language & Region".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-localization"),
-                                move || show_localization.set(true),
-                            );
-                            PillButton(
-                                "Mini Apps & Attachment Menu".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-mini-apps"),
-                                move || show_mini_apps.set(true),
-                            );
-                            PillButton(
-                                "Recent Calls".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-call-history"),
-                                move || show_call_history.set(true),
-                            );
-                            PillButton(
-                                "Watch Companion".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-watch-companion"),
-                                move || show_watch_companion.set(true),
-                            );
-                            let dismiss_bots = close.clone();
-                            PillButton(
-                                "Delegated Bots & Permissions".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-bot-management"),
-                                move || {
-                                    dismiss_bots.call();
-                                    services.get().telegram.dispatch(
-                                        crangram_client::ClientCommand::OpenBotManagement,
-                                    );
-                                },
-                            );
-                            let dismiss_keys = close.clone();
-                            PillButton(
-                                "Keyboard Shortcuts".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("settings-keyboard-shortcuts"),
-                                move || {
-                                    dismiss_keys.call();
-                                    messages
-                                        .get()
-                                        .send(crate::presentation::AppEvent::ToggleShortcutHints);
-                                },
-                            );
-                            notifications::NotificationDefaultsSection(services, messages, palette);
-                            archive::ArchiveBehaviorSection(services, palette);
-                            crate::reaction_picker::DefaultQuickReactionCard(vm, palette);
-                            if show_api_editor.get() {
-                                ApiReconfigCard(info.saved_api_id, palette, vm, move || {
-                                    show_api_editor.set(false);
-                                });
-                            } else {
-                                PillButton(
-                                    "Reconfigure API Credentials".to_string(),
-                                    palette.surface,
-                                    palette.accent_text,
-                                    Modifier::empty().fill_max_width(),
-                                    move || show_api_editor.set(true),
-                                );
-                            }
-                            if confirm_logout.get() {
-                                let close_out = close;
-                                ConfirmActionRow(
-                                    "Log out and clear session?",
-                                    "Confirm Log Out",
-                                    palette,
-                                    move || {
-                                        vm.get().on_log_out();
-                                        confirm_logout.set(false);
-                                        close_out.call();
-                                    },
-                                    move || confirm_logout.set(false),
-                                );
-                            } else {
-                                PillButton(
-                                    "Log Out".to_string(),
-                                    palette.danger_red,
-                                    palette.text_on_accent,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-logout"),
-                                    move || confirm_logout.set(true),
-                                );
-                            }
-                            if info.profile.is_some() {
-                                PillButton(
-                                    "Delete Account…".to_string(),
-                                    palette.surface,
-                                    palette.danger_red,
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .test_tag("settings-delete-account"),
-                                    move || show_delete_account.set(true),
-                                );
-                            }
-                            Row(
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .padding_each(0.0, 4.0, 0.0, 0.0),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    BrandMark(22.0);
-                                    Text(
-                                        format!(
-                                            "CranGram v{} · Pure Rust + Cranpose",
-                                            env!("CARGO_PKG_VERSION")
-                                        ),
-                                        Modifier::empty(),
-                                        text_style(11.5, FontWeight::MEDIUM, palette.text_muted),
-                                    );
-                                },
-                            );
-                        },
-                    );
-                    CrangramVerticalScrollbar(
-                        scroll,
-                        palette,
-                        Modifier::empty().align(Alignment::CENTER_END),
-                    );
-                },
-            );
+            crate::app::AppPage(palette, move || {
+                let close = close.clone();
+                let tune_glass = tune_glass.clone();
+                overview::SettingsOverview(ctx, scroll, close, tune_glass);
+            });
         },
     );
 }
 
 #[composable]
-fn ProfileCard(
-    profile: AccountProfile,
-    palette: CrangramPalette,
-    on_edit_toggle: impl Fn() + 'static,
-) {
-    let edit_cb = Rc::new(on_edit_toggle);
+fn SubPageDialog(open: SubPage, ctx: SettingsContext, on_dismiss: Callback) {
+    let SettingsContext {
+        services,
+        messages,
+        vm,
+        page,
+        palette,
+        ..
+    } = ctx;
+    let back = Callback::new(move || page.set(None));
+    let profile = move || {
+        let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
+        data.profile
+    };
+    match open {
+        SubPage::ExtendedProfile => {
+            extended_profile::ExtendedProfileDialog(services, palette, back);
+        }
+        SubPage::Translation => translation::TranslationSettingsSlot(services, palette, back),
+        SubPage::DataUsage => data_usage::DataUsageDialog(services, palette, back),
+        SubPage::Proxy => proxy_diagnostics::ProxyDiagnosticsDialog(services, palette, back),
+        SubPage::Portability => data_portability::DataPortabilityDialog(services, palette, back),
+        SubPage::Appearance => appearance_prefs::AppearancePrefsDialog(services, palette, back),
+        SubPage::AppLanguage => localization::LocalizationDialog(services, palette, back),
+        SubPage::MiniApps => {
+            let active_chat = services.get().telegram.active_chat().value();
+            crate::mini_apps_ui::AttachMenuBotsDialog(services, active_chat, palette, back);
+        }
+        SubPage::Calls => crate::call_history_dialog::CallHistoryDialog(services, palette, back),
+        SubPage::Watch => crate::watch_companion_ui::WatchCompanionDialog(services, palette, back),
+        SubPage::TwoStep => two_step::TwoStepDialog(services, palette, back),
+        SubPage::Passkeys => passkeys::PasskeysDialog(services, palette, back),
+        SubPage::Accounts => accounts::AccountsDialog(
+            services,
+            palette,
+            back,
+            Callback::new(move || {
+                page.set(None);
+                on_dismiss.call();
+            }),
+        ),
+        SubPage::ChangePhone => account_lifecycle::ChangePhoneDialog(
+            services,
+            profile().and_then(|known| known.phone),
+            palette,
+            back,
+        ),
+        SubPage::DeleteAccount => {
+            account_lifecycle::DeleteAccountDialog(services, palette, back);
+        }
+        SubPage::ProfileMedia => profile_media::ProfileMediaDialog(
+            services,
+            messages,
+            profile().and_then(|known| known.username),
+            palette,
+            back,
+        ),
+    }
+}
+
+// The name over the groups, as at the top of a profile.
+#[composable]
+fn ProfileHeading(profile: AccountProfile, palette: CrangramPalette, on_edit: impl Fn() + 'static) {
+    const PHOTO: f32 = 76.0;
+    let edit = Callback::new(on_edit);
     let full_name = format!("{} {}", profile.first_name, profile.last_name)
         .trim()
         .to_string();
@@ -862,7 +316,6 @@ fn ProfileCard(
     } else {
         full_name
     };
-    let color_idx = (profile.user_id.unsigned_abs() % 8) as u8;
     let subtitle = profile
         .username
         .as_deref()
@@ -870,17 +323,19 @@ fn ProfileCard(
         .or_else(|| profile.phone.clone())
         .unwrap_or_else(|| format!("ID {}", profile.user_id));
     Row(
-        settings_card(palette),
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(6.0, 6.0),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(12.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(14.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            Avatar(
+            BubbleAvatar(
                 display_name.clone(),
                 AvatarSpec {
-                    color_index: color_idx,
-                    size: 50.0,
-                    online: true,
+                    color_index: (profile.user_id.unsigned_abs() % 8) as u8,
+                    size: PHOTO,
+                    online: false,
                     is_secret: false,
                     ring_color: palette.surface,
                     cache_key: Some(format!("avatar-self-{}", profile.user_id)),
@@ -888,35 +343,40 @@ fn ProfileCard(
                 },
                 palette,
             );
-            let name_col = display_name.clone();
-            let sub_col = subtitle.clone();
-            let dc_label = format!("DC{} · {}", profile.dc_id, profile.environment);
+            let (name, detail) = (display_name.clone(), subtitle.clone());
             Column(
                 Modifier::empty().weight(1.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
                 move || {
-                    Text(
-                        name_col.clone(),
+                    TextWithOptions(
+                        name.clone(),
                         Modifier::empty(),
-                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                        text_style(23.0, FontWeight::BOLD, palette.text_primary),
+                        single_line_options(),
                     );
-                    Text(
-                        sub_col.clone(),
+                    TextWithOptions(
+                        detail.clone(),
                         Modifier::empty(),
-                        text_style(12.5, FontWeight::NORMAL, palette.text_secondary),
-                    );
-                    Text(
-                        dc_label.clone(),
-                        Modifier::empty(),
-                        text_style(11.5, FontWeight::MEDIUM, palette.accent_text),
+                        text_style(15.0, FontWeight::NORMAL, palette.text_primary),
+                        single_line_options(),
                     );
                 },
             );
-            let ec = Rc::clone(&edit_cb);
-            VectorIconButton(
-                IconKind::Edit,
-                IconButtonSpec::round(palette.surface_elevated, palette.accent_text, 36.0),
-                move || ec(),
+            let edit = edit.clone();
+            Box(
+                Modifier::empty()
+                    .height(44.0)
+                    .test_tag("settings-edit-profile")
+                    .clickable(move |_: Point| edit.call())
+                    .padding_symmetric(8.0, 0.0),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    Text(
+                        "Edit",
+                        Modifier::empty(),
+                        text_style(17.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                    );
+                },
             );
         },
     );
@@ -963,7 +423,7 @@ fn ProfileEditorCard(
     });
 
     Column(
-        settings_card(palette),
+        group_part(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Text(
@@ -1032,10 +492,6 @@ fn ProfileEditorCard(
     );
 }
 
-fn settings_card(palette: CrangramPalette) -> Modifier {
-    crate::glass::card(Modifier::empty().fill_max_width(), 16.0, palette).padding(12.0)
-}
-
 #[composable]
 fn NotificationAccess(delivery: String, palette: CrangramPalette) {
     let notifier = cranpose_services::local_notifier().current();
@@ -1068,21 +524,21 @@ fn NotificationAccess(delivery: String, palette: CrangramPalette) {
 }
 
 #[composable]
-fn StatusRowsCard(
+fn StatusRows(
     profile: AccountProfile,
     info: &SettingsViewData,
-    reveal_api_id: cranpose::MutableState<bool>,
-    confirm_clear_cache: cranpose::MutableState<bool>,
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
 ) {
+    let reveal_api_id = rememberMutableStateOf(|| false);
+    let confirm_clear_cache = rememberMutableStateOf(|| false);
     let conn = info.connection.clone();
     let conn_lbl = connection_label(&conn);
     let dc_layer = format!("DC{} · Layer {}", info.active_dc_id, info.active_layer);
     let saved_api_id = info.saved_api_id;
 
     Column(
-        settings_card(palette),
+        group_part(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let c = conn.clone();
@@ -1249,11 +705,11 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<Set
 fn ActiveSessionsSection(
     sessions: Arc<[ActiveSessionSummary]>,
     loading: bool,
-    expanded: cranpose::MutableState<bool>,
-    confirm_others: cranpose::MutableState<bool>,
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
 ) {
+    let expanded = rememberMutableStateOf(|| false);
+    let confirm_others = rememberMutableStateOf(|| false);
     let is_open = expanded.get();
     let selected = rememberMutableStateOf(|| None::<i64>);
     let qr_scanner_open = rememberMutableStateOf(|| false);
@@ -1274,7 +730,7 @@ fn ActiveSessionsSection(
     }
     let other_count = sessions.iter().filter(|s| !s.current).count();
     Column(
-        settings_card(palette),
+        group_part(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let list = Arc::clone(&sessions);
@@ -1494,7 +950,7 @@ fn ApiReconfigCard(
     });
 
     Column(
-        settings_card(palette),
+        group_part(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             StyledTextField(

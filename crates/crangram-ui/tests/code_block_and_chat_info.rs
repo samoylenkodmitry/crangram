@@ -193,14 +193,17 @@ fn narrow_channel_chat_info_keeps_action_labels_on_single_line() {
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |command| sink.borrow_mut().push(command));
     robot.set_viewport(320, 760);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("chat-info-manage").click());
+    robot.wait_for_motion();
     for scale in [1.0, 1.3] {
         robot.shell_mut().set_font_scale(scale);
         robot.wait_for_motion();
         for (label, tag) in [
             ("Statistics", "chat-info-stats-btn"),
-            ("Welcome", "chat-info-welcome-ephemeral-btn"),
-            ("Members", "chat-info-members-manage"),
-            ("Admin Log", "chat-info-admin-log"),
+            ("Welcome message", "chat-info-welcome-ephemeral-btn"),
+            ("Administrators", "manage-administrators"),
+            ("Admin log", "chat-info-admin-log"),
         ] {
             let button = robot.find_by_tag(tag).bounds().expect("profile action");
             let bounds = robot

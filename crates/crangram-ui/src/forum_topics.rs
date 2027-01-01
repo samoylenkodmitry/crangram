@@ -406,7 +406,7 @@ pub(crate) fn ForumTopicsPage(
                             }
                         },
                     );
-                    ListVeil(list, ListGrows::Down, HeaderWords::title(safe_top), palette);
+                    ListVeil(list, ListGrows::Down, HeaderWords::title(safe_top));
                     CrangramVerticalScrollbar(
                         list,
                         palette,

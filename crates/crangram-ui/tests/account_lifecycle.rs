@@ -37,7 +37,7 @@ fn settings_snapshot(lifecycle: AccountLifecycleState) -> crangram_client::AppSn
 }
 
 fn open_settings_button(robot: &mut support::Robot, tag: &str) {
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(robot);
     robot.wait_for_motion();
     let sheet = robot
         .find_by_tag("settings-sheet")
@@ -130,7 +130,7 @@ fn delete_account_is_separate_from_logout_and_gates_submission_until_confirmatio
         move |cmd| sink.borrow_mut().push(cmd),
     );
 
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut robot);
     robot.wait_for_motion();
     let sheet = robot
         .find_by_tag("settings-sheet")

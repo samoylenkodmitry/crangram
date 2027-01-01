@@ -124,9 +124,7 @@ pub(crate) fn LockSettings(palette: CrangramPalette) {
     let available = rememberDeviceAuthAvailability();
 
     Column(
-        crate::glass::card(Modifier::empty().fill_max_width(), 16.0, palette)
-            .padding(12.0)
-            .test_tag("settings-app-lock-card"),
+        crate::row_group::group_part().test_tag("settings-app-lock-card"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Text(

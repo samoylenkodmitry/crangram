@@ -185,7 +185,7 @@ impl MediaRouteBackend for MockMediaRouteBackend {
 fn open_appearance_prefs(robot: &mut support::Robot) -> f32 {
     robot.set_viewport(440, 820);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(robot);
     robot.wait_for_motion();
     scroll_to(robot, "settings-appearance-prefs", 600.0);
     assert!(robot.find_by_tag("settings-appearance-prefs").click());
@@ -991,7 +991,7 @@ fn self_custom_tag_ownership_transfer_and_reaction_alert_sender_filters() {
     let mut notify_robot = render(notify_snap, move |cmd| notify_sink.borrow_mut().push(cmd));
     notify_robot.set_viewport(460, 840);
     notify_robot.wait_for_motion();
-    assert!(notify_robot.find_by_tag("open-settings-btn").click());
+    support::open_settings(&mut notify_robot);
     notify_robot.wait_for_motion();
     let sheet = notify_robot
         .find_by_tag("settings-sheet")

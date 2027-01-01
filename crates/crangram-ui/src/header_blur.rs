@@ -1,21 +1,18 @@
 //! The backdrop of floating headers.
 
-use cranpose::prelude::{Alignment, Box, BoxSpec, Brush, Dp, LazyListState, Modifier, composable};
+use coroflow::FlowExt;
+use cranpose::prelude::{
+    Alignment, Box, BoxSpec, Dp, LazyListState, Modifier, MutableState, composable,
+};
 use cranpose_animation::animateFloatAsState;
+use cranpose_coroflow::{CollectFlow, snapshotFlow};
 use cranpose_ui_graphics::{GradientBlurDirection, GradientBlurLevels, GradientBlurProfile};
 
-use crate::{motion::colour_shift, theme::CrangramPalette};
+use crate::motion::colour_shift;
 
-const BLUR: Dp = Dp(12.0);
-// The part of the status bar over which the blur stays whole.
-const WHOLE: f32 = 0.4;
-// The blur ends this far past the top of the controls, so the glass of a control bends sharp rows.
-const BLURRED: f32 = 26.0;
-// The shade keeps the plain words of a header readable. It is whole beside them and ends this far
-// under them.
-const SHADE_ENDS: f32 = 34.0;
-const SHADE: f32 = 0.78;
-const SHADE_STEPS: usize = 16;
+const BLUR: Dp = Dp(14.0);
+// The blur fades over this much room under the words, so it ends in no visible line.
+const FADES: f32 = 46.0;
 const GONE: f32 = 0.004;
 
 /// Which way a list grows from its first row.
@@ -54,22 +51,29 @@ impl HeaderWords {
 
 /// The backdrop of a header over `list`. It comes in when rows slide under the header.
 #[composable]
-pub(crate) fn ListVeil(
-    list: LazyListState,
-    grows: ListGrows,
-    words: HeaderWords,
-    palette: CrangramPalette,
-) {
+pub(crate) fn ListVeil(list: LazyListState, grows: ListGrows, words: HeaderWords) {
     let is_covered = match grows {
         ListGrows::Down => list.can_scroll_backward(),
         ListGrows::Up => list.can_scroll_forward(),
     };
-    HeaderVeil(is_covered, words, palette);
+    HeaderVeil(is_covered, words);
 }
 
-/// Blurs what passes under the status bar and shades what passes under the controls.
+/// Tells `is_covered` whether rows of `list` lie under the header. Lists that take turns under one
+/// header share its veil.
 #[composable]
-pub(crate) fn HeaderVeil(is_covered: bool, words: HeaderWords, palette: CrangramPalette) {
+pub(crate) fn ReportCover(list: LazyListState, is_covered: MutableState<bool>) {
+    CollectFlow(
+        (),
+        snapshotFlow(move || list.can_scroll_backward()).distinct_until_changed(),
+        move |covered| is_covered.set(covered),
+    );
+}
+
+/// Blurs what passes under the status bar and the header. The blur is whole under the status bar
+/// and grows thin towards its lower end.
+#[composable]
+pub(crate) fn HeaderVeil(is_covered: bool, words: HeaderWords) {
     let strength = animateFloatAsState(f32::from(is_covered), colour_shift(), "header veil").get();
     if strength < GONE {
         return;
@@ -78,40 +82,23 @@ pub(crate) fn HeaderVeil(is_covered: bool, words: HeaderWords, palette: Crangram
         controls_top,
         height,
     } = words;
-    let blurred = controls_top + BLURRED;
-    let edge = Modifier::empty()
-        .fill_max_width()
-        .align(Alignment::TOP_CENTER)
-        .hide_from_accessibility();
+    let blurred = controls_top + height + FADES;
     Box(
-        edge.clone().height(blurred).backdrop_gradient_blur(
-            Dp(BLUR.0 * strength),
-            Dp(0.0),
-            GradientBlurDirection::TopToBottom,
-            GradientBlurProfile {
-                ramp_start: WHOLE * controls_top / blurred,
-                ramp_end: 1.0,
-                levels: GradientBlurLevels::Gaussian,
-            },
-        ),
-        BoxSpec::default(),
-        || {},
-    );
-    let shaded = controls_top + height;
-    let shade = move |at: f32| {
-        let way = ((at - shaded) / SHADE_ENDS).clamp(0.0, 1.0);
-        // It eases out at both ends, so no line shows where it ends.
-        let left = 1.0 - way * way * (3.0 - 2.0 * way);
-        palette.window_bg.with_alpha(SHADE * strength * left)
-    };
-    Box(
-        edge.height(shaded + SHADE_ENDS).draw_behind(move |scope| {
-            let height = scope.size().height;
-            let colors = (0..=SHADE_STEPS)
-                .map(|step| shade(height * step as f32 / SHADE_STEPS as f32))
-                .collect();
-            scope.draw_rect(Brush::vertical_gradient(colors, 0.0, height));
-        }),
+        Modifier::empty()
+            .fill_max_width()
+            .align(Alignment::TOP_CENTER)
+            .hide_from_accessibility()
+            .height(blurred)
+            .backdrop_gradient_blur(
+                Dp(BLUR.0 * strength),
+                Dp(0.0),
+                GradientBlurDirection::TopToBottom,
+                GradientBlurProfile {
+                    ramp_start: controls_top / blurred,
+                    ramp_end: 1.0,
+                    levels: GradientBlurLevels::Gaussian,
+                },
+            ),
         BoxSpec::default(),
         || {},
     );

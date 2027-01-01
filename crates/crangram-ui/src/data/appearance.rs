@@ -167,12 +167,16 @@ pub(crate) enum ChatSwipeAction {
     Mute,
     /// Pin or unpin the chat in its folder.
     Pin,
+    /// Open the menu beside the chat list. The row stays where it is.
+    Menu,
     /// Disable swipe action in this direction.
     Off,
 }
 
 impl ChatSwipeAction {
-    pub(crate) const ALL: [Self; 5] = [
+    /// The choices for a swipe to the right. The menu lies on the left side.
+    pub(crate) const RIGHT: [Self; 6] = [
+        Self::Menu,
         Self::ReadUnread,
         Self::Archive,
         Self::Mute,
@@ -180,22 +184,38 @@ impl ChatSwipeAction {
         Self::Off,
     ];
 
+    /// The choices for a swipe to the left.
+    pub(crate) const LEFT: [Self; 5] = [
+        Self::ReadUnread,
+        Self::Archive,
+        Self::Mute,
+        Self::Pin,
+        Self::Off,
+    ];
+
+    /// Whether the row moves under the finger.
+    pub(crate) fn moves_row(self) -> bool {
+        !matches!(self, Self::Menu | Self::Off)
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::ReadUnread => "Read / Unread",
             Self::Archive => "Archive",
             Self::Mute => "Mute",
             Self::Pin => "Pin",
+            Self::Menu => "Menu",
             Self::Off => "Off",
         }
     }
 
     pub(crate) fn key(self) -> &'static str {
         match self {
-            Self::ReadUnread => "read",
+            Self::ReadUnread => "read_unread",
             Self::Archive => "archive",
             Self::Mute => "mute",
             Self::Pin => "pin",
+            Self::Menu => "menu",
             Self::Off => "off",
         }
     }
@@ -371,7 +391,7 @@ impl Default for Appearance {
         Self {
             backdrop: Backdrop::default(),
             tint: GlassTint::default(),
-            swipe_right: ChatSwipeAction::ReadUnread,
+            swipe_right: ChatSwipeAction::Menu,
             swipe_left: ChatSwipeAction::Archive,
             night_mode: AutoNightMode::System,
             night_start_hour: 22,
@@ -453,7 +473,9 @@ impl Appearance {
                     read.tint = known.unwrap_or_default();
                 }
                 "swipe_right" => {
-                    if let Some(known) = ChatSwipeAction::ALL
+                    // Older versions wrote "read" for everybody who chose nothing. It reads as the
+                    // default.
+                    if let Some(known) = ChatSwipeAction::RIGHT
                         .into_iter()
                         .find(|known| known.key() == value)
                     {
@@ -461,7 +483,9 @@ impl Appearance {
                     }
                 }
                 "swipe_left" => {
-                    if let Some(known) = ChatSwipeAction::ALL
+                    if value == "read" {
+                        read.swipe_left = ChatSwipeAction::ReadUnread;
+                    } else if let Some(known) = ChatSwipeAction::LEFT
                         .into_iter()
                         .find(|known| known.key() == value)
                     {

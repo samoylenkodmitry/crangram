@@ -6,8 +6,8 @@ use coroflow::FlowExt;
 use crangram_client::{SharedFoldersState, model::FolderTab};
 use cranpose::{
     prelude::{
-        Box, BoxSpec, Color, LaunchedEffect, LazyItems, LazyListScope, LazyRow, LazyRowSpec,
-        LinearArrangement, Modifier, MutableState, PaddingValues, PagerState, Point,
+        Box, BoxSpec, Color, GraphicsLayer, LaunchedEffect, LazyItems, LazyListScope, LazyRow,
+        LazyRowSpec, LinearArrangement, Modifier, MutableState, PaddingValues, PagerState, Point,
         PointerEventKind, Row, RowSpec, TextWithOptions, VerticalAlignment, composable,
         derivedStateOf, remember, rememberLazyListState, rememberMutableStateOf,
         rememberPagerState,
@@ -146,6 +146,11 @@ pub(crate) fn FolderTabsRow(
             let folders = Arc::clone(&folders);
             let on_manage_row = on_manage_folder.clone();
             let shared = Arc::clone(&shared);
+            let row = TabRow {
+                tabs,
+                start: beside,
+                height: HEIGHT,
+            };
             LazyRow(
                 Modifier::empty().fill_max_width(),
                 tabs,
@@ -170,6 +175,7 @@ pub(crate) fn FolderTabsRow(
                                 idx == shown && shared.chatlist_filter_ids.contains(&id);
                             FolderTabLabel(
                                 tab,
+                                (row, idx),
                                 (idx == shown).then_some(touched),
                                 palette,
                                 move || {
@@ -187,17 +193,7 @@ pub(crate) fn FolderTabsRow(
                     );
                 },
             );
-            TabLens(
-                TabRow {
-                    tabs,
-                    start: beside,
-                    height: HEIGHT,
-                },
-                pager,
-                turn.hop.get(),
-                touched == Touched::Yes,
-                palette,
-            );
+            TabLens(row, pager, turn.hop.get(), touched == Touched::Yes, palette);
         },
     );
 }
@@ -205,6 +201,7 @@ pub(crate) fn FolderTabsRow(
 #[composable]
 fn FolderTabLabel(
     tab: FolderTab,
+    (row, index): (TabRow, usize),
     active: Option<Touched>,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
@@ -236,7 +233,11 @@ fn FolderTabLabel(
             .clickable(place, move |_: Point| {
                 on_click();
             })
-            .padding_symmetric(11.0, 0.0),
+            .padding_symmetric(11.0, 0.0)
+            .graphics_layer(move || GraphicsLayer {
+                alpha: row.clear_of_buttons(index),
+                ..GraphicsLayer::default()
+            }),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),

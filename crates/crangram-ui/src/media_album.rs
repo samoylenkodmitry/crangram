@@ -15,6 +15,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    glass::BubbleColumn,
     icons::{IconKind, VectorIcon},
     message_content::{
         LightboxPhoto, MessageMetaRow, ReactionsStrip, RichMessageBody, VoiceMeta,
@@ -157,7 +158,7 @@ pub(crate) fn MediaAlbumBubble(
                     let bubble_mod = layout
                         .surface(bubble_bg, ring)
                         .test_tag(format!("media-album-{first_id}"));
-                    Column(
+                    BubbleColumn(
                         bubble_mod.padding_symmetric(8.0, 6.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(5.0)),
                         move || {
