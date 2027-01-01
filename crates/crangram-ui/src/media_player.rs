@@ -337,7 +337,7 @@ fn AudioBarActions(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPale
     });
 }
 
-fn seconds(whole: i32) -> Option<Duration> {
+pub(crate) fn seconds(whole: i32) -> Option<Duration> {
     u64::try_from(whole).ok().map(Duration::from_secs)
 }
 
