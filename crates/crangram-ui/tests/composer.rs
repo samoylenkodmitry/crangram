@@ -1006,6 +1006,57 @@ fn an_interrupted_upload_has_a_separate_resume_action_and_keeps_the_newer_draft(
     );
 }
 
+fn interrupted_video(downloaded: bool) -> crangram_client::AppSnapshot {
+    let mut snap = conversation();
+    snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::Video {
+        file_name: "holiday.mp4".into(),
+        mime_type: "video/mp4".into(),
+        size_bytes: 2048,
+        duration_secs: 0,
+        width: 0,
+        height: 0,
+        is_gif: false,
+        is_round: false,
+        thumb_bytes: None,
+        downloaded,
+        downloading: false,
+        spoiler: false,
+    });
+    snap
+}
+
+#[test]
+fn a_video_can_resume_after_reconnecting_without_changing_the_draft() {
+    verify_recovery(
+        interrupted_video(true),
+        crangram_client::DeliveryState::UploadPaused,
+    );
+}
+
+#[test]
+fn a_missing_video_cannot_resume_or_export() {
+    let mut snap = interrupted_video(false);
+    snap.connection = crangram_client::ConnectionStatus::Connected;
+    let msg = &mut snap.active_messages[0];
+    msg.delivery = crangram_client::DeliveryState::UploadPaused;
+    msg.outgoing = true;
+    msg.id = -71;
+    assert!(!msg.can_save_attachment());
+    let mut robot = render(snap, |_| {});
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("holiday.mp4").assert_exists();
+    assert!(!robot.find_by_text("Save copy").exists());
+    assert!(!robot.find_by_text("Download").exists());
+    robot
+        .find_by_text("Attach the original file again.")
+        .assert_exists();
+    let tree = cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("composer");
+    let retry = tree.find_by_tag("retry-message").expect("upload");
+    assert!(!retry.enabled && !retry.clickable);
+}
+
 fn recoverable_document() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::Document {
@@ -1023,7 +1074,16 @@ fn verify_recovery(
     delivery: crangram_client::DeliveryState,
 ) {
     use crangram_client::{ConnectionStatus, DeliveryState};
-    let document = snap.active_messages[0].attachment.is_some();
+    let local_name = match &snap.active_messages[0].attachment {
+        Some(
+            crangram_client::MessageAttachment::Document { file_name, .. }
+            | crangram_client::MessageAttachment::Video { file_name, .. },
+        ) => Some(file_name.clone()),
+        _ => None,
+    };
+    if snap.active_messages[0].attachment.is_some() {
+        snap.active_messages[0].outgoing = true;
+    }
     snap.connection = ConnectionStatus::Disconnected;
     let msg = &mut snap.active_messages[0];
     msg.delivery = delivery;
@@ -1043,10 +1103,10 @@ fn verify_recovery(
     })
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap, observer, None);
-    if document {
+    if let Some(file_name) = local_name {
         robot.set_viewport(320, 640);
         robot.wait_for_motion();
-        robot.find_by_text("notes.txt").assert_exists();
+        robot.find_by_text(&file_name).assert_exists();
         let action = robot
             .find_by_text("Save copy")
             .bounds()

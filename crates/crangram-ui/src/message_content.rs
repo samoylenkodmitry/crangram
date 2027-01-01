@@ -1194,6 +1194,24 @@ pub(crate) fn AttachmentView(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    // A paused upload has no remote file. Offer the verified local copy without autoplay.
+    let attachment = match attachment {
+        MessageAttachment::Video {
+            file_name,
+            mime_type,
+            size_bytes,
+            downloaded,
+            downloading,
+            ..
+        } if ctx.local_document.is_some() => MessageAttachment::Document {
+            file_name,
+            mime_type,
+            size_bytes,
+            downloaded,
+            downloading,
+        },
+        other => other,
+    };
     match attachment {
         MessageAttachment::Photo {
             bytes,
