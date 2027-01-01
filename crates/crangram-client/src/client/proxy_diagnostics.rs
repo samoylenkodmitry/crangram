@@ -202,7 +202,14 @@ pub(crate) fn handle_probe_proxy(c: &mut TelegramClient, proxy_id: u64) {
     };
     let addr = SocketAddr::from((ip, proxy.port));
     match sockets().connect_tcp(addr) {
-        Ok(tcp) => {
+        Ok(mut tcp) => {
+            let wake = c.wake.clone();
+            if let Err(err) = tcp.on_ready(move |_| {
+                let _ = wake.try_send(());
+            }) {
+                finish_probe_error(c, proxy_id, err.to_string());
+                return;
+            }
             c.proxy_diag.active_probe = Some(ActiveTcpProbe {
                 proxy_id,
                 tcp,
@@ -230,12 +237,19 @@ pub(crate) fn handle_probe_proxy(c: &mut TelegramClient, proxy_id: u64) {
     c.mark_dirty_slices(DirtySlices::PROXY_DIAGNOSTICS);
 }
 
+pub(super) fn deadline(c: &TelegramClient) -> Option<u64> {
+    c.proxy_diag
+        .active_probe
+        .as_ref()
+        .map(|p| p.started_ms.saturating_add(PROBE_TIMEOUT_MS))
+}
+
 pub(crate) fn tick_probe(c: &mut TelegramClient, now_ms: u64) {
     let Some(mut probe) = c.proxy_diag.active_probe.take() else {
         return;
     };
     let elapsed = now_ms.saturating_sub(probe.started_ms);
-    if elapsed > PROBE_TIMEOUT_MS {
+    if elapsed >= PROBE_TIMEOUT_MS {
         let _ = probe.tcp.shutdown();
         finish_probe_error(c, probe.proxy_id, "Proxy probe timed out.".into());
         return;

@@ -44,7 +44,6 @@ use crate::{
 const CALL_AUDIO_TARGET_BUFFER: usize = FRAME_SAMPLES_20MS * 5;
 const MAX_UDP_READS_PER_TICK: usize = 256;
 const CALL_ENDED_DISPLAY_MS: u64 = 2_500;
-const CALL_UI_TICK_INTERVAL_MS: u64 = 100;
 const VIDEO_TX_INTERVAL_MS: u64 = 33;
 const VIDEO_TX_MAX_EDGE: u32 = 720;
 const VIDEO_TX_DEFAULT_BITRATE_BPS: u32 = 1_000_000;
@@ -303,6 +302,7 @@ impl CallVideoPipeline {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallUiState {
+    duration_secs: u32,
     state: CallState,
     emojis: Option<[&'static str; 4]>,
     muted: bool,
@@ -591,7 +591,7 @@ pub(crate) fn handle_trigger_network_handoff(c: &mut TelegramClient) {
         }
         call.handoff_count = call.handoff_count.saturating_add(1);
         call.handoff_state = CallNetworkHandoffState::Switching;
-        let rebound = bind_call_udp(&call.endpoints, &call.webrtc_servers);
+        let rebound = bind_call_udp(&c.wake, &call.endpoints, &call.webrtc_servers);
         if rebound.is_some() {
             call.udp = rebound;
         }
@@ -840,6 +840,7 @@ fn begin_outgoing_call(
         screen_stream_started: false,
         last_screen_seq: 0,
         last_video_tx_ms: 0,
+        video_events: None,
         pending_signaling: Vec::new(),
         peer_name,
         media,
@@ -926,6 +927,7 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         screen_stream_started: false,
         last_screen_seq: 0,
         last_video_tx_ms: 0,
+        video_events: None,
         pending_signaling: Vec::new(),
         peer_name,
         media,
@@ -1258,7 +1260,7 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
             return;
         };
         if call.udp.is_none() {
-            call.udp = bind_call_udp(&call.endpoints, &webrtc_servers);
+            call.udp = bind_call_udp(&c.wake, &call.endpoints, &webrtc_servers);
         }
         if call.tgcalls.is_none()
             && !webrtc_servers.is_empty()
@@ -1345,6 +1347,7 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
 }
 
 fn bind_call_udp(
+    wake: &coroflow::Sender<()>,
     endpoints: &[CallEndpoint],
     webrtc_servers: &[WebRtcIceServer],
 ) -> Option<UdpSocketHandle> {
@@ -1362,10 +1365,19 @@ fn bind_call_udp(
     } else {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
     };
-    sockets()
+    let mut udp = sockets()
         .bind_udp(primary)
         .or_else(|_| sockets().bind_udp(fallback))
-        .ok()
+        .ok()?;
+    let incoming = wake.clone();
+    udp.on_readable(move |result| {
+        if let Err(err) = result {
+            log::warn!("Call socket stopped: {err}");
+        }
+        let _ = incoming.try_send(());
+    })
+    .ok()?;
+    Some(udp)
 }
 
 fn end_call_with_reason(
@@ -1393,6 +1405,7 @@ fn end_call_with_reason(
         call.screen_share_active = false;
         call.local_video_active = false;
         call.video.reset();
+        call.video_events = None;
         call.udp = None;
         call.tgcalls = None;
         call.bg_lease = None;
@@ -1427,6 +1440,72 @@ fn clear_call(c: &mut TelegramClient) {
     c.mark_dirty();
 }
 
+pub(super) enum VideoEvents {
+    Screen {
+        _frames: cranpose_services::ScreenFrameObserver,
+    },
+    Camera {
+        _frames: cranpose_services::CameraObserver,
+        _state: cranpose_services::CameraObserver,
+    },
+}
+
+fn subscribe_video(call: &mut ActiveCall, wake: &coroflow::Sender<()>) {
+    if !call.local_video_active {
+        call.video_events = None;
+    } else if call.screen_share_active {
+        if !matches!(call.video_events, Some(VideoEvents::Screen { .. })) {
+            let tx = wake.clone();
+            call.video_events = Some(VideoEvents::Screen {
+                _frames: cranpose_services::observe_screen_frames(move |_| {
+                    let _ = tx.try_send(());
+                }),
+            });
+        }
+    } else if !matches!(call.video_events, Some(VideoEvents::Camera { .. })) {
+        let frames = wake.clone();
+        let state = wake.clone();
+        call.video_events = Some(VideoEvents::Camera {
+            _frames: cranpose_services::observe_camera_frames(move |_| {
+                let _ = frames.try_send(());
+            }),
+            _state: cranpose_services::observe_camera_state(move |_| {
+                let _ = state.try_send(());
+            }),
+        });
+    }
+}
+
+pub(super) fn deadline(c: &mut TelegramClient, now: u64) -> Option<u64> {
+    if let Some(ended) = c.call_ended_at_ms {
+        return Some(ended.saturating_add(CALL_ENDED_DISPLAY_MS));
+    }
+    let call = c.active_call.as_mut()?;
+    let start = call
+        .tgcalls_connected_at_ms
+        .or_else(|| call.session.connected_at_ms());
+    let second = start.map(|at| now.saturating_add(1000 - now.saturating_sub(at) % 1000));
+    let network = if let Some(tg) = &mut call.tgcalls {
+        tg.deadline_ms()
+    } else {
+        call.session.deadline_ms()
+    };
+    // Only schedule the frame-rate limit when a real frame arrived early.
+    let send = call.last_video_tx_ms.saturating_add(VIDEO_TX_INTERVAL_MS);
+    let waiting = call.local_video_active
+        && call.tgcalls.as_ref().is_some_and(|tg| tg.is_connected())
+        && if call.screen_share_active {
+            latest_screen_frame().is_some_and(|f| f.sequence != call.last_screen_seq)
+        } else {
+            latest_camera_frame().is_some_and(|f| f.sequence != call.last_camera_seq)
+        };
+    network
+        .into_iter()
+        .chain(second)
+        .chain(waiting.then_some(send))
+        .min()
+}
+
 pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
     if let Some(ended_at) = c.call_ended_at_ms {
         if now_ms.saturating_sub(ended_at) >= CALL_ENDED_DISPLAY_MS {
@@ -1442,6 +1521,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
         let Some(ref mut call) = c.active_call else {
             return;
         };
+        subscribe_video(call, &c.wake);
         if call.camera_started
             && call.local_video_active
             && let CameraState::Failed(err) = camera_state()
@@ -1462,7 +1542,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 .unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
             if let Some(ref mut udp) = call.udp {
                 let mut buf = [0u8; 2048];
-                for _ in 0..MAX_UDP_READS_PER_TICK {
+                for index in 0..MAX_UDP_READS_PER_TICK {
                     match udp.try_recv_from(&mut buf) {
                         Ok((n, from)) => {
                             if call.handoff_state == CallNetworkHandoffState::Switching {
@@ -1474,6 +1554,9 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                             }
                         }
                         Err(_) => break,
+                    }
+                    if index + 1 == MAX_UDP_READS_PER_TICK {
+                        let _ = c.wake.try_send(());
                     }
                 }
             }
@@ -1555,6 +1638,11 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
             let metrics = call.session.metrics(now_ms);
             let connected = tg.is_connected();
             let ui_state = CallUiState {
+                duration_secs: call
+                    .tgcalls_connected_at_ms
+                    .map_or(metrics.duration_secs, |start| {
+                        (now_ms.saturating_sub(start) / 1000) as u32
+                    }),
                 state: if connected {
                     CallState::Active
                 } else {
@@ -1577,18 +1665,11 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                     metrics.active_endpoint
                 },
             };
-            let state_changed = call.last_ui_state != Some(ui_state);
-            call.last_ui_state = Some(ui_state);
-            if state_changed
-                || now_ms.saturating_sub(c.last_call_ui_tick_ms) >= CALL_UI_TICK_INTERVAL_MS
-            {
-                c.last_call_ui_tick_ms = now_ms;
-                mark_dirty = true;
-            }
+            mark_dirty |= call.last_ui_state.replace(ui_state) != Some(ui_state);
         } else {
             if let Some(ref mut udp) = call.udp {
                 let mut buf = [0u8; 2048];
-                for _ in 0..MAX_UDP_READS_PER_TICK {
+                for index in 0..MAX_UDP_READS_PER_TICK {
                     match udp.try_recv_from(&mut buf) {
                         Ok((n, from)) => {
                             if call.handoff_state == CallNetworkHandoffState::Switching {
@@ -1602,6 +1683,9 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                             }
                         }
                         Err(_) => break,
+                    }
+                    if index + 1 == MAX_UDP_READS_PER_TICK {
+                        let _ = c.wake.try_send(());
                     }
                 }
             }
@@ -1630,6 +1714,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
 
             let metrics = call.session.metrics(now_ms);
             let ui_state = CallUiState {
+                duration_secs: metrics.duration_secs,
                 state: metrics.state,
                 emojis: metrics.emojis,
                 muted: metrics.muted,
@@ -1640,14 +1725,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 peer_video_rotation: 0,
                 active_endpoint: metrics.active_endpoint,
             };
-            let state_changed = call.last_ui_state != Some(ui_state);
-            call.last_ui_state = Some(ui_state);
-            if state_changed
-                || now_ms.saturating_sub(c.last_call_ui_tick_ms) >= CALL_UI_TICK_INTERVAL_MS
-            {
-                c.last_call_ui_tick_ms = now_ms;
-                mark_dirty = true;
-            }
+            mark_dirty |= call.last_ui_state.replace(ui_state) != Some(ui_state);
         }
     }
     if let Some(msg) = camera_banner {

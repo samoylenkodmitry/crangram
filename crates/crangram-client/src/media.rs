@@ -936,13 +936,13 @@ struct DownloadJob {
     cdn: Option<CdnDownloadState>,
     in_flight: bool,
     failed: bool,
-    wait_until_ms: u64,
+    wait_until_ms: Option<u64>,
     persist_to_disk: bool,
 }
 
 impl DownloadJob {
     fn can_ask(&self) -> bool {
-        !self.in_flight && !self.failed && unix_time_ms() >= self.wait_until_ms
+        !self.in_flight && !self.failed && self.wait_until_ms.is_none_or(|at| unix_time_ms() >= at)
     }
 }
 
@@ -1033,6 +1033,18 @@ pub struct MediaQueue {
 }
 
 impl MediaQueue {
+    pub(crate) fn set_wake(&mut self, signal: coroflow::Sender<()>) {
+        self.streams.wake = Some(signal);
+    }
+
+    pub(crate) fn retry_ms(&self) -> Option<u64> {
+        self.downloads
+            .iter()
+            .filter_map(|job| job.wait_until_ms)
+            .chain(self.streams.retry_ms())
+            .min()
+    }
+
     /// Creates an empty transfer queue.
     #[must_use]
     pub fn new() -> Self {
@@ -1086,7 +1098,7 @@ impl MediaQueue {
             cdn: None,
             in_flight: false,
             failed: false,
-            wait_until_ms: 0,
+            wait_until_ms: None,
             persist_to_disk: cache_lookup != CacheLookup::MemoryOnly,
         });
     }
@@ -1280,6 +1292,11 @@ impl MediaQueue {
     #[must_use]
     pub fn idle_download_dcs(&mut self) -> Vec<i16> {
         self.streams.drop_closed();
+        let now = unix_time_ms();
+        self.streams.resume_due(now);
+        for job in &mut self.downloads {
+            job.wait_until_ms.take_if(|at| *at <= now);
+        }
         let mut dcs: Vec<i16> = self
             .streams
             .dcs(PartSource::Storage, unix_time_ms())
@@ -1598,7 +1615,8 @@ impl MediaQueue {
             return Some(bare);
         }
         if let Some(seconds) = error.flood_wait_secs() {
-            self.downloads[pos].wait_until_ms = unix_time_ms() + u64::from(seconds) * 1_000;
+            self.downloads[pos].wait_until_ms =
+                Some(unix_time_ms().saturating_add(u64::from(seconds) * 1_000));
             return None;
         }
         log::debug!(

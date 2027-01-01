@@ -78,6 +78,8 @@ mod giveaway;
 mod global_search;
 mod group_call_stream;
 mod group_calls;
+mod signals;
+pub use signals::ClientWake;
 mod room_audio;
 pub use room_audio::GroupAudioWake;
 mod group_ephemeral;
@@ -209,7 +211,6 @@ use crate::{
     },
 };
 
-const TTL_TICK_MS: u64 = 500;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Immediate composer feedback. Server confirmation arrives through the normal updates.
@@ -1542,6 +1543,7 @@ pub(crate) struct ActiveCall {
     pub(crate) screen_stream_started: bool,
     pub(crate) last_screen_seq: u64,
     pub(crate) last_video_tx_ms: u64,
+    video_events: Option<voip::VideoEvents>,
     pub(crate) pending_signaling: Vec<Vec<u8>>,
     pub(crate) peer_name: String,
     pub(crate) media: CallMedia,
@@ -1764,7 +1766,6 @@ pub struct TelegramClient {
     room_audio: Option<room_audio::Session>,
     group_connection: Option<group_calls::connection::Connection>,
     pub(crate) call_ended_at_ms: Option<u64>,
-    pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) next_call_ui_id: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
     pub(crate) typing_labels: HashMap<i64, (String, u64)>,
@@ -1801,7 +1802,8 @@ pub struct TelegramClient {
     pub(crate) venue_bot_user: Option<types::InputUser>,
     pub(crate) pending_venue_search: Option<location_contact::PendingVenueSearch>,
     pub(crate) accounts: crate::AccountsState,
-    last_ttl_tick_ms: u64,
+    wake: coroflow::Sender<()>,
+    events: coroflow::Receiver<()>,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
     posted_alerts: posted_alerts::PostedAlerts,
@@ -2034,7 +2036,13 @@ impl TelegramClient {
             purpose: LinkPurpose::Main,
             connection: build_connection_config(session.api_id),
         };
+        let (wake, events) = coroflow::channel(coroflow::Capacity::Conflated);
+        let mut media = MediaQueue::new();
+        media.set_wake(wake.clone());
+        let mut audio = CallAudioBridge::new();
+        audio.set_playback_demand(wake.clone());
         let mut link = DcLink::new(config, saved_auth);
+        link.set_wake(wake.clone());
         let auth_stage = if !session.has_api_credentials() {
             AuthStage::NeedsApiCredentials { env: session.env }
         } else if session.user_id.is_some() && session.auth_key.is_some() {
@@ -2048,8 +2056,10 @@ impl TelegramClient {
         crate::notification_controls::register();
         let incoming_push_flag = Arc::new(AtomicBool::new(false));
         let flag_clone = Arc::clone(&incoming_push_flag);
+        let push_wake = wake.clone();
         let push_observer = observe_push_payloads(move |_payload| {
             flag_clone.store(true, Ordering::Release);
+            let _ = push_wake.try_send(());
         });
         let connection = if link.is_connecting() {
             ConnectionStatus::Connecting
@@ -2071,8 +2081,8 @@ impl TelegramClient {
             invoice_photos: invoice_photos::Downloads::default(),
             config_loaded: false,
             config_failed: false,
-            media: MediaQueue::new(),
-            audio: CallAudioBridge::new(),
+            media,
+            audio,
             voice_player: VoicePlayer::new(),
             recording_pcm: Vec::new(),
             recording_voice: false,
@@ -2256,7 +2266,6 @@ impl TelegramClient {
             room_audio: None,
             group_connection: None,
             call_ended_at_ms: None,
-            last_call_ui_tick_ms: 0,
             next_call_ui_id: 1,
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
@@ -2294,7 +2303,8 @@ impl TelegramClient {
             venue_bot_user: None,
             pending_venue_search: None,
             accounts,
-            last_ttl_tick_ms: 0,
+            wake,
+            events,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
             posted_alerts: posted_alerts::PostedAlerts::default(),
@@ -2372,6 +2382,8 @@ impl TelegramClient {
     /// Dispatches a command and tells the composer when to keep the input for retry.
     #[must_use]
     pub fn dispatch_with_feedback(&mut self, cmd: ClientCommand) -> DispatchFeedback {
+        // A command can create, cancel or shorten the current wait.
+        let _ = self.wake.try_send(());
         if contact_policy::reject_extra_send(self, &cmd) {
             return DispatchFeedback::KeepDraft;
         }
@@ -4950,7 +4962,7 @@ impl TelegramClient {
         DispatchFeedback::Handled
     }
 
-    /// Cooperative non-blocking single-step pump driven by the Cranpose frame loop.
+    /// Advances ready work without blocking. Use [`Self::next_wake`] between steps.
     pub fn tick(&mut self) {
         let now_ms = unix_time_ms();
 
@@ -4996,8 +5008,9 @@ impl TelegramClient {
 
         voip::tick_active_call(self, now_ms);
 
-        if now_ms.saturating_sub(self.last_ttl_tick_ms) >= TTL_TICK_MS {
-            self.last_ttl_tick_ms = now_ms;
+        if self.next_expiry(now_ms).is_some_and(|at| at <= now_ms)
+            || !self.secret_expiry_ms.is_empty()
+        {
             secret::tick_secret_ttl(self, now_ms);
             messaging::prune_typing(self, now_ms);
             mutes::tick_expired(self, (now_ms / 1000) as i32);

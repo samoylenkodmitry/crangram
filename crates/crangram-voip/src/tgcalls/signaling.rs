@@ -352,6 +352,17 @@ impl SignalingCrypto {
         Ok(messages)
     }
 
+    pub(super) fn deadline_ms(&self, now_ms: u64) -> Option<u64> {
+        if self.need_immediate_ack || !self.pending_acks_to_send.is_empty() {
+            return Some(now_ms);
+        }
+        // The sender retransmits frames in order. A later pending frame
+        // cannot bypass the first one until that frame is due.
+        self.unacked_outgoing
+            .first()
+            .map(|frame| frame.last_sent_ms.saturating_add(RESEND_DELAY_MS))
+    }
+
     /// Emits ACK or retransmission service packets when due at `now_ms`.
     pub fn poll_service_packets(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
         let has_due_resend = self

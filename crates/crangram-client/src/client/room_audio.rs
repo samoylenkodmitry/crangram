@@ -6,7 +6,7 @@ pub(super) mod sources;
 pub(super) mod viewer;
 use std::time::Duration;
 
-use coroflow::{Capacity, Receiver, Sender, channel, delay, select};
+use coroflow::{Capacity, Receiver, Sender, channel};
 use crangram_voip::{
     audio::FRAME_SAMPLES_20MS,
     conference::Conference,
@@ -27,22 +27,8 @@ use crate::{
     audio_bridge::CallAudioBridge,
 };
 
-/// A cancellable wait that owns neither the client nor its socket.
-pub struct GroupAudioWake {
-    events: Receiver<()>,
-    deadline: Option<Duration>,
-}
-
-impl GroupAudioWake {
-    /// Suspends until socket readiness, audio demand, a state change or a transport deadline.
-    pub async fn wait(self) {
-        if let Some(duration) = self.deadline {
-            let _ = select(self.events.recv(), delay(duration)).await;
-        } else {
-            let _ = self.events.recv().await;
-        }
-    }
-}
+/// Wake on room audio, network traffic or a transport deadline.
+pub type GroupAudioWake = super::ClientWake;
 
 pub(super) struct Session {
     visit: u64,

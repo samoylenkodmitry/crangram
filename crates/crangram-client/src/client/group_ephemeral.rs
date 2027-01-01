@@ -106,6 +106,15 @@ impl GroupEphemeralStore {
         }
     }
 
+    pub(super) fn next_expiry(&self) -> Option<u64> {
+        self.temporary_by_chat
+            .values()
+            .flatten()
+            .filter_map(|item| item.expires_at_secs)
+            .min()
+            .map(|at| at.max(0) as u64)
+    }
+
     pub(crate) fn prune_expired(&mut self, now_secs: i64) -> bool {
         let mut removed = false;
         for list in self.temporary_by_chat.values_mut() {

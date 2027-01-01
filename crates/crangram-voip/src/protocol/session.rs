@@ -499,6 +499,38 @@ impl VoipCallSession {
         self.dsp.feed_playback_reference(frame);
     }
 
+    /// Returns the next media control deadline after a call step.
+    #[must_use]
+    pub fn deadline_ms(&self) -> Option<u64> {
+        if !matches!(self.state, CallState::Connecting | CallState::Active)
+            || !self.crypto.has_shared_key()
+        {
+            return None;
+        }
+        let bitrate = self
+            .last_bitrate_update_ms
+            .map(|at| at.saturating_add(BITRATE_UPDATE_INTERVAL_MS));
+        let ping = self
+            .last_ping_ms
+            .filter(|_| !self.endpoints.is_empty())
+            .map(|at| at.saturating_add(self.ping_interval()));
+        bitrate.into_iter().chain(ping).min()
+    }
+
+    /// Returns the start of the current duration counter, if running.
+    #[must_use]
+    pub fn connected_at_ms(&self) -> Option<u64> {
+        self.connected_at_ms.filter(|_| self.ended_at_ms.is_none())
+    }
+
+    fn ping_interval(&self) -> u64 {
+        if self.state == CallState::Connecting {
+            CONNECTING_PING_INTERVAL_MS
+        } else {
+            ACTIVE_PING_INTERVAL_MS
+        }
+    }
+
     /// Emits periodic keepalive pings, P2P probes, mute updates, and adapts Opus bitrate.
     pub fn tick(&mut self, now_ms: u64, entropy: &[u8]) -> Vec<OutboundDatagram> {
         self.last_now_ms = now_ms;
@@ -522,11 +554,7 @@ impl VoipCallSession {
             out.push(dg);
         }
 
-        let ping_interval = if self.state == CallState::Connecting {
-            CONNECTING_PING_INTERVAL_MS
-        } else {
-            ACTIVE_PING_INTERVAL_MS
-        };
+        let ping_interval = self.ping_interval();
         let should_ping = match self.last_ping_ms {
             None => true,
             Some(prev) => now_ms.saturating_sub(prev) >= ping_interval,

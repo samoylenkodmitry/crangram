@@ -144,6 +144,7 @@ pub struct TgCallsSession {
     base_instant: Instant,
     base_ms: u64,
     last_now_ms: u64,
+    dtls_deadline: Option<Instant>,
     ice: IceAgent,
     ice_state: IceConnectionState,
     ice_servers: Vec<WebRtcIceServer>,
@@ -282,6 +283,7 @@ impl TgCallsSession {
             base_instant,
             base_ms: config.now_ms,
             last_now_ms: config.now_ms,
+            dtls_deadline: None,
             ice,
             ice_state: IceConnectionState::New,
             ice_servers: config.ice_servers,
@@ -691,6 +693,44 @@ impl TgCallsSession {
             self.local_video_active = active;
             self.pending_media_state = true;
         }
+    }
+
+    /// Earliest protocol deadline on the clock supplied to [`Self::tick`].
+    #[must_use]
+    pub fn deadline_ms(&mut self) -> Option<u64> {
+        if self.closed {
+            return None;
+        }
+        let transport = self
+            .ice
+            .poll_timeout()
+            .into_iter()
+            .chain(self.dtls_deadline)
+            .min()
+            .map(|at| {
+                let nanos = at.saturating_duration_since(self.base_instant).as_nanos();
+                self.base_ms
+                    .saturating_add(u64::try_from(nanos.div_ceil(1_000_000)).unwrap_or(u64::MAX))
+            });
+        let turn = self
+            .turn_clients
+            .iter()
+            .filter(|turn| {
+                self.bound_sockets
+                    .iter()
+                    .any(|addr| addr.is_ipv4() == turn.server_addr().is_ipv4())
+            })
+            .filter_map(|turn| turn.deadline_ms());
+        let report =
+            (self.is_connected() && self.rx_video_packets > 0 && self.remote_video_ssrc.is_some())
+                .then(|| self.last_rr_remb_ms.saturating_add(RR_REMB_INTERVAL_MS));
+        transport
+            .into_iter()
+            .chain(turn)
+            .chain(self.signaling.deadline_ms(self.last_now_ms))
+            .chain(self.video_reorderer.gap_deadline())
+            .chain(report)
+            .min()
     }
 
     /// Advances ICE, TURN, signaling resend/ACK, and DTLS timers.
@@ -1424,6 +1464,7 @@ impl TgCallsSession {
         let Some(media_ssrc) = self.remote_video_ssrc else {
             return;
         };
+        self.last_rr_remb_ms = now_ms;
         let Some(report) = self.video_reorderer.take_report() else {
             return;
         };
@@ -1439,7 +1480,6 @@ impl TgCallsSession {
         compound.extend_from_slice(&rr);
         compound.extend_from_slice(&remb);
         if let Ok(srtcp) = srtp.protect_rtcp(&compound) {
-            self.last_rr_remb_ms = now_ms;
             self.send_via_pair(src, dest, srtcp);
         }
     }
@@ -1554,7 +1594,10 @@ impl TgCallsSession {
                     self.dtls_poll_buf
                         .resize(needed.max(DTLS_POLL_BUFFER_LEN), 0);
                 }
-                Output::Timeout(_) => break,
+                Output::Timeout(at) => {
+                    self.dtls_deadline = Some(at);
+                    break;
+                }
                 Output::PeerCert(der) => pending_cert_verify = Some(der.to_vec()),
                 Output::KeyingMaterial(km, profile) => {
                     self.pending_keying = Some((km, profile));

@@ -18,7 +18,6 @@ use crangram_client::{
     },
 };
 
-const CLIENT_TICK_INTERVAL: Duration = Duration::from_millis(33);
 const EXPORT_BUFFER: usize = 8;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -660,9 +659,8 @@ impl TelegramRepository {
         }
         let repo = self.clone();
         scope.launch(async move {
-            loop {
-                coroflow::delay(CLIENT_TICK_INTERVAL).await;
-                repo.tick();
+            while let Some(signal) = repo.advance() {
+                signal.wait().await;
             }
         });
     }
@@ -707,22 +705,25 @@ impl TelegramRepository {
         signal
     }
 
-    pub(crate) fn tick(&self) {
-        let pending_export = {
+    fn advance(&self) -> Option<crangram_client::client::ClientWake> {
+        let (signal, pending_export) = {
             let mut guard = self.inner.client.borrow_mut();
-            let Some(client) = guard.as_mut() else {
-                return;
-            };
+            let client = guard.as_mut()?;
             client.tick();
             let dirty = client.take_dirty_slices();
+            let signal = client.next_wake();
             if dirty.is_empty() {
-                return;
+                return Some(signal);
             }
-            self.publish_dirty_slices(client.snapshot_ref(), dirty, Some(client))
+            (
+                signal,
+                self.publish_dirty_slices(client.snapshot_ref(), dirty, Some(client)),
+            )
         };
         if let Some(payload) = pending_export {
             self.emit_and_clear_export(payload);
         }
+        Some(signal)
     }
 
     pub(crate) fn dispatch(&self, cmd: ClientCommand) {
