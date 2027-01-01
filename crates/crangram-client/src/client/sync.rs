@@ -212,6 +212,7 @@ pub(super) fn open_chat(
     }
     if let Some(chat) = chat {
         super::contact_policy::ensure(c, chat);
+        super::album_composer::resume(c, chat);
     }
     super::bot_interactions::on_open_chat(c, chat);
     super::sponsored::on_open(c, chat);

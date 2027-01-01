@@ -20,6 +20,7 @@ use crangram_tl::{
 };
 
 use super::{
+    album_composer::album_ids,
     extended_profile::{other_user, sample_user_full},
     support::{CHAT, Reply, SignedIn, history},
 };
@@ -432,26 +433,43 @@ fn paid_photos(app: &mut SignedIn) -> crangram_client::AlbumPayment {
         .expect("review before any upload")
 }
 
-fn album_ids(ids: impl Iterator<Item = i64>) -> Reply {
-    let updates = ids
-        .enumerate()
-        .map(|(index, random_id)| {
-            enums::Update::MessageId(types::UpdateMessageId {
-                random_id,
-                id: 91 + i32::try_from(index).expect("item index"),
-            })
-        })
-        .collect();
-    Reply::Result(
-        types::Updates {
-            updates,
-            users: vec![],
-            chats: vec![],
-            date: 1_700_000_501,
-            seq: 0,
+#[test]
+fn restarting_an_interrupted_paid_album_never_restores_approval() {
+    let mut photo = 100;
+    let mut app = SignedIn::new(move |query| {
+        if GetHistory::from_bytes(query).is_ok() {
+            return page(recipient(Some(7), false));
         }
-        .to_bytes(),
-    )
+        if GetFullUser::from_bytes(query).is_ok() {
+            return full(77, recipient(Some(7), false), Some(7), false);
+        }
+        if crangram_tl::api::functions::messages::SendMultiMedia::from_bytes(query).is_ok() {
+            return Reply::Disconnect;
+        }
+        super::album_composer::album_upload(query, &mut photo)
+    });
+    let first = paid_photos(&mut app);
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(first.id));
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.paused));
+    super::offline_composer::restart(&mut app);
+    let state = &app.client.snapshot_ref().album_composer;
+    assert!(state.paused && !state.sending && state.payment.is_none());
+    assert_eq!(state.items.len(), 2);
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("paying again"))
+    );
+    assert!(app.tick_until(|c| c.snapshot_ref().private_text.quote.is_some()));
+    app.client
+        .dispatch(ClientCommand::ConfirmAlbumPayment(first.id));
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().album_composer.sending);
+    let next = review_photos(&mut app);
+    assert_ne!(first.id, next.id);
+    assert_eq!(next.amount().as_deref(), Some("14 Stars"));
 }
 
 #[test]

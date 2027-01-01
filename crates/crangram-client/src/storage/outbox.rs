@@ -1,6 +1,7 @@
 //! Pending messages are local user input. Rebuild them with the current
 //! account's peers only when the user explicitly chooses Retry.
 
+pub(crate) mod album;
 pub(crate) mod document;
 pub(crate) mod edits;
 
@@ -318,6 +319,9 @@ pub(crate) fn load(session: &SessionRecord) -> Result<Vec<Entry>, ClientError> {
         let Some(suffix) = name.strip_prefix(&prefix) else {
             continue;
         };
+        if suffix.starts_with(album::MARKER) {
+            continue;
+        }
         let is_document = suffix.starts_with(document::MARKER);
         let Some(id) = suffix
             .rsplit('_')

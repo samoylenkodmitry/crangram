@@ -66,9 +66,11 @@ pub(crate) fn AlbumComposerSlot(
         return;
     }
 
+    let paused = state.paused && !state.sending;
+    let dismiss = move || vm.get().on_dismiss(paused);
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
-        move |_| vm.get().on_close(),
+        move |_| dismiss(),
         move || {
             let st = std::sync::Arc::clone(&state);
             Column(
@@ -108,7 +110,13 @@ pub(crate) fn AlbumComposerSlot(
                                             ),
                                         move || {
                                             Text(
-                                                format!("Send Album ({count}/{MAX_ALBUM_ITEMS})"),
+                                                if paused {
+                                                    format!("Paused album ({count})")
+                                                } else {
+                                                    format!(
+                                                        "Send Album ({count}/{MAX_ALBUM_ITEMS})"
+                                                    )
+                                                },
                                                 Modifier::empty().test_tag("album-composer-title"),
                                                 text_style(
                                                     17.0,
@@ -123,7 +131,7 @@ pub(crate) fn AlbumComposerSlot(
                                                     palette.text_secondary,
                                                     34.0,
                                                 ),
-                                                move || vm.get().on_close(),
+                                                dismiss,
                                             );
                                         },
                                     );
@@ -149,6 +157,30 @@ pub(crate) fn AlbumComposerSlot(
                                                 FontWeight::MEDIUM,
                                                 palette.danger_red,
                                             ),
+                                        );
+                                    }
+                                    if paused {
+                                        FlowRow(
+                                            Modifier::empty().fill_max_width(),
+                                            FlowSpec::new()
+                                                .main_axis_spacing(6.0)
+                                                .cross_axis_spacing(6.0),
+                                            move || {
+                                                PillButton(
+                                                    "Keep for later".into(),
+                                                    palette.surface,
+                                                    palette.accent_text,
+                                                    Modifier::empty().test_tag("album-keep"),
+                                                    dismiss,
+                                                );
+                                                PillButton(
+                                                    "Discard".into(),
+                                                    palette.surface,
+                                                    palette.danger_red,
+                                                    Modifier::empty().test_tag("album-discard"),
+                                                    move || vm.get().on_dismiss(false),
+                                                );
+                                            },
                                         );
                                     }
                                     if let Some(msg) = &st.status_message {

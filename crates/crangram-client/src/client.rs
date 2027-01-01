@@ -4629,7 +4629,10 @@ impl TelegramClient {
                 album_composer::clear_reply(self, chat, &reply);
             }
             ClientCommand::CloseAlbumComposer => {
-                album_composer::close_composer(self);
+                album_composer::close_composer(self, album_composer::Close::Discard);
+            }
+            ClientCommand::KeepAlbumForLater => {
+                album_composer::close_composer(self, album_composer::Close::Keep);
             }
             ClientCommand::AddAlbumItem {
                 chat,

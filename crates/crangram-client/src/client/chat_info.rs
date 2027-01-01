@@ -772,6 +772,9 @@ pub(crate) fn on_channel_membership_updated(
         super::interrupted_edits::forget(c, |owner, _, _| owner == chat);
         super::scheduled_edits::forget(c, |owner, _| owner == chat);
         super::outgoing::forget(c, |_, pending| pending.chat == chat);
+        if let Err(err) = crate::storage::outbox::album::forget(&c.session, chat) {
+            log::warn!("failed to remove local albums: {err}");
+        }
         if c.active_chat == Some(chat) {
             c.active_chat = None;
         }
