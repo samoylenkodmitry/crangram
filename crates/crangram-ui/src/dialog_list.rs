@@ -82,10 +82,14 @@ pub(crate) fn DialogListPane(
     let shared_folder_modal = rememberMutableStateOf(|| None::<Option<i32>>);
     let search = remember(|| SearchField::new(&vm.get().query())).with(Clone::clone);
 
-    let search_text = search.input.field;
-    CollectFlow((), snapshotFlow(move || search_text.text()), move |text| {
-        vm.get().on_query_changed(text);
-    });
+    let search_input = search.input;
+    CollectFlow(
+        (),
+        snapshotFlow(move || search_input.query()),
+        move |text| {
+            vm.get().on_query_changed(text);
+        },
+    );
 
     let pending = pending_search.get();
     let asked = search.clone();
@@ -819,13 +823,9 @@ pub(crate) fn NewChatDialog(
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let list_state = rememberLazyListState();
 
-    CollectFlow(
-        (),
-        snapshotFlow(move || query_state.field.text()),
-        move |text| {
-            vm.get().on_query_changed(text);
-        },
-    );
+    CollectFlow((), snapshotFlow(move || query_state.query()), move |text| {
+        vm.get().on_query_changed(text);
+    });
 
     let contacts = state.contacts;
     let remote_results = state.remote_results;

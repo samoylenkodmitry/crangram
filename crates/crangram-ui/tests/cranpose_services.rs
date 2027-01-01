@@ -1221,6 +1221,11 @@ fn speech_dictation_escape_cancels_before_a_late_transcript_can_restart_search()
         time.run_current();
         robot.wait_for_motion();
         robot.find_by_text("valley").assert_exists();
+        time.advance_until_idle();
+        assert!(
+            requests.borrow().iter().all(String::is_empty),
+            "a provisional word escaped the field"
+        );
         assert!(robot.find_by_tag("dialog-search-input").click());
         key(robot, Key::Escape);
         time.run_current();
@@ -1536,17 +1541,71 @@ fn failed_voice_commands_restore_typing_without_waiting_for_an_event() {
     with_voice_search(|robot, time, backend, _| {
         *backend.start_failure.lock().expect("start failure") = Some(SpeechError::Busy);
         start_voice_search_from_keyboard(robot, time);
+        robot.find_by_text("Voice search busy").assert_exists();
         start_voice_search_from_keyboard(robot, time);
+        robot.find_by_text("Listening…").assert_exists();
         assert_eq!(backend.starts.lock().expect("starts").len(), 2);
         *backend.stop_failure.lock().expect("stop failure") = Some(SpeechError::NoSpeech);
         key(robot, cranpose::prelude::Key::Enter);
         time.run_current();
         robot.wait_for_motion();
         assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+        robot.find_by_text("No speech detected").assert_exists();
         assert!(robot.shell_mut().on_paste("north"));
         time.run_current();
         robot.wait_for_motion();
         robot.find_by_text("north").assert_exists();
+    });
+}
+
+#[test]
+fn a_pause_discards_provisional_speech_even_if_the_final_result_arrives_before_the_next_frame() {
+    with_voice_search(|robot, time, backend, requests| {
+        let previous = cranpose_services::current_lifecycle_state();
+        dispatch_lifecycle_state(LifecycleState::Resumed);
+        time.run_current();
+        start_voice_search_from_keyboard(robot, time);
+        publish_speech_event(SpeechEvent::PartialTranscript("unfinished".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("unfinished").assert_exists();
+        dispatch_lifecycle_state(LifecycleState::Paused);
+        publish_speech_event(SpeechEvent::FinalTranscript("late result".into()));
+        dispatch_lifecycle_state(LifecycleState::Resumed);
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        dispatch_lifecycle_state(previous);
+        assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+        assert!(requests.borrow().iter().all(String::is_empty));
+        assert!(!robot.find_by_tag("clear-search").exists());
+        robot.find_by_tag("search-dictation-btn").assert_exists();
+    });
+}
+
+#[test]
+fn a_failed_transcript_clears_the_preview_and_shows_a_safe_error() {
+    with_voice_search(|robot, time, _, requests| {
+        start_voice_search_from_keyboard(robot, time);
+        publish_speech_event(SpeechEvent::PartialTranscript("working".into()));
+        time.run_current();
+        robot.wait_for_motion();
+        publish_speech_event(SpeechEvent::Error(SpeechError::Failed(
+            "provider details".into(),
+        )));
+        publish_speech_event(SpeechEvent::Ended);
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.find_by_tag("search-speech-status").assert_exists();
+        robot.find_by_text("Voice search failed").assert_exists();
+        assert!(!robot.find_by_text("provider details").exists());
+        assert!(!robot.find_by_text("working").exists());
+        assert!(requests.borrow().iter().all(String::is_empty));
+        assert!(robot.shell_mut().on_paste("new query"));
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("search-speech-status").exists());
     });
 }
 

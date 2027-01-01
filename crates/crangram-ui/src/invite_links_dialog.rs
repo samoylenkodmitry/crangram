@@ -733,7 +733,7 @@ fn JoinRequestsSection(
     } else {
         CollectFlow(
             chat,
-            search_queries(snapshotFlow(move || search.field.text())),
+            search_queries(snapshotFlow(move || search.query())),
             move |query| vm.get().on_search_requests(chat, query),
         );
         StyledSearchField(
