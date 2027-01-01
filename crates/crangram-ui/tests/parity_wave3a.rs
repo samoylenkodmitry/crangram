@@ -515,6 +515,8 @@ fn gif_picker_edit_opens_media_editor_and_voice_trim_adjusts_handles() {
     voice_snap.voice_recorder = VoiceRecorderSnapshot {
         phase: VoiceRecordingPhase::Paused,
         locked: true,
+        has_cuts: false,
+        audio_duration: std::time::Duration::from_secs(10),
         duration_secs: 10,
         trimmed_duration_secs: 6,
         trim_start: 0.2,
@@ -531,16 +533,27 @@ fn gif_picker_edit_opens_media_editor_and_voice_trim_adjusts_handles() {
     robot2.wait_for_motion();
 
     robot2.find_by_tag("voice-trim-controls").assert_exists();
-    robot2.find_by_text("Trimmed 20%–80%").assert_exists();
+    robot2.find_by_text("Trimmed 6.0s of 10.0s").assert_exists();
+    assert!(robot2.find_by_tag("voice-trim-start").click());
+    robot2.wait_for_motion();
+    assert!(robot2.find_by_tag("voice-trim-end").click());
+    robot2.wait_for_motion();
     assert!(robot2.find_by_tag("voice-trim-start-plus").click());
     robot2.wait_for_motion();
     assert!(robot2.find_by_tag("voice-trim-end-minus").click());
     robot2.wait_for_motion();
+    for (left, right) in [(0.5, 0.8), (0.2, 0.5), (0.2, 0.79)] {
+        assert!(cmds.borrow().iter().any(|c| matches!(
+            c,
+            ClientCommand::SetVoiceRecordingTrim { start, end }
+                if (*start - left).abs() < 0.005 && (*end - right).abs() < 0.005
+        )));
+    }
     assert!(robot2.find_by_tag("voice-trim-reset").click());
     robot2.wait_for_motion();
     assert!(cmds.borrow().iter().any(|c| matches!(
         c,
-        ClientCommand::SetVoiceRecordingTrim { start, end } if (*start - 0.3).abs() < 0.02 && (*end - 0.8).abs() < 0.02
+        ClientCommand::SetVoiceRecordingTrim { start, end } if (*start - 0.21).abs() < 0.001 && (*end - 0.8).abs() < 0.001
     )));
     assert!(cmds.borrow().iter().any(|c| matches!(
         c,

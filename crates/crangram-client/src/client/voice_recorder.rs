@@ -23,7 +23,15 @@ use crate::{
     },
 };
 
+// A cut moves only the excluded samples out of the active clip. The appended
+// recording starts after the kept span, even when another cut follows.
+struct VoiceCut {
+    kept: std::ops::Range<usize>,
+    excluded: Vec<f32>,
+}
+
 pub(crate) struct VoiceRecorderStore {
+    cuts: Vec<VoiceCut>,
     pub(crate) phase: VoiceRecordingPhase,
     pub(crate) locked: bool,
     pub(crate) trim_start: f32,
@@ -37,6 +45,7 @@ pub(crate) struct VoiceRecorderStore {
 impl Default for VoiceRecorderStore {
     fn default() -> Self {
         Self {
+            cuts: Vec::new(),
             phase: VoiceRecordingPhase::Idle,
             locked: false,
             trim_start: 0.0,
@@ -57,8 +66,38 @@ impl VoiceRecorderStore {
         self.trim_end = 1.0;
         self.preview_progress = 0.0;
         self.waveform.clear();
+        self.cuts.clear();
         self.accumulated_ms = 0;
         self.segment_started_ms = None;
+    }
+
+    fn use_audio_duration(&mut self, pcm: &[f32]) {
+        self.accumulated_ms =
+            (pcm.len() as u64).saturating_mul(1_000) / u64::from(OPUS_SAMPLE_RATE);
+        self.trim_start = 0.0;
+        self.trim_end = 1.0;
+    }
+
+    fn append_after_selection(&mut self, pcm: &mut Vec<f32>) {
+        let kept = trimmed_pcm_bounds(pcm.len(), self.trim_start, self.trim_end);
+        if kept.len() == pcm.len() {
+            return;
+        }
+        // Store both excluded ends contiguously after the selected samples.
+        pcm[..kept.end].rotate_left(kept.start);
+        let excluded = pcm.split_off(kept.len());
+        self.cuts.push(VoiceCut { kept, excluded });
+        self.use_audio_duration(pcm);
+        self.waveform = compute_pcm_waveform(pcm, RECORDING_WAVEFORM_BARS);
+    }
+
+    fn restore_samples(&mut self, pcm: &mut Vec<f32>) {
+        while let Some(cut) = self.cuts.pop() {
+            let split = cut.kept.len();
+            pcm.splice(split..split, cut.excluded);
+            pcm[..cut.kept.end].rotate_right(cut.kept.start);
+        }
+        self.use_audio_duration(pcm);
     }
 
     pub(crate) fn trimmed_secs(&self, pcm_len: usize, total_secs: u32) -> u32 {
@@ -117,6 +156,10 @@ pub(crate) fn snapshot(c: &TelegramClient, now_ms: u64) -> VoiceRecorderSnapshot
     VoiceRecorderSnapshot {
         phase,
         locked: c.voice_recorder.locked,
+        has_cuts: !c.voice_recorder.cuts.is_empty(),
+        audio_duration: std::time::Duration::from_secs_f64(
+            c.recording_pcm.len() as f64 / f64::from(OPUS_SAMPLE_RATE),
+        ),
         duration_secs,
         trimmed_duration_secs,
         trim_start,
@@ -239,6 +282,9 @@ pub(crate) fn handle_resume(c: &mut TelegramClient) {
     }
     match c.audio.start_capture(AudioMode::VoiceNote) {
         Ok(()) => {
+            // Keep the selection intact if microphone acquisition fails.
+            c.voice_recorder
+                .append_after_selection(&mut c.recording_pcm);
             c.recording_voice = true;
             c.voice_recorder.phase = VoiceRecordingPhase::Recording;
             c.voice_recorder.segment_started_ms = Some(unix_time_ms());
@@ -340,6 +386,18 @@ pub(crate) fn handle_set_trim(c: &mut TelegramClient, start: f32, end: f32) {
     c.mark_dirty_slices(DirtySlices::RECORDING);
 }
 
+pub(super) fn reset_trim(c: &mut TelegramClient) {
+    if !matches!(
+        c.voice_recorder.phase,
+        VoiceRecordingPhase::Paused | VoiceRecordingPhase::PreviewPlaying
+    ) {
+        return;
+    }
+    handle_pause(c);
+    c.voice_recorder.restore_samples(&mut c.recording_pcm);
+    handle_set_trim(c, 0.0, 1.0);
+}
+
 pub(crate) fn handle_cancel(c: &mut TelegramClient) {
     clear_state(c);
     c.mark_dirty();
@@ -359,12 +417,13 @@ pub(crate) fn take_recorded_pcm(c: &mut TelegramClient) -> Option<Vec<f32>> {
     c.audio.stop_capture();
     c.recording_voice = false;
     c.voice_recorder.reset();
-    let pcm = core::mem::take(&mut c.recording_pcm);
-    if pcm.is_empty() {
-        return Some(pcm);
-    }
+    let mut pcm = core::mem::take(&mut c.recording_pcm);
     let bounds = trimmed_pcm_bounds(pcm.len(), trim_start, trim_end);
-    Some(pcm[bounds].to_vec())
+    if bounds.start > 0 {
+        pcm.copy_within(bounds.start..bounds.end, 0);
+    }
+    pcm.truncate(bounds.len());
+    Some(pcm)
 }
 
 pub(super) fn send(
