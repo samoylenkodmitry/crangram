@@ -2531,6 +2531,9 @@ impl TelegramClient {
             } => messaging::handle_trigger_interactive_emoji(self, chat, message_id, emoticon),
             ClientCommand::SetFolderTags(visibility) => folders::toggle_tags(self, visibility),
             ClientCommand::SaveFolder(rule) => folders::handle_save_folder(self, rule),
+            ClientCommand::EditFolder { original, rule } => {
+                folders::edit_folder(self, &original, rule)
+            }
             ClientCommand::DeleteFolder(id) => folders::handle_delete_folder(self, id),
             ClientCommand::ReorderFolders(order) => folders::handle_reorder_folders(self, order),
             ClientCommand::Scheduled(chat, action) => scheduled::dispatch(self, chat, action),

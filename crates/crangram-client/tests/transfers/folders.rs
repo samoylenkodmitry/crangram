@@ -161,9 +161,13 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
     );
 
     // 3. Renaming existing folder 2 preserves the unloaded peer's InputPeer via folder_peer_cache.
-    let mut renamed = app.client.snapshot().folder_rules[0].clone();
+    let original = Arc::new(app.client.snapshot().folder_rules.remove(0));
+    let mut renamed = original.as_ref().clone();
     renamed.title = "Office".into();
-    app.client.dispatch(ClientCommand::SaveFolder(renamed));
+    app.client.dispatch(ClientCommand::EditFolder {
+        original: Arc::clone(&original),
+        rule: renamed,
+    });
     assert!(app.tick_until(|c| {
         c.snapshot()
             .folder_rules
@@ -181,6 +185,33 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
             other => panic!("expected DialogFilter, got {other:?}"),
         }
     }
+
+    // A second editor still holds the original name. Its stale request must not overwrite Office.
+    let receipt = app
+        .client
+        .snapshot_ref()
+        .folder_editor
+        .saved
+        .expect("confirmed edit");
+    assert_eq!(receipt.id, 2);
+    let mut stale = original.as_ref().clone();
+    stale.exclude_read = true;
+    app.client.dispatch(ClientCommand::EditFolder {
+        original,
+        rule: stale,
+    });
+    app.client.tick();
+    let snap = app.client.snapshot_ref();
+    assert!(
+        snap.folder_editor
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("changed"))
+    );
+    assert!(!snap.folder_editor.busy);
+    assert_eq!(snap.folder_editor.saved, Some(receipt));
+    assert_eq!(snap.folder_rules[0].title, "Office");
+    assert_eq!(updated_filters.lock().expect("lock").len(), 1);
 
     // 4. Creating a new folder allocates id=3 and normalizes disjoint pinned/include/exclude peers.
     app.client.dispatch(ClientCommand::SaveFolder(FolderRule {
