@@ -136,6 +136,22 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
                 return;
             }
         }
+        TelegramDeepLink::GiftAuction { slug } => {
+            c.deep_link_preview.loading = true;
+            let request = functions::payments::GetStarGiftAuctionState {
+                auction: types::InputStarGiftAuctionSlug { slug: slug.clone() }.into(),
+                version: 0,
+            };
+            if let Err(err) = tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
+                &request,
+                PendingRpc::AuctionLink { seq, slug },
+            ) {
+                fail_load(c, seq, err);
+                return;
+            }
+        }
         TelegramDeepLink::GiftCode(code) => {
             c.deep_link_preview.loading = true;
             let request = functions::payments::CheckGiftCode { slug: code.0 };
@@ -785,6 +801,18 @@ pub(crate) fn on_folder_invite_joined(
         *already_added = true;
     }
     c.deep_link_preview.status_message = Some("Shared folder added to your chat list.".into());
+    c.mark_dirty_slices(DirtySlices::DEEP_LINK);
+}
+
+pub(super) fn auction_link(c: &mut TelegramClient, seq: u64, slug: String, body: &[u8]) {
+    if seq != c.deep_link_seq || !c.deep_link_preview.loading {
+        return;
+    }
+    let Some(preview) = super::gift_shop::auction::linked(slug, body) else {
+        return fail_load(c, seq, "This gift auction is unavailable.".into());
+    };
+    c.deep_link_preview.loading = false;
+    c.deep_link_preview.preview = Some(preview);
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 

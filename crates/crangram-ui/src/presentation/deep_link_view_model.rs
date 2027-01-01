@@ -68,6 +68,16 @@ impl DeepLinkViewModel {
             .dispatch(ClientCommand::ConfirmJoinFolderInvite { slug });
     }
 
+    pub(crate) fn on_refresh_auction(&self, slug: &str) {
+        if matches!(&self.state.value().preview, Some(crangram_client::DeepLinkPreview::Auction {slug: current, ..}) if current == slug)
+        {
+            self.telegram
+                .dispatch(ClientCommand::OpenTelegramLink(format!(
+                    "tg://stargift_auction?slug={slug}"
+                )));
+        }
+    }
+
     pub(crate) fn on_open_business_draft(&self, preview_id: u64) {
         self.telegram
             .dispatch(ClientCommand::OpenBusinessDraft { preview_id });

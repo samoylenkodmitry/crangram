@@ -100,9 +100,29 @@ fn user(a: &mut GiftAuction, u: &types::StarGiftAuctionUserState) -> Option<()> 
 
 fn decode(gift_id: i64, body: &[u8]) -> Option<GiftAuction> {
     let reply = types::payments::StarGiftAuctionState::from_bytes(body).ok()?;
-    if !matches!(reply.gift,enums::StarGift::StarGift(g) if g.auction && g.id==gift_id) {
+    if !matches!(&reply.gift,enums::StarGift::StarGift(g) if g.auction && g.id==gift_id) {
         return None;
     }
+    snapshot(gift_id, &reply)
+}
+
+pub(in crate::client) fn linked(slug: String, body: &[u8]) -> Option<crate::DeepLinkPreview> {
+    let reply = types::payments::StarGiftAuctionState::from_bytes(body).ok()?;
+    let enums::StarGift::StarGift(gift) = &reply.gift else {
+        return None;
+    };
+    if !gift.auction || gift.auction_slug.as_deref() != Some(slug.as_str()) {
+        return None;
+    }
+    let auction = snapshot(gift.id, &reply)?;
+    Some(crate::DeepLinkPreview::Auction {
+        slug,
+        title: gift.title.clone().filter(|title| !title.trim().is_empty()),
+        auction: Arc::new(auction),
+    })
+}
+
+fn snapshot(gift_id: i64, reply: &types::payments::StarGiftAuctionState) -> Option<GiftAuction> {
     let (version, round) = round(&reply.state)?;
     if reply.timeout <= 0 && !matches!(round, AuctionRound::Finished(_)) {
         return None;
@@ -212,50 +232,62 @@ fn replace(c: &mut TelegramClient, id: u64, a: GiftAuction) {
     });
 }
 
-pub(in crate::client) fn changed(c: &mut TelegramClient, u: &types::UpdateStarGiftAuctionState) {
-    let Some((id, old)) = current(c, u.gift_id) else {
+fn update(c: &mut TelegramClient, gift_id: i64, apply: impl Fn(&mut GiftAuction) -> Option<()>) {
+    if let Some(crate::DeepLinkPreview::Auction { auction, .. }) = &mut c.deep_link_preview.preview
+        && auction.gift_id == gift_id
+    {
+        let mut updated = auction.as_ref().clone();
+        if apply(&mut updated).is_none() {
+            // Discard an incomplete change. The link can request fresh terms.
+            Arc::make_mut(auction).expires = now();
+        } else if updated != **auction {
+            *Arc::make_mut(auction) = updated;
+        }
+        c.mark_dirty_slices(crate::DirtySlices::DEEP_LINK);
+    }
+    let Some((id, old)) = current(c, gift_id) else {
         return;
     };
-    if matches!(old.round, AuctionRound::Finished(_))
-        || matches!(&u.state,enums::StarGiftAuctionState::StarGiftAuctionState(r) if Some(r.version)<=old.version)
-    {
+    let mut updated = old.clone();
+    if apply(&mut updated).is_none() {
+        return fail(c, Request::Auction(id, gift_id), "STALE");
+    }
+    if updated == *old {
         return;
     }
-    let Some((version, round)) = round(&u.state) else {
-        return fail(c, Request::Auction(id, u.gift_id), "STALE");
-    };
-    if round == old.round {
+    if updated.version != old.version && updated.round == old.round {
+        // A revision alone leaves the reviewed price and recipient intact.
         change(c, id, |s| {
             let data = match &mut s.step {
                 GiftStep::Auction(a) => a,
                 GiftStep::CheckingBid(q) | GiftStep::ConfirmBid(q) => &mut Arc::make_mut(q).auction,
                 _ => return,
             };
-            Arc::make_mut(data).version = version;
+            Arc::make_mut(data).version = updated.version;
         });
-        return;
+    } else {
+        replace(c, id, updated);
     }
-    let mut data = old.clone();
-    data.round = round;
-    data.version = version;
-    if matches!(data.round, AuctionRound::Finished(_)) {
-        data.standing = None;
-    }
-    replace(c, id, data);
+}
+
+pub(in crate::client) fn changed(c: &mut TelegramClient, u: &types::UpdateStarGiftAuctionState) {
+    update(c, u.gift_id, |data| {
+        if matches!(data.round, AuctionRound::Finished(_))
+            || matches!(&u.state, enums::StarGiftAuctionState::StarGiftAuctionState(r) if Some(r.version) <= data.version)
+        {
+            return Some(());
+        }
+        (data.version, data.round) = round(&u.state)?;
+        if matches!(data.round, AuctionRound::Finished(_)) {
+            data.standing = None;
+        }
+        Some(())
+    });
 }
 
 pub(in crate::client) fn user_changed(
     c: &mut TelegramClient,
     u: &types::UpdateStarGiftAuctionUserState,
 ) {
-    let Some((id, old)) = current(c, u.gift_id) else {
-        return;
-    };
-    let mut data = old.clone();
-    if user(&mut data, &u.user_state).is_none() {
-        return fail(c, Request::Auction(id, u.gift_id), "STALE");
-    }
-    if *old != data {
-        replace(c, id, data);
-    }
+    update(c, u.gift_id, |data| user(data, &u.user_state));
 }

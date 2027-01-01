@@ -38,21 +38,61 @@ pub(super) fn Round(
             move || vm.get().on_gift(GiftAction::Wins(session)),
         );
     }
-    if a.returned {
-        Detail("Telegram returned your previous bid.".into(), palette);
-    }
-    if let AuctionRound::Finished(price) = a.round {
-        Detail(
-            format!("Auction ended · Average winning bid: {price} Stars"),
-            palette,
-        );
-        return;
-    }
-    if !rememberBeforeDeadline(a.deadline()) {
+    if !current(a) {
         LaunchedEffect(session, async move |_| {
             vm.get().on_gift(GiftAction::Auction(session, gift));
         });
         return;
+    }
+    RoundDetails(a, palette);
+    if matches!(a.round, AuctionRound::Open { .. }) {
+        if let Some(minimum) = a.minimum(chat) {
+            Bid(shop, a, minimum, editor, vm, palette);
+        } else {
+            Detail(
+                "Your bid belongs to another recipient. Open their profile to raise it.".into(),
+                palette,
+            );
+        }
+    }
+}
+
+#[composable]
+fn current(a: &GiftAuction) -> bool {
+    matches!(a.round, AuctionRound::Finished(_)) || rememberBeforeDeadline(a.deadline())
+}
+
+#[composable]
+pub(crate) fn Linked(a: &GiftAuction, title: &str, palette: CrangramPalette) {
+    Detail(title.to_owned(), palette);
+    if !current(a) {
+        Detail("Refresh to see the current auction terms.".into(), palette);
+        return;
+    }
+    RoundDetails(a, palette);
+    if a.acquired > 0 {
+        Detail(format!("Gifts won: {}", a.acquired), palette);
+    }
+    if let AuctionRound::Open { minimum, .. } = a.round {
+        if let Some(bid) = a.standing {
+            Detail(format!("Current bid: {} Stars", bid.amount), palette);
+            if let Some(next) = a.minimum(bid.recipient) {
+                Detail(format!("Minimum bid: {next} Stars"), palette);
+            }
+        } else {
+            Detail(format!("Minimum bid: {minimum} Stars"), palette);
+        }
+        Detail(
+            "Open Send Gift in the recipient’s profile to bid.".into(),
+            palette,
+        );
+    }
+}
+
+#[composable]
+fn RoundDetails(a: &GiftAuction, palette: CrangramPalette) {
+    if a.returned {
+        Detail("Telegram returned your previous bid.".into(), palette);
     }
     match a.round {
         AuctionRound::Upcoming(start) => {
@@ -67,16 +107,11 @@ pub(super) fn Round(
         } => {
             Detail(format!("Round {number} of {total} · {left} left"), palette);
             Detail(format!("Round ends {}", delivery_label(until)), palette);
-            if let Some(minimum) = a.minimum(chat) {
-                Bid(shop, a, minimum, editor, vm, palette);
-            } else {
-                Detail(
-                    "Your bid belongs to another recipient. Open their profile to raise it.".into(),
-                    palette,
-                );
-            }
         }
-        AuctionRound::Finished(_) => {}
+        AuctionRound::Finished(price) => Detail(
+            format!("Auction ended · Average winning bid: {price} Stars"),
+            palette,
+        ),
     }
 }
 

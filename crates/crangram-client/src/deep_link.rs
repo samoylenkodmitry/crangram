@@ -76,6 +76,11 @@ pub enum TelegramDeepLink {
         /// Public link identifier passed to Telegram.
         slug: String,
     },
+    /// A public auction link with its Telegram slug.
+    GiftAuction {
+        /// Telegram auction identifier.
+        slug: String,
+    },
     /// A read-only Telegram Premium gift check.
     GiftCode(GiftCode),
     /// A public peer or a post outside a specific thread.
@@ -271,7 +276,10 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
     if path == "m" {
         return None;
     }
-    if path.eq_ignore_ascii_case("giftcode") {
+    if let Some(slug) = path.strip_prefix("auction/") {
+        return auction(slug);
+    }
+    if path.eq_ignore_ascii_case("auction") || path.eq_ignore_ascii_case("giftcode") {
         return None;
     }
     if let Some(slug) = path.strip_prefix("giftcode/") {
@@ -357,6 +365,9 @@ fn native(action: &str, query: &str) -> Option<TelegramDeepLink> {
     }
     if action.eq_ignore_ascii_case("message") {
         return business_chat(parameter(query, "slug")??);
+    }
+    if action.eq_ignore_ascii_case("stargift_auction") {
+        return auction(parameter(query, "slug")??);
     }
     if action.eq_ignore_ascii_case("giftcode") {
         return gift_code(parameter(query, "slug")??);
@@ -460,6 +471,12 @@ fn invite(hash: &str) -> Option<TelegramDeepLink> {
 
 fn business_chat(slug: &str) -> Option<TelegramDeepLink> {
     valid_slug(slug).then(|| TelegramDeepLink::BusinessChat {
+        slug: slug.to_owned(),
+    })
+}
+
+fn auction(slug: &str) -> Option<TelegramDeepLink> {
+    valid_slug(slug).then(|| TelegramDeepLink::GiftAuction {
         slug: slug.to_owned(),
     })
 }

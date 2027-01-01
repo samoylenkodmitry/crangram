@@ -154,6 +154,7 @@ fn header_title(state: &DeepLinkPreviewState) -> &'static str {
             ..
         }) => "Custom Emoji Pack",
         Some(DeepLinkPreview::StickerPack { .. }) => "Sticker Pack",
+        Some(DeepLinkPreview::Auction { .. }) => "Gift auction",
         Some(DeepLinkPreview::GiftCode { .. }) => "Telegram Premium gift",
         Some(DeepLinkPreview::FolderInvite { .. }) => "Shared Chat Folder",
         Some(DeepLinkPreview::Story { .. }) => "Telegram Story",
@@ -455,6 +456,24 @@ fn PreviewContent(
                     );
                 },
             );
+        }
+        DeepLinkPreview::Auction {
+            slug,
+            title,
+            auction,
+        } => {
+            crate::gift_shop::auction::Linked(&auction, title.as_deref().unwrap_or(&slug), palette);
+            if !matches!(auction.round, crangram_client::AuctionRound::Finished(_)) {
+                PillButton(
+                    "Refresh auction".into(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("deep-link-auction-refresh"),
+                    move || vm.get().on_refresh_auction(&slug),
+                );
+            }
         }
         DeepLinkPreview::GiftCode {
             days,

@@ -14,6 +14,93 @@ use crangram_client::{
 use support::{CHAT, conversation, render};
 
 #[test]
+fn public_auction_links_show_account_terms_and_never_place_a_bid() {
+    use crangram_client::{AuctionRound, GiftAuction, StandingBid};
+    let mut snap = conversation();
+    let auction = GiftAuction {
+        gift_id: 4,
+        version: Some(2),
+        round: AuctionRound::Open {
+            number: 2,
+            total: 6,
+            left: 10,
+            until: i32::MAX,
+            minimum: 35,
+        },
+        standing: Some(StandingBid {
+            amount: 40,
+            minimum: 60,
+            recipient: CHAT,
+        }),
+        returned: false,
+        acquired: 1,
+        expires: i64::from(i32::MAX),
+    };
+    let preview = |a| {
+        Some(DeepLinkPreview::Auction {
+            title: Some("Winter Fair".into()),
+            slug: "fair".into(),
+            auction: std::sync::Arc::new(a),
+        })
+    };
+    snap.deep_link_preview.preview = preview(auction.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap.clone(), move |cmd| {
+        assert!(
+            !matches!(cmd, ClientCommand::Gift(_)),
+            "a link cannot place a bid"
+        );
+        if let ClientCommand::OpenTelegramLink(url) = cmd {
+            sink.borrow_mut().push(url);
+        }
+    });
+    robot.set_viewport(320, 740);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    for text in [
+        "Winter Fair",
+        "Round 2 of 6 · 10 left",
+        "Current bid: 40 Stars",
+        "Minimum bid: 60 Stars",
+    ] {
+        robot.find_by_text(text).assert_exists();
+    }
+    assert!(!robot.find_by_tag("auction-amount").exists());
+    assert!(commands.borrow().is_empty());
+    assert!(robot.find_by_tag("deep-link-auction-refresh").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands.borrow().as_slice(),
+        ["tg://stargift_auction?slug=fair"]
+    );
+    drop(robot);
+
+    snap.deep_link_preview.preview = preview(GiftAuction {
+        round: AuctionRound::Finished(48),
+        standing: None,
+        expires: 1,
+        ..auction.clone()
+    });
+    let mut finished = render(snap.clone(), |_| {});
+    finished
+        .find_by_text("Auction ended · Average winning bid: 48 Stars")
+        .assert_exists();
+    assert!(!finished.find_by_tag("deep-link-auction-refresh").exists());
+    drop(finished);
+
+    snap.deep_link_preview.preview = preview(GiftAuction {
+        expires: 1,
+        ..auction
+    });
+    let mut expired = render(snap, |_| {});
+    expired
+        .find_by_text("Refresh to see the current auction terms.")
+        .assert_exists();
+    assert!(!expired.find_by_text("Minimum bid: 60 Stars").exists());
+}
+
+#[test]
 fn private_invite_modal_confirms_join_and_blocks_incomplete_offers() {
     // 1. Free invite preview with request_needed dispatches ConfirmPrivateInviteJoin on click.
     {

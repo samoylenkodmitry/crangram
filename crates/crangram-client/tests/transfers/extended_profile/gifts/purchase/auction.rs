@@ -3,6 +3,74 @@ use crangram_client::{AuctionBid, AuctionRound, GiftPrice};
 
 use super::*;
 
+#[test]
+fn a_public_auction_link_requests_its_slug_without_opening_a_payment() {
+    use crangram_client::DeepLinkPreview;
+    let public = "https://t.me/auction/fair";
+    let native = "tg://stargift_auction?slug=fair";
+    let mut a = SignedIn::new(|q| {
+        if let Ok(req) = payments::GetStarGiftAuctionState::from_bytes(q) {
+            assert_eq!(req.version, 0);
+            let enums::InputStarGiftAuction::Slug(input) = req.auction else {
+                panic!("links must resolve by slug");
+            };
+            assert!(matches!(input.slug.as_str(), "fair" | "other"));
+            return Reply::Result(state(Some(40)).to_bytes());
+        }
+        assert!(payments::GetPaymentForm::from_bytes(q).is_err());
+        assert!(payments::SendStarsForm::from_bytes(q).is_err());
+        Reply::Silence
+    });
+    for url in [public, native] {
+        a.client.dispatch(Command::OpenTelegramLink(url.into()));
+        assert!(a.tick_until(|c| matches!(
+            c.snapshot_ref().deep_link_preview.preview.as_ref(),
+            Some(DeepLinkPreview::Auction { slug, auction, .. })
+            if slug == "fair" && auction.gift_id == 4 && auction.standing.is_some_and(|bid| bid.amount == 40)
+        )));
+        for (version, price) in [(4, 90), (2, 35)] {
+            a.deliver(
+                types::UpdateShort {
+                    update: types::UpdateStarGiftAuctionState {
+                        gift_id: 4,
+                        state: active(version, price),
+                    }
+                    .into(),
+                    date: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        let mut returned = user(None);
+        returned.returned = true;
+        a.deliver(
+            types::UpdateShort {
+                update: types::UpdateStarGiftAuctionUserState {
+                    gift_id: 4,
+                    user_state: returned,
+                }
+                .into(),
+                date: 1,
+            }
+            .to_bytes(),
+        );
+        assert!(matches!(&a.client.snapshot_ref().deep_link_preview.preview,
+            Some(DeepLinkPreview::Auction { auction, .. })
+            if auction.returned && auction.minimum(CHAT) == Some(90)));
+        a.client.dispatch(Command::CloseDeepLinkPreview);
+    }
+    a.client
+        .dispatch(Command::OpenTelegramLink("t.me/auction/other".into()));
+    assert!(a.tick_until(|c| c.snapshot_ref().deep_link_preview.error.is_some()));
+    assert!(a.client.snapshot_ref().deep_link_preview.preview.is_none());
+    a.client.dispatch(Command::OpenTelegramLink(public.into()));
+    a.client.dispatch(Command::CloseDeepLinkPreview);
+    a.client
+        .dispatch(Command::OpenTelegramLink("t.me/auction/other".into()));
+    assert!(a.tick_until(|c| c.snapshot_ref().deep_link_preview.error.is_some()));
+    assert!(a.client.snapshot_ref().deep_link_preview.preview.is_none());
+}
+
 fn active(version: i32, minimum: i64) -> enums::StarGiftAuctionState {
     types::StarGiftAuctionState {
         version,
