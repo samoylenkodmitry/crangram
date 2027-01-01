@@ -308,6 +308,7 @@ pub(crate) enum PendingRpc {
     NotificationPeer(crate::NotificationLink),
     InboxReply(crate::NotificationLink),
     NotificationThread(crate::NotificationLink),
+    NotificationRead(crate::NotificationLink),
     DialogMark(dialog_mark::Request),
     SaveDraft(draft_target::Write),
     GetDialogFilters,
@@ -5468,6 +5469,9 @@ impl TelegramClient {
             PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::InboxReply(link) => notifications::inbox::receive(self, link, Some(body)),
             PendingRpc::NotificationPeer(link) => notifications::peer(self, link, Some(body)),
+            PendingRpc::NotificationRead(link) => {
+                notifications::read::receive(self, link, Some(body))
+            }
             PendingRpc::NotificationThread(link) => {
                 notifications::thread::receive(self, link, Some(body))
             }
@@ -7059,6 +7063,10 @@ impl TelegramClient {
             }
             PendingRpc::InboxReply(link) => {
                 notifications::inbox::receive(self, link, None);
+                return;
+            }
+            PendingRpc::NotificationRead(link) => {
+                notifications::read::receive(self, link, None);
                 return;
             }
             PendingRpc::NotificationThread(link) => {

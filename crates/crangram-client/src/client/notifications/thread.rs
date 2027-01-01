@@ -184,36 +184,15 @@ fn resolve(
     Some(())
 }
 
-pub(super) fn mark_read(c: &mut TelegramClient, chat: ChatId, root: i32, id: i32) -> bool {
-    let Some(peer) = c.input_peer_for(chat) else {
-        return false;
-    };
-    let req = functions::messages::ReadDiscussion {
-        peer,
-        msg_id: root,
-        read_max_id: id,
-    };
-    if let Err(error) = c.link.send_rpc(&req) {
-        log::debug!("failed to mark thread read from notification: {error}");
-        return false;
-    }
-    true
-}
-
 pub(in crate::client) fn opened(c: &mut TelegramClient, link: NotificationLink) {
-    if let Target::Message {
-        chat,
-        id,
-        scope: MessageScope::Reply(root),
-    } = link.target
-        && c.app_lock.admits_content()
-        && mark_read(c, chat, root, id)
-    {
-        let tracked = c.posted_alerts.contains(link);
-        c.posted_alerts
-            .read_scope(chat, Some(MessageScope::Reply(root)), Some(id));
-        if !tracked {
-            c.posted_alerts.dismiss(link);
+    if matches!(
+        link.target,
+        Target::Message {
+            scope: MessageScope::Reply(_),
+            ..
         }
+    ) && c.app_lock.admits_content()
+    {
+        super::read::request(c, link);
     }
 }

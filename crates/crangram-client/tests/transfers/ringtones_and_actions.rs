@@ -556,7 +556,11 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             );
         }
         if let Ok(req) = ReadHistory::from_bytes(data) {
-            lock(&read_dc).push(req.max_id);
+            let mut reads = lock(&read_dc);
+            reads.push(req.max_id);
+            if reads.len() == 1 {
+                return Reply::Error(400, "PEER_ID_INVALID".into());
+            }
             return Reply::Result(
                 types::messages::AffectedMessages {
                     pts: 501,
@@ -566,8 +570,9 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             );
         }
         if let Ok(req) = ReadDiscussion::from_bytes(data) {
-            lock(&disc_dc).push((req.msg_id, req.read_max_id));
-            return Reply::Result(true.to_bytes());
+            let mut reads = lock(&disc_dc);
+            reads.push((req.msg_id, req.read_max_id));
+            return Reply::Result((reads.len() > 1).to_bytes());
         }
         if let Ok(req) = GetNotifySettings::from_bytes(data)
             && let enums::InputNotifyPeer::InputNotifyForumTopic(topic) = req.peer
@@ -737,20 +742,57 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
     );
     assert!(lock(&alerts.cancelled).contains(&topic_link.to_string()));
 
-    // 4. MarkRead on forum topic sends ReadDiscussion; MarkRead on DM sends ReadHistory & clears unread.
-    app.client
-        .dispatch(ClientCommand::HandleNotificationAction {
-            link: topic_link,
-            action: NotificationQuickAction::MarkRead,
-        });
-    app.client
-        .dispatch(ClientCommand::HandleNotificationAction {
-            link: dm_link,
-            action: NotificationQuickAction::MarkRead,
-        });
-    app.client.tick();
+    // 4. Telegram rejects each first attempt. A duplicate tap cannot consume the retry.
+    lock(&alerts.cancelled).clear();
+    let unread = app
+        .client
+        .snapshot_ref()
+        .dialogs
+        .iter()
+        .find(|d| d.id == CHAT)
+        .expect("dm before rejected read")
+        .unread_count;
+    assert!(unread > 0);
+    for link in [topic_link, dm_link] {
+        app.client.dispatch(ClientCommand::DismissBanner);
+        for _ in 0..2 {
+            app.client
+                .dispatch(ClientCommand::HandleNotificationAction {
+                    link,
+                    action: NotificationQuickAction::MarkRead,
+                });
+        }
+        assert!(lock(&alerts.cancelled).is_empty());
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .status_banner
+                .as_deref()
+                .is_some_and(|banner| banner.contains("notification action"))
+        }));
+        assert!(lock(&alerts.cancelled).is_empty());
+        assert_eq!(
+            app.client
+                .snapshot_ref()
+                .dialogs
+                .iter()
+                .find(|d| d.id == CHAT)
+                .expect("dm after rejected read")
+                .unread_count,
+            unread
+        );
+    }
     assert_eq!(*lock(&read_discussions), vec![(9, 305)]);
     assert_eq!(*lock(&read_histories), vec![201]);
+    for link in [topic_link, dm_link] {
+        app.client
+            .dispatch(ClientCommand::HandleNotificationAction {
+                link,
+                action: NotificationQuickAction::MarkRead,
+            });
+        assert!(app.tick_until(|_| lock(&alerts.cancelled).contains(&link.to_string())));
+    }
+    assert_eq!(*lock(&read_discussions), vec![(9, 305), (9, 305)]);
+    assert_eq!(*lock(&read_histories), vec![201, 201]);
     assert_eq!(
         app.client
             .snapshot_ref()

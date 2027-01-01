@@ -1,5 +1,6 @@
 // Local message alerts, tap routing, and OS notification quick actions (`C10`).
 pub(super) mod inbox;
+pub(super) mod read;
 pub(super) mod thread;
 
 use crangram_tl::api::{enums, functions, types};
@@ -7,7 +8,7 @@ use crangram_voip::protocol::CallId;
 use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
 
 use super::{
-    TelegramClient, chat_info, expressions, messaging, notify_settings,
+    TelegramClient, chat_info, messaging, notify_settings,
     notify_settings::AlertKind,
     posted_alerts::Waiting,
     random_i64, scheduled, secret,
@@ -544,9 +545,12 @@ pub(super) fn handle_action(
         return;
     }
     let tracked = c.posted_alerts.contains(link);
-    let await_mute = matches!(
+    let await_receipt = matches!(
         (link.target, &action),
-        (Target::Message { .. }, NotificationQuickAction::Mute(_))
+        (
+            Target::Message { .. },
+            NotificationQuickAction::Mute(_) | NotificationQuickAction::MarkRead
+        )
     );
     let handled = match link.target {
         Target::Call(_) | Target::Story { .. } => return,
@@ -580,8 +584,8 @@ pub(super) fn handle_action(
     };
     // A read can already have removed this alert along with older ones. After a
     // cold launch the platform still knows the ID even when the client does not.
-    // Cloud mutes dismiss their exact notification only after a positive receipt.
-    if handled && !await_mute && (!tracked || c.posted_alerts.contains(link)) {
+    // The receipt handler owns dismissal for cloud reads and mutes.
+    if handled && !await_receipt && (!tracked || c.posted_alerts.contains(link)) {
         c.posted_alerts.dismiss(link);
     }
 }
@@ -626,31 +630,7 @@ fn apply_cloud_action(
 ) -> bool {
     let topic = scope.topic();
     match action {
-        NotificationQuickAction::MarkRead => {
-            if let MessageScope::Reply(root) = scope {
-                if !thread::mark_read(c, chat, root, msg_id) {
-                    return false;
-                }
-                c.posted_alerts.read_scope(chat, Some(scope), Some(msg_id));
-                return true;
-            }
-            if let Some(topic_id) = topic {
-                if !thread::mark_read(c, chat, topic_id, msg_id) {
-                    return false;
-                }
-                if !expressions::apply_topic_read(c, chat, topic_id, msg_id) {
-                    sync::recompute_folder_unreads(c);
-                    c.mark_dirty_slices(DirtySlices::DIALOGS);
-                }
-                return true;
-            }
-            messaging::mark_dialog_read(
-                c,
-                chat,
-                Some(i64::from(msg_id)),
-                messaging::ReadSource::External,
-            )
-        }
+        NotificationQuickAction::MarkRead => read::request(c, link),
         NotificationQuickAction::Mute(preset) => {
             apply_cloud_mute_action(c, chat, topic, link, preset)
         }
