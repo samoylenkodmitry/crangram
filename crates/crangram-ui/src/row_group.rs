@@ -35,6 +35,12 @@ where
     C: Fn() + 'static,
 {
     GroupTitle(title, palette);
+    RowGroupBody(palette, content);
+}
+
+/// A glass group under an existing page heading.
+#[composable]
+pub(crate) fn RowGroupBody(palette: CrangramPalette, content: impl Fn() + 'static) {
     Column(
         crate::glass::card(Modifier::empty().fill_max_width(), RADIUS, palette)
             .padding_symmetric(0.0, 7.0),

@@ -222,7 +222,9 @@ fn DesktopTrayAndMenus(services: Handle<AppServices>, messages: Handle<AppMessag
     }
     tray_entries.push(MenuEntry::Separator);
     tray_entries.push(MenuEntry::Item(MenuItem::new("Settings", move || {
-        messages.get().send(AppEvent::OpenSettings);
+        messages
+            .get()
+            .send(AppEvent::OpenSettings(Default::default()));
     })));
 
     if let Some(icon) = remember(crangram_tray_icon).with(Clone::clone) {
@@ -247,7 +249,9 @@ fn DesktopTrayAndMenus(services: Handle<AppServices>, messages: Handle<AppMessag
     }
     file_menu = file_menu.separator().item(
         MenuItem::new("Settings", move || {
-            messages.get().send(AppEvent::OpenSettings);
+            messages
+                .get()
+                .send(AppEvent::OpenSettings(Default::default()));
         })
         .shortcut(KeyShortcut::new(Key::Comma, Modifiers::COMMAND)),
     );

@@ -36,12 +36,15 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
     let seq = c.deep_link_seq;
     let safe_raw = match &link {
         TelegramDeepLink::Proxy { server, port, .. } => Some(format!("proxy://{server}:{port}")),
-        TelegramDeepLink::GiftCode(_) => None,
+        TelegramDeepLink::GiftCode(_) | TelegramDeepLink::Settings(_) => None,
         _ => Some(raw),
     };
     c.deep_link_preview.raw_link = safe_raw;
 
     match link {
+        TelegramDeepLink::Settings(page) => {
+            c.deep_link_preview.preview = Some(DeepLinkPreview::Settings(page));
+        }
         TelegramDeepLink::Invite { hash } => {
             c.deep_link_preview.loading = true;
             let req = functions::messages::CheckChatInvite { hash: hash.clone() };

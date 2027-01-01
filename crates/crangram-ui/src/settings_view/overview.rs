@@ -110,6 +110,56 @@ fn PageRow(
 }
 
 #[composable]
+pub(super) fn LinkedSection(ctx: SettingsContext, section: crangram_client::SettingsSection) {
+    use crangram_client::SettingsSection as Section;
+    let SettingsContext { vm, palette, .. } = ctx;
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .vertical_scroll(scroll, false),
+        ColumnSpec::new(),
+        move || {
+            crate::row_group::RowGroupBody(palette, move || match section {
+                Section::Notifications(category) => notifications::NotificationDefaultsSection(
+                    ctx.services,
+                    ctx.messages,
+                    palette,
+                    category,
+                ),
+                Section::Lock => crate::device_lock::LockSettings(palette),
+                Section::AutoDelete => {
+                    crate::history_cleanup_dialog::AutoDeleteDefaultsCard(ctx.services, palette)
+                }
+                Section::Business => BusinessRows(ctx),
+                Section::Data => DataRows(ctx),
+                Section::Devices => {
+                    let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
+                    ActiveSessionsSection(
+                        data.sessions,
+                        data.sessions_loading,
+                        palette,
+                        vm,
+                        rememberMutableStateOf(|| true),
+                    );
+                }
+                Section::EditProfile => {
+                    if let Some(profile) = vm
+                        .get()
+                        .ui_state()
+                        .collectAsStateWithLifecycle()
+                        .get()
+                        .profile
+                    {
+                        ProfileEditorCard(profile, palette, vm, move || vm.get().on_overview());
+                    }
+                }
+            });
+        },
+    );
+}
+
+#[composable]
 fn Groups(
     ctx: SettingsContext,
     data: SettingsViewData,
@@ -162,11 +212,22 @@ fn Groups(
         );
     });
     RowGroup("Notifications", palette, move || {
-        notifications::NotificationDefaultsSection(ctx.services, ctx.messages, palette);
+        notifications::NotificationDefaultsSection(
+            ctx.services,
+            ctx.messages,
+            palette,
+            crangram_client::NotifyCategory::Users,
+        );
     });
     RowGroup("Privacy", palette, move || {
         PrivacyRows(ctx, has_account);
-        ActiveSessionsSection(std::sync::Arc::clone(&sessions), loading, palette, ctx.vm);
+        ActiveSessionsSection(
+            std::sync::Arc::clone(&sessions),
+            loading,
+            palette,
+            ctx.vm,
+            rememberMutableStateOf(|| false),
+        );
         crate::history_cleanup_dialog::AutoDeleteDefaultsCard(ctx.services, palette);
         crate::device_lock::LockSettings(palette);
     });

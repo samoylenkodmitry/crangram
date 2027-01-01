@@ -5,6 +5,39 @@ use crangram_client::{
 };
 
 #[test]
+fn native_settings_links_open_pages_without_invoking_account_actions() {
+    use crangram_client::{NotifyCategory, SettingsLink as Page, SettingsSection as Section};
+    for (raw, page) in [
+        ("tg://settings", Page::Overview),
+        ("tg://settings/data/storage/unknown", Page::Storage),
+        ("tg://settings/privacy/unknown", Page::Privacy),
+        ("tg://settings/unknown/privacy", Page::Overview),
+        (
+            "tg://settings/devices/terminate-sessions",
+            Page::Section(Section::Devices),
+        ),
+        (
+            "tg://settings/notifications/groups",
+            Page::Section(Section::Notifications(NotifyCategory::Chats)),
+        ),
+        ("tg://settings/stars/top-up?amount=10", Page::Stars),
+        ("tg://settings/saved-messages", Page::SavedMessages),
+        ("tg://stars", Page::Stars),
+    ] {
+        assert_eq!(
+            parse_telegram_link(raw),
+            Some(TelegramDeepLink::Settings(page)),
+            "{raw}"
+        );
+    }
+    assert!(parse_telegram_link("tg://settings.example/privacy").is_none());
+    assert!(matches!(
+        parse_telegram_link("https://t.me/settings"),
+        Some(TelegramDeepLink::Username { .. })
+    ));
+}
+
+#[test]
 fn parses_usernames_channel_posts_and_invites() {
     assert_eq!(
         parse_telegram_link("@notmyname2"),

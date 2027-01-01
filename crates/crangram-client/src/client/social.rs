@@ -118,7 +118,7 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
     };
     c.pending_rpcs
         .retain(|_, rpc| !matches!(rpc, PendingRpc::ResolveUsername { .. }));
-    if !c.link.is_ready() {
+    if !matches!(link, TelegramDeepLink::Settings(_)) && !c.link.is_ready() {
         c.status_banner = Some("Reconnect before opening Telegram links".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
@@ -178,7 +178,8 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
             };
             open_link(c, chat, LinkDestination { target, media_time });
         }
-        TelegramDeepLink::Invite { .. }
+        TelegramDeepLink::Settings(_)
+        | TelegramDeepLink::Invite { .. }
         | TelegramDeepLink::BotStart { .. }
         | TelegramDeepLink::Share { .. }
         | TelegramDeepLink::Proxy { .. }

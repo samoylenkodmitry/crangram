@@ -18,6 +18,8 @@ pub struct FolderInvitePeer {
 /// Preview payload rendered in the Liquid Glass deep-link confirmation sheet (`D09`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLinkPreview {
+    /// A local page requested by an embedded application.
+    Settings(crate::SettingsLink),
     /// A public gift auction. A preview cannot submit a bid.
     Auction {
         /// Validated public auction identifier.

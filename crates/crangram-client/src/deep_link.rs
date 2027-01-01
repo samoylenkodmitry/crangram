@@ -1,7 +1,10 @@
 //! Telegram chat, post, bot, share, proxy, sticker pack, story, folder, call, and private
 //! invite destinations. Both `https://t.me/...` and `tg://...` URL schemes are supported (`D09`).
 
+mod settings;
 use std::{fmt, time::Duration};
+
+pub use settings::SettingsLink;
 
 /// Target scope for a bot start deep link (`?start`, `?startgroup`, `?startchannel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +74,8 @@ impl fmt::Debug for GiftCode {
 /// A destination parsed from a Telegram link (`D09`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TelegramDeepLink {
+    /// A local settings page for the active account.
+    Settings(SettingsLink),
     /// A business chat with a suggested message.
     BusinessChat {
         /// Public link identifier passed to Telegram.
@@ -360,6 +365,9 @@ pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
 }
 
 fn native(action: &str, query: &str) -> Option<TelegramDeepLink> {
+    if let Some(page) = SettingsLink::parse(action) {
+        return Some(TelegramDeepLink::Settings(page));
+    }
     if action.eq_ignore_ascii_case("join") {
         return invite(parameter(query, "invite")??);
     }

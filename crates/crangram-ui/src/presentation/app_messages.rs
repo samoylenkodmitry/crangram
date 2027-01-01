@@ -219,7 +219,7 @@ pub(crate) enum AppEvent {
     },
     PickRingtone,
     PickAlbumMedia(ChatId),
-    OpenSettings,
+    OpenSettings(crangram_client::SettingsLink),
     OpenNewChat(NewChatStart),
     OpenSecretSheet,
     CloseActiveChat,
@@ -295,11 +295,26 @@ impl AppMessages {
     pub(crate) fn open_link(&self, telegram: &TelegramRepository, input: String) {
         use crangram_client::{ClientCommand, TelegramDeepLink, parse_telegram_link};
         match parse_telegram_link(&input) {
+            Some(TelegramDeepLink::Settings(page)) => self.open_settings(telegram, page),
             Some(TelegramDeepLink::Invite { .. }) => {
                 self.send(AppEvent::OpenNewChat(NewChatStart::Invite(input)));
             }
             Some(_) => telegram.dispatch(ClientCommand::OpenTelegramLink(input)),
             None => {}
+        }
+    }
+
+    pub(crate) fn open_settings(
+        &self,
+        telegram: &TelegramRepository,
+        page: crangram_client::SettingsLink,
+    ) {
+        if page == crangram_client::SettingsLink::SavedMessages {
+            if let Some(profile) = telegram.profile().value() {
+                telegram.dispatch(ClientCommand::OpenChat(Some(ChatId::User(profile.user_id))));
+            }
+        } else {
+            self.send(AppEvent::OpenSettings(page));
         }
     }
 

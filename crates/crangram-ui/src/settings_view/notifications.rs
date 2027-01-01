@@ -48,13 +48,14 @@ pub(super) fn NotificationDefaultsSection(
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     palette: CrangramPalette,
+    initial: NotifyCategory,
 ) {
     let vm = viewModel((), move |scope| {
         NotifySettingsViewModel::new(scope, services.get().telegram.clone())
     });
     let state = vm.get().state().collectAsStateWithLifecycle().get();
     let dialogs = vm.get().dialogs().collectAsStateWithLifecycle().get();
-    let selected_cat = rememberMutableStateOf(|| NotifyCategory::Users);
+    let selected_cat = rememberMutableStateOf(move || initial);
     let confirm_reset = rememberMutableStateOf(|| false);
     let show_add_exception = rememberMutableStateOf(|| false);
     let active_cat = selected_cat.get();

@@ -94,6 +94,17 @@ impl DeepLinkViewModel {
             .dispatch(ClientCommand::OpenConferenceCallLink(slug));
     }
 
+    pub(crate) fn on_open_settings(
+        &self,
+        page: crangram_client::SettingsLink,
+        messages: &super::AppMessages,
+    ) {
+        if self.state.value().preview == Some(crangram_client::DeepLinkPreview::Settings(page)) {
+            self.on_close();
+            messages.open_settings(&self.telegram, page);
+        }
+    }
+
     pub(crate) fn on_close(&self) {
         self.telegram.dispatch(ClientCommand::CloseDeepLinkPreview);
     }
