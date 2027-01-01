@@ -5070,6 +5070,13 @@ pub enum ClientCommand {
     EditOrder(u64),
     /// Show the available masked payment methods for a validated order.
     ReviewSavedPayment(u64),
+    /// Request a transition for one hosted payment form.
+    PaymentGateway {
+        /// Active checkout attempt.
+        session: u64,
+        /// Explicit buyer action or WebView response.
+        action: crate::GatewayAction,
+    },
     /// Prepare a new confirmation for this payment method.
     SelectSavedPayment {
         /// Active selection session.

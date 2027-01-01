@@ -28,6 +28,12 @@ pub(crate) fn ReviewDialog(chat: ChatId, vm: Handle<ChatViewModel>, palette: Cra
     };
     let session = view.session;
     key(session, move || {
+        if let CheckoutStatus::Saved(saved) = &view.status
+            && let Some(page) = &saved.page
+        {
+            provider::Entry(std::sync::Arc::clone(page), session, vm, palette);
+            return;
+        }
         let order = view.clone();
         InvoiceDialog(
             "invoice-review",
@@ -123,7 +129,7 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
             }
             if saved && order.confirmed_total().is_some() {
                 PillButton(
-                    "Choose saved payment method".into(),
+                    "Choose payment method".into(),
                     palette.accent,
                     palette.text_on_accent,
                     button("order-choose-method"),

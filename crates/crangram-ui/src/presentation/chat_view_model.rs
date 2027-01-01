@@ -1844,6 +1844,11 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::EditOrder(session));
     }
 
+    pub(crate) fn on_payment_gateway(&self, session: u64, action: crangram_client::GatewayAction) {
+        self.telegram
+            .dispatch(ClientCommand::PaymentGateway { session, action });
+    }
+
     pub(crate) fn on_review_saved_payment(&self, session: u64) {
         self.telegram
             .dispatch(ClientCommand::ReviewSavedPayment(session));

@@ -4216,6 +4216,9 @@ impl TelegramClient {
                 return private_text::submit(self, quote, text);
             }
             ClientCommand::ReviewInvoice { chat, source } => checkout::open(self, chat, source),
+            ClientCommand::PaymentGateway { session, action } => {
+                checkout::provider::gateway::action(self, session, action)
+            }
             ClientCommand::ReviewSavedPayment(session) => checkout::provider::review(self, session),
             ClientCommand::SelectSavedPayment { session, method } => {
                 checkout::provider::select(self, session, method)

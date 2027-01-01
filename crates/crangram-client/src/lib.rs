@@ -164,9 +164,9 @@ mod contact_policy;
 pub use contact_policy::{ContactPolicy, PrivateTextQuote, PrivateTextState};
 mod checkout;
 pub use checkout::{
-    Checkout, CheckoutStatus, ContactField, InvoiceOffer, InvoiceReview, OrderDetails, OrderQuote,
-    PriceLine, ProviderPayment, SavedCheckout, SavedStep, ShippingChoice, StarPayment,
-    VerificationLink,
+    Checkout, CheckoutStatus, ContactField, GatewayAction, GatewayPage, InvoiceOffer,
+    InvoiceReview, OrderDetails, OrderQuote, PriceLine, ProviderPayment, SavedCheckout, SavedStep,
+    ShippingChoice, StarPayment, VerificationLink,
 };
 mod invoice;
 pub use invoice::InvoiceDelivery;

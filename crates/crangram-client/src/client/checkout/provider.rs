@@ -1,5 +1,6 @@
-//! One-time checkout with a payment method already saved by Telegram.
+//! One-time checkout with saved credentials or a provider-hosted method.
 //! Only the last Pay action may request a temporary payment authorization.
+pub(in crate::client) mod gateway;
 use std::{fmt, sync::Arc};
 
 use crangram_tl::{
@@ -25,6 +26,8 @@ pub(crate) struct Form {
     account: i64,
     id: i64,
     cards: Vec<types::PaymentSavedCredentialsCard>,
+    gateways: Vec<gateway::Method>,
+    token: Option<SensitiveText>,
     pub(super) info_id: Option<SensitiveText>,
     challenge: Option<Arc<types::account::Password>>,
 }
@@ -35,10 +38,9 @@ impl fmt::Debug for Form {
 }
 impl Form {
     pub(super) fn new(form: &mut types::payments::PaymentForm, account: i64) -> Option<Self> {
-        let cards = form.saved_credentials.take()?;
+        let gateways = gateway::options(form);
+        let mut cards = form.saved_credentials.take().unwrap_or_default();
         if form.password_missing
-            || form.form_id == 0
-            || cards.is_empty()
             || cards.iter().enumerate().any(|(i, card)| {
                 card.id.trim().is_empty()
                     || card.title.trim().is_empty()
@@ -46,10 +48,15 @@ impl Form {
                     || cards[..i].iter().any(|prior| prior.id == card.id)
             })
         {
+            cards.clear();
+        }
+        if form.form_id == 0 || (cards.is_empty() && gateways.is_empty()) {
             return None;
         }
         Some(Self {
             account,
+            gateways,
+            token: None,
             id: form.form_id,
             cards,
             info_id: None,
@@ -125,10 +132,14 @@ pub(in crate::client) fn review(c: &mut TelegramClient, session: u64) {
             .iter()
             .map(|card| SensitiveText::from(card.title.as_str()))
             .collect(),
+        gateways: form.gateways.iter().map(|g| g.label.clone()).collect(),
+        page: None,
+        new_method: None,
         step: SavedStep::Choose,
     };
     if let Some(form) = &mut c.bot_store.saved_form {
         form.challenge = None;
+        form.token = None;
     }
     let next = super::next(c);
     if let Some(view) = &mut c.bot_store.checkout {
@@ -211,14 +222,7 @@ fn authorize(c: &mut TelegramClient, session: u64, body: &[u8]) {
     let Some(SavedStep::Authorizing(index)) = stage(c, session) else {
         return;
     };
-    let Some((form, order)) = active(c, session) else {
-        return super::dismiss(c);
-    };
-    let Some(view) = &c.bot_store.checkout else {
-        return;
-    };
-    let key = (view.chat, view.source);
-    let Some(invoice) = super::input(c, key.0, key.1) else {
+    let Some((form, _)) = active(c, session) else {
         return super::dismiss(c);
     };
     let Some(card) = form.cards.get(index) else {
@@ -236,6 +240,24 @@ fn authorize(c: &mut TelegramClient, session: u64, body: &[u8]) {
         auth.tmp_password.zeroize();
         return failed(c, Request::Authorization(session), "EXPIRED");
     }
+    let credentials = enums::InputPaymentCredentials::Saved(types::InputPaymentCredentialsSaved {
+        id: card.id.clone(),
+        tmp_password: auth.tmp_password,
+    });
+    submit(c, session, credentials);
+}
+
+fn submit(c: &mut TelegramClient, session: u64, credentials: enums::InputPaymentCredentials) {
+    let Some((form, order)) = active(c, session) else {
+        return super::dismiss(c);
+    };
+    let Some(view) = &c.bot_store.checkout else {
+        return;
+    };
+    let key = (view.chat, view.source);
+    let Some(invoice) = super::input(c, key.0, key.1) else {
+        return super::dismiss(c);
+    };
     let mut rpc = payments::SendPaymentForm {
         form_id: form.id,
         invoice,
@@ -244,10 +266,7 @@ fn authorize(c: &mut TelegramClient, session: u64, body: &[u8]) {
             OrderQuote::Options { selected, .. } => selected.clone(),
             _ => None,
         },
-        credentials: enums::InputPaymentCredentials::Saved(types::InputPaymentCredentialsSaved {
-            id: card.id.clone(),
-            tmp_password: auth.tmp_password,
-        }),
+        credentials,
         tip_amount: None,
     };
     let request = Request::Submit(key, session);
@@ -260,6 +279,9 @@ fn authorize(c: &mut TelegramClient, session: u64, body: &[u8]) {
     if let enums::InputPaymentCredentials::Saved(card) = &mut rpc.credentials {
         card.tmp_password.zeroize();
         card.id.zeroize();
+    }
+    if let enums::InputPaymentCredentials::InputPaymentCredentials(method) = &mut rpc.credentials {
+        method.data.data.zeroize();
     }
     rpc.requested_info_id.zeroize();
     c.bot_store.saved_form = None;
