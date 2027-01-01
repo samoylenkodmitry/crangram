@@ -19,7 +19,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{
-        AlbumComposerViewModel, AppEvent, AppMessages, EffectPickerViewModel, EffectTarget,
+        AlbumComposerViewModel, AppMessages, AttachmentTarget, EffectPickerViewModel, EffectTarget,
     },
     switch_row::{InlineSwitch, SwitchLabel},
     theme::{CrangramPalette, text_style},
@@ -283,7 +283,10 @@ pub(crate) fn AlbumComposerSlot(
                                                 .fill_max_width()
                                                 .test_tag("album-composer-add"),
                                             move || {
-                                                messages.get().send(AppEvent::PickAlbumMedia(chat));
+                                                messages.get().pick(
+                                                    AttachmentTarget::Album(chat),
+                                                    Default::default(),
+                                                );
                                             },
                                         );
                                     }
@@ -297,15 +300,13 @@ pub(crate) fn AlbumComposerSlot(
                                                 .fill_max_width()
                                                 .test_tag("album-add-file"),
                                             move || {
-                                                messages.get().send(AppEvent::PickAttachment(
-                                                    crate::presentation::AttachmentTarget::Album(
-                                                        chat,
-                                                    ),
+                                                messages.get().pick(
+                                                    AttachmentTarget::Album(chat),
                                                     crangram_client::AttachmentOptions {
                                                         kind: crangram_client::AttachmentKind::File,
                                                         ..Default::default()
                                                     },
-                                                ));
+                                                );
                                             },
                                         );
                                     }

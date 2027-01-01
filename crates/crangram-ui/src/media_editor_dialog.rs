@@ -58,15 +58,19 @@ enum EditorMediaKind {
 
 #[composable]
 pub(crate) fn MediaEditorSlot(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramPalette) {
-    let open = editor_vm
+    let active = editor_vm
         .get()
         .session()
         .collectAsStateWithLifecycle()
-        .read(Option::is_some);
-    if !open {
-        return;
+        .read(|current| {
+            current
+                .as_ref()
+                .filter(|s| editor_vm.get().accepts(s))
+                .map(|s| s.id)
+        });
+    if let Some(id) = active {
+        cranpose::prelude::key(id, move || MediaEditorDialog(editor_vm, palette));
     }
-    MediaEditorDialog(editor_vm, palette);
 }
 
 #[composable]
@@ -597,7 +601,7 @@ fn MediaEditorToolBody(
     session: MediaEditorSession,
     palette: CrangramPalette,
 ) {
-    let picker = crate::media_editor_tools::motion_clip_picker(editor_vm);
+    let picker = crate::media_editor_tools::motion_clip_picker(editor_vm, session.id);
     match tab {
         EditorToolTab::CropRotate => CropRotateTool(editor_vm, session, palette),
         EditorToolTab::Video => VideoEditTool(editor_vm, session, palette),

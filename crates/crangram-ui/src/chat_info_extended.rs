@@ -22,7 +22,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 use crate::{
     data::AppServices,
     icons::{IconKind, VectorIcon},
-    presentation::{AppEvent, AppMessages, ExtendedProfileViewModel},
+    presentation::{AppMessages, AttachmentTarget, ExtendedProfileViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
         ConfirmActionRow, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options,
@@ -493,10 +493,13 @@ fn ContactPhotoCard(
                         !busy,
                         Modifier::empty().test_tag("info-contact-photo-save"),
                         move || {
-                            messages.get().send(AppEvent::PickContactPhoto {
-                                user_id,
-                                action: ContactPhotoAction::SavePersonal,
-                            });
+                            messages.get().pick(
+                                AttachmentTarget::ContactPhoto {
+                                    user_id,
+                                    action: ContactPhotoAction::SavePersonal,
+                                },
+                                Default::default(),
+                            );
                         },
                     );
                     PillButtonEnabled(
@@ -518,10 +521,13 @@ fn ContactPhotoCard(
                     palette,
                     move || {
                         confirm_suggest.set(false);
-                        messages.get().send(AppEvent::PickContactPhoto {
-                            user_id,
-                            action: ContactPhotoAction::Suggest,
-                        });
+                        messages.get().pick(
+                            AttachmentTarget::ContactPhoto {
+                                user_id,
+                                action: ContactPhotoAction::Suggest,
+                            },
+                            Default::default(),
+                        );
                     },
                     move || confirm_suggest.set(false),
                 );

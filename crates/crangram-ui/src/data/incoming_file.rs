@@ -3,6 +3,30 @@ use std::sync::Arc;
 
 use cranpose_services::{IncomingContent, IncomingSource};
 
+/// A system chooser can take focus without locking the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PickerAccess {
+    account: Option<crangram_client::AccountKey>,
+    grant: Option<crangram_client::ContentAccess>,
+}
+
+impl PickerAccess {
+    pub(crate) fn capture(telegram: &super::TelegramRepository) -> Option<Self> {
+        let grant = match telegram.app_lock() {
+            Some(gate) => Some(gate.content_access()?),
+            None => None,
+        };
+        Some(Self {
+            account: telegram.accounts().value().active_account,
+            grant,
+        })
+    }
+
+    pub(crate) fn current(&self, telegram: &super::TelegramRepository) -> bool {
+        Self::capture(telegram).as_ref() == Some(self)
+    }
+}
+
 /// The foreground visit that authorized a file read for immediate delivery.
 #[derive(Clone, Copy)]
 pub(crate) struct IncomingAccess {
@@ -65,6 +89,34 @@ pub(crate) struct IncomingFile {
 }
 
 impl IncomingFile {
+    pub(crate) async fn picked(
+        handle: cranpose_services::ContentHandle,
+        fallback: &'static str,
+        current: impl Fn() -> bool,
+    ) -> Result<Self, &'static str> {
+        let meta = handle.metadata();
+        let name = if meta.name.is_empty() {
+            fallback.to_owned()
+        } else {
+            meta.name
+        };
+        let mime = meta
+            .mime_type
+            .filter(|ty| !matches!(ty.as_str(), "" | "*/*" | "application/octet-stream"))
+            .unwrap_or_else(|| mime_from_file_name(&name).to_owned());
+        let bytes = crate::upload_content::read_while(
+            handle,
+            "This file exceeds the upload limit.",
+            "CranGram could not read this file. Check access or choose it again.",
+            current,
+        )
+        .await?;
+        if bytes.is_empty() {
+            return Err("This file is empty. Choose another file.");
+        }
+        Ok(Self { name, mime, bytes })
+    }
+
     pub(crate) async fn read(item: &IncomingContent) -> Result<Self, &'static str> {
         const LIMIT: &str = "This file exceeds the upload limit.";
         const FAILED: &str = "CranGram could not read this file. Check access or share it again.";
@@ -111,6 +163,8 @@ pub(crate) fn mime_from_file_name(name: &str) -> &'static str {
         "image/jpeg"
     } else if ext.eq_ignore_ascii_case("png") {
         "image/png"
+    } else if ext.eq_ignore_ascii_case("bmp") {
+        "image/bmp"
     } else if ext.eq_ignore_ascii_case("webp") {
         "image/webp"
     } else if ext.eq_ignore_ascii_case("gif") {
@@ -119,6 +173,8 @@ pub(crate) fn mime_from_file_name(name: &str) -> &'static str {
         "image/heic"
     } else if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("opus") {
         "audio/ogg"
+    } else if ext.eq_ignore_ascii_case("aac") {
+        "audio/aac"
     } else if ext.eq_ignore_ascii_case("mp3") {
         "audio/mpeg"
     } else if ext.eq_ignore_ascii_case("wav") {

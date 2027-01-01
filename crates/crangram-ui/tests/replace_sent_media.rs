@@ -275,6 +275,20 @@ fn sent_media_shows_replace_in_action_menu_and_edit_banner_while_poll_hides_it()
 
 #[test]
 fn replace_media_picker_skips_dispatch_when_target_disappears_while_picking() {
+    reject_pending_replacement(|snapshot| snapshot.active_messages.clear());
+}
+
+#[test]
+fn a_new_account_cannot_receive_a_replacement_for_the_same_chat_and_message() {
+    reject_pending_replacement(|snapshot| {
+        snapshot.accounts.active_account = Some(crangram_client::AccountKey::new(
+            crangram_mtproto::Environment::Test,
+            8,
+        ));
+    });
+}
+
+fn reject_pending_replacement(change: impl FnOnce(&mut crangram_client::AppSnapshot)) {
     use coroflow::MutableStateFlow;
     use crangram_ui::PreviewCommands;
 
@@ -288,6 +302,10 @@ fn replace_media_picker_skips_dispatch_when_target_disappears_while_picking() {
     let _guard = PickerGuard;
 
     let mut initial = conversation();
+    initial.accounts.active_account = Some(crangram_client::AccountKey::new(
+        crangram_mtproto::Environment::Test,
+        7,
+    ));
     initial.active_messages = vec![msg(
         201,
         true,
@@ -314,10 +332,8 @@ fn replace_media_picker_skips_dispatch_when_target_disappears_while_picking() {
     assert!(robot.find_by_tag("msg-action-replace-media").click());
     robot.wait_for_motion();
 
-    // Target message is deleted before the OS file picker resolves.
-    let mut cleared = initial;
-    cleared.active_messages.clear();
-    snapshots.set(cleared);
+    change(&mut initial);
+    snapshots.set(initial);
     robot.wait_for_motion();
 
     // Now the picker resolves — post-picker validation must skip dispatching ReplaceMessageMedia.
@@ -328,6 +344,6 @@ fn replace_media_picker_skips_dispatch_when_target_disappears_while_picking() {
             .borrow()
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::ReplaceMessageMedia(_))),
-        "deleted target must not dispatch ReplaceMessageMedia after picker resolves"
+        "stale chooser result must not replace a message"
     );
 }
