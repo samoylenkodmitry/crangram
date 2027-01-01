@@ -425,6 +425,7 @@ fn live_stream_comments_and_masked_rtmp_controls_dispatch_expected_commands() {
             invite_link: None,
             participants: vec![],
             participants_next_offset: String::new(),
+            stream_dc_id: None,
             stream_channels: vec![],
             replay_timestamp_ms: None,
             comments: vec![

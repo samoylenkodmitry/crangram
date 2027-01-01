@@ -42,6 +42,7 @@ pub(crate) enum MediaRpcKind {
     GetFile,
     GetCdnFile,
     WebPart,
+    StreamChannels,
 }
 
 pub(crate) struct MediaDcLink {
@@ -973,6 +974,7 @@ pub(crate) fn on_exported_authorization(c: &mut TelegramClient, dc_id: i16, body
 
 pub(crate) fn on_export_auth_error(c: &mut TelegramClient, dc_id: i16) {
     super::invoice_photos::media_failed(c, dc_id);
+    super::broadcast::media_failed(c, dc_id);
     if let Some(entry) = c.media_links.get_mut(&dc_id) {
         entry.auth = MediaDcAuth::NeedsExport;
     }
@@ -983,6 +985,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     let mut need_export_dcs = Vec::new();
     let mut migrate_dcs = Vec::new();
     let mut web_events = Vec::new();
+    let mut stream_events = Vec::new();
 
     for dc_id in dcs {
         let Some(entry) = c.media_links.get_mut(&dc_id) else {
@@ -1006,6 +1009,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                         authorized = true;
                     } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id) {
                         match kind {
+                            MediaRpcKind::StreamChannels => stream_events.push((job_id, Ok(body))),
                             MediaRpcKind::WebPart => web_events.push((job_id, Some(body))),
                             MediaRpcKind::GetFile => match enums::upload::File::from_bytes(&body) {
                                 Ok(file) => c.media.on_download_result(job_id, file),
@@ -1035,7 +1039,9 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                         lost = true;
                         log::warn!("importAuthorization failed on DC {dc_id}: {error}");
                     } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id) {
-                        if kind == MediaRpcKind::WebPart {
+                        if kind == MediaRpcKind::StreamChannels {
+                            stream_events.push((job_id, Err(error)));
+                        } else if kind == MediaRpcKind::WebPart {
                             web_events.push((job_id, None));
                         } else if let Some(next_dc) = c.media.on_download_error(job_id, &error) {
                             migrate_dcs.push((next_dc, kind));
@@ -1074,8 +1080,16 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
         }
         if lost {
             super::invoice_photos::media_failed(c, dc_id);
+            super::broadcast::media_failed(c, dc_id);
         } else if authorized {
             super::invoice_photos::media_ready(c, dc_id);
+            super::broadcast::media_ready(c, dc_id);
+        }
+    }
+    for (id, event) in stream_events {
+        match event {
+            Ok(bytes) => super::broadcast::receive(c, id, &bytes),
+            Err(error) => super::broadcast::fail(c, id, super::format_rpc_error(&error)),
         }
     }
     for (id, body) in web_events {
@@ -1100,7 +1114,9 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     }
     for (next_dc, kind) in migrate_dcs {
         match kind {
-            MediaRpcKind::GetFile | MediaRpcKind::WebPart => ensure_media_link(c, next_dc),
+            MediaRpcKind::GetFile | MediaRpcKind::WebPart | MediaRpcKind::StreamChannels => {
+                ensure_media_link(c, next_dc);
+            }
             MediaRpcKind::GetCdnFile => ensure_cdn_link(c, next_dc),
         }
     }

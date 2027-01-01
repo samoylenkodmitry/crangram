@@ -68,8 +68,7 @@ fn group_call_sheet_creates_scheduled_live_broadcast() {
     )));
 }
 
-#[test]
-fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_share_and_replay() {
+fn broadcast() -> crangram_client::AppSnapshot {
     let mut snap = with_profile(conversation());
     snap.group_call = GroupCallState {
         open: true,
@@ -115,6 +114,7 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
                 active_date: None,
             }],
             participants_next_offset: String::new(),
+            stream_dc_id: Some(2),
             stream_channels: vec![GroupCallStreamChannelView {
                 channel: 1,
                 scale: 1,
@@ -127,6 +127,45 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
         }),
         ..GroupCallState::default()
     };
+
+    snap
+}
+
+#[test]
+fn replay_moves_from_the_selected_position_and_shows_distance_from_live() {
+    let mut snap = broadcast();
+    let room = snap.group_call.room.as_mut().expect("room");
+    room.replay_timestamp_ms = Some(60_000);
+    room.stream_channels.insert(
+        0,
+        GroupCallStreamChannelView {
+            channel: 2,
+            scale: 0,
+            last_timestamp_ms: 70_000,
+        },
+    );
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SeekGroupCallReplay(at) = cmd {
+            sink.borrow_mut().push(at);
+        }
+    });
+    robot.find_by_text("01:00 behind live").assert_exists();
+    for tag in [
+        "group-call-replay-back",
+        "group-call-replay-forward",
+        "group-call-replay-live",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert_eq!(&*commands.borrow(), &[Some(30_000), Some(90_000), None]);
+}
+
+#[test]
+fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_share_and_replay() {
+    let snap = broadcast();
 
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -263,6 +302,7 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
             invite_link: Some("https://t.me/call/standAlone99".into()),
             participants: vec![],
             participants_next_offset: String::new(),
+            stream_dc_id: None,
             stream_channels: vec![],
             replay_timestamp_ms: None,
             comments: Vec::new(),
