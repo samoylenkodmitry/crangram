@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **787 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **788 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 625 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 626 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -908,7 +908,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Calls and live broadcasts
 
 <details>
-<summary>25 checks · C01–C03 C05</summary>
+<summary>26 checks · C01–C03 C05</summary>
 
 [Calls](https://core.telegram.org/api/calls) · [Group calls](https://core.telegram.org/api/group-calls) · [Group call verification](https://core.telegram.org/api/end-to-end/group-calls) · [Conference links](https://telegram.org/blog/group-calls-made-easy)
 
@@ -932,6 +932,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Find the [broadcast data center](https://core.telegram.org/api/group-calls) | Tested | The room uses the stream address from Telegram. The offline test observes the connection to a different data center. A missing route prevents a request to the home connection. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Refresh a broadcast after it starts | Tested | Refresh asks for new room details if the stream has no route yet. A late error from a previous visit leaves the current request intact. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Select a replay position | Tested | The viewer shows the time behind live. Back and Forward move from the selected position. Go live clears the selection. These tests cover the controls and room state. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Refresh a room with large text | Tested | The recording label and Refresh wrap onto separate lines at 320 points with 130% text. The room hides the reload action during playback so a refresh cannot discard the stream. | [UI](crates/crangram-ui/tests/group_calls.rs) |
 | Start and stop watching a broadcast | Tested | A joined viewer can start video in a room with a stream address. Stop applies to that visit. The UI test checks the commands. | [UI](crates/crangram-ui/tests/group_calls.rs) |
 | Load the next [combined audio and video segment](https://core.telegram.org/api/group-calls) | Tested | The client reads the stream header and queues one part ahead. A seek discards the old queue. The test checks the requested timestamps and the exact MP4 bytes. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Retry a segment before publication | Tested | The view model retries the same timestamp after the stream delay. A stopped player ignores the old retry. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |

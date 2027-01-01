@@ -334,15 +334,15 @@ fn ActiveRoomBody(
     let chat = room.chat;
 
     // Live recording indicator & room summary banner.
-    Row(
+    FlowRow(
         Modifier::empty()
             .fill_max_width()
             .background(palette.surface)
             .rounded_corners(12.0)
             .padding(10.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+        FlowSpec::new()
+            .main_axis_spacing(8.0)
+            .cross_axis_spacing(6.0),
         move || {
             let count_text = format!(
                 "{} {}",
@@ -353,38 +353,33 @@ fn ActiveRoomBody(
                     "participants"
                 }
             );
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    Text(
-                        count_text.clone(),
-                        Modifier::empty().test_tag("group-call-count"),
-                        text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                    );
-                    if room.record_start_date.is_some() {
-                        Text(
-                            if room.record_video_active {
-                                "● REC VIDEO"
-                            } else {
-                                "● REC AUDIO"
-                            },
-                            Modifier::empty().test_tag("group-call-recording-badge"),
-                            text_style(11.5, FontWeight::BOLD, palette.danger_red),
-                        );
-                    }
-                },
+            Text(
+                count_text,
+                Modifier::empty().test_tag("group-call-count"),
+                text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
             );
-            PillButtonEnabled(
-                "Refresh".to_owned(),
-                palette.surface_elevated,
-                palette.accent_text,
-                !busy,
-                Modifier::empty().test_tag("group-call-refresh"),
-                move || vm.get().on_reload_room(chat, call_ref),
-            );
+            if room.record_start_date.is_some() {
+                Text(
+                    if room.record_video_active {
+                        "● REC VIDEO"
+                    } else {
+                        "● REC AUDIO"
+                    },
+                    Modifier::empty().test_tag("group-call-recording-badge"),
+                    text_style(11.5, FontWeight::BOLD, palette.danger_red),
+                );
+            }
+            // Reloading the room replaces its stream and discards the current player.
+            if !watching {
+                PillButtonEnabled(
+                    "Refresh".to_owned(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    !busy,
+                    Modifier::empty().test_tag("group-call-refresh"),
+                    move || vm.get().on_reload_room(chat, call_ref),
+                );
+            }
         },
     );
 

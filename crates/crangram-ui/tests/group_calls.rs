@@ -419,6 +419,7 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
     robot
         .find_by_tag("group-call-playback-status")
         .assert_exists();
+    assert!(!robot.find_by_tag("group-call-refresh").exists());
     assert!(robot.find_by_tag("group-call-stop").click());
     robot.wait_for_motion();
     assert!(
@@ -464,4 +465,31 @@ fn a_pending_broadcast_part_retries_once_after_the_protocol_delay() {
     scheduler.advance_time_by(BroadcastRetry::DELAY);
     scheduler.run_current();
     assert_eq!(&*commands.borrow(), &[13]);
+}
+
+#[test]
+fn compact_room_wraps_refresh_below_the_recording_label_with_large_type() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(broadcast(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 640);
+    robot.shell_mut().set_font_scale(1.3);
+    robot.wait_for_motion();
+    let badge = robot
+        .find_by_tag("group-call-recording-badge")
+        .bounds()
+        .expect("indicator");
+    let refresh = robot
+        .find_by_tag("group-call-refresh")
+        .bounds()
+        .expect("refresh");
+    assert!(
+        refresh.y >= badge.y + badge.height,
+        "{refresh:?} and {badge:?}"
+    );
+    assert!(robot.find_by_tag("group-call-refresh").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(
+        |cmd| matches!(cmd, ClientCommand::LoadGroupCall { call_ref, .. } if call_ref.id == 808_001)
+    ));
 }
