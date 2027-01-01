@@ -94,10 +94,15 @@ pub(super) fn write_sync<K>(
     }
     let count = u32::try_from(count)
         .map_err(|_| ClientError::InvalidState("draft state count overflow"))?;
-    let sources = states
+    let sources = if states
         .values()
-        .any(|s| matches!(s.reply, Some(DraftReply::External(_))));
-    out.extend_from_slice(if sources {
+        .any(|s| matches!(s.reply, Some(DraftReply::External(_))))
+    {
+        ReplyFormat::Sources
+    } else {
+        ReplyFormat::Local
+    };
+    out.extend_from_slice(if sources == ReplyFormat::Sources {
         &SOURCES_MAGIC
     } else {
         &REPLIES_MAGIC
@@ -113,22 +118,7 @@ pub(super) fn write_sync<K>(
         }
         out.push(u8::from(state.reply.is_some()));
         if let Some(reply) = &state.reply {
-            if sources {
-                out.push(u8::from(reply.source().is_some()));
-                if let Some(source) = reply.source() {
-                    super::outbox::write_peer(out, source)?;
-                }
-            }
-            out.extend_from_slice(&reply.id().to_le_bytes());
-            out.push(u8::from(reply.quote().is_some()));
-            if let Some(quote) = reply.quote() {
-                if quote.text().len() > MAX_STORED_BYTES || quote.spans().len() > MAX_STORED_ITEMS {
-                    return Err(ClientError::InvalidState("draft quote exceeds limit"));
-                }
-                out.extend_from_slice(&quote.offset().to_le_bytes());
-                write_string(out, quote.text());
-                write_entities(out, quote.spans());
-            }
+            write_reply(out, reply, sources)?;
         }
     }
     Ok(())
@@ -142,9 +132,9 @@ pub(super) fn read_sync<K: Eq + Hash>(
         return Ok(HashMap::new());
     }
     let (replies, sources) = match r.fixed::<4>()? {
-        SYNC_MAGIC => (false, false),
-        REPLIES_MAGIC => (true, false),
-        SOURCES_MAGIC => (true, true),
+        SYNC_MAGIC => (false, ReplyFormat::Local),
+        REPLIES_MAGIC => (true, ReplyFormat::Local),
+        SOURCES_MAGIC => (true, ReplyFormat::Sources),
         _ => return Err(ClientError::InvalidState("invalid draft state record")),
     };
     let count = usize::try_from(r.u32()?)
@@ -171,8 +161,41 @@ pub(super) fn read_sync<K: Eq + Hash>(
     Ok(states)
 }
 
-fn read_reply(r: &mut SliceReader<'_>, sources: bool) -> Result<DraftReply, ClientError> {
-    let source = (sources && r.bool_u8()?)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReplyFormat {
+    Local,
+    Sources,
+}
+
+pub(super) fn write_reply(
+    out: &mut Vec<u8>,
+    reply: &DraftReply,
+    sources: ReplyFormat,
+) -> Result<(), ClientError> {
+    if sources == ReplyFormat::Sources {
+        out.push(u8::from(reply.source().is_some()));
+        if let Some(source) = reply.source() {
+            super::outbox::write_peer(out, source)?;
+        }
+    }
+    out.extend_from_slice(&reply.id().to_le_bytes());
+    out.push(u8::from(reply.quote().is_some()));
+    if let Some(quote) = reply.quote() {
+        if quote.text().len() > MAX_STORED_BYTES || quote.spans().len() > MAX_STORED_ITEMS {
+            return Err(ClientError::InvalidState("draft quote exceeds limit"));
+        }
+        out.extend_from_slice(&quote.offset().to_le_bytes());
+        write_string(out, quote.text());
+        write_entities(out, quote.spans());
+    }
+    Ok(())
+}
+
+pub(super) fn read_reply(
+    r: &mut SliceReader<'_>,
+    sources: ReplyFormat,
+) -> Result<DraftReply, ClientError> {
+    let source = (sources == ReplyFormat::Sources && r.bool_u8()?)
         .then(|| super::outbox::peer(r))
         .transpose()?;
     let message_id = r.i64()?;

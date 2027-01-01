@@ -37,6 +37,7 @@ enum OutgoingState {
         delivery: SendDeliveryMode,
         digest: Option<[u8; 32]>,
         checkpointed: bool,
+        original: Option<Box<storage::outbox::document::Original>>,
     },
     Submitted(Box<Submission>),
 }
@@ -78,7 +79,23 @@ impl PendingOutgoing {
                 delivery,
                 digest: cached.map(crangram_crypto::sha256),
                 checkpointed: false,
+                original: None,
             },
+        }
+    }
+
+    pub(super) fn remember_source(&mut self, name: &str, mime: &str, size: i64) {
+        if let OutgoingState::Uploading {
+            original,
+            digest: Some(_),
+            ..
+        } = &mut self.state
+        {
+            *original = Some(Box::new(storage::outbox::document::Original {
+                name: name.to_owned(),
+                mime: mime.to_owned(),
+                size,
+            }));
         }
     }
 
@@ -142,6 +159,7 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
         delivery,
         digest,
         checkpointed,
+        ref original,
     } = pending.state
     else {
         return;
@@ -173,6 +191,7 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
                 .map_or(&[], Vec::as_slice),
             &request,
             digest,
+            original.as_deref(),
         );
         let persisted = saved.unwrap_or_else(|err| {
             log::warn!("failed to save pending document: {err}");
@@ -214,17 +233,22 @@ pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> O
     if pending.is_upload() {
         let chat = pending.chat;
         let digest = pending.upload_digest();
-        storage::confirm_upload(&mut c.cached_media_keys, chat, random_id, real_id, digest);
+        let bytes =
+            storage::confirm_upload(&mut c.cached_media_keys, chat, random_id, real_id, digest);
         if digest.is_some()
             && let Some(row) = c.messages.get_mut(&chat.stable_key()).and_then(|rows| {
                 rows.iter_mut()
                     .find(|row| row.id == random_id && row.outgoing)
             })
-            && let Some(crate::MessageAttachment::Document { downloaded, .. }) = &mut row.attachment
+            && let Some(attachment) = row.attachment.as_mut()
         {
-            *downloaded = c.cached_media_keys.contains(&storage::media_blob_key(
+            let downloaded = c.cached_media_keys.contains(&storage::media_blob_key(
                 &storage::message_media_cache_key(chat, real_id),
             ));
+            if let Some(flag) = attachment.local_upload_downloaded_mut() {
+                *flag = downloaded;
+            }
+            document::confirmed(attachment, &row.text, pending.retry(), bytes);
         }
         if let Some(Submission::Upload(request, _)) = pending.retry()
             && let Some(id) = request.effect
@@ -377,6 +401,7 @@ pub(super) fn recover(
             },
             digest: Some(file.digest),
             checkpointed: true,
+            original: None,
         };
         if let Some(pending) = c.pending_random_ids.get_mut(&random_id) {
             pending.state = state;

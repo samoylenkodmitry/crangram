@@ -527,7 +527,7 @@ fn interrupted_reply() -> (SignedIn, Arc<AtomicUsize>, i64) {
     (app, sent, random_id)
 }
 
-fn restart(app: &mut SignedIn) {
+pub(super) fn restart(app: &mut SignedIn) {
     app.client = TelegramClient::new();
     assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
     app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));

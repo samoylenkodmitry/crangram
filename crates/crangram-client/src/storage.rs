@@ -1761,13 +1761,13 @@ pub(crate) fn confirm_upload(
     local: i64,
     server: i64,
     digest: Option<&[u8; 32]>,
-) {
+) -> Option<Vec<u8>> {
     if local == server {
-        return;
+        return None;
     }
     let original = media_blob_key(&message_media_cache_key(chat, local));
     if digest.is_none() && !keys.contains(&original) {
-        return;
+        return None;
     }
     let confirmed = media_blob_key(&message_media_cache_key(chat, server));
     let store = blob_store();
@@ -1775,21 +1775,23 @@ pub(crate) fn confirm_upload(
         Ok(Some(bytes)) => {
             if digest.is_some_and(|expected| crangram_crypto::sha256(&bytes) != *expected) {
                 discard_upload(keys, chat, local);
-                return;
+                return None;
             }
             if let Err(error) = store.write_cached(STORE_NAMESPACE, &confirmed, &bytes) {
                 log::warn!("failed to cache the confirmed upload: {error}");
-                return;
+                return None;
             }
             record_media_blob_timestamp(&confirmed, cranpose_services::unix_time_ms() / 1000);
             keys.insert(confirmed);
             discard_upload(keys, chat, local);
+            return Some(bytes);
         }
         Ok(None) => {
             keys.remove(&original);
         }
         Err(error) => log::warn!("failed to read the local upload: {error}"),
     }
+    None
 }
 
 pub(crate) fn discard_upload(keys: &mut HashSet<String>, chat: ChatId, local: i64) {

@@ -23,6 +23,7 @@ use crate::{
     media::{NewUpload, UploadPayload},
     model::{ChatId, DirtySlices, SharedBytes},
     rich_text::{encode_entities_with_users, parse_markdown},
+    storage::outbox::album::{Checkpoint, Destination, Stage, Thread},
 };
 
 #[derive(Clone, Copy)]
@@ -37,6 +38,14 @@ impl AlbumRoute {
             Self::Chat(target) => target.chat,
             Self::Discussion(thread) => thread.group_chat(),
         }
+    }
+
+    fn destination(self, c: &TelegramClient) -> Option<Destination> {
+        let route = match self {
+            Self::Chat(target) => Thread::Chat(target.topic_id),
+            Self::Discussion(thread) => Thread::Discussion(thread.root),
+        };
+        Destination::new(&c.session, self.chat(), route)
     }
 
     fn peer(self, c: &TelegramClient) -> Option<enums::InputPeer> {
@@ -77,6 +86,7 @@ pub(crate) struct AlbumComposerStore {
     next_item_id: u64,
     next_batch_id: u64,
     in_flight: Option<InFlightAlbum>,
+    checkpoint: Option<Checkpoint>,
 }
 
 pub(super) fn open_composer(
@@ -119,6 +129,10 @@ fn open(c: &mut TelegramClient, route: AlbumRoute, reply: Option<crate::DraftRep
         // A second open cannot redirect pending photos to another thread.
         return;
     }
+    if restore(c, route) {
+        return;
+    }
+    c.album_store.checkpoint = None;
     c.album_store.route = Some(route);
     c.album_store.state = AlbumComposerState {
         chat: Some(chat),
@@ -126,6 +140,53 @@ fn open(c: &mut TelegramClient, route: AlbumRoute, reply: Option<crate::DraftRep
         ..AlbumComposerState::default()
     };
     c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(super) fn resume(c: &mut TelegramClient, chat: ChatId) {
+    if !chat.is_secret() && c.album_store.state.chat.is_none() {
+        restore(c, AlbumRoute::Chat(DraftTarget::active(c, chat)));
+    }
+}
+
+fn restore(c: &mut TelegramClient, route: AlbumRoute) -> bool {
+    let Some(dest) = route.destination(c) else {
+        return false;
+    };
+    let mut saved = match dest.load() {
+        Ok(Some(saved)) => saved,
+        Ok(None) => return false,
+        Err(err) => {
+            log::warn!("failed to restore album: {err}");
+            c.status_banner = Some("Could not restore the full album. No files were sent.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return false;
+        }
+    };
+    saved.state.chat = Some(route.chat());
+    saved.state.paused = true;
+    saved.state.error =
+        Some(warning(&saved.checkpoint.stage, saved.state.schedule.is_some()).into());
+    let store = &mut c.album_store;
+    for item in &saved.state.items {
+        store.next_item_id = store.next_item_id.max(item.id);
+    }
+    store.state = saved.state;
+    store.raw_bytes = saved.files;
+    store.checkpoint = Some(saved.checkpoint);
+    store.route = Some(route);
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+    true
+}
+
+fn warning(stage: &Stage, scheduled: bool) -> &'static str {
+    match stage {
+        Stage::Paid => "Connection lost. Check this chat before paying again.",
+        Stage::Submitted(_) if scheduled => {
+            "Delivery unconfirmed. Check scheduled messages before retrying."
+        }
+        Stage::Submitted(_) => "Delivery unconfirmed. Check this chat before retrying.",
+        Stage::Uploading => "Upload interrupted. Review the album before sending.",
+    }
 }
 
 pub(super) fn clear_reply(c: &mut TelegramClient, chat: ChatId, reply: &crate::DraftReply) {
@@ -138,7 +199,37 @@ pub(super) fn clear_reply(c: &mut TelegramClient, chat: ChatId, reply: &crate::D
     }
 }
 
-pub(super) fn close_composer(c: &mut TelegramClient) {
+fn discard(c: &mut TelegramClient) {
+    if let Some(dest) = c.album_store.route.and_then(|r| r.destination(c))
+        && c.album_store.checkpoint.is_some()
+        && let Err(err) = dest.discard()
+    {
+        log::warn!("failed to remove local album: {err}");
+        c.status_banner =
+            Some("Could not remove the saved album. Check the chat before retrying.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
+pub(super) enum Close {
+    Keep,
+    Discard,
+}
+
+pub(super) fn close_composer(c: &mut TelegramClient, action: Close) {
+    if c.album_store.state.sending {
+        return;
+    }
+    if matches!(action, Close::Keep) && !c.album_store.state.items.is_empty() {
+        let Some(previous) = &c.album_store.checkpoint else {
+            return;
+        };
+        if !save(c, previous.sender) {
+            return;
+        }
+    } else {
+        discard(c);
+    }
     if c.album_store.state.chat.is_some()
         || !c.album_store.state.items.is_empty()
         || c.album_store.state.error.is_some()
@@ -146,6 +237,7 @@ pub(super) fn close_composer(c: &mut TelegramClient) {
         c.album_store.raw_bytes.clear();
         c.album_store.in_flight = None;
         c.album_store.route = None;
+        c.album_store.checkpoint = None;
         c.album_store.state = AlbumComposerState::default();
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
@@ -432,6 +524,32 @@ fn review(c: &mut TelegramClient, chat: ChatId) {
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
+fn save(c: &mut TelegramClient, sender: Option<ChatId>) -> bool {
+    let Some(dest) = c.album_store.route.and_then(|r| r.destination(c)) else {
+        return false;
+    };
+    let store = &mut c.album_store;
+    match Checkpoint::save(
+        &dest,
+        &store.state,
+        &store.raw_bytes,
+        sender,
+        store.checkpoint.as_ref(),
+    ) {
+        Ok(checkpoint) => {
+            store.checkpoint = Some(checkpoint);
+            true
+        }
+        Err(err) => {
+            log::warn!("failed to save local album: {err}");
+            store.state.error =
+                Some("Could not save the album. Check free space and try again.".into());
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+            false
+        }
+    }
+}
+
 fn prepare(c: &mut TelegramClient, payment: Option<AlbumPayment>) {
     if c.album_store.state.sending {
         return;
@@ -507,6 +625,21 @@ fn prepare(c: &mut TelegramClient, payment: Option<AlbumPayment>) {
             return;
         }
     };
+    let sender = super::send_as::input_peer_for(c, chat)
+        .as_ref()
+        .and_then(|peer| crate::updates::input_peer_to_chat_id(peer, c.session.user_id));
+    if c.album_store
+        .checkpoint
+        .as_ref()
+        .is_some_and(|old| old.sender != sender)
+    {
+        c.album_store.state.error = Some("Select the original sender to retry this album.".into());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    if !save(c, sender) {
+        return;
+    }
     c.album_store.next_batch_id = c.album_store.next_batch_id.wrapping_add(1).max(1);
     let batch_id = c.album_store.next_batch_id;
     let items: Vec<AlbumComposerItem> = c.album_store.state.items.clone();
@@ -817,8 +950,23 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         .items
         .first()
         .is_some_and(|item| item.kind == AlbumMediaKind::Document);
+    let send_as = super::send_as::input_peer_for(c, chat);
+    let previous = c
+        .album_store
+        .checkpoint
+        .as_ref()
+        .and_then(|saved| match &saved.stage {
+            Stage::Submitted(ids) if in_flight.payment.is_none() => Some(ids),
+            _ => None,
+        });
+    let message_id = |index| {
+        previous
+            .and_then(|ids| ids.get(index))
+            .copied()
+            .unwrap_or_else(random_i64)
+    };
     if (allow_paid_stars.is_some() || documents) && in_flight.ordered_item_ids.len() == 1 {
-        send_single(c, batch_id, allow_paid_stars);
+        send_single(c, batch_id, allow_paid_stars, message_id(0));
         return;
     }
     let mut multi_media = Vec::with_capacity(in_flight.ordered_item_ids.len());
@@ -837,7 +985,7 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
             encode_entities_with_users(&parsed.text, &parsed.entities, |uid| c.input_user_for(uid));
         multi_media.push(types::InputSingleMedia {
             media,
-            random_id: random_i64(),
+            random_id: message_id(multi_media.len()),
             message: parsed.text,
             entities: (!tl_entities.is_empty()).then_some(tl_entities),
         });
@@ -854,7 +1002,7 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         reply_to: in_flight.reply_to.clone(),
         multi_media,
         schedule_date: in_flight.schedule.map(crate::ScheduleDate::wire_date),
-        send_as: super::send_as::input_peer_for(c, chat),
+        send_as,
         quick_reply_shortcut: None,
         effect: in_flight.effect_id,
         allow_paid_stars,
@@ -863,11 +1011,12 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         c,
         batch_id,
         &req,
+        req.send_as.as_ref(),
         req.multi_media.iter().map(|item| item.random_id),
     );
 }
 
-fn send_single(c: &mut TelegramClient, batch_id: u64, stars: Option<i64>) {
+fn send_single(c: &mut TelegramClient, batch_id: u64, stars: Option<i64>, random_id: i64) {
     let Some(batch) = &c.album_store.in_flight else {
         return;
     };
@@ -878,7 +1027,6 @@ fn send_single(c: &mut TelegramClient, batch_id: u64, stars: Option<i64>) {
         fail_batch(c, batch_id, "Missing uploaded media.".into());
         return;
     };
-    let random_id = random_i64();
     let caption = batch.captions.get(id).map_or("", String::as_str);
     let Some(mut req) = super::transfers::upload_request(
         c,
@@ -900,23 +1048,52 @@ fn send_single(c: &mut TelegramClient, batch_id: u64, stars: Option<i64>) {
     req.effect = batch.effect_id;
     req.schedule_date = batch.schedule.map(crate::ScheduleDate::wire_date);
     req.allow_paid_stars = stars;
-    submit(c, batch_id, &req, [random_id]);
+    submit(c, batch_id, &req, req.send_as.as_ref(), [random_id]);
 }
 
 fn submit(
     c: &mut TelegramClient,
     batch_id: u64,
     req: &impl crangram_tl::TlFunction,
+    sender: Option<&enums::InputPeer>,
     ids: impl IntoIterator<Item = i64>,
 ) {
+    let Some(dest) = c.album_store.route.and_then(|r| r.destination(c)) else {
+        return;
+    };
     let Some(batch) = &mut c.album_store.in_flight else {
         return;
     };
-    if batch.payment.is_some() {
-        if !batch.sent_ids.is_empty() {
-            return;
-        }
-        batch.sent_ids.extend(ids);
+    if !batch.sent_ids.is_empty() {
+        return;
+    }
+    batch.sent_ids.extend(ids);
+    let Some(saved) = &mut c.album_store.checkpoint else {
+        return;
+    };
+    if saved.sender
+        != sender.and_then(|peer| crate::updates::input_peer_to_chat_id(peer, c.session.user_id))
+    {
+        fail_batch(
+            c,
+            batch_id,
+            "Select the original sender to retry this album.".into(),
+        );
+        return;
+    }
+    saved.stage = if batch.payment.is_some() {
+        Stage::Paid
+    } else {
+        Stage::Submitted(batch.sent_ids.clone())
+    };
+    if let Err(err) = saved.commit(&dest) {
+        log::warn!("failed to save album delivery state: {err}");
+        fail_batch(
+            c,
+            batch_id,
+            "Could not save the album. Check free space and try again.".into(),
+        );
+        return;
     }
     if let Err(reason) = super::tracked_rpc(
         &mut c.link,
@@ -986,7 +1163,8 @@ pub(super) fn on_send_album_result(
         return;
     };
     let count = batch.ordered_item_ids.len();
-    let status = if batch.payment.is_some() && batch.schedule.is_none() {
+    let status = if batch.schedule.is_none() {
+        let paid = batch.payment.is_some();
         let result = enums::Updates::from_bytes(body).ok();
         let confirmed = result
             .as_ref()
@@ -1003,11 +1181,15 @@ pub(super) fn on_send_album_result(
             );
             return;
         }
-        if c.active_chat == Some(chat) {
-            sync::fetch_history(c, chat, 0);
+        if paid {
+            if c.active_chat == Some(chat) {
+                sync::fetch_history(c, chat, 0);
+            }
+            format!("Media sent ({count}).")
+        } else {
+            format!("Album sent ({count} items).")
         }
-        format!("Media sent ({count}).")
-    } else if batch.schedule.is_some() {
+    } else {
         let updates = enums::Updates::from_bytes(body).ok();
         let receipt = updates
             .as_ref()
@@ -1026,12 +1208,11 @@ pub(super) fn on_send_album_result(
         c.status_banner = Some(message.clone());
         c.mark_dirty_slices(DirtySlices::BANNER);
         message
-    } else {
-        sync::handle_updates_bytes(c, body, now_ms);
-        format!("Album sent ({count} items).")
     };
     c.album_store.in_flight = None;
     c.album_store.raw_bytes.clear();
+    discard(c);
+    c.album_store.checkpoint = None;
     c.album_store.route = None;
     c.album_store.state = AlbumComposerState {
         status_message: Some(status),
@@ -1069,20 +1250,22 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     if c.album_store.state.payment.take().is_some() {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
-    let uncertain = c
-        .album_store
-        .in_flight
-        .as_ref()
-        .is_some_and(|b| !b.sent_ids.is_empty());
-    if c.album_store.in_flight.take().is_some() || c.album_store.state.sending {
-        c.album_store.state.sending = false;
-        c.album_store.state.uploaded_count = 0;
-        c.album_store.state.total_count = 0;
-        c.album_store.state.error = Some(if uncertain {
-            "Connection lost. Check this chat before paying again.".into()
-        } else {
-            "Connection lost while uploading album. Tap Send to retry.".into()
-        });
+    let batch = c.album_store.in_flight.take();
+    if batch.is_some() || c.album_store.state.sending {
+        let state = &mut c.album_store.state;
+        state.sending = false;
+        state.uploaded_count = 0;
+        state.total_count = 0;
+        state.paused = c.album_store.checkpoint.is_some();
+        state.error = Some(
+            match c.album_store.checkpoint.as_ref().map(|saved| &saved.stage) {
+                Some(Stage::Uploading) | None => {
+                    "Connection lost while uploading album. Tap Send to retry."
+                }
+                Some(stage) => warning(stage, state.schedule.is_some()),
+            }
+            .into(),
+        );
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
@@ -1101,6 +1284,7 @@ fn fail_batch(c: &mut TelegramClient, batch_id: u64, msg: String) {
         c.album_store.state.sending = false;
         c.album_store.state.uploaded_count = 0;
         c.album_store.state.total_count = 0;
+        c.album_store.state.paused = c.album_store.checkpoint.is_some();
         c.album_store.state.error = Some(msg);
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }

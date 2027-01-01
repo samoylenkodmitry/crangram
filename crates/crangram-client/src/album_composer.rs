@@ -161,6 +161,8 @@ impl AlbumPayment {
 pub struct AlbumComposerState {
     /// Destination chat while the album composer is open, or `None` when closed.
     pub chat: Option<ChatId>,
+    /// An interrupted send can be kept for later or explicitly discarded.
+    pub paused: bool,
     /// Confirmation required before the first upload. No Stars have been authorized yet.
     pub payment: Option<AlbumPayment>,
     /// Ordered album items (at most [`MAX_ALBUM_ITEMS`]).

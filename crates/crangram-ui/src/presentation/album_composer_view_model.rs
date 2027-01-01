@@ -93,7 +93,11 @@ impl AlbumComposerViewModel {
             .dispatch(ClientCommand::CancelAlbumPayment(id));
     }
 
-    pub(crate) fn on_close(&self) {
-        self.telegram.dispatch(ClientCommand::CloseAlbumComposer);
+    pub(crate) fn on_dismiss(&self, keep: bool) {
+        self.telegram.dispatch(if keep {
+            ClientCommand::KeepAlbumForLater
+        } else {
+            ClientCommand::CloseAlbumComposer
+        });
     }
 }

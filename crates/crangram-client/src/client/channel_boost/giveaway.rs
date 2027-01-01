@@ -10,8 +10,8 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, active, show, tracked_rpc};
 use crate::{
-    BoostStep, ChatId, GiveawayAction, GiveawayPrize, GiveawayReview, GiveawayStep,
-    PrepaidGiveaway, schedule_now,
+    BoostStep, ChatId, GiveawayAction, GiveawayChannel, GiveawayOptions, GiveawayPrize,
+    GiveawayReview, GiveawayStep, GiveawayTerms, PrepaidGiveaway, schedule_now,
 };
 
 pub(crate) struct Request {
@@ -93,13 +93,26 @@ pub(super) fn dispatch(c: &mut TelegramClient, revision: i64, action: GiveawayAc
                 Kind::Limit(prize),
             );
         }
-        (BoostStep::Giveaway(GiveawayStep::Setup(prize, limit)), GiveawayAction::Review(terms)) => {
+        (
+            BoostStep::Giveaway(GiveawayStep::Setup(prize, options)),
+            GiveawayAction::Review(terms),
+        ) => {
             let delay = i64::from(terms.until) - schedule_now();
-            if !(1..=i64::from(*limit)).contains(&delay) {
+            if !(1..=i64::from(options.period)).contains(&delay) {
                 show(
                     c,
                     channel,
                     BoostStep::Failed("Choose a future date within the giveaway period.".into()),
+                );
+                return;
+            }
+            if !valid_terms(options, &terms) {
+                show(
+                    c,
+                    channel,
+                    BoostStep::Failed(
+                        "Check the required channels, countries and extra prize.".into(),
+                    ),
                 );
                 return;
             }
@@ -114,7 +127,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, revision: i64, action: GiveawayAc
             );
         }
         (BoostStep::Giveaway(GiveawayStep::Review(review)), GiveawayAction::Launch) => {
-            status(c, channel, Some(*review));
+            status(c, channel, Some(review.clone()));
         }
         _ => {}
     }
@@ -148,7 +161,45 @@ fn list(body: &[u8]) -> Option<Vec<PrepaidGiveaway>> {
     Some(prizes)
 }
 
-fn period(body: &[u8]) -> Option<u32> {
+fn required_channel(c: &TelegramClient, host: ChatId, id: i64) -> Option<GiveawayChannel> {
+    let chat = c.chats.get(&id)?;
+    if host == ChatId::Channel(id)
+        || !chat.is_channel
+        || chat.is_monoforum
+        || chat.left
+        || chat.history_forbidden
+        || (!chat.is_broadcast && !chat.is_megagroup)
+        || chat.access_hash == 0
+        || chat.title.trim().is_empty()
+    {
+        return None;
+    }
+    let username = chat.username.as_ref().filter(|s| !s.trim().is_empty())?;
+    Some(GiveawayChannel {
+        id,
+        title: chat.title.clone(),
+        username: username.clone(),
+    })
+}
+
+fn valid_terms(options: &GiveawayOptions, terms: &GiveawayTerms) -> bool {
+    let countries = &terms.countries;
+    let channels = &terms.channels;
+    countries.len() <= options.countries as usize
+        && countries.iter().enumerate().all(|(i, code)| {
+            !countries[..i].contains(code)
+                && crate::COUNTRIES.iter().any(|country| country.iso == code)
+        })
+        && channels
+            .iter()
+            .enumerate()
+            .all(|(i, ch)| options.channels.contains(ch) && !channels[..i].contains(ch))
+        && terms.prize_description.as_deref().is_none_or(|text| {
+            !text.is_empty() && text.trim() == text && !text.contains(char::is_control)
+        })
+}
+
+fn options(c: &TelegramClient, host: ChatId, body: &[u8]) -> Option<GiveawayOptions> {
     let types::help::AppConfig {
         config: enums::JsonValue::JsonObject(object),
         ..
@@ -156,7 +207,21 @@ fn period(body: &[u8]) -> Option<u32> {
     else {
         return None;
     };
-    crate::account_limits::quota(&object.value, "giveaway_period_max").filter(|n| *n > 0)
+    let period =
+        crate::account_limits::quota(&object.value, "giveaway_period_max").filter(|n| *n > 0)?;
+    let countries =
+        crate::account_limits::quota(&object.value, "giveaway_countries_max").unwrap_or_default();
+    let mut channels: Vec<_> = c
+        .chats
+        .keys()
+        .filter_map(|&id| required_channel(c, host, id))
+        .collect();
+    channels.sort_unstable_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
+    Some(GiveawayOptions {
+        period,
+        countries,
+        channels,
+    })
 }
 
 pub(crate) fn failed(c: &mut TelegramClient, req: Request, reason: String) {
@@ -167,7 +232,7 @@ pub(crate) fn failed(c: &mut TelegramClient, req: Request, reason: String) {
 
 pub(crate) fn received(c: &mut TelegramClient, req: Request, body: &[u8], now_ms: u64) {
     // The update belongs to the account even if the owner closed the profile after launch.
-    let published = if let Kind::Publish(review) = req.kind
+    let published = if let Kind::Publish(review) = &req.kind
         && let Ok(updates) = enums::Updates::from_bytes(body)
     {
         let matched = active(c, req.revision)
@@ -191,13 +256,14 @@ pub(crate) fn received(c: &mut TelegramClient, req: Request, body: &[u8], now_ms
     }
     let step = match req.kind {
         Kind::List => list(body).map(GiveawayStep::Choose),
-        Kind::Limit(prize) => period(body).map(|max| GiveawayStep::Setup(prize, max)),
+        Kind::Limit(prize) => {
+            options(c, channel, body).map(|limits| GiveawayStep::Setup(prize, limits))
+        }
         Kind::Verify(review) => {
             if i64::from(review.terms.until) > schedule_now()
                 && list(body).is_some_and(|entries| entries.contains(&review.prepaid))
-                && let Some(peer) = c.input_peer_for(channel)
+                && let Some(rpc) = launch(c, channel, &review)
             {
-                let rpc = launch(review, peer);
                 request(c, channel, &rpc, Kind::Publish(review));
                 return;
             }
@@ -205,7 +271,7 @@ pub(crate) fn received(c: &mut TelegramClient, req: Request, body: &[u8], now_ms
                 c,
                 channel,
                 BoostStep::Failed(
-                    "The prize or end time changed. Check available giveaways.".into(),
+                    "The prize, audience or end time changed. Check available giveaways.".into(),
                 ),
             );
             return;
@@ -235,9 +301,24 @@ pub(crate) fn received(c: &mut TelegramClient, req: Request, body: &[u8], now_ms
     );
 }
 
-fn launch(review: GiveawayReview, peer: enums::InputPeer) -> payments::LaunchPrepaidGiveaway {
+fn launch(
+    c: &TelegramClient,
+    host: ChatId,
+    review: &GiveawayReview,
+) -> Option<payments::LaunchPrepaidGiveaway> {
     use enums::InputStorePaymentPurpose as Purpose;
-    let terms = review.terms;
+    let terms = &review.terms;
+    let peer = c.input_peer_for(host)?;
+    let mut peers = Vec::with_capacity(terms.channels.len());
+    for chat in &terms.channels {
+        if required_channel(c, host, chat.id)?.ne(chat) {
+            return None;
+        }
+        peers.push(c.input_peer_for(ChatId::Channel(chat.id))?);
+    }
+    let additional_peers = (!peers.is_empty()).then_some(peers);
+    let countries_iso2 = (!terms.countries.is_empty()).then(|| terms.countries.clone());
+    let prize_description = terms.prize_description.clone();
     let boost_peer = peer.clone();
     let random_id = super::random_i64();
     // A prepaid launch identifies the existing prize. It carries no currency or new charge.
@@ -247,9 +328,9 @@ fn launch(review: GiveawayReview, peer: enums::InputPeer) -> payments::LaunchPre
                 only_new_subscribers: terms.new_members_only,
                 winners_are_visible: terms.show_winners,
                 boost_peer,
-                additional_peers: None,
-                countries_iso2: None,
-                prize_description: None,
+                additional_peers,
+                countries_iso2,
+                prize_description,
                 random_id,
                 until_date: terms.until,
                 currency: String::new(),
@@ -262,9 +343,9 @@ fn launch(review: GiveawayReview, peer: enums::InputPeer) -> payments::LaunchPre
                 winners_are_visible: terms.show_winners,
                 stars,
                 boost_peer,
-                additional_peers: None,
-                countries_iso2: None,
-                prize_description: None,
+                additional_peers,
+                countries_iso2,
+                prize_description,
                 random_id,
                 until_date: terms.until,
                 currency: String::new(),
@@ -273,14 +354,14 @@ fn launch(review: GiveawayReview, peer: enums::InputPeer) -> payments::LaunchPre
             },
         )),
     };
-    payments::LaunchPrepaidGiveaway {
+    Some(payments::LaunchPrepaidGiveaway {
         peer,
         giveaway_id: review.prepaid.id,
         purpose,
-    }
+    })
 }
 
-fn matches_post(channel: ChatId, review: GiveawayReview, updates: &enums::Updates) -> bool {
+fn matches_post(channel: ChatId, review: &GiveawayReview, updates: &enums::Updates) -> bool {
     let ChatId::Channel(id) = channel else {
         return false;
     };
@@ -296,13 +377,27 @@ fn matches_post(channel: ChatId, review: GiveawayReview, updates: &enums::Update
             return false;
         };
         receipt == crate::scheduled::ScheduleReceipt::Sent
-            && prize.channels == [id]
+            && prize.channels.first() == Some(&id)
+            && prize.channels.len() == 1 + review.terms.channels.len()
+            && review
+                .terms
+                .channels
+                .iter()
+                .all(|ch| prize.channels[1..].contains(&ch.id))
             && prize.quantity == review.prepaid.quantity
             && prize.months == months
             && prize.stars == stars
             && prize.until_date == review.terms.until
             && prize.only_new_subscribers == review.terms.new_members_only
             && prize.winners_are_visible == review.terms.show_winners
-            && prize.countries_iso2.as_ref().is_none_or(Vec::is_empty)
+            && prize.prize_description == review.terms.prize_description
+            && prize.countries_iso2.as_deref().unwrap_or_default().len()
+                == review.terms.countries.len()
+            && review.terms.countries.iter().all(|code| {
+                prize
+                    .countries_iso2
+                    .as_ref()
+                    .is_some_and(|codes| codes.contains(code))
+            })
     })
 }

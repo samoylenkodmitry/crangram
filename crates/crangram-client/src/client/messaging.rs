@@ -762,7 +762,9 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
         }
     };
     let data = match attachment {
-        MessageAttachment::Document { .. } if local.is_some() => Ok(local.map(SharedBytes::from)),
+        MessageAttachment::Document { .. } | MessageAttachment::Video { .. } if local.is_some() => {
+            Ok(local.map(SharedBytes::from))
+        }
         // A gallery photo has already resolved the original variant. An older
         // message-only cache entry can be a smaller preview or a replaced photo.
         MessageAttachment::Photo { .. } | MessageAttachment::LivePhoto { .. } => {

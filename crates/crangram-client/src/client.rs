@@ -52,6 +52,7 @@ mod ai_assist;
 mod album_composer;
 mod bot_chat;
 mod bot_management;
+mod broadcast;
 mod business_address;
 mod business_bots;
 mod business_hours;
@@ -1355,7 +1356,7 @@ pub(crate) enum PendingRpc {
         action: crate::ScheduledReminderAction,
     },
     GetGroupCallStreamChannels {
-        call_id: i64,
+        id: u64,
     },
     SendGroupCallMessage {
         call_id: i64,
@@ -1735,6 +1736,7 @@ pub struct TelegramClient {
     pub(crate) chat_group_calls: HashMap<i64, crate::GroupCallRef>,
     pub(crate) group_call: crate::GroupCallState,
     pub(crate) group_call_seq: u64,
+    broadcast: broadcast::Discovery,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) next_call_ui_id: u64,
@@ -2218,6 +2220,7 @@ impl TelegramClient {
             chat_group_calls: HashMap::new(),
             group_call: crate::GroupCallState::default(),
             group_call_seq: 0,
+            broadcast: broadcast::Discovery::default(),
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
             next_call_ui_id: 1,
@@ -3148,7 +3151,7 @@ impl TelegramClient {
                 group_calls::handle_toggle_scheduled_reminder(self, action);
             }
             ClientCommand::LoadGroupCallStreamChannels => {
-                group_calls::handle_load_stream_channels(self);
+                broadcast::refresh(self);
             }
             ClientCommand::SeekGroupCallReplay(ts) => {
                 group_calls::handle_seek_replay(self, ts);
@@ -4629,7 +4632,10 @@ impl TelegramClient {
                 album_composer::clear_reply(self, chat, &reply);
             }
             ClientCommand::CloseAlbumComposer => {
-                album_composer::close_composer(self);
+                album_composer::close_composer(self, album_composer::Close::Discard);
+            }
+            ClientCommand::KeepAlbumForLater => {
+                album_composer::close_composer(self, album_composer::Close::Keep);
             }
             ClientCommand::AddAlbumItem {
                 chat,
@@ -6270,8 +6276,8 @@ impl TelegramClient {
                     self, call_id, action, body, now_ms,
                 );
             }
-            PendingRpc::GetGroupCallStreamChannels { call_id } => {
-                group_calls::on_load_stream_channels_result(self, call_id, body);
+            PendingRpc::GetGroupCallStreamChannels { id } => {
+                broadcast::receive(self, id, body);
             }
             PendingRpc::SendGroupCallMessage { call_id } => {
                 group_call_stream::on_send_comment_result(self, call_id, body, now_ms);
@@ -7200,6 +7206,10 @@ impl TelegramClient {
                 call_history::on_save_call_debug_error(self, call_id, &error);
                 return;
             }
+            PendingRpc::GetGroupCallStreamChannels { id } => {
+                broadcast::fail(self, id, format_rpc_error(&error));
+                return;
+            }
             PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {
                 group_calls::on_sequenced_group_call_error(self, seq, &error);
                 return;
@@ -7216,7 +7226,6 @@ impl TelegramClient {
             | PendingRpc::ToggleGroupCallSettings { .. }
             | PendingRpc::StartScheduledGroupCall { .. }
             | PendingRpc::ToggleGroupCallStartSubscription { .. }
-            | PendingRpc::GetGroupCallStreamChannels { .. }
             | PendingRpc::SendGroupCallMessage { .. }
             | PendingRpc::DeleteGroupCallMessages { .. }
             | PendingRpc::GetGroupCallRtmpUrl { .. } => {

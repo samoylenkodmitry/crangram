@@ -45,6 +45,62 @@ fn album() -> crangram_client::AppSnapshot {
 }
 
 #[test]
+fn an_uncertain_album_keeps_the_warning_and_requires_an_explicit_retry() {
+    let mut snap = album();
+    let warning = "Delivery unconfirmed. Check this chat before retrying.";
+    snap.album_composer.error = Some(warning.into());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| {
+        if matches!(cmd, ClientCommand::SendAlbum) {
+            sink.borrow_mut().push(cmd);
+        }
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    robot.find_by_text(warning).assert_exists();
+    let notice = robot
+        .find_by_tag("album-composer-error")
+        .bounds()
+        .expect("warning");
+    let send = robot
+        .find_by_tag("album-composer-send")
+        .bounds()
+        .expect("send");
+    assert!(notice.y >= 0. && notice.y + notice.height <= send.y);
+    assert!(send.y + send.height <= robot.viewport_size().1 as f32);
+    assert!(sent.borrow().is_empty());
+    assert!(robot.find_by_tag("album-composer-send").click());
+    robot.wait_for_motion();
+    assert_eq!(sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_paused_album_can_be_kept_or_discarded_without_sending() {
+    for (tag, keep) in [("album-keep", true), ("album-discard", false)] {
+        let mut snap = album();
+        snap.album_composer.paused = true;
+        snap.album_composer.error =
+            Some("Delivery unconfirmed. Check this chat before retrying.".into());
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&actions);
+        let mut robot = render(snap, move |cmd| match cmd {
+            ClientCommand::SendAlbum => panic!("must not send the restored album"),
+            ClientCommand::KeepAlbumForLater => sink.borrow_mut().push(true),
+            ClientCommand::CloseAlbumComposer => sink.borrow_mut().push(false),
+            _ => {}
+        });
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        robot.find_by_text("Paused album (2)").assert_exists();
+        assert!(actions.borrow().is_empty());
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+        assert_eq!(&*actions.borrow(), &[keep]);
+    }
+}
+
+#[test]
 fn album_composer_dialog_reorders_toggles_options_and_sends() {
     let snap = album();
     let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));

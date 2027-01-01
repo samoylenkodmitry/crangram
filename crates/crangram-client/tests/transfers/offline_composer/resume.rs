@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use crangram_client::{
-    ClientCommand, ConnectionStatus, DeliveryState, MessageRecovery,
+    AttachmentKind, ClientCommand, ConnectionStatus, DeliveryState, MessageRecovery,
     media::UPLOAD_PART_BYTES,
     storage::{load_cached_message_media, message_media_cache_key, save_media},
 };
@@ -219,5 +219,235 @@ fn a_late_receipt_after_two_restarts_prevents_a_stale_retry_from_sending_twice()
             .active_messages
             .iter()
             .all(|m| m.id != id)
+    );
+}
+
+fn send_media(name: &str, mime: &str, kind: AttachmentKind) -> ClientCommand {
+    let mut send = send_document();
+    let ClientCommand::SendAttachment {
+        options,
+        file_name,
+        mime_type,
+        caption,
+        ..
+    } = &mut send
+    else {
+        panic!("upload")
+    };
+    options.kind = kind;
+    *file_name = name.into();
+    *mime_type = mime.into();
+    *caption = "Clip caption".into();
+
+    send
+}
+
+#[test]
+fn an_uploaded_video_or_animation_keeps_its_attributes_after_two_restarts() {
+    check_media("clip.mp4", "video/mp4", AttachmentKind::Media);
+    check_media("motion.gif", "image/gif", AttachmentKind::Media);
+}
+
+#[test]
+fn a_photo_keeps_its_caption_and_upload_mode_across_two_restarts() {
+    check_media("trip.jpg", "image/jpeg", AttachmentKind::Media);
+}
+
+#[test]
+fn an_audio_file_keeps_its_name_and_track_attributes_across_two_restarts() {
+    check_media("Artist - Session.m4a", "audio/mp4", AttachmentKind::Media);
+}
+
+#[test]
+fn a_photo_or_track_sent_as_a_file_stays_a_file_after_restart() {
+    check_media("trip.jpg", "image/jpeg", AttachmentKind::File);
+    check_media("track.m4a", "audio/mp4", AttachmentKind::File);
+}
+
+fn assert_sent_as(
+    media: crangram_tl::api::enums::InputMedia,
+    kind: AttachmentKind,
+    name: &str,
+    mime: &str,
+    file: Option<i64>,
+) {
+    use crangram_tl::api::enums::{DocumentAttribute, InputFile, InputMedia};
+    match media {
+        InputMedia::UploadedPhoto(photo) => {
+            assert_eq!(kind, AttachmentKind::Media);
+            assert_eq!(mime, "image/jpeg");
+            assert!(!photo.spoiler && !photo.live_photo && photo.ttl_seconds.is_none());
+            assert!(
+                matches!(photo.file, InputFile::InputFile(f) if f.name == name && Some(f.id) == file)
+            );
+        }
+        InputMedia::UploadedDocument(doc) => {
+            assert!(!doc.spoiler && doc.ttl_seconds.is_none());
+            assert_eq!(doc.force_file, kind == AttachmentKind::File);
+            assert_eq!(doc.mime_type, mime);
+            assert!(
+                matches!(&doc.attributes[0], DocumentAttribute::Filename(f) if f.file_name == name)
+            );
+            if kind == AttachmentKind::File {
+                assert_eq!(doc.attributes.len(), 1);
+                return;
+            }
+            match &doc.attributes[1] {
+                DocumentAttribute::Animated(_) => assert_eq!(mime, "image/gif"),
+                DocumentAttribute::Video(v) => {
+                    assert!(mime == "video/mp4" && v.supports_streaming && !v.round_message);
+                }
+                DocumentAttribute::Audio(audio) => {
+                    assert_eq!(mime, "audio/mp4");
+                    assert!(!audio.voice && audio.waveform.is_none());
+                }
+                _ => panic!("missing media attributes"),
+            }
+        }
+        _ => panic!("unexpected media"),
+    }
+}
+
+fn check_media(name: &'static str, mime: &'static str, kind: AttachmentKind) {
+    use crangram_client::MessageAttachment;
+    let mut order = [0, 1, 1].into_iter();
+    let mut file = None;
+    let mut sent = None;
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(part) = SaveFilePart::from_bytes(query) {
+            assert_eq!(part.file_id, *file.get_or_insert(part.file_id));
+            assert_eq!(order.next(), Some(part.file_part));
+            return if order.len() == 1 {
+                Reply::Disconnect
+            } else {
+                Reply::Result(true.to_bytes())
+            };
+        }
+        if let Ok(request) = SendMedia::from_bytes(query) {
+            assert_eq!(request.message, "Clip caption");
+            assert_sent_as(request.media, kind, name, mime, file);
+            if let Some(original) = &sent {
+                assert_eq!(original, query);
+                return accepted();
+            }
+            sent = Some(query.to_vec());
+            return Reply::Disconnect;
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(send_media(name, mime, kind));
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    let id = app.client.snapshot_ref().active_messages[0].id;
+    for stage in [DeliveryState::UploadPaused, DeliveryState::Unconfirmed] {
+        restart(&mut app);
+        let view = app.client.snapshot_ref();
+        let row = view
+            .active_messages
+            .iter()
+            .find(|row| row.id == id)
+            .expect("the upload survives restart");
+        assert_eq!(row.delivery, stage);
+        match row.attachment.as_ref().expect("attachment") {
+            MessageAttachment::Video {
+                is_gif,
+                downloaded: true,
+                file_name,
+                ..
+            } => {
+                assert_eq!(*is_gif, mime == "image/gif");
+                assert_eq!(file_name, name);
+            }
+            MessageAttachment::Document {
+                file_name,
+                mime_type,
+                downloaded: true,
+                ..
+            } => {
+                assert!(matches!(mime, "image/jpeg" | "audio/mp4"));
+                assert_eq!(file_name, name);
+                assert_eq!(mime_type, mime);
+            }
+            _ => panic!("a pending upload needs the original file"),
+        }
+        app.client.dispatch(recover(id, MessageRecovery::Retry));
+        if stage == DeliveryState::UploadPaused {
+            assert!(
+                app.tick_until(|c| matches!(
+                    c.snapshot_ref().connection,
+                    ConnectionStatus::Error(_)
+                ))
+            );
+        }
+    }
+    assert_eq!(finished(&mut app), DeliveryState::Sent);
+    match &app.client.snapshot_ref().active_messages[0].attachment {
+        Some(MessageAttachment::Document {
+            file_name,
+            downloaded: true,
+            ..
+        }) => {
+            assert_eq!(kind, AttachmentKind::File);
+            assert_eq!(file_name, name);
+        }
+        Some(MessageAttachment::Photo {
+            bytes: Some(bytes), ..
+        }) => {
+            assert_eq!(kind, AttachmentKind::Media);
+            assert_eq!(mime, "image/jpeg");
+            assert_eq!(bytes.len(), UPLOAD_PART_BYTES + 1);
+        }
+        Some(MessageAttachment::Audio {
+            mime_type,
+            downloaded: true,
+            ..
+        }) => {
+            assert_eq!(kind, AttachmentKind::Media);
+            assert_eq!(mime_type, mime);
+        }
+        Some(MessageAttachment::Video { .. }) => assert!(matches!(mime, "image/gif" | "video/mp4")),
+        _ => panic!("the receipt must restore the media bubble"),
+    }
+}
+
+#[test]
+fn a_replaced_video_is_unavailable_for_resume_or_export() {
+    let mut interrupted = false;
+    let mut app = SignedIn::new(move |query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            assert!(!interrupted);
+            interrupted = true;
+            return Reply::Disconnect;
+        }
+        assert!(SendMedia::from_bytes(query).is_err());
+        Reply::Silence
+    });
+    app.client
+        .dispatch(send_media("clip.mp4", "video/mp4", AttachmentKind::Media));
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    let id = app.client.snapshot_ref().active_messages[0].id;
+    restart(&mut app);
+    assert!(app.client.snapshot_ref().active_messages[0].can_save_attachment());
+    save_media(
+        &message_media_cache_key(CHAT, id),
+        &vec![b'y'; UPLOAD_PART_BYTES + 1],
+    )
+    .expect("replaced clip");
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: id,
+    });
+    app.client.tick();
+    let view = app.client.snapshot_ref();
+    assert!(view.pending_export.is_none());
+    assert!(!view.active_messages[0].can_save_attachment());
+    assert_eq!(
+        view.status_banner.as_deref(),
+        Some("The original file has changed. Attach it again.")
+    );
+    app.client.dispatch(recover(id, MessageRecovery::Retry));
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().active_messages[0].delivery,
+        DeliveryState::UploadPaused
     );
 }

@@ -922,6 +922,50 @@ impl DownloadJob {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum UploadKind {
+    Document(crate::AttachmentKind),
+    Photo,
+}
+
+pub(crate) struct ResumableUpload<'a> {
+    pub(crate) chat: &'a ChatId,
+    pub(crate) random_id: &'a i64,
+    pub(crate) reply_to: &'a Option<enums::InputReplyTo>,
+    pub(crate) kind: UploadKind,
+}
+
+impl UploadPayload {
+    // A checkpoint and its resumed queue entry must accept the same cloud media.
+    pub(crate) fn resumable(&self) -> Option<ResumableUpload<'_>> {
+        let (chat, random_id, reply_to, kind) = match self {
+            Self::CloudDocument {
+                chat,
+                random_id,
+                reply_to,
+                kind,
+                ttl_seconds: None,
+                is_round_video: false,
+                ..
+            } => (chat, random_id, reply_to, UploadKind::Document(*kind)),
+            Self::CloudPhoto {
+                chat,
+                random_id,
+                reply_to,
+                ttl_seconds: None,
+                ..
+            } => (chat, random_id, reply_to, UploadKind::Photo),
+            _ => return None,
+        };
+        (!chat.is_secret()).then_some(ResumableUpload {
+            chat,
+            random_id,
+            reply_to,
+            kind,
+        })
+    }
+}
+
 /// The server has acknowledged exactly the parts before this position.
 #[derive(Clone, Copy)]
 pub(crate) struct UploadPosition {
@@ -1184,18 +1228,8 @@ impl MediaQueue {
 
         let total_parts = upload_part_count(&data);
         let (file_id, acknowledged) = if let Some(position) = resume {
-            if !matches!(
-                payload,
-                UploadPayload::CloudDocument {
-                    ttl_seconds: None,
-                    is_round_video: false,
-                    ..
-                }
-            ) || !(0..total_parts).contains(&position.acknowledged)
-            {
-                return Err(ClientError::InvalidState(
-                    "invalid document upload position",
-                ));
+            if payload.resumable().is_none() || !(0..total_parts).contains(&position.acknowledged) {
+                return Err(ClientError::InvalidState("invalid cloud upload position"));
             }
             (position.file_id, position.acknowledged)
         } else {

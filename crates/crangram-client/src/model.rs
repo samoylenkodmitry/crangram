@@ -800,6 +800,12 @@ pub enum AttachmentKind {
     File,
 }
 
+impl AttachmentKind {
+    pub(crate) fn sends_photo(self, mime: &str) -> bool {
+        self == Self::Media && matches!(mime, "image/jpeg" | "image/png" | "image/webp")
+    }
+}
+
 /// The specific message and optional selection addressed by a draft or uploaded file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentReply {
@@ -1147,6 +1153,58 @@ pub enum MessageAttachment {
 }
 
 impl MessageAttachment {
+    pub(crate) fn local_video(file_name: String, mime_type: String, size_bytes: i64) -> Self {
+        let is_gif = mime_type == "image/gif";
+        Self::Video {
+            file_name,
+            mime_type,
+            duration_secs: 0,
+            width: 0,
+            height: 0,
+            is_gif,
+            is_round: false,
+            size_bytes,
+            thumb_bytes: None,
+            downloaded: true,
+            downloading: false,
+            spoiler: false,
+        }
+    }
+
+    // These ordinary uploads can be recreated from filename, type and original cached bytes.
+    pub(crate) fn local_upload(&self) -> Option<(&str, &str, i64)> {
+        match self {
+            Self::Document {
+                file_name,
+                mime_type,
+                size_bytes,
+                ..
+            }
+            | Self::Video {
+                file_name,
+                mime_type,
+                size_bytes,
+                is_round: false,
+                spoiler: false,
+                ..
+            } => Some((file_name, mime_type, *size_bytes)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn local_upload_downloaded_mut(&mut self) -> Option<&mut bool> {
+        match self {
+            Self::Document { downloaded, .. }
+            | Self::Video {
+                is_round: false,
+                spoiler: false,
+                downloaded,
+                ..
+            } => Some(downloaded),
+            _ => None,
+        }
+    }
+
     /// Returns a complete still for gallery export. The caller must also check message access.
     #[must_use]
     pub fn original_photo(&self) -> Option<&SharedBytes> {
@@ -1349,12 +1407,22 @@ impl ChatMessage {
             return None;
         }
         match self.attachment {
-            Some(MessageAttachment::Document {
-                downloaded: true, ..
-            }) => Some(LocalDocument::Available),
-            Some(MessageAttachment::Document { .. }) => Some(LocalDocument::Missing),
+            Some(MessageAttachment::Document { downloaded, .. }) => Some(downloaded),
+            Some(MessageAttachment::Video {
+                downloaded,
+                is_round: false,
+                spoiler: false,
+                ..
+            }) if self.delivery != DeliveryState::Pending => Some(downloaded),
             _ => None,
         }
+        .map(|available| {
+            if available {
+                LocalDocument::Available
+            } else {
+                LocalDocument::Missing
+            }
+        })
     }
 
     /// Whether this message allows saving a copy of its attachment.
@@ -5423,6 +5491,8 @@ pub enum ClientCommand {
     },
     /// Closes the album composer and discards queued items.
     CloseAlbumComposer,
+    /// Saves changes to a paused album and returns to the conversation without sending.
+    KeepAlbumForLater,
     /// Adds one photo or video item to the album composer (at most 10 items).
     AddAlbumItem {
         /// Destination cloud chat.
