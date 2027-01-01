@@ -207,6 +207,16 @@ impl MediaPlaybackState {
         }
     }
 
+    pub(crate) fn pending_voice(&self, chat: ChatId, message_id: i64) -> Option<f32> {
+        let PendingClip::Voice(target, position) = self.pending? else {
+            return None;
+        };
+        if target.chat != chat || target.message != message_id {
+            return None;
+        }
+        Some(position.as_secs_f32() / target.duration?.as_secs_f32())
+    }
+
     pub(crate) fn waiting_for(&self, chat: ChatId, message_id: i64) -> bool {
         self.pending == Some(PendingClip::Ogg(chat, message_id))
     }
@@ -737,13 +747,47 @@ impl MediaPlayerViewModel {
         {
             return false;
         }
-        self.on_voice(chat, message_id);
+        self.on_voice(chat, message_id, None);
         true
     }
 
-    pub(crate) fn on_voice(&self, chat: ChatId, message_id: i64) {
-        self.state.set(self.state.value().into_voice(None));
-        toggle_voice(&self.telegram, chat, message_id);
+    pub(crate) fn on_voice(&self, chat: ChatId, message_id: i64, cue: Option<f32>) {
+        if self.private_playback() {
+            return;
+        }
+        let mut current = self.state.value();
+        if current.pending_voice(chat, message_id).is_some() {
+            // Leave the shared file transfer alone. Only cancel the queued playback.
+            current.pending = None;
+            self.state.set(current);
+            return;
+        }
+        let Some((target, missing)) = self.message(chat, message_id, |row| {
+            let MessageAttachment::VoiceNote { ogg_bytes, .. } = row.attachment.as_ref()? else {
+                return None;
+            };
+            Some((MediaTarget::from_message(chat, row), ogg_bytes.is_none()))
+        }) else {
+            return;
+        };
+        if (missing || cue.is_some())
+            && let Some(target) = target
+        {
+            let position = target
+                .duration
+                .zip(cue)
+                .map_or(Duration::ZERO, |(length, fraction)| {
+                    if (0.0..1.0).contains(&fraction) {
+                        length.mul_f32(fraction)
+                    } else {
+                        Duration::ZERO
+                    }
+                });
+            self.on_timestamp(target, position);
+        } else {
+            self.state.set(current.into_voice(None));
+            toggle_voice(&self.telegram, chat, message_id);
+        }
     }
 
     pub(crate) fn on_play_shared_audio(&self, chat: ChatId, message_id: i64) -> bool {
