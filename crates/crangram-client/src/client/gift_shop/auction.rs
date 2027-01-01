@@ -19,6 +19,7 @@ pub(super) fn open(c: &mut TelegramClient, id: u64, gift_id: i64) {
     };
     if !matches!(&order.step, GiftStep::Choose)
         && !matches!(&order.step, GiftStep::Auction(a) if a.gift_id == gift_id)
+        && !matches!(&order.step, GiftStep::Wins(gift,_) if *gift == gift_id)
         || !order
             .designs
             .iter()

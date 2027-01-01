@@ -2,6 +2,7 @@
 pub(super) mod auction;
 mod purchase;
 mod transfer;
+mod wins;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -34,6 +35,7 @@ pub(super) struct State {
 pub(crate) enum Request {
     Transfer(transfer::Request),
     Auction(u64, i64),
+    Wins(u64, i64),
     Catalog(u64),
     Config(u64),
     Check(u64),
@@ -143,6 +145,7 @@ pub(super) fn act(c: &mut TelegramClient, action: GiftAction) {
         GiftAction::Open(chat) => open(c, chat),
         GiftAction::Auction(id, gift) => auction::open(c, id, gift),
         GiftAction::ReviewBid(id, bid) => auction::review(c, id, bid),
+        GiftAction::Wins(id) => wins::open(c, id),
         GiftAction::Review(id, draft) => purchase::review(c, id, draft),
         GiftAction::Confirm(id) => purchase::confirm(c, id),
         GiftAction::Close(id) => {
@@ -267,6 +270,7 @@ pub(super) fn receive(c: &mut TelegramClient, req: Request, body: &[u8], now_ms:
         Request::Transfer(req) => transfer::receive(c, req, body, now_ms),
         Request::Catalog(id) => catalog(c, id, body),
         Request::Auction(id, gift) => auction::receive(c, id, gift, body),
+        Request::Wins(id, gift) => wins::receive(c, id, gift, body),
         Request::Config(id) => {
             if let Ok(types::help::AppConfig {
                 config: enums::JsonValue::JsonObject(object),
@@ -287,6 +291,7 @@ pub(super) fn receive(c: &mut TelegramClient, req: Request, body: &[u8], now_ms:
 pub(super) fn fail(c: &mut TelegramClient, req: Request, error: &str) {
     match req {
         Request::Transfer(req) => transfer::failed(c, req, error),
+        Request::Wins(id, gift) => wins::failed(c, id, gift),
         Request::Config(_) => {}
         Request::Pay(chat, id) => purchase::failed(c, chat, id, error),
         Request::Auction(id, _) | Request::Catalog(id) | Request::Check(id) | Request::Form(id) => {
@@ -317,6 +322,7 @@ pub(super) fn disconnect(c: &mut TelegramClient) {
     if let Some(order) = shop(c) {
         let id = order.session;
         match order.step {
+            GiftStep::Wins(gift, crate::AuctionWins::Loading) => wins::failed(c, id, gift),
             GiftStep::Payment(StarPayment::Sending) => change(c, id, |s| {
                 s.step = GiftStep::Payment(StarPayment::Unconfirmed);
             }),

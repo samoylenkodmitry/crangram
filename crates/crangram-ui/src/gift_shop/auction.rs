@@ -30,7 +30,13 @@ pub(super) fn Round(
         Summary(design, false, palette);
     }
     if a.acquired > 0 {
-        Detail(format!("Gifts won: {}", a.acquired), palette);
+        crate::widgets::PillButton(
+            format!("Gifts won: {}", a.acquired),
+            palette.surface_elevated,
+            palette.accent_text,
+            Modifier::empty().test_tag("auction-wins-open"),
+            move || vm.get().on_gift(GiftAction::Wins(session)),
+        );
     }
     if a.returned {
         Detail("Telegram returned your previous bid.".into(), palette);

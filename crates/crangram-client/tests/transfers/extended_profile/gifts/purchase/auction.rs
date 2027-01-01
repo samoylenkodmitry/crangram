@@ -271,3 +271,116 @@ fn another_recipient_a_closed_auction_and_wrong_gift_never_create_a_form() {
         GiftStep::Error(_)
     ));
 }
+
+#[test]
+fn auction_history_retries_and_associates_each_edition_with_its_recipient() {
+    use crangram_client::{AuctionWin, AuctionWins};
+    let mut requests = 0;
+    let mut a = ask(state(None), move |wire| {
+        assert!(payments::GetPaymentForm::from_bytes(wire).is_err());
+        assert!(payments::SendStarsForm::from_bytes(wire).is_err());
+        if let Ok(req) = payments::GetStarGiftAuctionAcquiredGifts::from_bytes(wire) {
+            assert_eq!(req.gift_id, 4);
+            requests += 1;
+            if requests == 1 {
+                return Reply::Result(Vec::new());
+            }
+            assert_eq!(requests, 2);
+            let gift = types::StarGiftAuctionAcquiredGift {
+                name_hidden: true,
+                peer: types::PeerUser { user_id: 402 }.into(),
+                date: 42,
+                bid_amount: 75,
+                round: 3,
+                pos: 2,
+                message: Some(types::TextWithEntities {
+                    text: "Congrats".into(),
+                    entities: vec![],
+                }),
+                gift_num: Some(17),
+            };
+            return Reply::Result(
+                types::payments::StarGiftAuctionAcquiredGifts {
+                    gifts: vec![
+                        gift,
+                        types::StarGiftAuctionAcquiredGift {
+                            name_hidden: false,
+                            peer: types::PeerUser { user_id: 403 }.into(),
+                            date: 51,
+                            bid_amount: 120,
+                            round: 4,
+                            pos: 1,
+                            message: None,
+                            gift_num: None,
+                        },
+                    ],
+                    users: vec![
+                        super::super::sample_user(402, 109, "Nora", false, None, None),
+                        super::super::sample_user(403, 110, "Robin", false, None, None),
+                    ],
+                    chats: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    let old = session(&a);
+    dispatch(&mut a, Action::Wins(old));
+    dispatch(&mut a, Action::Wins(old));
+    assert!(
+        a.tick_until(|c| shop(c).is_some_and(|s| s.step == GiftStep::Wins(4, AuctionWins::Failed)))
+    );
+    let retry = session(&a);
+    dispatch(&mut a, Action::Wins(retry));
+    assert!(a.tick_until(|c| {
+        shop(c).is_some_and(|s| matches!(&s.step, GiftStep::Wins(4, AuctionWins::Ready(_))))
+    }));
+    let GiftStep::Wins(_, AuctionWins::Ready(awards)) = &shop(&a.client).expect("order").step
+    else {
+        panic!("no awards")
+    };
+    assert_eq!(awards.len(), 2);
+    assert_eq!(
+        awards[0],
+        AuctionWin {
+            recipient: "Nora".into(),
+            amount: 75,
+            round: 3,
+            position: 2,
+            number: Some(17),
+            date: 42,
+            message: Some("Congrats".into()),
+            hidden: true
+        }
+    );
+    assert_eq!(awards[1].recipient, "Robin");
+    assert!(awards[1].number.is_none() && awards[1].message.is_none() && !awards[1].hidden);
+    let view = session(&a);
+    dispatch(&mut a, Action::Auction(view, 5));
+    assert_eq!(view, session(&a));
+    dispatch(&mut a, Action::Auction(view, 4));
+    assert!(a.tick_until(|c| shop(c).is_some_and(|s| matches!(s.step, GiftStep::Auction(_)))));
+    dispatch(&mut a, Action::Wins(view));
+    assert!(matches!(
+        shop(&a.client).expect("auction").step,
+        GiftStep::Auction(_)
+    ));
+}
+
+#[test]
+fn an_auction_without_any_wins_cannot_open_private_history() {
+    let mut response = state(None);
+    response.user_state.acquired_count = 0;
+    let mut a = ask(response, |wire| {
+        assert!(payments::GetStarGiftAuctionAcquiredGifts::from_bytes(wire).is_err());
+        Reply::Silence
+    });
+    let id = session(&a);
+    dispatch(&mut a, Action::Wins(id));
+    assert_eq!(session(&a), id);
+    assert!(matches!(
+        shop(&a.client).expect("auction").step,
+        GiftStep::Auction(_)
+    ));
+}

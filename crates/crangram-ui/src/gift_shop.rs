@@ -1,5 +1,6 @@
 //! Standard gifts use the same explicit review and payment feedback as Stars invoices.
 mod auction;
+mod wins;
 use std::sync::Arc;
 
 use crangram_client::{
@@ -93,6 +94,10 @@ pub(crate) fn SendGift(
         })
         .with(|state| *state);
         let session = order.session;
+        if matches!(order.step, GiftStep::Wins(..)) {
+            wins::History(Arc::clone(&order), vm, palette);
+            return;
+        }
         if order.step == GiftStep::Choose
             && editor.selected.get().is_none()
             && !order.designs.is_empty()
@@ -126,18 +131,100 @@ fn Catalog(
     palette: CrangramPalette,
 ) {
     let id = order.session;
+    GiftDialog(
+        id,
+        "gift-catalog",
+        "Choose a gift".into(),
+        vm,
+        palette,
+        move || {
+            let rows = Arc::clone(&order.designs);
+            LazyColumn(
+                Modifier::empty()
+                    .fill_max_width()
+                    .weight(1.0)
+                    .clip_to_bounds(),
+                rememberLazyListState(),
+                LazyColumnSpec::new(),
+                move |scope| {
+                    let items = Arc::clone(&rows);
+                    let keys = Arc::clone(&rows);
+                    scope.items(
+                        LazyItems::new(items.len()).key(move |i| keys[i].id.cast_unsigned()),
+                        move |i| {
+                            let gifts = Arc::clone(&items);
+                            Row(
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .padding_symmetric(0.0, 6.0),
+                                RowSpec::new()
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    let gift = &gifts[i];
+                                    if let Some(image) = &gift.thumbnail {
+                                        GiftImage(&gift.title, image);
+                                    }
+                                    let gift_id = gift.id;
+                                    let mut label = price_label(gift);
+                                    let auction = gift.price == GiftPrice::Auction;
+                                    if let Some(left) = gift.remaining {
+                                        label.push_str(&format!(" · {left} left"));
+                                    }
+                                    if gift.premium {
+                                        label.push_str(" · Premium");
+                                    }
+                                    PillButtonEnabled(
+                                        label,
+                                        palette.surface_elevated,
+                                        palette.accent_text,
+                                        premium || !gift.premium,
+                                        Modifier::empty()
+                                            .weight(1.0)
+                                            .test_tag(format!("gift-design-{gift_id}")),
+                                        move || {
+                                            editor.upgrade.set(false);
+                                            if auction {
+                                                editor.amount.set_text("");
+                                                editor.note.set_text("");
+                                                editor.hidden.set(false);
+                                                vm.get().on_gift(GiftAction::Auction(id, gift_id));
+                                            } else {
+                                                editor.selected.set(Some(gift_id));
+                                            }
+                                        },
+                                    );
+                                },
+                            );
+                        },
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn GiftDialog(
+    id: u64,
+    tag: &'static str,
+    title: String,
+    vm: Profile,
+    palette: CrangramPalette,
+    content: impl Fn() + Clone + 'static,
+) {
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| vm.get().on_gift(GiftAction::Close(id)),
         move || {
-            let designs = Arc::clone(&order.designs);
+            let title = title.clone();
+            let body = content.clone();
             Column(
                 glass_modal_modifier(
                     Modifier::empty()
                         .width_in(0.0, 480.0)
                         .height_in(0.0, 600.0)
                         .fill_max_width()
-                        .test_tag("gift-catalog"),
+                        .test_tag(tag),
                     22.0,
                     palette,
                 )
@@ -145,75 +232,11 @@ fn Catalog(
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                 move || {
                     Text(
-                        "Choose a gift",
+                        title.clone(),
                         Modifier::empty(),
                         text_style(18.0, FontWeight::BOLD, palette.text_primary),
                     );
-                    let rows = Arc::clone(&designs);
-                    LazyColumn(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .weight(1.0)
-                            .clip_to_bounds(),
-                        rememberLazyListState(),
-                        LazyColumnSpec::new(),
-                        move |scope| {
-                            let items = Arc::clone(&rows);
-                            let keys = Arc::clone(&rows);
-                            scope.items(
-                                LazyItems::new(items.len())
-                                    .key(move |i| keys[i].id.cast_unsigned()),
-                                move |i| {
-                                    let gifts = Arc::clone(&items);
-                                    Row(
-                                        Modifier::empty()
-                                            .fill_max_width()
-                                            .padding_symmetric(0.0, 6.0),
-                                        RowSpec::new().vertical_alignment(
-                                            VerticalAlignment::CenterVertically,
-                                        ),
-                                        move || {
-                                            let gift = &gifts[i];
-                                            if let Some(image) = &gift.thumbnail {
-                                                GiftImage(&gift.title, image);
-                                            }
-                                            let gift_id = gift.id;
-                                            let mut label = price_label(gift);
-                                            let auction = gift.price == GiftPrice::Auction;
-                                            if let Some(left) = gift.remaining {
-                                                label.push_str(&format!(" · {left} left"));
-                                            }
-                                            if gift.premium {
-                                                label.push_str(" · Premium");
-                                            }
-                                            PillButtonEnabled(
-                                                label,
-                                                palette.surface_elevated,
-                                                palette.accent_text,
-                                                premium || !gift.premium,
-                                                Modifier::empty()
-                                                    .weight(1.0)
-                                                    .test_tag(format!("gift-design-{gift_id}")),
-                                                move || {
-                                                    editor.upgrade.set(false);
-                                                    if auction {
-                                                        editor.amount.set_text("");
-                                                        editor.note.set_text("");
-                                                        editor.hidden.set(false);
-                                                        vm.get().on_gift(GiftAction::Auction(
-                                                            id, gift_id,
-                                                        ));
-                                                    } else {
-                                                        editor.selected.set(Some(gift_id));
-                                                    }
-                                                },
-                                            );
-                                        },
-                                    );
-                                },
-                            );
-                        },
-                    );
+                    body();
                     Close(id, vm, palette);
                 },
             );
@@ -309,6 +332,7 @@ fn Order(
                 StarPayment::LowBalance => payment_message(*status),
             });
         }
+        GiftStep::Wins(..) => return,
         GiftStep::LoadingAuction(_) => detail("Loading auction…"),
         GiftStep::Auction(data) => auction::Round(shop, chat, data, editor, vm, palette),
         GiftStep::CheckingBid(_) => detail("Checking bid and price…"),
