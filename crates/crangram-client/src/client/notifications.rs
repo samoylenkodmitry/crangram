@@ -2,6 +2,7 @@
 pub(super) mod inbox;
 pub(super) mod read;
 pub(super) mod thread;
+pub(super) mod topic;
 
 use crangram_tl::api::{enums, functions, types};
 use crangram_voip::protocol::CallId;
@@ -130,9 +131,7 @@ pub(super) fn settings_ready(c: &mut TelegramClient) {
             } => {
                 let topic = scope.topic();
                 let key = chat.stable_key();
-                if c.viewing_message(chat, topic, i64::from(id))
-                    || notify_settings::effective_muted(c, chat, topic, unix_time_secs() as i32)
-                {
+                if c.viewing_message(chat, topic, i64::from(id)) {
                     continue;
                 }
                 let Some(row) = c.messages.get(&key).and_then(|rows| {
@@ -213,17 +212,28 @@ pub(super) fn message(
     title: &str,
     body: &str,
 ) {
-    if let Ok(id) = i32::try_from(id)
-        && id > 0
-        && !waiting(
-            c,
-            Waiting::Message {
-                chat,
-                id,
-                scope,
-                date,
-            },
-        )
+    let Ok(id) = i32::try_from(id) else {
+        return;
+    };
+    if id <= 0 {
+        return;
+    }
+    let event = Waiting::Message {
+        chat,
+        id,
+        scope,
+        date,
+    };
+    match topic::policy(c, chat, scope.topic()) {
+        topic::Policy::Unavailable => return,
+        topic::Policy::Loading => {
+            c.posted_alerts.waiting.push(event);
+            return;
+        }
+        topic::Policy::Ready => {}
+    }
+    if !waiting(c, event)
+        && !notify_settings::effective_muted(c, chat, scope.topic(), unix_time_secs() as i32)
     {
         let body = if notify_settings::effective_show_previews(c, chat, scope.topic()) {
             body

@@ -183,6 +183,114 @@ fn topic_mute(until: i32) -> Vec<u8> {
 }
 
 #[test]
+fn first_topic_alerts_share_a_privacy_read_before_overriding_a_muted_group() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let lookups = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |query| {
+        if functions::messages::GetDialogs::from_bytes(query).is_ok() {
+            let mut forum = forum_dialogs();
+            if let enums::Dialog::Dialog(dialog) = &mut forum.dialogs[0] {
+                dialog.folder_id = None;
+                dialog.notify_settings = settings(i32::MAX);
+                dialog.notify_settings.show_previews = Some(true);
+            }
+            return Reply::Result(forum.to_bytes());
+        }
+        if let Ok(query) = functions::account::GetNotifySettings::from_bytes(query) {
+            match query.peer {
+                enums::InputNotifyPeer::InputNotifyForumTopic(target) => {
+                    assert!(
+                        matches!(target.peer, enums::InputPeer::Channel(peer) if peer.channel_id == FORUM)
+                    );
+                    lock(&lookups).push(target.top_msg_id);
+                    return Reply::Hold;
+                }
+                enums::InputNotifyPeer::InputNotifyPeer(_) => {
+                    let mut topic = settings(0);
+                    topic.show_previews = Some(false);
+                    return Reply::FlushOldestHeldResult(topic.to_bytes());
+                }
+                _ => return Reply::Result(settings(0).to_bytes()),
+            }
+        }
+        Reply::Silence
+    });
+    let alerts = Arc::new(Alerts::default());
+    set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .dialogs
+            .iter()
+            .any(|d| d.id == ChatId::Channel(FORUM) && d.muted)
+    }));
+    app.deliver(topic_message(41, Some(9)));
+    app.deliver(topic_message(42, Some(9)));
+    assert!(app.tick_until(|_| !lock(&requests).is_empty()));
+    assert!(lock(&alerts.0).is_empty());
+    app.client
+        .dispatch(ClientCommand::LoadPeerNotifySettings(ChatId::Channel(
+            FORUM,
+        )));
+    assert!(app.tick_until(|_| lock(&alerts.0).len() == 2));
+    app.deliver(topic_message(43, Some(9)));
+    let posted = lock(&alerts.0);
+    assert_eq!(posted.len(), 3);
+    assert!(
+        posted
+            .iter()
+            .all(|alert| alert.body.is_empty() && alert.id.ends_with("/9"))
+    );
+    assert_eq!(&*lock(&requests), &[9]);
+}
+
+#[test]
+fn a_live_general_mute_supersedes_an_older_topic_read() {
+    let mut app = SignedIn::new(move |query| {
+        if functions::messages::GetDialogs::from_bytes(query).is_ok() {
+            return Reply::Result(forum_dialogs().to_bytes());
+        }
+        if let Ok(query) = functions::account::GetNotifySettings::from_bytes(query) {
+            return match query.peer {
+                enums::InputNotifyPeer::InputNotifyForumTopic(topic) => {
+                    assert_eq!(topic.top_msg_id, 1);
+                    Reply::Hold
+                }
+                enums::InputNotifyPeer::InputNotifyPeer(_) => {
+                    Reply::FlushOldestHeldResult(settings(0).to_bytes())
+                }
+                _ => Reply::Result(settings(0).to_bytes()),
+            };
+        }
+        Reply::Silence
+    });
+    let alerts = Arc::new(Alerts::default());
+    set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .dialogs
+            .iter()
+            .any(|d| d.id == ChatId::Channel(FORUM))
+    }));
+    app.deliver(topic_message(41, None));
+    assert!(lock(&alerts.0).is_empty());
+    app.deliver(topic_mute(i32::MAX));
+    app.client
+        .dispatch(ClientCommand::LoadPeerNotifySettings(ChatId::Channel(
+            FORUM,
+        )));
+    app.client.tick();
+    app.deliver(topic_message(42, None));
+    assert!(lock(&alerts.0).is_empty());
+    app.deliver(topic_mute(0));
+    app.deliver(topic_message(43, None));
+    let posted = lock(&alerts.0);
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].id.ends_with("/43/1"));
+}
+
+#[test]
 fn cold_tap_waits_for_archived_forum_and_live_tap_opens_general() {
     let mut incoming = [
         topic_message(41, Some(9)),

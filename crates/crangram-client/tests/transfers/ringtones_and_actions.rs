@@ -574,9 +574,10 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             reads.push((req.msg_id, req.read_max_id));
             return Reply::Result((reads.len() > 1).to_bytes());
         }
-        if let Ok(req) = GetNotifySettings::from_bytes(data)
-            && let enums::InputNotifyPeer::InputNotifyForumTopic(topic) = req.peer
-        {
+        if let Ok(req) = GetNotifySettings::from_bytes(data) {
+            let enums::InputNotifyPeer::InputNotifyForumTopic(topic) = req.peer else {
+                return Reply::Result(super::dialogs::settings(0).to_bytes());
+            };
             assert_eq!(topic.top_msg_id, 9);
             assert!(
                 matches!(topic.peer, enums::InputPeer::Channel(peer) if peer.channel_id == FORUM)
@@ -656,6 +657,7 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
         .to_bytes(),
     );
 
+    assert!(app.tick_until(|_| lock(&alerts.posted).len() == 2));
     let profile = app.client.snapshot().profile.expect("signed in");
     let posted = lock(&alerts.posted).clone();
     assert_eq!(posted.len(), 2);

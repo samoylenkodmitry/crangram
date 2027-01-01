@@ -1592,9 +1592,7 @@ pub(crate) fn append_message(
         false
     } else {
         // Saved reminders are outgoing messages. They use the normal privacy and deduplication gates.
-        if (unread || (reminder && !viewing))
-            && !super::notify_settings::effective_muted(c, chat, topic, now)
-        {
+        if unread || (reminder && !viewing) {
             let title = if reminder {
                 "Reminder"
             } else {

@@ -4,9 +4,14 @@ use std::{borrow::Cow, collections::HashMap};
 use crangram_tl::api::{enums, types};
 use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
 
-use super::{TelegramClient, notify_settings};
+use super::{
+    TelegramClient,
+    notifications::topic::{self, Policy},
+    notify_settings,
+};
 use crate::{
-    ChatId, NotificationLink, ReactionAlertAudience, notification_link::Target,
+    ChatId, NotificationLink, ReactionAlertAudience,
+    notification_link::{MessageScope, Target},
     updates::peer_to_chat_id,
 };
 
@@ -31,6 +36,11 @@ struct Alert {
 impl ReactionAlerts {
     pub(super) fn waiting_for(&self, chat: ChatId, id: i32) -> bool {
         self.waiting.contains_key(&(chat, id))
+    }
+
+    pub(super) fn discard_topic(&mut self, chat: ChatId, id: i32) {
+        self.waiting
+            .retain(|&(peer, _), event| peer != chat || event.topic != Some(id));
     }
 
     pub(super) fn discard_waiting(&mut self) {
@@ -135,16 +145,30 @@ fn deliver(
     if c.notify_settings.reactions_busy || c.viewing_message(chat, topic, i64::from(id)) {
         return;
     }
-    let Some(row) = c
+    let Some(date) = c
         .messages
         .get(&chat.stable_key())
         .and_then(|rows| rows.iter().find(|m| m.id == i64::from(id) && m.outgoing))
+        .map(|row| row.date)
     else {
         return;
     };
+    let scope = match (chat, topic) {
+        (ChatId::Channel(channel), Some(root)) => match c.chats.get(&channel) {
+            Some(row) if row.is_forum => MessageScope::Topic(root),
+            Some(row) if row.has_discussion && root > 0 && root < id => MessageScope::Reply(root),
+            None => return,
+            _ => MessageScope::Chat,
+        },
+        _ => MessageScope::Chat,
+    };
+    let topic_policy = topic::policy(c, chat, scope.topic());
+    if topic_policy == Policy::Unavailable {
+        return;
+    }
     let policy = &c.notify_settings;
     let category = policy.category(notify_settings::category_for_chat(c, chat));
-    if !policy.reactions_loaded || !category.loaded {
+    if !policy.reactions_loaded || !category.loaded || topic_policy == Policy::Loading {
         // Wait only for a real outstanding read. A failed read must not disclose anything.
         if (policy.reactions_loaded || policy.reactions_loading)
             && (category.loaded || category.loading)
@@ -153,14 +177,14 @@ fn deliver(
                 (chat, id),
                 Pending {
                     topic,
-                    date: row.date,
+                    date,
                     recent: recent.into_owned(),
                 },
             );
         }
         return;
     }
-    if notify_settings::effective_muted(c, chat, topic, unix_time_secs() as i32) {
+    if notify_settings::effective_muted(c, chat, scope.topic(), unix_time_secs() as i32) {
         return;
     }
     let settings = &policy.reactions;
@@ -184,18 +208,14 @@ fn deliver(
     let destination = NotificationLink {
         owner,
         environment: c.session.env,
-        target: Target::Message {
-            chat,
-            id,
-            scope: topic.into(),
-        },
+        target: Target::Message { chat, id, scope },
     }
     .to_string();
     // Reactions and incoming messages have independent read receipts.
     let tag = format!("reaction:{destination}");
     let request = if c.app_lock.hides_alerts()
         || !settings.show_previews
-        || !notify_settings::effective_show_previews(c, chat, topic)
+        || !notify_settings::effective_show_previews(c, chat, scope.topic())
     {
         NotifyRequest::new(&tag, "CranGram", "New reaction")
     } else {
@@ -218,12 +238,8 @@ fn deliver(
             .with_sound(notify_settings::system_sound(c, &settings.sound))
             .with_deeplink(destination),
     );
-    c.posted_alerts.reactions.posted.insert(
-        (chat, id),
-        Alert {
-            topic,
-            date: row.date,
-            tag,
-        },
-    );
+    c.posted_alerts
+        .reactions
+        .posted
+        .insert((chat, id), Alert { topic, date, tag });
 }

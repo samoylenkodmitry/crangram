@@ -1,6 +1,6 @@
 //! Telegram mute deadlines. An absent topic setting inherits the dialog.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crangram_tl::api::{enums, functions, types};
 
@@ -14,9 +14,19 @@ use crate::{ChatId, DirtySlices, notify_settings::TopicAlerts, updates::peer_to_
 pub(super) struct Mutes {
     deadlines: HashMap<(ChatId, Option<i32>), i32>,
     next_expiry: Option<i32>,
+    // Inherited settings carry no override. Remember the completed read separately.
+    known_topics: HashSet<(ChatId, i32)>,
 }
 
 impl Mutes {
+    pub(super) fn invalidate_topics(&mut self) {
+        self.known_topics.clear();
+    }
+
+    pub(super) fn topic_known(&self, chat: ChatId, id: i32) -> bool {
+        self.known_topics.contains(&(chat, id))
+    }
+
     pub(super) fn set(&mut self, chat: ChatId, topic: Option<i32>, until: Option<i32>) {
         let key = (chat, topic);
         if let Some(until) = until {
@@ -140,15 +150,17 @@ pub(super) fn record_alerts(c: &mut TelegramClient, chat: ChatId, id: i32, alert
     let key = (chat, id);
     let topics = &mut c.notify_settings.topic_alerts;
     let clear = alerts == TopicAlerts::default();
-    if topics.get(&key) == Some(&alerts) || (clear && !topics.contains_key(&key)) {
-        return;
+    if topics.get(&key) != Some(&alerts) && (!clear || topics.contains_key(&key)) {
+        if clear {
+            std::sync::Arc::make_mut(topics).remove(&key);
+        } else {
+            std::sync::Arc::make_mut(topics).insert(key, alerts);
+        }
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
     }
-    if clear {
-        std::sync::Arc::make_mut(topics).remove(&key);
-    } else {
-        std::sync::Arc::make_mut(topics).insert(key, alerts);
+    if c.mutes.known_topics.insert(key) {
+        super::notifications::topic::observed(c, chat, id);
     }
-    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
 // Telegram replaces the whole topic record. A change to one option must
