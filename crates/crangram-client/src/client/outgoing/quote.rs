@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use crangram_tl::{TlSerialize, api::enums::InputReplyTo};
+
 use super::{PendingOutgoing, Submission, TelegramClient};
 use crate::{
     ChatId, ChatMessage, DeliveryState, QuoteSource, ReplyExcerpt, SelectedQuote,
@@ -10,13 +12,76 @@ use crate::{
     updates::chat_protected,
 };
 
+// Only retain an upload if the same header can be recreated. Keep the
+// fingerprint across part acknowledgements without storing the selected text.
+#[derive(Clone, Copy)]
+pub(super) struct Checkpoint {
+    pub(super) quote: Option<QuoteAnchor>,
+}
+
+pub(super) fn checkpoint(
+    c: &TelegramClient,
+    target: DraftTarget,
+    parent: Option<i64>,
+    reply: Option<&InputReplyTo>,
+) -> Option<Checkpoint> {
+    let mut expected = target.reply_header(parent);
+    let mut anchor = None;
+    if let Some(InputReplyTo::Message(header)) = reply
+        && let Some(text) = &header.quote_text
+    {
+        let id = header.reply_to_msg_id;
+        let source = match &header.reply_to_peer_id {
+            Some(peer) => crate::updates::input_peer_to_chat_id(peer, c.session.user_id)?,
+            None => target.chat,
+        };
+        let original = downloads::cloud_message(c, source, i64::from(id))?;
+        if original.external_quote_id(source) != Some(id) || chat_protected(source, &c.chats) {
+            return None;
+        }
+        let quote = crate::MessageQuote::at(original, header.quote_offset?, text.len())?;
+        let mut saved = QuoteAnchor::capture(&quote);
+        if source != target.chat {
+            if parent.is_some() {
+                return None;
+            }
+            saved.external = Some(ExternalPost { chat: source, id });
+            expected = quoted_reply::header(target, id, quoted_reply::peer(c, source)?);
+        } else if parent != Some(i64::from(id)) {
+            return None;
+        }
+        quote.apply_with_users(&mut expected, |uid| c.input_user_for(uid));
+        anchor = Some(saved);
+    }
+    (reply.map(TlSerialize::to_bytes) == expected.as_ref().map(TlSerialize::to_bytes))
+        .then_some(Checkpoint { quote: anchor })
+}
+
 pub(super) fn validate_media(
     c: &TelegramClient,
     chat: ChatId,
     request: &super::SendMedia,
 ) -> Result<(), &'static str> {
     crate::client::effects_dice_emoji::validate_media_effect(c, chat, request.effect)?;
-    quoted_reply::validate_header(c, chat, request.reply_to.as_ref())
+    let reply = request.reply_to.as_ref();
+    if let Some(InputReplyTo::Message(header)) = reply
+        && header.reply_to_peer_id.is_none()
+        && header.quote_text.is_some()
+        // A new post may come from a thread outside the local history.
+        // A saved selection or a retry always needs its source.
+        && c.pending_random_ids.get(&request.random_id).is_some_and(|pending|
+            !matches!(pending.state, super::OutgoingState::Uploading { checkpoint: None, .. }))
+    {
+        let target = DraftTarget {
+            chat,
+            topic_id: header.top_msg_id,
+        };
+        let parent = Some(i64::from(header.reply_to_msg_id));
+        if checkpoint(c, target, parent, reply).is_none() {
+            return Err("The original quote changed or is unavailable. Select the text again.");
+        }
+    }
+    quoted_reply::validate_header(c, chat, reply)
 }
 
 fn unavailable(c: &TelegramClient, post: ExternalPost) -> ReplyExcerpt {
@@ -49,6 +114,7 @@ impl Submission {
         match self {
             Self::Text(_, _, anchor) => *anchor,
             Self::Restored(options) => options.quote,
+            Self::RestoredDocument(file) => file.quote,
             _ => None,
         }
     }
@@ -97,10 +163,13 @@ pub(in crate::client) fn refresh_quotes(
     chat: ChatId,
     rows: &mut [ChatMessage],
 ) {
-    for row in rows
-        .iter_mut()
-        .filter(|row| row.outgoing && row.delivery == DeliveryState::Unconfirmed)
-    {
+    for row in rows.iter_mut().filter(|row| {
+        row.outgoing
+            && matches!(
+                row.delivery,
+                DeliveryState::Unconfirmed | DeliveryState::UploadPaused
+            )
+    }) {
         let Some(request) = c
             .pending_random_ids
             .get(&row.id)

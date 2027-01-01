@@ -36,7 +36,7 @@ enum OutgoingState {
     Uploading {
         delivery: SendDeliveryMode,
         digest: Option<[u8; 32]>,
-        checkpointed: bool,
+        checkpoint: Option<quote::Checkpoint>,
         original: Option<Box<storage::outbox::document::Original>>,
     },
     Submitted(Box<Submission>),
@@ -78,7 +78,7 @@ impl PendingOutgoing {
             state: OutgoingState::Uploading {
                 delivery,
                 digest: cached.map(crangram_crypto::sha256),
-                checkpointed: false,
+                checkpoint: None,
                 original: None,
             },
         }
@@ -158,13 +158,13 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
     let OutgoingState::Uploading {
         delivery,
         digest,
-        checkpointed,
+        checkpoint,
         ref original,
     } = pending.state
     else {
         return;
     };
-    if checkpointed
+    if checkpoint.is_some()
         && (request.send_as.is_some()
             || c.dialogs
                 .get(&chat.stable_key())
@@ -190,6 +190,7 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
                 .get(&chat.stable_key())
                 .map_or(&[], Vec::as_slice),
             &request,
+            checkpoint.and_then(|saved| saved.quote),
             digest,
             original.as_deref(),
         );
@@ -198,7 +199,7 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
             c.status_banner = Some("This file cannot be recovered after restart.".into());
             false
         });
-        if checkpointed && !persisted {
+        if checkpoint.is_some() && !persisted {
             // Do not let a stale incomplete record obscure a lost send receipt.
             if let Err(err) = storage::outbox::document::remove(&c.session, chat, random_id) {
                 log::warn!("failed to remove upload progress: {err}");
@@ -362,16 +363,31 @@ pub(super) fn recover(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
+    let target = DraftTarget {
+        chat,
+        topic_id: pending.topic_id,
+    };
+    let quote = match request.validate_quote(c, target, &rows[index]) {
+        Ok(quote) => quote,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
+    let (reply, excerpt) = match quote {
+        Some(verified) => {
+            let (reply, excerpt) = verified.into_parts(c);
+            (reply, Some(excerpt))
+        }
+        None => (target.reply_header(rows[index].reply_to_id), None),
+    };
     let source = match pending_document(c, chat, random_id) {
         Ok(bytes) => bytes,
         Err(problem) => {
             problem.report(c, chat, random_id);
             return;
         }
-    };
-    let target = DraftTarget {
-        chat,
-        topic_id: pending.topic_id,
     };
     if let Submission::RestoredDocument(file) = request
         && let storage::outbox::document::Stage::Uploading { acknowledged } = file.stage
@@ -381,7 +397,7 @@ pub(super) fn recover(
             file_id: file.file_id,
             acknowledged,
         };
-        let restored = paused::resume(c, target, &rows[index], file, bytes)
+        let restored = paused::resume(c, target, &rows[index], file, bytes, reply)
             .map_err(str::to_owned)
             .and_then(|spec| {
                 c.media
@@ -400,7 +416,7 @@ pub(super) fn recover(
                 SendDeliveryMode::Normal
             },
             digest: Some(file.digest),
-            checkpointed: true,
+            checkpoint: Some(quote::Checkpoint { quote: file.quote }),
             original: None,
         };
         if let Some(pending) = c.pending_random_ids.get_mut(&random_id) {
@@ -408,25 +424,13 @@ pub(super) fn recover(
         }
         if let Some(rows) = c.messages.get_mut(&key) {
             rows[index].delivery = DeliveryState::Pending;
+            if excerpt.is_some() {
+                rows[index].reply_preview = excerpt;
+            }
         }
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
-    let quote = match request.validate_quote(c, target, &rows[index]) {
-        Ok(quote) => quote,
-        Err(reason) => {
-            c.status_banner = Some(reason.into());
-            c.mark_dirty_slices(DirtySlices::BANNER);
-            return;
-        }
-    };
-    let (reply, excerpt) = match quote {
-        Some(verified) => {
-            let (reply, excerpt) = verified.into_parts(c);
-            (reply, Some(excerpt))
-        }
-        None => (target.reply_header(rows[index].reply_to_id), None),
-    };
     let mut resumed = None;
     let (result, rpc) = match request {
         Submission::Text(req, preview, _) => (
@@ -453,14 +457,15 @@ pub(super) fn recover(
             let Some(bytes) = source else {
                 return;
             };
-            let result = document::rebuild(c, target, &rows[index], file, &bytes).and_then(|req| {
-                let id = super::request_id(&mut c.link, &req)?;
-                resumed = Some(Submission::Upload(
-                    req,
-                    Some(Source::new(file.digest, Retention::Persistent)),
-                ));
-                Ok(id)
-            });
+            let result =
+                document::rebuild(c, target, &rows[index], file, &bytes, reply).and_then(|req| {
+                    let id = super::request_id(&mut c.link, &req)?;
+                    resumed = Some(Submission::Upload(
+                        req,
+                        Some(Source::new(file.digest, Retention::Persistent)),
+                    ));
+                    Ok(id)
+                });
             (result, PendingRpc::SendMedia { chat, random_id })
         }
         Submission::Upload(req, _) => (

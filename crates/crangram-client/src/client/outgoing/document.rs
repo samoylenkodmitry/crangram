@@ -21,6 +21,7 @@ pub(super) fn save(
     target: DraftTarget,
     rows: &[ChatMessage],
     request: &SendMedia,
+    quote: Option<storage::outbox::QuoteAnchor>,
     digest: [u8; 32],
     original: Option<&document::Original>,
 ) -> Result<bool, crate::ClientError> {
@@ -51,11 +52,12 @@ pub(super) fn save(
     };
     if row.protected
         || row.ttl_seconds > 0
-        || request.reply_to.as_ref().map(TlSerialize::to_bytes)
-            != target
-                .reply_header(row.reply_to_id)
-                .as_ref()
-                .map(TlSerialize::to_bytes)
+        || (quote.is_none()
+            && request.reply_to.as_ref().map(TlSerialize::to_bytes)
+                != target
+                    .reply_header(row.reply_to_id)
+                    .as_ref()
+                    .map(TlSerialize::to_bytes))
     {
         return Ok(false);
     }
@@ -75,6 +77,7 @@ pub(super) fn save(
         target,
         row,
         &Document {
+            quote,
             stage: document::Stage::Submitted,
             file_id,
             kind,
@@ -222,6 +225,7 @@ pub(super) fn rebuild(
     row: &ChatMessage,
     file: &Document,
     bytes: &[u8],
+    reply: Option<crangram_tl::api::enums::InputReplyTo>,
 ) -> Result<SendMedia, String> {
     let Some((file_name, mime_type, _)) = row
         .attachment
@@ -236,15 +240,8 @@ pub(super) fn rebuild(
         file_name,
         mime_type,
     );
-    let mut request = transfers::upload_request(
-        c,
-        target.chat,
-        media,
-        &row.text,
-        row.id,
-        target.reply_header(row.reply_to_id),
-    )
-    .ok_or("Open this chat again to refresh its details.")?;
+    let mut request = transfers::upload_request(c, target.chat, media, &row.text, row.id, reply)
+        .ok_or("Open this chat again to refresh its details.")?;
     if request.send_as.is_some() {
         return Err("Select the original sender to retry this document.".into());
     }

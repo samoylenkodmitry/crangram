@@ -1,6 +1,6 @@
 //! Keep cloud document uploads separate from sends awaiting a receipt.
 
-use crangram_tl::TlSerialize;
+use crangram_tl::api::enums::InputReplyTo;
 
 use super::{DraftTarget, OutgoingState, TelegramClient};
 use crate::{
@@ -33,7 +33,7 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
     let OutgoingState::Uploading {
         delivery,
         digest: Some(digest),
-        checkpointed,
+        checkpoint,
         ref original,
     } = pending.state
     else {
@@ -51,22 +51,26 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
         return;
     };
     // Store only requests the outbox can reconstruct without changing their meaning.
-    if !checkpointed
-        && (position.acknowledged != 0
+    let saved = if let Some(saved) = checkpoint {
+        saved
+    } else {
+        if position.acknowledged != 0
             || delivery.schedule_date().is_some()
             || row.protected
             || row.ttl_seconds > 0
             || document::metadata(row, original.as_deref()).is_none()
             || send_as::input_peer_for(c, *chat).is_some()
-            || reply_to.as_ref().map(TlSerialize::to_bytes)
-                != target
-                    .reply_header(row.reply_to_id)
-                    .as_ref()
-                    .map(TlSerialize::to_bytes))
-    {
-        return;
-    }
+        {
+            return;
+        }
+        let Some(saved) = super::quote::checkpoint(c, target, row.reply_to_id, reply_to.as_ref())
+        else {
+            return;
+        };
+        saved
+    };
     let file = Document {
+        quote: saved.quote,
         stage: Stage::Uploading {
             acknowledged: position.acknowledged,
         },
@@ -76,16 +80,16 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
         silent: delivery == SendDeliveryMode::Silent,
     };
     match document::save(&c.session, target, row, &file, original.as_deref()) {
-        Ok(true) if !checkpointed => {
+        Ok(true) if checkpoint.is_none() => {
             if let Some(pending) = c.pending_random_ids.get_mut(random_id)
-                && let OutgoingState::Uploading { checkpointed, .. } = &mut pending.state
+                && let OutgoingState::Uploading { checkpoint, .. } = &mut pending.state
             {
-                *checkpointed = true;
+                *checkpoint = Some(saved);
             }
         }
         Err(err) => {
             log::warn!("failed to save upload progress: {err}");
-            if !checkpointed {
+            if checkpoint.is_none() {
                 c.status_banner = Some("This upload cannot be recovered after restart.".into());
                 c.mark_dirty_slices(DirtySlices::BANNER);
             }
@@ -100,6 +104,7 @@ pub(super) fn resume(
     row: &ChatMessage,
     file: &Document,
     bytes: Vec<u8>,
+    reply: Option<InputReplyTo>,
 ) -> Result<NewUpload, &'static str> {
     if !c.link.is_ready() {
         return Err("Reconnect to resume this upload.");
@@ -120,7 +125,7 @@ pub(super) fn resume(
             Kind::Photo => UploadPayload::CloudPhoto {
                 chat: target.chat,
                 caption: row.text.clone(),
-                reply_to: target.reply_header(row.reply_to_id),
+                reply_to: reply,
                 random_id: row.id,
                 ttl_seconds: None,
             },
@@ -130,7 +135,7 @@ pub(super) fn resume(
                 file_name: file_name.to_owned(),
                 mime_type: mime_type.to_owned(),
                 caption: row.text.clone(),
-                reply_to: target.reply_header(row.reply_to_id),
+                reply_to: reply,
                 random_id: row.id,
                 ttl_seconds: None,
                 is_round_video: false,
