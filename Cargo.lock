@@ -961,6 +961,7 @@ name = "crangram-voip"
 version = "0.1.44"
 dependencies = [
  "aes",
+ "bytes",
  "crangram-crypto",
  "crangram-tl",
  "dimpl",
@@ -970,6 +971,8 @@ dependencies = [
  "log",
  "opus-pure",
  "p256",
+ "rand",
+ "sctp-proto",
  "sha1",
  "sha2 0.10.9",
  "thiserror 2.0.27",
@@ -5449,6 +5452,20 @@ dependencies = [
  "memmap2",
  "smithay-client-toolkit",
  "tiny-skia",
+]
+
+[[package]]
+name = "sctp-proto"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a1c9e22bf34eb861a63efbfedc352ec067e388658681750c458818797feee30"
+dependencies = [
+ "bytes",
+ "crc",
+ "log",
+ "rustc-hash 2.1.5",
+ "slab",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

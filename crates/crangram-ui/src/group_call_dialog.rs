@@ -4,6 +4,8 @@
 #[cfg(feature = "video")]
 mod broadcast_player;
 mod conference;
+#[cfg(feature = "video")]
+mod receiver;
 
 use crangram_client::{
     ActiveGroupCall, ChatId, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
@@ -480,6 +482,16 @@ fn ActiveRoomBody(
             Modifier::empty().test_tag("group-call-self-mute"),
             move || vm.get().on_toggle_microphone(audio),
         );
+        #[cfg(feature = "video")]
+        if is_conference && audio.ready && audio.can_watch {
+            receiver::ParticipantVideo(
+                receiver::choices(&room.participants),
+                audio.visit,
+                state.conference_video,
+                vm,
+                palette,
+            );
+        }
         if is_conference && let Some(camera) = audio.camera {
             use crangram_client::{ConferenceCamera, ConferenceCameraAction};
             let enable = camera == ConferenceCamera::Off;

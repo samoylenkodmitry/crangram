@@ -86,6 +86,15 @@ impl GroupCallViewModel {
         self.telegram.dispatch(ClientCommand::JoinConferenceAudio);
     }
 
+    pub(crate) fn on_watch_conference(
+        &self,
+        visit: u64,
+        source: Option<crangram_client::ConferenceSource>,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::WatchConferenceVideo { visit, source });
+    }
+
     pub(crate) fn on_conference_camera(
         &self,
         visit: u64,

@@ -118,6 +118,15 @@ impl CallVideoPipeline {
         au: &VideoAccessUnit,
         now_ms: u64,
     ) -> bool {
+        let (reopened, accepted) = self.decode_rx(au);
+        if !accepted {
+            tg.request_keyframe(now_ms);
+        }
+        reopened
+    }
+
+    // Report decoder replacement separately from the need for a new keyframe.
+    pub(super) fn decode_rx(&mut self, au: &VideoAccessUnit) -> (bool, bool) {
         let target_codec = match au.codec {
             VideoRxCodec::H264 => VideoCodec::H264,
             VideoRxCodec::Vp9 => VideoCodec::Vp9,
@@ -133,12 +142,12 @@ impl CallVideoPipeline {
             reopened = true;
         }
         let Some(ref mut decoder) = self.decoder else {
-            return reopened;
+            return (reopened, false);
         };
         let rot = VideoRotation::from_degrees(au.rotation_deg).unwrap_or(VideoRotation::Degrees0);
         decoder.set_rotation(rot);
         if self.rx_submitted == 0 && !au.is_keyframe {
-            tg.request_keyframe(now_ms);
+            return (reopened, false);
         }
         let delta_90khz = match self.last_rx_rtp_ts {
             Some(prev) => {
@@ -173,14 +182,13 @@ impl CallVideoPipeline {
                     );
                 }
             }
-            Err(cranpose_services::DecoderError::NeedsKeyframe) => {
-                tg.request_keyframe(now_ms);
-            }
+            Err(cranpose_services::DecoderError::NeedsKeyframe) => return (reopened, false),
             Err(err) => {
                 log::debug!("call video decoder submit skipped: {err}");
+                return (reopened, false);
             }
         }
-        reopened
+        (reopened, true)
     }
 
     pub(crate) fn send_tx(

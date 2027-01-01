@@ -1,6 +1,8 @@
 mod cert;
 mod error;
+mod group_control;
 mod group_offer;
+mod group_receiver;
 mod group_rtx;
 mod group_transport;
 mod group_video;
@@ -15,6 +17,9 @@ mod video_rtp;
 pub use cert::{generate_self_signed_cert, sha256_fingerprint_colon_hex, verify_cert_fingerprint};
 pub use error::TgCallsError;
 pub use group_offer::GroupCallOffer;
+pub use group_receiver::{
+    GroupVideoFormats, GroupVideoPayload, GroupVideoReceiver, GroupVideoSource,
+};
 pub use group_rtx::GroupRtx;
 pub use group_transport::{GroupAnswer, GroupCandidate, GroupTransport};
 pub use group_voice::{GroupPrivacy, GroupVoice, Speaker};
