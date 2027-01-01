@@ -386,7 +386,8 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     conf_snap.group_call.conference = Some(crangram_client::ConferenceChat {
         visit: 42,
         call_ref: room.call_ref,
-        verifying: false,
+        verification: None,
+        refresh_delayed: false,
         participants: 2,
         emojis: Some(["🍏", "🐘", "🎲", "🐟"]),
         reactions: Default::default(),
@@ -409,13 +410,30 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     let mut pending = conf_snap.clone();
     let connecting = pending.group_call.conference.as_mut().expect("conference");
     connecting.emojis = None;
-    connecting.verifying = true;
-    updates.set(pending);
+    connecting.verification = Some(crangram_client::ConferenceVerification::Commitments(1));
+    connecting.refresh_delayed = true;
+    updates.set(pending.clone());
     joined.wait_for_motion();
     assert!(!joined.find_by_tag("conference-fingerprint").exists());
     joined
         .find_by_tag("conference-verification-pending")
         .assert_exists();
+    joined
+        .find_by_text("Checking keys · 1 of 2 responses")
+        .assert_exists();
+    joined
+        .find_by_tag("conference-refresh-delayed")
+        .assert_exists();
+    let confirming = pending.group_call.conference.as_mut().expect("conference");
+    confirming.verification = Some(crangram_client::ConferenceVerification::Confirmations(0));
+    confirming.refresh_delayed = false;
+    updates.set(pending);
+    joined.wait_for_motion();
+    joined
+        .find_by_text("Confirming keys · 0 of 2 responses")
+        .assert_exists();
+    assert!(!joined.find_by_tag("conference-refresh-delayed").exists());
+    assert!(!joined.find_by_tag("conference-fingerprint").exists());
     updates.set(conf_snap.clone());
     joined.wait_for_motion();
     joined.find_by_tag("call-symbols-compact").assert_exists();

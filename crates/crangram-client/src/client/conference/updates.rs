@@ -68,11 +68,57 @@ fn start(page: &types::UpdateGroupCallChainBlocks) -> Option<i32> {
         .filter(|n| *n >= 0)
 }
 
-pub(super) fn full_page(c: &TelegramClient, index: usize, value: &enums::Updates) -> bool {
+pub(super) enum PageStatus {
+    Unrelated,
+    Complete,
+    More,
+}
+
+// An empty page at the requested offset confirms a successful refresh.
+// Stale pages or updates for a different call cannot dismiss a warning.
+pub(super) fn page_status(
+    c: &TelegramClient,
+    index: usize,
+    offset: i32,
+    value: &enums::Updates,
+) -> PageStatus {
     let Some(visit) = &c.conference else {
-        return false;
+        return PageStatus::Unrelated;
     };
-    pages(value, visit.call, index).any(|p| p.blocks.len() == PAGE as usize)
+    let mut status = PageStatus::Unrelated;
+    for page in pages(value, visit.call, index) {
+        if page.next_offset < offset {
+            continue;
+        }
+        if page.blocks.len() == PAGE as usize {
+            return PageStatus::More;
+        }
+        status = PageStatus::Complete;
+    }
+    status
+}
+
+pub(super) fn record_refresh(c: &mut TelegramClient, index: usize, status: super::RefreshStatus) {
+    let Some(visit) = &mut c.conference else {
+        return;
+    };
+    let Some(active) = &mut visit.active else {
+        return;
+    };
+    let Some(chat) = c
+        .group_call
+        .conference
+        .as_mut()
+        .filter(|chat| chat.visit == visit.id)
+    else {
+        return;
+    };
+    active.refresh[index] = status;
+    let any_delayed = active.refresh.contains(&super::RefreshStatus::Delayed);
+    if chat.refresh_delayed != any_delayed {
+        chat.refresh_delayed = any_delayed;
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
 }
 
 pub(super) fn publish(c: &mut TelegramClient, height: i32, block: Vec<u8>) -> Result<(), String> {
@@ -127,7 +173,7 @@ pub(super) fn fetch(c: &mut TelegramClient, index: usize) {
     }
     if c.pending_rpcs.values().any(|rpc| {
         matches!(rpc,PendingRpc::Conference(r)
-        if r.id==visit.id && matches!(r.operation,Operation::Page(n) if n==index))
+        if r.id==visit.id && matches!(r.operation, Operation::Page { chain, .. } if chain == index))
     }) {
         return;
     }
@@ -138,7 +184,11 @@ pub(super) fn fetch(c: &mut TelegramClient, index: usize) {
         limit: PAGE,
     };
     let id = visit.id;
-    if let Err(reason) = request(c, id, &req, Operation::Page(index)) {
+    let operation = Operation::Page {
+        chain: index,
+        offset: req.offset,
+    };
+    if let Err(reason) = request(c, id, &req, operation) {
         abort(c, &reason);
     }
 }
@@ -249,7 +299,7 @@ pub(in crate::client) fn blocks(c: &mut TelegramClient, page: &types::UpdateGrou
     if let Some(chat) = &mut c.group_call.conference {
         chat.participants = active.crypto.participants();
         let symbols = active.crypto.fingerprint();
-        chat.verifying = symbols.is_none();
+        chat.verification = active.crypto.verification_progress();
         chat.emojis = if active.offsets == active.required_offsets {
             symbols
         } else {

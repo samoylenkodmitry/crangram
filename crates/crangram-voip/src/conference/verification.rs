@@ -15,6 +15,16 @@ use super::{
 const COMMIT: u32 = 0xd1512ae7;
 const REVEAL: u32 = 0x83f4f9d8;
 
+/// Progress of the current membership round. Only participant counts leave
+/// the protocol layer. The local contribution counts after its server echo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerificationProgress {
+    /// Participants whose first response has arrived.
+    Commitments(usize),
+    /// Participants whose second response has arrived.
+    Confirmations(usize),
+}
+
 pub(super) struct Round {
     local: i64,
     nonce: Secret,
@@ -32,6 +42,16 @@ impl Round {
             revealed: BTreeMap::new(),
             emojis: None,
         })
+    }
+
+    pub(super) fn progress(&self, participants: usize) -> Option<VerificationProgress> {
+        if self.emojis.is_some() {
+            None
+        } else if self.commitments.len() < participants {
+            Some(VerificationProgress::Commitments(self.commitments.len()))
+        } else {
+            Some(VerificationProgress::Confirmations(self.revealed.len()))
+        }
     }
 
     pub fn commit(&self, state: &State, key: &SigningKey) -> Vec<u8> {

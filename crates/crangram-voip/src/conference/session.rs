@@ -112,6 +112,12 @@ impl Conference {
             .map_or(0, State::member_count)
     }
 
+    /// Returns the current response count only during a verification round.
+    #[must_use]
+    pub fn verification_progress(&self) -> Option<super::VerificationProgress> {
+        self.round.as_ref()?.progress(self.participants())
+    }
+
     /// Only available after all current participants have committed and revealed.
     #[must_use]
     pub fn fingerprint(&self) -> Option<[&'static str; 4]> {
