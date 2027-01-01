@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **741 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **742 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 579 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 580 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -138,7 +138,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Accounts and access
 
 <details>
-<summary>16 checks · A05–A11</summary>
+<summary>17 checks · A05–A11</summary>
 
 [Auth](https://core.telegram.org/api/auth) · [Account deletion](https://core.telegram.org/api/account-deletion) · [Privacy](https://core.telegram.org/api/privacy) · [Block](https://core.telegram.org/api/block) · [FAQ](https://telegram.org/faq)
 
@@ -159,6 +159,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Require local unlock on resume | Tested | The app checks ownership after loss of focus and restart. | [UI](crates/crangram-ui/tests/device_lock.rs) |
 | Unlock with a device credential | Device | Check biometrics, fallback, cancellation and idle time on each device. | [UI](crates/crangram-ui/tests/device_lock.rs) |
 | Set an application-only passcode | Tested | A local PIN works without device biometrics. The app restores the lock after restart. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) |
+| Request capture protection as soon as an enabled app lock engages | Tested | A pause or manual lock acquires Cranpose screen protection before the next frame. An unsuccessful unlock leaves it active. Another protected surface can keep its own lease after unlock. | [Client](crates/crangram-client/tests/transfers/notifications.rs) · [UI](crates/crangram-ui/tests/device_lock.rs) |
 | Protect the app switcher and clipboard | Device | Check background snapshots and copied text after lock. | [UI](crates/crangram-ui/tests/device_lock.rs) |
 
 </details>

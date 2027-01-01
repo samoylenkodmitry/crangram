@@ -271,13 +271,22 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
     set_platform_device_authenticator(Some(Arc::new(Phone)));
     dispatch_lifecycle_state(LifecycleState::Resumed);
     let gate = app.client.app_lock();
+    dispatch_lifecycle_state(LifecycleState::Paused);
+    assert!(!cranpose_services::is_screen_capture_protected());
+    dispatch_lifecycle_state(LifecycleState::Resumed);
     coroflow::TestScheduler::new()
         .block_on(gate.confirm(LockAction::Enable))
         .expect("system prompt")
         .expect("authorized");
+    assert!(!cranpose_services::is_screen_capture_protected());
     dispatch_lifecycle_state(LifecycleState::Paused);
-    dispatch_lifecycle_state(prior);
-    set_platform_device_authenticator(None);
+    assert!(
+        cranpose_services::is_screen_capture_protected(),
+        "the OS may snapshot before any UI frame"
+    );
+    dispatch_lifecycle_state(LifecycleState::Stopped);
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    assert!(cranpose_services::is_screen_capture_protected());
     assert_eq!(gate.state().value(), LockState::Locked);
     app.deliver(message(11));
     assert_eq!(app.client.snapshot().dialogs[0].unread_count, 1);
@@ -289,6 +298,22 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
     let reminder = lock(&alerts.0).pop().expect("a private reminder");
     assert_eq!(reminder.title, "CranGram");
     assert_eq!(reminder.body, "New message");
+    let verify = || {
+        coroflow::TestScheduler::new()
+            .block_on(gate.confirm(LockAction::Unlock))
+            .expect("device prompt")
+            .expect("unlocked");
+    };
+    verify();
+    assert!(!cranpose_services::is_screen_capture_protected());
+    let other = cranpose_services::acquire_screen_protection();
+    gate.lock_now();
+    verify();
+    assert!(cranpose_services::is_screen_capture_protected());
+    drop(other);
+    assert!(!cranpose_services::is_screen_capture_protected());
+    dispatch_lifecycle_state(prior);
+    set_platform_device_authenticator(None);
 }
 
 fn saved_item(id: i32, from_scheduled: bool) -> enums::Message {

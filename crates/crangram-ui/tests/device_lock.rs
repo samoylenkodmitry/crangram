@@ -132,11 +132,13 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     tap(&mut robot, "enable-device-lock");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
     tap(&mut robot, "lock-now");
+    assert!(cranpose_services::is_screen_capture_protected());
     robot.find_by_tag("unlock-device").assert_exists();
     assert!(!robot.find_by_tag("settings-sheet").exists());
     assert!(!robot.find_by_tag("open-settings-btn").exists());
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Failed, &mut robot);
+    assert!(cranpose_services::is_screen_capture_protected());
     assert!(!robot.find_by_tag("open-settings-btn").exists());
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
@@ -146,8 +148,10 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     robot.find_by_tag("app-locked").assert_exists();
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    assert!(!cranpose_services::is_screen_capture_protected());
 
     dispatch_lifecycle_state(LifecycleState::Paused);
+    assert!(cranpose_services::is_screen_capture_protected());
     dispatch_lifecycle_state(LifecycleState::Stopped);
     dispatch_lifecycle_state(LifecycleState::Resumed);
     robot.wait_for_motion();
