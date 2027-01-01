@@ -3520,6 +3520,8 @@ pub enum ClientCommand {
     SetGroupCallRtmpKeyVisibility(crate::RtmpKeyVisibility),
     /// Clears only completed cloud media unique to the selected chat.
     ClearChatCache(ChatId),
+    /// Removes the selected local copies after rechecking ownership and active transfers.
+    ClearCachedItems(Vec<crate::client::storage_usage::CachedItem>),
     /// Clears cached downloaded media blobs.
     ClearCache,
     /// Saves or clears text for the original forum topic even after navigation.

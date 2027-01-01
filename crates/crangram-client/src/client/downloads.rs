@@ -576,14 +576,24 @@ pub(super) fn unsent_files(c: &TelegramClient) -> HashSet<String> {
     keep
 }
 
-pub(super) fn retained_files(c: &TelegramClient) -> HashSet<String> {
-    let mut keep = unsent_files(c);
+pub(super) fn queued_documents(c: &TelegramClient) -> HashSet<DocumentId> {
+    c.file_downloads.iter().map(|file| file.document).collect()
+}
+
+pub(super) fn queued_files(c: &TelegramClient) -> HashSet<String> {
+    let mut keep: HashSet<_> = c.media.queued_keys().map(media_blob_key).collect();
     keep.extend(c.file_downloads.iter().map(|file| {
         media_blob_key(&storage::message_media_cache_key(
             file.chat,
             file.message_id,
         ))
     }));
+    keep
+}
+
+pub(super) fn retained_files(c: &TelegramClient) -> HashSet<String> {
+    let mut keep = unsent_files(c);
+    keep.extend(queued_files(c));
     keep
 }
 
@@ -735,7 +745,7 @@ pub(super) fn cache() -> Option<MediaCache> {
 }
 
 // A post and its copy in the comments are two messages with one document.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct DocumentId(i64);
 
 impl DocumentId {
@@ -748,10 +758,6 @@ impl DocumentId {
 
     pub(super) fn shared_with_account(self, owners: &storage::CacheReferences) -> bool {
         owners.documents.contains(&self.0)
-    }
-
-    pub(super) fn queued(self, c: &TelegramClient) -> bool {
-        c.file_downloads.iter().any(|file| file.document == self)
     }
 
     pub(super) fn uri(self) -> String {

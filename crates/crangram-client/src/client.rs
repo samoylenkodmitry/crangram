@@ -3449,6 +3449,22 @@ impl TelegramClient {
                 });
                 self.mark_dirty_slices(DirtySlices::BANNER);
             }
+            ClientCommand::ClearCachedItems(items) => {
+                self.status_banner = Some(match storage_usage::clear_items(self, &items) {
+                    Ok(0) => "No selected copies are still available to remove".into(),
+                    Ok(removed) if removed < items.len() => format!(
+                        "Removed {removed} of {} selected copies. The others changed or are in use.",
+                        items.len()
+                    ),
+                    Ok(1) => "Removed one cached copy".into(),
+                    Ok(removed) => format!("Removed {removed} cached copies"),
+                    Err(error) => {
+                        log::warn!("Could not clear selected media: {error}");
+                        "Could not remove all selected copies".into()
+                    }
+                });
+                self.mark_dirty_slices(DirtySlices::BANNER);
+            }
             ClientCommand::ClearCache => {
                 self.status_banner = Some(match downloads::clear(self) {
                     Ok(()) => "Media cache cleared".to_owned(),

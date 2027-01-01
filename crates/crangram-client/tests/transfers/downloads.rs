@@ -402,7 +402,9 @@ fn a_stopped_download_goes_on_from_its_last_part() {
     assert!(usage.total_bytes() > 0 && usage.total_bytes() < size as u64);
     assert_eq!(usage.total_bytes(), (before * PART) as u64);
     assert_eq!(lock(&asked).len(), before);
-    assert_eq!(usage.total_bytes(), usage.chats[0].bytes);
+    assert_eq!(usage.total_bytes(), usage.queued_bytes);
+    assert!(usage.chats.is_empty());
+    assert!(usage.items.is_empty());
     wait_for_film(&mut app);
     drop(stream);
 
@@ -771,6 +773,45 @@ fn deleting_a_message_drops_its_paused_download_and_save_request() {
 }
 
 #[test]
+fn a_storage_selection_removes_only_the_chosen_local_copies() {
+    use crangram_client::storage::{load_media, save_media};
+    let size = PART + 11;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+
+    let small = format!("photo_{}_1_9_x", CHAT.stable_key());
+    let changed = format!("photo_{}_2_10_x", CHAT.stable_key());
+    let kept = format!("photo_{}_3_11_x", CHAT.stable_key());
+    for (key, bytes) in [(&small, 15), (&changed, 10), (&kept, 4)] {
+        save_media(key, &vec![1; bytes]).expect("stored copy");
+    }
+    let mut report = app.client.storage_scan().measure();
+    assert_eq!(
+        report
+            .items
+            .iter()
+            .map(|item| item.bytes())
+            .collect::<Vec<_>>(),
+        [size as u64, 15, 10, 4]
+    );
+    report.items.pop();
+    save_media(&changed, b"updated").expect("replacement");
+    app.client
+        .dispatch(ClientCommand::ClearCachedItems(report.items));
+    assert!(load_media(&small).expect("lookup").is_none());
+    assert_eq!(
+        load_media(&changed).expect("lookup").as_deref(),
+        Some(b"updated".as_slice())
+    );
+    assert_eq!(load_media(&kept).expect("lookup").expect("kept").len(), 4);
+    assert_eq!(app.client.storage_scan().measure().total_bytes(), 11);
+    assert_eq!(save(&mut app, FILM), film(0..size));
+}
+
+#[test]
 fn storage_usage_measures_cached_variants_and_ignores_account_records() {
     use crangram_client::storage::save_media;
     let app = SignedIn::new(|_| Reply::Silence);
@@ -824,7 +865,21 @@ fn a_forward_in_another_conversation_moves_a_single_document_into_shared_files()
         .to_bytes(),
     );
     let usage = app.client.storage_scan().measure();
-    assert_eq!(before.measure().chats[0].bytes, size as u64);
+    let before = before.measure();
+    assert_eq!(before.chats[0].bytes, size as u64);
+    assert_eq!(before.items.len(), 1);
+    assert_eq!(
+        before.items[0].kind(),
+        crangram_client::client::storage_usage::StorageKind::Media
+    );
+    assert!(usage.items.is_empty());
+    app.client
+        .dispatch(ClientCommand::ClearCachedItems(before.items));
+    assert_eq!(
+        app.client.storage_scan().measure(),
+        usage,
+        "a selection cannot remove a newly shared file"
+    );
     assert_eq!(usage.total_bytes(), size as u64);
     assert_eq!(usage.shared_bytes, size as u64);
     assert!(usage.chats.is_empty());
@@ -948,6 +1003,8 @@ fn restart_requires_an_explicit_resume_and_never_replays_a_save_dialog() {
     let before = lock(&asked).len();
     let usage = app.client.storage_scan().measure();
     assert!(usage.total_bytes() > 0);
+    assert_eq!(usage.total_bytes(), usage.queued_bytes);
+    assert!(usage.items.is_empty());
     assert!(app.client.snapshot_ref().downloads[0].percent > 0);
     assert_eq!(before, lock(&asked).len());
     app.client

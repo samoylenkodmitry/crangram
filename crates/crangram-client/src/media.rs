@@ -1100,6 +1100,13 @@ impl MediaQueue {
         self.enqueue_download_with_cache(cache_key, target, CacheLookup::CheckDisk);
     }
 
+    pub(crate) fn queued_keys(&self) -> impl Iterator<Item = &str> {
+        self.downloads
+            .iter()
+            .filter(|job| !job.failed)
+            .map(|job| job.cache_key.as_str())
+    }
+
     /// Returns whether a transfer for this variant is already in progress.
     pub(crate) fn downloading(&self, key: &str) -> bool {
         self.downloads

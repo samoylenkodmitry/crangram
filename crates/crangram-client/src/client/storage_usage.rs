@@ -1,8 +1,12 @@
 //! Media bytes on this device, grouped by conversation.
 
+mod items;
+
 use std::collections::{HashMap, HashSet};
 
 use cranpose_services::{BlobStoreRef, MediaCache, blob_store};
+pub use items::{CachedItem, StorageKind};
+use items::{Catalog, Source};
 
 use super::{
     TelegramClient,
@@ -38,6 +42,10 @@ pub struct StorageUsage {
     pub other_bytes: u64,
     /// Outgoing files protected from cache clearing.
     pub unsent_bytes: u64,
+    /// Saved bytes still owned by a transfer, including paused and interrupted downloads.
+    pub queued_bytes: u64,
+    /// Individually removable copies, largest first. Their sizes are included in chat totals.
+    pub items: Vec<CachedItem>,
     /// At least one store or size was unavailable.
     pub incomplete: bool,
 }
@@ -48,6 +56,7 @@ impl StorageUsage {
     pub fn total_bytes(&self) -> u64 {
         self.chats.iter().map(|row| row.bytes).sum::<u64>()
             + self.other_bytes
+            + self.queued_bytes
             + self.unsent_bytes
             + self.shared_bytes
     }
@@ -59,6 +68,9 @@ pub struct StorageScan {
     account: Option<crate::AccountKey>,
     cache: Option<MediaCache>,
     unsent: HashSet<String>,
+    queued: HashSet<String>,
+    transfers: HashSet<DocumentId>,
+    catalog: Catalog,
     documents: Vec<(i64, DocumentId)>,
     dialogs: HashMap<i64, ChatStorage>,
 }
@@ -98,6 +110,9 @@ impl StorageScan {
             account: client.session.account_key(),
             cache: client.media_cache.clone(),
             unsent: unsent_files(client),
+            queued: downloads::queued_files(client),
+            transfers: downloads::queued_documents(client),
+            catalog: Catalog::new(client),
             documents,
             dialogs,
         }
@@ -121,6 +136,13 @@ impl StorageScan {
         };
         self.measure_documents(&mut usage, &protected);
         self.measure_blobs(&mut usage, &protected, keys);
+        usage.items.sort_unstable_by(|left, right| {
+            right
+                .bytes
+                .cmp(&left.bytes)
+                .then_with(|| left.chat.cmp(&right.chat))
+                .then_with(|| left.name().cmp(right.name()))
+        });
         usage.chats = self
             .dialogs
             .into_values()
@@ -137,18 +159,39 @@ impl StorageScan {
             usage.incomplete = true;
             return;
         };
-        let owners = document_owners(self.documents.iter().copied());
+        let mut owners = document_owners(self.documents.iter().copied());
+        // A restored transfer can precede its dialog, message and download target.
+        for id in &self.transfers {
+            owners.entry(*id).or_insert(None);
+        }
         let mut accounted = 0;
         for (id, owner) in owners {
-            let Some(bytes) = cache.stored_bytes(&id.uri()) else {
+            let uri = id.uri();
+            let Some(bytes) = cache.stored_bytes(&uri) else {
                 continue;
             };
+            if self.transfers.contains(&id) {
+                usage.queued_bytes += bytes;
+                accounted += bytes;
+                continue;
+            }
             match owner.filter(|_| !id.shared_with_account(protected)) {
                 Some(key) => {
                     let Some(row) = self.dialogs.get_mut(&key) else {
                         continue;
                     };
+                    if !cache.contains(&uri) {
+                        // A reader can leave a partial stream outside the transfer queue.
+                        // Its saved parts are included in the unassigned cache total.
+                        continue;
+                    }
                     row.bytes += bytes;
+                    if let Some(account) = self.account
+                        && !row.chat.is_secret()
+                        && let Some(item) = self.catalog.document(account, row.chat, id, bytes)
+                    {
+                        usage.items.push(item);
+                    }
                 }
                 None => usage.shared_bytes += bytes,
             }
@@ -179,12 +222,20 @@ impl StorageScan {
             };
             if self.unsent.contains(&key) || protected.unsent.contains(&key) {
                 usage.unsent_bytes += bytes;
+            } else if self.queued.contains(&key) {
+                usage.queued_bytes += bytes;
             } else if protected.blobs.contains(&key) {
                 usage.shared_bytes += bytes;
             } else if let Some(row) = crate::storage::media_owner(media)
                 .and_then(|id| self.dialogs.get_mut(&id.stable_key()))
             {
                 row.bytes += bytes;
+                if let Some(account) = self.account
+                    && !row.chat.is_secret()
+                    && let Some(item) = self.catalog.blob(account, row.chat, key, bytes)
+                {
+                    usage.items.push(item);
+                }
             } else {
                 usage.other_bytes += bytes;
             }
@@ -206,82 +257,176 @@ fn document_owners(
     owners
 }
 
-pub(super) fn clear_chat(
-    c: &mut TelegramClient,
-    chat: ChatId,
-) -> Result<bool, crate::error::ClientError> {
-    let key = chat.stable_key();
-    if chat.is_secret()
-        || !(c.active_chat == Some(chat) || c.dialogs.get(&key).is_some_and(|row| row.id == chat))
-    {
+enum Removal<'a> {
+    Chat(ChatId),
+    Items {
+        documents: HashMap<DocumentId, &'a CachedItem>,
+        blobs: HashMap<&'a str, &'a CachedItem>,
+    },
+}
+
+fn accessible(c: &TelegramClient, chat: ChatId) -> bool {
+    !chat.is_secret()
+        && (c.active_chat == Some(chat)
+            || c.dialogs
+                .get(&chat.stable_key())
+                .is_some_and(|row| row.id == chat))
+}
+
+pub(super) fn clear_chat(c: &mut TelegramClient, chat: ChatId) -> Result<bool, crate::ClientError> {
+    if !accessible(c, chat) {
         return Ok(false);
+    }
+    remove(c, Removal::Chat(chat)).map(|count| count > 0)
+}
+
+pub(super) fn clear_items(
+    c: &mut TelegramClient,
+    items: &[CachedItem],
+) -> Result<usize, crate::ClientError> {
+    let mut documents = HashMap::new();
+    let mut blobs = HashMap::new();
+    for item in items {
+        if c.session.account_key() != Some(item.account) || !accessible(c, item.chat) {
+            continue;
+        }
+        match &item.source {
+            Source::Document(id) => {
+                documents.insert(*id, item);
+            }
+            Source::Blob {
+                key,
+                message_id,
+                object,
+            } => {
+                // An edit can replace the contents under a message-keyed name.
+                let current = c
+                    .message_media_ids
+                    .get(&(item.chat.stable_key(), *message_id));
+                if current == object.as_ref() {
+                    blobs.insert(key.as_str(), item);
+                }
+            }
+        }
+    }
+    if documents.is_empty() && blobs.is_empty() {
+        return Ok(0);
+    }
+    remove(c, Removal::Items { documents, blobs })
+}
+
+// Shared files, the durable outbox and the live queue can change while the dialog is open.
+// Read their current ownership once per confirmation, regardless of the number of items.
+fn remove(c: &mut TelegramClient, choice: Removal<'_>) -> Result<usize, crate::ClientError> {
+    if !c.app_lock.admits_content() {
+        return Ok(0);
     }
     let store = blob_store();
     let keys = store.list_keys(STORE_NAMESPACE)?;
     let protected = CacheReferences::load(c.session.account_key(), &keys)?;
     let mut index = crate::storage::MediaIndex::load(&c.session)?;
-    let documents = document_owners(
-        c.pending_doc_downloads
-            .iter()
-            .filter_map(|(&(owner, _), target)| Some((owner, DocumentId::of(target)?))),
-    );
-    let mut removed = HashSet::new();
-    if let Some(cache) = &c.media_cache {
-        for (document, owner) in documents {
-            if owner == Some(key)
-                && !document.queued(c)
-                && !document.shared_with_account(&protected)
-                && cache.contains(&document.uri())
-            {
-                cache.remove(&document.uri());
-                removed.insert(document);
-            }
-        }
-    }
-    let affected: Vec<_> = c
-        .pending_doc_downloads
-        .iter()
-        .filter_map(|(&(owner, message), target)| {
-            (owner == key && removed.contains(&DocumentId::of(target)?)).then_some(message)
-        })
-        .collect();
-    for id in affected {
-        downloads::mark(c, chat, id, FileState::Remote);
-    }
     let retained = downloads::retained_files(c);
-    let mut deleted = HashSet::new();
+    let mut selected = Vec::new();
     for blob in keys {
-        if blob
+        let Some(owner) = blob
             .strip_prefix(MEDIA_KEY_PREFIX)
             .and_then(crate::storage::media_owner)
-            != Some(chat)
-            || retained.contains(&blob)
+        else {
+            continue;
+        };
+        if retained.contains(&blob)
             || protected.unsent.contains(&blob)
             || protected.blobs.contains(&blob)
         {
             continue;
         }
-        store.remove(STORE_NAMESPACE, &blob)?;
+        match &choice {
+            Removal::Chat(chat) if *chat == owner => {}
+            Removal::Items { blobs, .. } => {
+                let Some(item) = blobs.get(blob.as_str()) else {
+                    continue;
+                };
+                if item.chat != owner
+                    || store.stored_bytes(STORE_NAMESPACE, &blob)? != Some(item.bytes)
+                {
+                    continue;
+                }
+            }
+            _ => continue,
+        }
+        selected.push(blob);
+    }
+
+    let mut removed = HashSet::new();
+    if let Some(cache) = &c.media_cache {
+        let owners = document_owners(
+            c.pending_doc_downloads
+                .iter()
+                .filter_map(|(&(owner, _), target)| Some((owner, DocumentId::of(target)?))),
+        );
+        let queued = downloads::queued_documents(c);
+        for (document, owner) in owners {
+            let Some(owner) = owner else { continue };
+            if queued.contains(&document) || document.shared_with_account(&protected) {
+                continue;
+            }
+            let uri = document.uri();
+            match &choice {
+                Removal::Chat(chat) if chat.stable_key() == owner => {}
+                Removal::Items { documents, .. } => {
+                    let Some(item) = documents.get(&document) else {
+                        continue;
+                    };
+                    if item.chat.stable_key() != owner
+                        || cache.stored_bytes(&uri) != Some(item.bytes)
+                    {
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            if cache.contains(&uri) {
+                cache.remove(&uri);
+                removed.insert(document);
+            }
+        }
+    }
+
+    let mut deleted = HashSet::new();
+    let mut result = Ok(());
+    for blob in selected {
+        if let Err(error) = store.remove(STORE_NAMESPACE, &blob) {
+            result = Err(crate::ClientError::from(error));
+            break;
+        }
         c.cached_media_keys.remove(&blob);
         deleted.insert(blob);
     }
     if !deleted.is_empty() {
         index.forget(&deleted);
-        let motion: Vec<_> = c
-            .pending_doc_downloads
-            .iter()
-            .filter_map(|(&(owner, id), target)| {
-                if owner != key {
-                    return None;
-                }
-                let motion = target.motion_cache_key()?;
-                deleted.contains(&media_blob_key(&motion)).then_some(id)
-            })
-            .collect();
-        for id in motion {
-            downloads::mark(c, chat, id, FileState::Remote);
-        }
+    }
+    let affected: Vec<_> = c
+        .pending_doc_downloads
+        .iter()
+        .filter_map(|(&(owner, message), target)| {
+            let chat = crate::storage::cloud_chat(owner)?;
+            let removed_document = DocumentId::of(target).is_some_and(|id| removed.contains(&id));
+            let removed_blob = !deleted.is_empty()
+                && (target
+                    .motion_cache_key()
+                    .is_some_and(|motion| deleted.contains(&media_blob_key(&motion)))
+                    || deleted.contains(&media_blob_key(
+                        &crate::storage::message_media_cache_key(chat, message),
+                    )));
+            (removed_document || removed_blob).then_some((chat, message))
+        })
+        .collect();
+    for (chat, id) in affected {
+        downloads::mark(c, chat, id, FileState::Remote);
+    }
+    if !deleted.is_empty() {
         store.flush()?;
     }
-    Ok(!deleted.is_empty() || !removed.is_empty())
+    result?;
+    Ok(deleted.len() + removed.len())
 }
