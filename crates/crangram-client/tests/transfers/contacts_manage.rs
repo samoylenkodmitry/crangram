@@ -270,6 +270,42 @@ fn contacts_create_rename_delete_opt_in_sync_and_reset_saved() {
         1
     );
 
+    // The export puts a birthday in column three. Both named phone columns
+    // must reach Telegram. A second copy in a vCard must not add the extension.
+    let csv = concat!(
+        "\u{feff}Family Name,Given Name,Birthday,Notes,Phone 1 - Value,Phone 2 - Value\r\n",
+        "Example,Ada,2000-01-01,\"first line,\r\nsecond line\",+1 202 555 0101,+1 202 555 0102\r\n",
+    );
+    let mut contacts = parse_contacts_file("export.csv", csv.as_bytes()).expect("CSV");
+    assert_eq!(contacts[0].first_name, "Ada");
+    let vcf = b"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada Example\r\nitem1.TEL;VALUE=uri:tel:+12025550101;ext=42\r\nEND:VCARD\r\n";
+    contacts.extend(parse_contacts_file("same.vcf", vcf).expect("vCard"));
+    let account = app
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
+    lock(&imported_phones).clear();
+    app.client
+        .dispatch(ClientCommand::ImportContactFile { account, contacts });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let state = &c.snapshot_ref().contacts_sync;
+        !state.busy && !state.loading_saved && state.last_imported_count == 2
+    }));
+    assert_eq!(
+        *lock(&imported_phones),
+        vec!["+12025550101", "+12025550102"]
+    );
+    assert!(
+        parse_contacts_file(
+            "no-phone.csv",
+            b"Name,Notes,Birthday\nAda,January,2000-01-01"
+        )
+        .is_err()
+    );
+
     // 7. Delete previously synced contacts calls contacts.resetSaved and clears saved_contacts.
     app.client.dispatch(ClientCommand::DeleteSyncedContacts);
     app.client.tick();

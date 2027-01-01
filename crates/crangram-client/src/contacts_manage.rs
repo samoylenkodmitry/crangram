@@ -1,6 +1,9 @@
 //! Contact creation, renaming, deletion, opt-in address-book import, and deletion of
 //! previously synced contacts (`D05`).
 
+mod csv_import;
+pub use csv_import::parse_csv_contacts;
+
 /// One address-book contact entry supplied for opt-in Telegram import (`contacts.importContacts`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressBookContact {
@@ -73,13 +76,19 @@ pub fn parse_contacts_file(
 ) -> Result<Vec<AddressBookContact>, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "Contact file must be valid UTF-8 text (.vcf or .csv)".to_owned())?;
+    let text = text.trim_start_matches('\u{feff}').trim_start();
     let lower = file_name.to_ascii_lowercase();
-    let contacts =
-        if lower.ends_with(".vcf") || lower.ends_with(".vcard") || text.contains("BEGIN:VCARD") {
-            parse_vcard_contacts(text)
-        } else {
-            parse_csv_contacts(text)
-        };
+    let contacts = if lower.ends_with(".vcf")
+        || lower.ends_with(".vcard")
+        || text
+            .lines()
+            .next()
+            .is_some_and(|line| line.trim().eq_ignore_ascii_case("BEGIN:VCARD"))
+    {
+        parse_vcard_contacts(text)
+    } else {
+        parse_csv_contacts(text)
+    };
     if contacts.is_empty() {
         return Err("No contacts with a name and phone number were found in that file".to_owned());
     }
@@ -90,7 +99,7 @@ pub fn parse_contacts_file(
 #[must_use]
 pub fn parse_vcard_contacts(input: &str) -> Vec<AddressBookContact> {
     let mut unfolded = Vec::<String>::new();
-    for raw_line in input.lines() {
+    for raw_line in input.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim_end_matches('\r');
         if (line.starts_with(' ') || line.starts_with('\t'))
             && let Some(last) = unfolded.last_mut()
@@ -121,7 +130,7 @@ pub fn parse_vcard_contacts(input: &str) -> Vec<AddressBookContact> {
         if upper == "END:VCARD" {
             if in_card {
                 let (resolved_first, resolved_last) =
-                    resolve_vcard_names(&first_name, &last_name, &full_name);
+                    contact_names(&first_name, &last_name, &full_name);
                 if !resolved_first.is_empty() {
                     for phone in &phones {
                         contacts.push(AddressBookContact {
@@ -145,6 +154,9 @@ pub fn parse_vcard_contacts(input: &str) -> Vec<AddressBookContact> {
             .split(';')
             .next()
             .unwrap_or_default()
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
             .trim()
             .to_ascii_uppercase();
         let value = value_raw.trim();
@@ -164,9 +176,8 @@ pub fn parse_vcard_contacts(input: &str) -> Vec<AddressBookContact> {
                 }
             }
             "TEL" => {
-                let normalized = normalize_phone(value);
-                if normalized.chars().filter(char::is_ascii_digit).count() >= 5 {
-                    phones.push(normalized);
+                if let Some(number) = contact_number(value) {
+                    phones.push(number);
                 }
             }
             _ => {}
@@ -175,48 +186,26 @@ pub fn parse_vcard_contacts(input: &str) -> Vec<AddressBookContact> {
     contacts
 }
 
-/// Parses comma-separated contact rows (`first_name,last_name,phone` or `name,phone`).
-#[must_use]
-pub fn parse_csv_contacts(input: &str) -> Vec<AddressBookContact> {
-    let mut contacts = Vec::new();
-    for (idx, raw_line) in input.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let fields: Vec<String> = split_csv_row(line);
-        if idx == 0
-            && fields.iter().any(|f| {
-                let low = f.to_ascii_lowercase();
-                low.contains("phone") || low.contains("first") || low.contains("name")
-            })
-        {
-            continue;
-        }
-        let (first_name, last_name, phone) = match fields.as_slice() {
-            [first, last, phone, ..] => (
-                first.trim().to_owned(),
-                last.trim().to_owned(),
-                normalize_phone(phone),
-            ),
-            [name, phone] => {
-                let (first, last) = split_full_name(name);
-                (first, last, normalize_phone(phone))
-            }
-            _ => continue,
-        };
-        if !first_name.is_empty() && phone.chars().filter(char::is_ascii_digit).count() >= 5 {
-            contacts.push(AddressBookContact {
-                phone,
-                first_name,
-                last_name,
-            });
-        }
+// A telephone URI may carry an extension or dial pauses. Those digits
+// belong to the local switchboard, never to the Telegram account.
+fn contact_number(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let value = raw
+        .get(..4)
+        .filter(|s| s.eq_ignore_ascii_case("tel:"))
+        .map_or(raw, |_| &raw[4..]);
+    let number = value.split([';', ',']).next()?.trim();
+    if !number.chars().all(|c| {
+        c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '(' | ')' | '.')
+    }) || number.strip_prefix('+').unwrap_or(number).contains('+')
+    {
+        return None;
     }
-    contacts
+    let phone = normalize_phone(number);
+    (phone.trim_start_matches('+').len() >= 5).then_some(phone)
 }
 
-fn resolve_vcard_names(first: &str, last: &str, full: &str) -> (String, String) {
+fn contact_names(first: &str, last: &str, full: &str) -> (String, String) {
     if !first.is_empty() {
         return (first.to_owned(), last.to_owned());
     }
@@ -232,29 +221,4 @@ fn split_full_name(full: &str) -> (String, String) {
         Some((first, rest)) => (first.trim().to_owned(), rest.trim().to_owned()),
         None => (trimmed.to_owned(), String::new()),
     }
-}
-
-fn split_csv_row(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => {
-                if in_quotes && chars.peek() == Some(&'"') {
-                    let _ = chars.next();
-                    current.push('"');
-                } else {
-                    in_quotes = !in_quotes;
-                }
-            }
-            ',' if !in_quotes => {
-                fields.push(std::mem::take(&mut current));
-            }
-            _ => current.push(ch),
-        }
-    }
-    fields.push(current);
-    fields
 }

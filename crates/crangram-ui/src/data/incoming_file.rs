@@ -22,8 +22,22 @@ impl PickerAccess {
         })
     }
 
+    pub(crate) fn account(&self) -> Option<crangram_client::AccountKey> {
+        self.account
+    }
+
     pub(crate) fn current(&self, telegram: &super::TelegramRepository) -> bool {
-        Self::capture(telegram).as_ref() == Some(self)
+        self.account == telegram.accounts().value().active_account && self.unlocked(telegram)
+    }
+
+    /// The client revokes grants on session changes. Avoid copying an entire
+    /// account registry or contact book for each chunk of a file.
+    pub(crate) fn unlocked(&self, telegram: &super::TelegramRepository) -> bool {
+        match (self.grant.as_ref(), telegram.app_lock()) {
+            (Some(grant), Some(gate)) => gate.content_access().as_ref() == Some(grant),
+            (None, None) => true,
+            _ => false,
+        }
     }
 }
 

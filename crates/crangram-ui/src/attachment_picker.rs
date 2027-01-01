@@ -93,7 +93,7 @@ pub(crate) fn rememberAttachmentPicker(
         };
         scope.launch(async move {
             let result = IncomingFile::picked(handle, request.fallback_name(), || {
-                request.access.current(&repo)
+                request.access.unlocked(&repo)
             })
             .await;
             request.dispatch(&repo, editor, result);
