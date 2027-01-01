@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **795 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **797 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -61,14 +61,14 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
 | Tested | 625 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
-| Partial | 36 | CranGram implements part of the workflow. The row names the remaining check. |
+| Partial | 38 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 40 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 444 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 451 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -910,7 +910,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Calls and live broadcasts
 
 <details>
-<summary>28 checks · C01–C03 C05</summary>
+<summary>30 checks · C01–C03 C05</summary>
 
 [Calls](https://core.telegram.org/api/calls) · [Group calls](https://core.telegram.org/api/group-calls) · [Group call verification](https://core.telegram.org/api/end-to-end/group-calls) · [Conference links](https://telegram.org/blog/group-calls-made-easy)
 
@@ -926,7 +926,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Submit a call rating | Tested | The post-call dialog dispatches feedback. | [UI](crates/crangram-ui/tests/call_history.rs) |
 | Use the native incoming call screen | Tested | Reports incoming, outgoing, connected, muted, and ended 1:1 VoIP calls through Cranpose's `call_ui` service (`Use::call_ui()`, Apple CallKit `CXProvider`, Android Telecom `ConnectionService` + `CallStyle`) and dispatches OS answer/decline/end/mute/hold events via `rememberCallUiEvents`. | [Client](crates/crangram-client/tests/transfers/voip_screen_share.rs) · [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Share a screen in a private call | Tested | Streams live screen frames through Cranpose's `screen_capture` service (`Use::screen_capture()`) over the encrypted 1:1 `tgcalls` H.264 pipeline with camera mutual exclusion and automatic cleanup on hangup. | [Client](crates/crangram-client/tests/transfers/voip_screen_share.rs) · [UI](crates/crangram-ui/tests/cranpose_services.rs) |
-| Start a conference from a standalone link | Partial | Creates standalone conference links via `phone.createConferenceCall`, copies `t.me/call/<slug>`, and opens conference details by slug (`InputGroupCallSlug`). Live encrypted conference media join remains open. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Start a conference from a standalone link | Partial | CranGram creates and opens `t.me/call/<slug>` links. The [join action](crates/crangram-ui/src/group_call_dialog/conference.rs) starts a text-only visit. Two-way audio and video remain open. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
+| Compare conference verification symbols | Partial | The client checks the signed membership and collects commitments and reveals for the four symbols. Compare them with an official client after joins and departures. | [Protocol](crates/crangram-voip/src/conference/verification.rs) · [Refresh](crates/crangram-ui/src/data/conference_refresh.rs) |
+| Send encrypted text during a conference | Partial | The panel sends plain text through the encrypted channel. It retains edits until confirmation and clears the conversation on leave. Live interoperability and animated reactions remain open. | [Messages](crates/crangram-client/src/client/conference/messages.rs) · [Panel](crates/crangram-ui/src/group_call_dialog/conference.rs) |
 | Schedule a group call | Tested | The client covers scheduled rooms, invitations and participants. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Raise a hand or moderate speakers | Tested | The room dispatches hand, mute and moderation actions. | [UI](crates/crangram-ui/tests/group_calls.rs) |
 | Hear and see multiple participants | Partial | [Two speakers](crates/crangram-client/src/client/broadcast/participant.rs) follows two distinct publishers. [Grid](crates/crangram-ui/src/group_call_dialog/broadcast_player.rs) lets viewers select individual publishers. Their screens or cameras follow the room audio clock. Two-way WebRTC conference media remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |

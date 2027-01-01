@@ -20,6 +20,7 @@ aes.workspace = true
 crangram-crypto.workspace = true
 crangram-tl.workspace = true
 dimpl.workspace = true
+ed25519-dalek = "3.0.0"
 hmac.workspace = true
 is.workspace = true
 log.workspace = true

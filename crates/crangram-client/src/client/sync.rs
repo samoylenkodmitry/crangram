@@ -1697,6 +1697,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::GroupCallParticipants(u) => {
             super::group_calls::on_live_participants_update(c, u);
         }
+        enums::Update::GroupCallChainBlocks(update) => super::conference::blocks(c, update),
+        enums::Update::GroupCallEncryptedMessage(update) => super::conference::incoming(c, update),
         enums::Update::GroupCallMessage(u) => {
             super::group_call_stream::on_live_comment_update(c, u);
         }

@@ -57,7 +57,12 @@ pub fn format_hex_fingerprint(bytes: &[u8]) -> String {
 /// Computes the 4-emoji VoIP call verification fingerprint using Telegram's 333-emoji table.
 #[must_use]
 pub fn voip_emoji_fingerprint(key: &[u8; 256], g_a: &[u8]) -> [&'static str; 4] {
-    let digest = hash_key_and_ga(key, g_a);
+    call_emoji_from_digest(&hash_key_and_ga(key, g_a))
+}
+
+/// Maps a verified call's 32-byte digest to the four Telegram verification symbols.
+#[must_use]
+pub fn call_emoji_from_digest(digest: &[u8; 32]) -> [&'static str; 4] {
     let mut emojis = [""; 4];
     let emoji_count = EMOJI_TABLE.len() as u64;
     let (chunks, _) = digest.as_chunks::<8>();

@@ -62,7 +62,7 @@ pub(in crate::client) fn join(
     if room.kind == GroupCallKind::Conference {
         set_error(
             c,
-            "Live encrypted conference media join is not available yet; share or open the conference link instead",
+            "Use Join encrypted chat to participate without your microphone or camera",
         );
         return;
     }
@@ -104,16 +104,10 @@ pub(in crate::client) fn rejoin(c: &mut TelegramClient) {
     }
 }
 
-fn begin(
-    c: &mut TelegramClient,
+pub(in crate::client) fn offer_request(
     call: GroupCallRef,
-    mode: GroupCallJoinMode,
-    muted: bool,
     invite: Option<String>,
-) -> Result<(), String> {
-    if !c.link.is_ready() {
-        return Err("Reconnect to join this room".into());
-    }
+) -> Result<(GroupCallOffer, functions::phone::JoinGroupCall), String> {
     let mut entropy = Zeroizing::new([0; 32]);
     fill_random(&mut entropy[..]).map_err(|_| "Could not prepare a new call identity")?;
     let offer = GroupCallOffer::new(&entropy, unix_time_secs() as u64)
@@ -128,8 +122,8 @@ fn begin(
             "fingerprint": offer.fingerprint(),
         }]
     });
-    let mut request = functions::phone::JoinGroupCall {
-        muted,
+    let request = functions::phone::JoinGroupCall {
+        muted: true,
         video_stopped: true,
         call: input_group_call(call),
         join_as: enums::InputPeer::Self_(types::InputPeerSelf),
@@ -143,6 +137,21 @@ fn begin(
     if let Some(Value::String(password)) = params.get_mut("pwd") {
         password.zeroize();
     }
+    Ok((offer, request))
+}
+
+fn begin(
+    c: &mut TelegramClient,
+    call: GroupCallRef,
+    mode: GroupCallJoinMode,
+    muted: bool,
+    invite: Option<String>,
+) -> Result<(), String> {
+    if !c.link.is_ready() {
+        return Err("Reconnect to join this room".into());
+    }
+    let (offer, mut request) = offer_request(call, invite)?;
+    request.muted = muted;
     let seq = c.group_call_seq.wrapping_add(1);
     let sent = tracked_rpc(
         &mut c.link,

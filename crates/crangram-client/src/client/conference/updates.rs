@@ -1,0 +1,253 @@
+//! The server independently numbers membership and verification pages.
+use crangram_tl::api::{enums, functions, types};
+use crangram_voip::conference::{Conference, ConferenceError};
+
+use super::{
+    Active, DirtySlices, GroupCallRef, Operation, PendingRpc, Request, TelegramClient, abort,
+    extract_input_group_call, input_group_call, now, request,
+};
+
+const MAIN: usize = 0;
+const VERIFICATION: usize = 1;
+// https://core.telegram.org/api/end-to-end/group-calls#handling-updates
+const PAGE: i32 = 50;
+
+pub(super) fn items(value: &enums::Updates) -> &[enums::Update] {
+    match value {
+        enums::Updates::Updates(u) => &u.updates,
+        enums::Updates::Combined(u) => &u.updates,
+        enums::Updates::UpdateShort(u) => std::slice::from_ref(&u.update),
+        _ => &[],
+    }
+}
+
+fn pages(
+    value: &enums::Updates,
+    call: GroupCallRef,
+    index: usize,
+) -> impl Iterator<Item = &types::UpdateGroupCallChainBlocks> {
+    items(value).iter().filter_map(move |item| match item {
+        enums::Update::GroupCallChainBlocks(p)
+            if extract_input_group_call(&p.call) == Some(call)
+                && usize::try_from(p.sub_chain_id) == Ok(index) =>
+        {
+            Some(p.as_ref())
+        }
+        _ => None,
+    })
+}
+
+pub(super) fn confirm(
+    crypto: &mut Conference,
+    call: GroupCallRef,
+    value: &enums::Updates,
+) -> Result<([i32; 2], Vec<u8>), String> {
+    let mut next = [None; 2];
+    let mut commit = None;
+    for index in [MAIN, VERIFICATION] {
+        for page in pages(value, call, index) {
+            if start(page).is_none() {
+                return Err("Invalid conference offset".into());
+            }
+            for bytes in &page.blocks {
+                if index == MAIN {
+                    commit = Some(crypto.membership(bytes, now()).map_err(|e| e.to_string())?);
+                } else if crypto
+                    .verification(bytes)
+                    .map_err(|e| e.to_string())?
+                    .is_some()
+                {
+                    return Err("Unsolicited conference reveal".into());
+                }
+            }
+            next[index] = Some(page.next_offset);
+        }
+    }
+    match (next, commit) {
+        ([Some(main), Some(verification)], Some(block)) => Ok(([main, verification], block)),
+        _ => Err("Telegram did not confirm both conference chains".into()),
+    }
+}
+
+fn start(page: &types::UpdateGroupCallChainBlocks) -> Option<i32> {
+    page.next_offset
+        .checked_sub(i32::try_from(page.blocks.len()).ok()?)
+        .filter(|n| *n >= 0)
+}
+
+pub(super) fn full_page(c: &TelegramClient, index: usize, value: &enums::Updates) -> bool {
+    let Some(visit) = &c.conference else {
+        return false;
+    };
+    pages(value, visit.call, index).any(|p| p.blocks.len() == PAGE as usize)
+}
+
+pub(super) fn publish(c: &mut TelegramClient, height: i32, block: Vec<u8>) -> Result<(), String> {
+    let Some(visit) = &c.conference else {
+        return Ok(());
+    };
+    let id = visit.id;
+    let req = functions::phone::SendConferenceCallBroadcast {
+        call: input_group_call(visit.call),
+        block,
+    };
+    super::tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::Conference(Request {
+            id,
+            operation: Operation::Publish {
+                height,
+                block: req.block.clone(),
+            },
+        }),
+    )
+    .map(|_| ())
+}
+
+pub(super) fn retry(c: &mut TelegramClient, height: i32, block: Vec<u8>) {
+    if let Some(active) = c.conference.as_mut().and_then(|v| v.active.as_mut()) {
+        active.retry = Some((height, block));
+    }
+}
+
+pub(super) fn fetch(c: &mut TelegramClient, index: usize) {
+    let Some(visit) = &c.conference else { return };
+    let Some(active) = &visit.active else { return };
+    // A gap in a fetched page must not recursively request that same range.
+    if active.reading == Some(index) {
+        return;
+    }
+    if c.pending_rpcs.values().any(|rpc| {
+        matches!(rpc,PendingRpc::Conference(r)
+        if r.id==visit.id && matches!(r.operation,Operation::Page(n) if n==index))
+    }) {
+        return;
+    }
+    let req = functions::phone::GetGroupCallChainBlocks {
+        call: input_group_call(visit.call),
+        sub_chain_id: index as i32,
+        offset: active.offsets[index],
+        limit: PAGE,
+    };
+    let id = visit.id;
+    if let Err(reason) = request(c, id, &req, Operation::Page(index)) {
+        abort(c, &reason);
+    }
+}
+
+pub(in crate::client) fn refresh(c: &mut TelegramClient, id: u64) {
+    let Some(active) = c
+        .conference
+        .as_mut()
+        .filter(|v| v.id == id)
+        .and_then(|v| v.active.as_mut())
+    else {
+        return;
+    };
+    active.crypto.expire(now());
+    if let Some((height, block)) = active.retry.take()
+        && active.crypto.height() == Some(height)
+        && let Err(reason) = publish(c, height, block)
+    {
+        abort(c, &reason);
+        return;
+    }
+    fetch(c, MAIN);
+    fetch(c, VERIFICATION);
+}
+
+fn apply(
+    active: &mut Active,
+    chain: usize,
+    page: &types::UpdateGroupCallChainBlocks,
+) -> Result<Option<Vec<u8>>, ConferenceError> {
+    let start = start(page).ok_or(ConferenceError::Chain)?;
+    let mut outgoing = None;
+    for (offset, bytes) in (start..page.next_offset).zip(&page.blocks) {
+        if offset < active.offsets[chain] {
+            continue;
+        }
+        if offset > active.offsets[chain] {
+            return Err(ConferenceError::Ahead);
+        }
+        if chain == MAIN {
+            outgoing = Some(active.crypto.membership(bytes, now())?);
+            active.retry = None;
+        } else if let Some(reveal) = active.crypto.verification(bytes)? {
+            outgoing = Some(reveal);
+        }
+        active.offsets[chain] = offset + 1;
+    }
+    Ok(outgoing)
+}
+
+pub(in crate::client) fn blocks(c: &mut TelegramClient, page: &types::UpdateGroupCallChainBlocks) {
+    let Some(visit) = &mut c.conference else {
+        return;
+    };
+    if extract_input_group_call(&page.call) != Some(visit.call) {
+        return;
+    }
+    let Some(active) = &mut visit.active else {
+        return;
+    };
+    let index = match page.sub_chain_id {
+        0 => MAIN,
+        1 => VERIFICATION,
+        _ => return,
+    };
+    let Some(first) = start(page) else {
+        abort(c, "Invalid conference update");
+        return;
+    };
+    active.required_offsets[index] = active.required_offsets[index].max(page.next_offset);
+    if first > active.offsets[index] {
+        // Stop sending to the old membership as soon as a gap is visible.
+        if let Some(chat) = &mut c.group_call.conference {
+            chat.emojis = None;
+        }
+        c.mark_dirty_slices(DirtySlices::CALL);
+        fetch(c, index);
+        return;
+    }
+    if page.next_offset <= active.offsets[index] {
+        return;
+    }
+    let outgoing = match apply(active, index, page) {
+        Ok(outgoing) => outgoing,
+        // Verification can arrive ahead of a membership change. Recover the
+        // membership first and retain the verification cursor for the next page.
+        Err(ConferenceError::Ahead) => {
+            if let Some(chat) = &mut c.group_call.conference {
+                chat.emojis = None;
+            }
+            c.mark_dirty_slices(DirtySlices::CALL);
+            fetch(c, MAIN);
+            return;
+        }
+        Err(reason) => {
+            abort(c, &reason.to_string());
+            return;
+        }
+    };
+    if let Some(chat) = &mut c.group_call.conference {
+        chat.participants = active.crypto.participants();
+        chat.emojis = if active.offsets == active.required_offsets {
+            active.crypto.fingerprint()
+        } else {
+            None
+        };
+        if chat.emojis.is_some() {
+            visit.recovering = false;
+        }
+    }
+    let height = active.crypto.height();
+    c.mark_dirty_slices(DirtySlices::CALL);
+    if let (Some(block), Some(height)) = (outgoing, height)
+        && let Err(reason) = publish(c, height, block)
+    {
+        abort(c, &reason);
+    }
+}

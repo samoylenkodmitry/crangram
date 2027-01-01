@@ -64,6 +64,7 @@ mod call_history;
 mod channel_direct_messages;
 mod channel_feed;
 mod composer_card;
+mod conference;
 mod expressions;
 mod extended_profile;
 mod fact_check;
@@ -1320,6 +1321,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         kind: crate::GroupCallKind,
     },
+    Conference(conference::Request),
     CreateConferenceCall {
         seq: u64,
     },
@@ -1752,6 +1754,7 @@ pub struct TelegramClient {
     pub(crate) group_call: crate::GroupCallState,
     pub(crate) group_call_seq: u64,
     broadcast: broadcast::Discovery,
+    conference: Option<conference::Visit>,
     group_connection: Option<group_calls::connection::Connection>,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
@@ -2242,6 +2245,7 @@ impl TelegramClient {
             group_call: crate::GroupCallState::default(),
             group_call_seq: 0,
             broadcast: broadcast::Discovery::default(),
+            conference: None,
             group_connection: None,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
@@ -3165,6 +3169,11 @@ impl TelegramClient {
                 schedule_date,
                 kind,
             } => group_calls::handle_create_room(self, chat, title, schedule_date, kind),
+            ClientCommand::JoinConferenceChat => conference::join(self),
+            ClientCommand::RefreshConference(visit) => conference::refresh(self, visit),
+            ClientCommand::SendConferenceText { visit, text } => {
+                conference::send(self, visit, text)
+            }
             ClientCommand::CreateConferenceCall => group_calls::handle_create_conference(self),
             ClientCommand::OpenConferenceCallLink(link) => {
                 group_calls::handle_open_conference_link(self, link);
@@ -5136,6 +5145,7 @@ impl TelegramClient {
                 group_ephemeral::on_disconnect(self);
                 location_contact::on_disconnect(self);
                 invoice_photos::cancel_all(self);
+                conference::disconnected(self);
                 self.pending_rpcs.clear();
                 self.push_request = None;
                 self.history_loading = None;
@@ -6320,6 +6330,7 @@ impl TelegramClient {
             PendingRpc::CreateGroupCall { chat, kind } => {
                 group_calls::on_create_room_result(self, chat, kind, body, now_ms);
             }
+            PendingRpc::Conference(request) => conference::response(self, request, body, now_ms),
             PendingRpc::CreateConferenceCall { seq } => {
                 group_calls::on_create_conference_result(self, seq, body, now_ms);
             }
@@ -7308,6 +7319,10 @@ impl TelegramClient {
             }
             PendingRpc::Broadcast { id } => {
                 broadcast::rpc_error(self, id, &error);
+                return;
+            }
+            PendingRpc::Conference(request) => {
+                conference::rejected(self, request, &error);
                 return;
             }
             PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {

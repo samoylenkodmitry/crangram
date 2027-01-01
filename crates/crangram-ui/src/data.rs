@@ -1,6 +1,7 @@
 // Application services and reactive repositories isolated from Cranpose UI types.
 
 mod appearance;
+mod conference_refresh;
 mod folder_tags;
 mod glass_style;
 mod glass_tuning;

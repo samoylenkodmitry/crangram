@@ -3276,6 +3276,17 @@ pub enum ClientCommand {
         /// Optional invitation hash from a `t.me` invite link.
         invite_hash: Option<String>,
     },
+    /// Join the loaded conference for encrypted text with microphone and camera off.
+    JoinConferenceChat,
+    /// Fetch missing server blocks for the current authenticated visit.
+    RefreshConference(u64),
+    /// Send an end-to-end encrypted in-call text for the indicated visit.
+    SendConferenceText {
+        /// Current visit identifier.
+        visit: u64,
+        /// Unformatted text. Never pass this to the broadcast comment RPC.
+        text: String,
+    },
     /// Leaves the currently joined group call or live broadcast (`phone.leaveGroupCall`).
     LeaveGroupCall,
     /// Discards/ends the room for all participants (`phone.discardGroupCall`, host action).

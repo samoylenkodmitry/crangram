@@ -1,0 +1,171 @@
+//! Standalone conferences have a separate, visit-scoped encrypted conversation.
+use crangram_client::{ConferenceChat, ConferenceMessage, TextStyleKind};
+use cranpose::{
+    LaunchedEffect, TextFieldBuffer,
+    prelude::{
+        LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState, VerticalAlignment,
+        composable, key, remember, rememberMutableStateOf,
+    },
+    text::{AnnotatedString, FontWeight},
+};
+use cranpose_coroflow::Handle;
+
+use crate::{
+    presentation::GroupCallViewModel,
+    theme::{CrangramPalette, text_style},
+    widgets::{InputFieldSpec, PillButtonEnabled, StyledTextField},
+};
+
+#[composable]
+pub(super) fn ConferencePanel(
+    chat: Option<ConferenceChat>,
+    busy: bool,
+    vm: Handle<GroupCallViewModel>,
+    palette: CrangramPalette,
+) {
+    let Some(chat) = chat else {
+        Text(
+            "Join with text only. The microphone and camera stay off. Closing this panel leaves the conference and clears the conversation on this device.",
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("group-call-conference-note"),
+            text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+        );
+        PillButtonEnabled(
+            "Join encrypted chat".to_owned(),
+            palette.accent,
+            palette.text_on_accent,
+            !busy,
+            Modifier::empty().test_tag("group-call-join-conference-chat"),
+            move || vm.get().on_join_conference_chat(),
+        );
+        return;
+    };
+    key(chat.visit, move || {
+        let status = match chat.emojis {
+            Some(icons) => format!(
+                "Compare these symbols with everyone in the call\n{}",
+                icons.join("  ")
+            ),
+            None => "Waiting for participants to confirm their keys…".to_owned(),
+        };
+        Text(
+            format!("Participants: {}", chat.participants),
+            Modifier::empty(),
+            text_style(13.0, FontWeight::BOLD, palette.accent_text),
+        );
+        Text(
+            status,
+            Modifier::empty().test_tag("conference-fingerprint"),
+            text_style(15.0, FontWeight::NORMAL, palette.text_primary),
+        );
+        PillButtonEnabled(
+            "Leave encrypted chat".to_owned(),
+            palette.surface_elevated,
+            palette.danger_red,
+            true,
+            Modifier::empty().test_tag("group-call-leave"),
+            move || vm.get().on_leave(),
+        );
+        for message in chat.messages.iter() {
+            ConferenceLine(message, palette);
+        }
+        Composer(&chat, busy, vm, palette);
+    });
+}
+
+#[composable]
+fn ConferenceLine(message: &ConferenceMessage, palette: CrangramPalette) {
+    key((message.sender, message.random_id), move || {
+        Text(
+            message.name.clone(),
+            Modifier::empty(),
+            text_style(13.0, FontWeight::BOLD, palette.accent_text),
+        );
+        let revealed = rememberMutableStateOf(|| false);
+        if !revealed.get()
+            && message
+                .entities
+                .iter()
+                .any(|span| matches!(span.kind, TextStyleKind::Spoiler))
+        {
+            PillButtonEnabled(
+                "Show hidden message".to_owned(),
+                palette.surface_elevated,
+                palette.text_primary,
+                true,
+                Modifier::empty(),
+                move || revealed.set(true),
+            );
+        } else {
+            let mut body = AnnotatedString::builder().append(&message.text);
+            for span in &message.entities {
+                if !matches!(span.kind, TextStyleKind::Spoiler) {
+                    body = body.add_style(
+                        crate::message_content::document_entity_style(&span.kind, palette),
+                        span.start..span.end,
+                    );
+                }
+            }
+            Text(
+                body.to_annotated_string(),
+                Modifier::empty(),
+                text_style(15.0, FontWeight::NORMAL, palette.text_primary),
+            );
+        }
+    });
+}
+
+#[composable]
+fn Composer(
+    chat: &ConferenceChat,
+    busy: bool,
+    vm: Handle<GroupCallViewModel>,
+    palette: CrangramPalette,
+) {
+    let field = remember(|| TextFieldState::new("")).with(|state| *state);
+    let pending = rememberMutableStateOf(|| None::<(Option<i64>, String)>);
+    let sent = chat.sent;
+    LaunchedEffect(sent, async move |_| {
+        if let Some((before, submitted)) = pending.get_non_reactive()
+            && before != sent
+        {
+            if field.text() == submitted {
+                field.edit(TextFieldBuffer::clear);
+            }
+            pending.set(None);
+        }
+    });
+    let visit = chat.visit;
+    let draft = field.text();
+    let sending = chat.sending;
+    let enabled = !sending && !busy && chat.emojis.is_some() && !draft.trim().is_empty();
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            StyledTextField(
+                field,
+                InputFieldSpec::single_line("Encrypted message…"),
+                Modifier::empty()
+                    .weight(1.0)
+                    .test_tag("conference-message-input"),
+                palette,
+            );
+            let submitted = draft.clone();
+            PillButtonEnabled(
+                if sending { "Sending…" } else { "Send" }.to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                enabled,
+                Modifier::empty().test_tag("conference-message-send"),
+                move || {
+                    pending.set(Some((sent, submitted.clone())));
+                    vm.get().on_send_conference_text(visit, submitted.clone());
+                },
+            );
+        },
+    );
+}
