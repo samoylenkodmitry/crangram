@@ -366,6 +366,30 @@ fn redeliver(app: &mut SignedIn, id: i32, media: enums::MessageMedia) {
     );
 }
 
+fn assert_expired_after_restart(app: &mut SignedIn, ids: &[i32]) {
+    // The server still supplies the older, unopened copies from GetHistory.
+    app.client = crangram_client::TelegramClient::new();
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == ids.len()));
+    for &id in ids {
+        let message_id = i64::from(id);
+        assert!(app.client.snapshot_ref().active_messages.iter().any(|row| {
+            row.id == message_id
+                && matches!(
+                    &row.attachment, Some(MessageAttachment::EphemeralMedia(summary))
+                        if summary.lifecycle == EphemeralMediaLifecycle::Expired
+                            && (!row.outgoing || summary.opened_by_recipient)
+                )
+        }));
+        app.client
+            .dispatch(ClientCommand::OpenEphemeralMedia { chat, message_id });
+        app.client.tick();
+        assert!(app.client.snapshot_ref().ephemeral_viewer.is_none());
+    }
+}
+
 #[test]
 fn view_once_photo_read_expire_no_disk_cache_and_export_forward_blocked() {
     let get_file_count = Arc::new(Mutex::new(0usize));
@@ -550,6 +574,7 @@ fn view_once_photo_read_expire_no_disk_cache_and_export_forward_blocked() {
     });
     app.client.tick();
     assert!(app.client.snapshot_ref().ephemeral_viewer.is_none());
+    assert_expired_after_restart(&mut app, &[VIEW_ONCE_PHOTO_MSG]);
     assert_eq!(*lock(&get_file_count), 1);
 }
 
@@ -758,6 +783,15 @@ fn one_time_voice_and_round_video_playback_expiry_and_cross_device_sync() {
     // Zero bytes cached on disk for the voice note.
     let eph_key = format!("ephemeral_{}_{ONE_TIME_VOICE_MSG}", peer.stable_key());
     assert_eq!(load_media(&eph_key).unwrap(), None);
+    assert_expired_after_restart(
+        &mut app,
+        &[
+            ONE_TIME_VOICE_MSG,
+            ONE_TIME_ROUND_VIDEO_MSG,
+            OUTGOING_VIEW_ONCE_MSG,
+        ],
+    );
+    assert_eq!(*lock(&get_file_count), 1);
 }
 
 #[derive(Debug, PartialEq, Eq)]

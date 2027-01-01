@@ -1876,7 +1876,7 @@ pub struct TelegramClient {
     pub(crate) bot_store: bot_interactions::BotRuntimeStore,
     pub(crate) active_ephemeral: Option<ephemeral_media::ActiveEphemeralSession>,
     pub(crate) ephemeral_downloads: HashMap<(i64, i64), DownloadTarget>,
-    consumed_ephemeral: HashSet<(i64, i64)>,
+    consumed_ephemeral: crate::storage::ConsumedMedia,
     pub(crate) effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore,
     pub(crate) bot_ext: bot_extensions::BotExtensionsRuntime,
     pub(crate) emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime,
@@ -2098,6 +2098,7 @@ impl TelegramClient {
         }];
         let mut client = Self {
             device_locations: DeviceLocations::restore(&session),
+            consumed_ephemeral: crate::storage::ConsumedMedia::restore(&session),
             recent_searches: search_history::RecentSearches::restore(&session),
             session,
             link,
@@ -2382,7 +2383,6 @@ impl TelegramClient {
             bot_store: bot_interactions::BotRuntimeStore::default(),
             active_ephemeral: None,
             ephemeral_downloads: HashMap::new(),
-            consumed_ephemeral: HashSet::new(),
             effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore::default(),
             bot_ext: bot_extensions::BotExtensionsRuntime::default(),
             emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime::default(),
@@ -5170,6 +5170,11 @@ impl TelegramClient {
         downloads::tick(self);
         transfers::drain_ready_uploads(self);
         ephemeral_media::tick_expiry(self, now_ms);
+        if let Err(error) = self.consumed_ephemeral.flush() {
+            log::warn!("Could not save one-time media receipts: {error}");
+            self.status_banner = Some("Could not save one-time media expiry on this device".into());
+            self.mark_dirty_slices(DirtySlices::BANNER);
+        }
         effects_dice_emoji::tick_bursts(self, now_ms);
 
         if self.voice_player.pump(&mut self.audio) {

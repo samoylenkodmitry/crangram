@@ -314,11 +314,17 @@ pub(crate) fn handle_open(c: &mut TelegramClient, chat: ChatId, message_id: i64)
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
+    if c.consumed_ephemeral.ensure_ready(&c.session).is_err() {
+        c.status_banner = Some("Could not check one-time media expiry. Try again.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
     if summary.lifecycle == EphemeralMediaLifecycle::Expired
         || c.consumed_ephemeral.contains(&(key, message_id))
     {
+        expire_message(c, chat, message_id);
         c.status_banner = Some("This one-time media has expired".to_owned());
-        c.mark_dirty_slices(DirtySlices::BANNER);
+        c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::BANNER));
         return;
     }
 
@@ -392,6 +398,21 @@ pub(crate) fn on_media_loaded(
     }
     if bytes.is_empty() {
         return on_media_failed(c, chat, message_id);
+    }
+
+    if let Err(error) = c
+        .consumed_ephemeral
+        .begin_view((chat.stable_key(), message_id))
+    {
+        bytes.zeroize();
+        log::warn!("Could not record one-time media open: {error}");
+        let dirty = on_media_failed(c, chat, message_id);
+        if let Some(session) = &mut c.active_ephemeral {
+            session.viewer.error = Some(
+                "Could not save one-time media expiry. Check device storage and retry.".into(),
+            );
+        }
+        return dirty;
     }
 
     let send_read_id = if let Some(session) = &mut c.active_ephemeral {
@@ -641,11 +662,11 @@ pub(crate) fn clear_all(c: &mut TelegramClient) {
         c.media.cancel_download(&session.cache_key);
     }
     c.ephemeral_downloads.clear();
-    c.consumed_ephemeral.clear();
+    c.consumed_ephemeral = crate::storage::ConsumedMedia::default();
 }
 
 // A history response may predate a local close or a read on another device.
-// Keep only the consumed identifiers for this account session, never the file.
+// An older history page must respect the account's receipts even after restart.
 pub(super) fn reconcile(c: &mut TelegramClient, row: &mut crate::updates::ExtractedMessage) {
     let Some(MessageAttachment::EphemeralMedia(summary)) = &mut row.message.attachment else {
         return;

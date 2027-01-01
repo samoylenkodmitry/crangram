@@ -294,10 +294,13 @@ pub(crate) fn handle_sign_out_active(c: &mut TelegramClient) {
             super::push::sign_out(c);
             c.send_rpc_tracked(&functions::auth::LogOut, PendingRpc::LogOut);
         }
-        if let Some(account) = c.session.account_key()
-            && crate::storage::giveaway::forget_account(account).is_err()
-        {
-            log::warn!("Could not remove giveaway reminders on logout");
+        if let Some(account) = c.session.account_key() {
+            if crate::storage::giveaway::forget_account(account).is_err() {
+                log::warn!("Could not remove giveaway reminders on logout");
+            }
+            if crate::storage::ConsumedMedia::forget_account(account).is_err() {
+                log::warn!("Could not remove one-time media receipts on logout");
+            }
         }
         auth::clear_local_auth_state(c);
     }
@@ -418,6 +421,7 @@ pub(crate) fn reload_account_stores(c: &mut TelegramClient) {
         contacts_manage::load_persisted_sync_opt_in_for_session(&c.session);
     data_usage::reload_for_session(c);
     c.device_locations = super::DeviceLocations::restore(&c.session);
+    c.consumed_ephemeral = crate::storage::ConsumedMedia::restore(&c.session);
     c.recent_searches = search_history::RecentSearches::restore(&c.session);
     c.file_downloads.clear();
     downloads::restore::load(c);
