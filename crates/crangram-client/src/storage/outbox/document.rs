@@ -40,6 +40,7 @@ pub(crate) fn metadata<'a>(
 pub(crate) use crate::media::UploadKind as Kind;
 
 pub(crate) struct Document {
+    pub(crate) quote: Option<super::QuoteAnchor>,
     pub(crate) stage: Stage,
     pub(crate) file_id: i64,
     pub(crate) kind: Kind,
@@ -90,13 +91,19 @@ pub(crate) fn save(
     let mut bytes = header(target, row)?;
     // Values 0 and 1 are the original submitted records. A truncated
     // partial upload must never be mistaken for a ready file.
-    let silent = u8::from(file.silent);
+    let mut flags = u8::from(file.silent);
+    if file.quote.is_some() {
+        flags |= HAS_QUOTE;
+    }
     match file.stage {
-        Stage::Submitted => bytes.push(silent),
+        Stage::Submitted => bytes.push(flags),
         Stage::Uploading { acknowledged } => {
-            bytes.push(2 | silent);
+            bytes.push(2 | flags);
             bytes.extend_from_slice(&acknowledged.to_le_bytes());
         }
+    }
+    if let Some(quote) = file.quote {
+        quote.write(&mut bytes, row.reply_to_id)?;
     }
     bytes.extend_from_slice(&file.file_id.to_le_bytes());
     // Preserve both original document encodings. Older clients reject the new kind.
@@ -119,6 +126,8 @@ pub(crate) fn save(
     Ok(true)
 }
 
+// Old readers reject these flags instead of sending a plain reply.
+const HAS_QUOTE: u8 = 4;
 const VIDEO: u8 = 2;
 const PHOTO: u8 = 3;
 
@@ -126,15 +135,25 @@ fn is_video(mime: &str) -> bool {
     mime == "image/gif" || mime.starts_with("video/")
 }
 
-pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content), ClientError> {
+pub(super) fn decode(
+    input: &mut SliceReader<'_>,
+    chat: ChatId,
+    parent: Option<i64>,
+) -> Result<(RichText, Content), ClientError> {
     let flags = input.u8()?;
     let silent = flags & 1 != 0;
-    let stage = match flags {
+    let stage = match flags & !HAS_QUOTE {
         0 | 1 => Stage::Submitted,
         2 | 3 => Stage::Uploading {
             acknowledged: input.i32()?,
         },
         _ => return Err(ClientError::InvalidState("invalid document upload flags")),
+    };
+    let quote = if flags & HAS_QUOTE != 0 {
+        let tag = input.u8()?;
+        Some(super::QuoteAnchor::read(input, tag, chat, parent)?)
+    } else {
+        None
     };
     let file_id = input.i64()?;
     let format = input.u8()?;
@@ -187,6 +206,7 @@ pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content),
         },
         Content::Document(
             Document {
+                quote,
                 stage,
                 file_id,
                 kind,

@@ -47,6 +47,7 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
                 Submission::Restored(options)
             }
             outbox::Content::Document(file, mut attachment) => {
+                row.reply_preview = super::quote::restored_link(c, file.quote);
                 if matches!(file.stage, outbox::document::Stage::Uploading { .. }) {
                     row.delivery = DeliveryState::UploadPaused;
                 }
@@ -113,7 +114,7 @@ fn forget_saved(session: &storage::SessionRecord, id: i64, pending: &PendingOutg
         None if matches!(
             pending.state,
             OutgoingState::Uploading {
-                checkpointed: true,
+                checkpoint: Some(_),
                 ..
             }
         ) =>

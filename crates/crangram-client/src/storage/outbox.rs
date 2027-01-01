@@ -51,6 +51,59 @@ impl QuoteAnchor {
         }
     }
 
+    fn write(self, bytes: &mut Vec<u8>, parent: Option<i64>) -> Result<(), ClientError> {
+        if parent.is_some() == self.external.is_some() || self.bytes > MAX_STORED_BYTES {
+            return Err(ClientError::InvalidState("invalid quoted reply"));
+        }
+        if let Some(post) = self.external {
+            bytes.push(CROSS_CHAT);
+            write_peer(bytes, post.chat)?;
+            bytes.extend_from_slice(&post.id.to_le_bytes());
+        } else {
+            bytes.push(QUOTED);
+        }
+        bytes.extend_from_slice(&self.offset.to_le_bytes());
+        let len = u32::try_from(self.bytes)
+            .map_err(|_| ClientError::InvalidState("quote exceeds limit"))?;
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(&self.digest);
+        Ok(())
+    }
+
+    fn read(
+        input: &mut SliceReader<'_>,
+        tag: u8,
+        chat: ChatId,
+        parent: Option<i64>,
+    ) -> Result<Self, ClientError> {
+        let invalid = || ClientError::InvalidState("invalid quoted reply");
+        let external = if tag == CROSS_CHAT {
+            let source = peer(input)?;
+            let id = input.i32()?;
+            if source == chat || id <= 0 || parent.is_some() {
+                return Err(invalid());
+            }
+            Some(ExternalPost { chat: source, id })
+        } else if tag == QUOTED {
+            parent.ok_or_else(invalid)?;
+            None
+        } else {
+            return Err(invalid());
+        };
+        let offset = input.i32()?;
+        let bytes = input.u32()? as usize;
+        if offset < 0 || bytes == 0 || bytes > MAX_STORED_BYTES {
+            return Err(invalid());
+        }
+        let digest = input.fixed()?;
+        Ok(Self {
+            external,
+            offset,
+            bytes,
+            digest,
+        })
+    }
+
     pub(crate) fn resolve(&self, message: &crate::ChatMessage) -> Option<crate::MessageQuote> {
         crate::MessageQuote::at(message, self.offset, self.bytes)
             .filter(|quote| fingerprint(quote.text(), quote.spans()) == self.digest)
@@ -190,24 +243,8 @@ pub(crate) fn save(
     }
     write_string(&mut bytes, &message.text);
     write_entities(&mut bytes, &message.entities);
-    if let Some(quote) = &options.quote {
-        if message.reply_to_id.is_some() == quote.external.is_some()
-            || quote.bytes > MAX_STORED_BYTES
-        {
-            return Err(ClientError::InvalidState("invalid quoted reply"));
-        }
-        if let Some(post) = quote.external {
-            bytes.push(CROSS_CHAT);
-            write_peer(&mut bytes, post.chat)?;
-            bytes.extend_from_slice(&post.id.to_le_bytes());
-        } else {
-            bytes.push(QUOTED);
-        }
-        bytes.extend_from_slice(&quote.offset.to_le_bytes());
-        let len = u32::try_from(quote.bytes)
-            .map_err(|_| ClientError::InvalidState("quote exceeds limit"))?;
-        bytes.extend_from_slice(&len.to_le_bytes());
-        bytes.extend_from_slice(&quote.digest);
+    if let Some(quote) = options.quote {
+        quote.write(&mut bytes, message.reply_to_id)?;
     }
     write_preview(&mut bytes, &options.preview);
     if bytes.len() > MAX_STORED_BYTES {
@@ -237,7 +274,7 @@ fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, Clie
         return Err(invalid());
     }
     if is_document {
-        let (body, content) = document::decode(&mut input)?;
+        let (body, content) = document::decode(&mut input, chat, parent)?;
         return Ok(Entry {
             target: DraftTarget { chat, topic_id },
             random_id,
@@ -261,30 +298,9 @@ fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, Clie
     }
     let mut tag = input.u8()?;
     let quote = if matches!(tag, QUOTED | CROSS_CHAT) {
-        let external = if tag == CROSS_CHAT {
-            let source = peer(&mut input)?;
-            let id = input.i32()?;
-            if source == chat || id <= 0 || parent.is_some() {
-                return Err(invalid());
-            }
-            Some(ExternalPost { chat: source, id })
-        } else {
-            parent.ok_or_else(invalid)?;
-            None
-        };
-        let offset = input.i32()?;
-        let bytes = input.u32()? as usize;
-        if offset < 0 || bytes == 0 || bytes > MAX_STORED_BYTES {
-            return Err(invalid());
-        }
-        let digest = input.fixed()?;
+        let anchor = QuoteAnchor::read(&mut input, tag, chat, parent)?;
         tag = input.u8()?;
-        Some(QuoteAnchor {
-            external,
-            offset,
-            bytes,
-            digest,
-        })
+        Some(anchor)
     } else {
         None
     };

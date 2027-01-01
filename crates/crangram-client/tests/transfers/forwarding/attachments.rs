@@ -102,6 +102,97 @@ fn photo_and_file_quote_the_original_formatted_passage_without_consuming_the_dra
     }
 }
 
+#[test]
+fn a_quoted_photo_survives_a_lost_part_and_a_lost_receipt_without_sending_automatically() {
+    use crangram_client::{ConnectionStatus, TelegramClient};
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&log);
+    let mut interrupted = false;
+    let mut app = quote_server(move |body| {
+        if let Ok(part) = SaveFilePart::from_bytes(body) {
+            assert_eq!(part.bytes, b"original bytes");
+            if !interrupted {
+                interrupted = true;
+                return Reply::Disconnect;
+            }
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(request) = SendMedia::from_bytes(body) {
+            let mut requests = sent.lock().expect("requests");
+            assert_passage(request.reply_to.as_ref());
+            assert!(request.silent);
+            requests.push(request.to_bytes());
+            return if requests.len() == 1 {
+                Reply::Disconnect
+            } else {
+                crate::offline_composer::accepted()
+            };
+        }
+        Reply::Silence
+    });
+    let target = restore_external_quote(&mut app);
+    app.client
+        .dispatch(picker_result(target, AttachmentKind::Media));
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    let random_id = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.outgoing && m.attachment.is_some())
+        .expect("outgoing photo")
+        .id;
+    for (count, stage) in [DeliveryState::UploadPaused, DeliveryState::Unconfirmed]
+        .into_iter()
+        .enumerate()
+    {
+        app.client = TelegramClient::new();
+        assert!(
+            app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()
+                && c.snapshot_ref().dialogs.len() >= 3)
+        );
+        app.client.dispatch(ClientCommand::OpenChat(Some(DEST_A)));
+        app.client.tick();
+        assert!(
+            app.client
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|row| row.id == random_id
+                    && row.delivery == stage
+                    && row.reply_to_id.is_none())
+        );
+        app.client.dispatch(ClientCommand::OpenQuotedMessage {
+            chat: DEST_A,
+            message_id: random_id,
+        });
+        assert!(app.tick_until(|c| {
+            let s = c.snapshot_ref();
+            s.active_chat == Some(CHAT) && s.active_messages.iter().any(|m| m.id == 42)
+        }));
+        app.client.dispatch(ClientCommand::OpenChat(Some(DEST_A)));
+        app.client.tick();
+        assert_eq!(log.lock().expect("requests").len(), count);
+        app.client.dispatch(ClientCommand::RecoverMessage {
+            chat: DEST_A,
+            random_id,
+            action: MessageRecovery::Retry,
+        });
+        if stage == DeliveryState::UploadPaused {
+            assert!(
+                app.tick_until(|c| matches!(
+                    c.snapshot_ref().connection,
+                    ConnectionStatus::Error(_)
+                ))
+            );
+        }
+    }
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
+    let requests = log.lock().expect("requests");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+}
+
 fn delete_original(app: &mut SignedIn) {
     app.deliver(
         types::UpdateShort {
