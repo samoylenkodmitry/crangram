@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **774 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **777 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 612 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 615 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -402,7 +402,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Drafts and delivery recovery
 
 <details>
-<summary>26 checks · M03 M04 A12</summary>
+<summary>29 checks · M03 M04 A12</summary>
 
 [Drafts](https://core.telegram.org/api/drafts) · [Updates](https://core.telegram.org/api/updates) · [Errors](https://core.telegram.org/api/errors)
 
@@ -433,6 +433,9 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Resume a photo as a photo | Tested | Resume upload keeps the filename and caption. The retry preserves photo mode or Send as File across two restarts. | [Client](crates/crangram-client/tests/transfers/offline_composer/resume.rs) |
 | Resume an audio file as a track | Tested | A music file retains its original name and audio attributes. The retry sends the same track without creating a voice note. | [Client](crates/crangram-client/tests/transfers/offline_composer/resume.rs) |
 | Restore the media bubble after confirmation | Tested | The pending file card offers recovery actions. The receipt restores the image or track using the verified cache entry. | [Client](crates/crangram-client/tests/transfers/offline_composer/resume.rs) |
+| Retry an album after a disconnect | Tested | The composer distinguishes an interrupted upload from an unconfirmed submission. A manual retry of an unchanged unpaid album reuses each message ID during the same session. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) · [Composer](crates/crangram-ui/tests/album_composer.rs) |
+| Edit an unconfirmed album | Tested | A changed caption starts a new submission. The original IDs only apply to the same items and send options. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Retry a scheduled album in a topic | Tested | The warning points to scheduled messages. A manual retry preserves the original delivery time and message IDs. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Recover an interrupted upload | Partial | [Resume upload](crates/crangram-client/tests/transfers/offline_composer/resume.rs) checks the cached document and resumes at the first unconfirmed part. A [lost receipt](crates/crangram-client/tests/transfers/offline_composer/document.rs) keeps the original request ID. The [composer](crates/crangram-ui/tests/composer.rs) offers separate actions for these states. The client can restore [missing parts](https://core.telegram.org/api/files). Albums and special send options still need the original session. | [Client](crates/crangram-client/tests/transfers/offline_composer/repair.rs) |
 
 </details>
