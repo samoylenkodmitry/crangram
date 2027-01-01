@@ -1,3 +1,13 @@
+
+
+
+
+https://github.com/user-attachments/assets/ee09a903-e1b6-4353-bbc3-46ce6cd7ecd6
+
+
+
+
+
 # CranGram
 
 Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/samoylenkodmitry/Cranpose) for **Linux**, **macOS**, **Windows**, **iOS**, **Android**, and bare-metal **CranOS**.
