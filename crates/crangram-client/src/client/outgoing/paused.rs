@@ -133,6 +133,28 @@ pub(super) fn resume(
                 random_id: row.id,
                 ttl_seconds: None,
             },
+            Kind::Voice(note) => UploadPayload::CloudVoice {
+                chat: target.chat,
+                duration_secs: note.duration_secs,
+                waveform: note.waveform().to_vec(),
+                reply_to: reply,
+                random_id: row.id,
+                ttl_seconds: None,
+            },
+            Kind::Round {
+                duration_secs,
+                width,
+                height,
+            } => UploadPayload::RoundVideo {
+                chat: target.chat,
+                file_name: file_name.to_owned(),
+                mime_type: mime_type.to_owned(),
+                duration_secs,
+                width,
+                height,
+                reply_to: reply,
+                random_id: row.id,
+            },
             Kind::Document(kind) => UploadPayload::CloudDocument {
                 kind,
                 chat: target.chat,

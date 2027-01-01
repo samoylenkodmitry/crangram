@@ -8,6 +8,8 @@ const VOICE_NOTE_BITRATE_BPS: i32 = 32_000;
 const VOICE_NOTE_COMPLEXITY: i32 = 5;
 const MAX_WAVEFORM_SAMPLES: usize = 100;
 const WAVEFORM_BITS: usize = 5;
+/// Largest envelope produced by the voice-note encoder, in bytes.
+pub const MAX_VOICE_WAVEFORM_BYTES: usize = (MAX_WAVEFORM_SAMPLES * WAVEFORM_BITS).div_ceil(8);
 const WAVEFORM_MASK: u16 = (1 << WAVEFORM_BITS) - 1;
 
 /// Encoded Telegram Ogg Opus voice note with duration and 5-bit packed waveform.

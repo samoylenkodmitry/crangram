@@ -1191,6 +1191,14 @@ impl MessageAttachment {
     // These ordinary uploads can be recreated from filename, type and original cached bytes.
     pub(crate) fn local_upload(&self) -> Option<(&str, &str, i64)> {
         match self {
+            Self::VoiceNote {
+                ogg_bytes: Some(bytes),
+                ..
+            } => Some((
+                crate::media::VoiceEnvelope::NAME,
+                crate::storage::OGG_MIME,
+                i64::try_from(bytes.as_slice().len()).ok()?,
+            )),
             Self::Document {
                 file_name,
                 mime_type,
@@ -1201,7 +1209,6 @@ impl MessageAttachment {
                 file_name,
                 mime_type,
                 size_bytes,
-                is_round: false,
                 spoiler: false,
                 ..
             } => Some((file_name, mime_type, *size_bytes)),

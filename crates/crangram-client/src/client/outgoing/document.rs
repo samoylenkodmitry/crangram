@@ -2,19 +2,55 @@
 
 use crangram_tl::{
     TlSerialize,
-    api::enums::{InputFile, InputMedia},
+    api::{
+        enums::{DocumentAttribute, InputFile, InputMedia},
+        types::InputMediaUploadedDocument,
+    },
 };
 
 use super::{DraftTarget, SendMedia, TelegramClient};
 use crate::{
     AttachmentKind, ChatMessage, MessageAttachment,
     client::{downloads, transfers},
-    media::cloud_file,
+    media::{VoiceEnvelope, cloud_file},
     storage::{
         self,
         outbox::document::{self, Document, Kind},
     },
 };
+
+// A receipt retry must reconstruct the exact Telegram attributes, including the packed waveform.
+fn document_kind(media: &InputMediaUploadedDocument) -> Option<Kind> {
+    for attribute in &media.attributes {
+        match attribute {
+            DocumentAttribute::Audio(audio) if audio.voice => {
+                return VoiceEnvelope::new(audio.duration, audio.waveform.as_deref()?)
+                    .map(Kind::Voice);
+            }
+            DocumentAttribute::Video(video) if video.round_message => {
+                if !video.duration.is_finite()
+                    || video.duration.fract() != 0.0
+                    || !(0.0..=f64::from(crate::MAX_ROUND_VIDEO_SECS)).contains(&video.duration)
+                    || video.w <= 0
+                    || video.h <= 0
+                {
+                    return None;
+                }
+                return Some(Kind::Round {
+                    duration_secs: video.duration as i32,
+                    width: video.w,
+                    height: video.h,
+                });
+            }
+            _ => {}
+        }
+    }
+    Some(Kind::Document(if media.force_file {
+        AttachmentKind::File
+    } else {
+        AttachmentKind::Media
+    }))
+}
 
 pub(super) fn save(
     session: &storage::SessionRecord,
@@ -27,14 +63,12 @@ pub(super) fn save(
 ) -> Result<bool, crate::ClientError> {
     let (input, kind) = match &request.media {
         InputMedia::UploadedPhoto(photo) => (&photo.file, Kind::Photo),
-        InputMedia::UploadedDocument(media) => (
-            &media.file,
-            Kind::Document(if media.force_file {
-                AttachmentKind::File
-            } else {
-                AttachmentKind::Media
-            }),
-        ),
+        InputMedia::UploadedDocument(media) => {
+            let Some(kind) = document_kind(media) else {
+                return Ok(false);
+            };
+            (&media.file, kind)
+        }
         _ => return Ok(false),
     };
     if request.send_as.is_some()
@@ -95,6 +129,21 @@ pub(super) fn save(
 fn rebuild_media(input: InputFile, kind: Kind, name: &str, mime: &str) -> InputMedia {
     match kind {
         Kind::Photo => transfers::uploaded_photo(input, None),
+        Kind::Voice(note) => {
+            transfers::uploaded_voice(input, note.duration_secs, note.waveform().to_vec(), None)
+        }
+        Kind::Round {
+            duration_secs,
+            width,
+            height,
+        } => crate::client::voice_recorder::build_round_video_media(
+            input,
+            name.to_owned(),
+            mime.to_owned(),
+            duration_secs,
+            width,
+            height,
+        ),
         Kind::Document(kind) => {
             transfers::plain_document_media(input, kind, name.to_owned(), mime.to_owned())
         }
@@ -123,7 +172,10 @@ pub(super) fn confirmed(
         Some(super::Submission::Upload(request, _)) => match &request.media {
             InputMedia::UploadedPhoto(_) => Kind::Photo,
             InputMedia::UploadedDocument(doc) if !doc.force_file => {
-                Kind::Document(AttachmentKind::Media)
+                let Some(kind) = document_kind(doc) else {
+                    return;
+                };
+                kind
             }
             _ => return,
         },
@@ -137,6 +189,38 @@ pub(super) fn confirmed(
                 height: 0,
                 caption: caption.to_owned(),
                 still: crate::PhotoStill::Original,
+                spoiler: false,
+            };
+        }
+        Kind::Voice(note) => {
+            *attachment = MessageAttachment::VoiceNote {
+                duration_secs: note.duration_secs,
+                waveform: crangram_voip::audio::extract_waveform_bars(
+                    note.waveform(),
+                    crate::RECORDING_WAVEFORM_BARS,
+                ),
+                playing: false,
+                progress: 0.0,
+                ogg_bytes: bytes.map(crate::SharedBytes::from),
+            };
+        }
+        Kind::Round {
+            duration_secs,
+            width,
+            height,
+        } => {
+            *attachment = MessageAttachment::Video {
+                file_name: std::mem::take(file_name),
+                mime_type: std::mem::take(mime_type),
+                duration_secs,
+                width,
+                height,
+                is_gif: false,
+                is_round: true,
+                size_bytes: *size_bytes,
+                thumb_bytes: None,
+                downloaded: *downloaded,
+                downloading: false,
                 spoiler: false,
             };
         }

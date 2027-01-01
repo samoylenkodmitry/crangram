@@ -1,5 +1,6 @@
 //! Chunked cloud/secret media transfers and `.ogg` Opus voice-note encoding/playback.
 
+mod voice_envelope;
 use std::collections::VecDeque;
 
 use crangram_crypto::{constant_time_eq, md5, sha256};
@@ -13,6 +14,7 @@ use crangram_voip::audio::{
     OPUS_SAMPLE_RATE, VoiceNoteEncoded, decode_voice_note, encode_voice_note,
 };
 use cranpose_services::{AudioFocus, ProgressiveMedia, fill_random, unix_time_ms};
+pub(crate) use voice_envelope::VoiceEnvelope;
 use zeroize::Zeroize;
 
 pub use crate::stream_queue::PartsFor;
@@ -955,6 +957,12 @@ impl DownloadJob {
 pub(crate) enum UploadKind {
     Document(crate::AttachmentKind),
     Photo,
+    Voice(VoiceEnvelope),
+    Round {
+        duration_secs: i32,
+        width: i32,
+        height: i32,
+    },
 }
 
 pub(crate) struct ResumableUpload<'a> {
@@ -984,6 +992,37 @@ impl UploadPayload {
                 ttl_seconds: None,
                 ..
             } => (chat, random_id, reply_to, UploadKind::Photo),
+            Self::CloudVoice {
+                chat,
+                random_id,
+                reply_to,
+                duration_secs,
+                waveform,
+                ttl_seconds: None,
+            } => (
+                chat,
+                random_id,
+                reply_to,
+                UploadKind::Voice(VoiceEnvelope::new(*duration_secs, waveform)?),
+            ),
+            Self::RoundVideo {
+                chat,
+                random_id,
+                reply_to,
+                duration_secs,
+                width,
+                height,
+                ..
+            } => (
+                chat,
+                random_id,
+                reply_to,
+                UploadKind::Round {
+                    duration_secs: *duration_secs,
+                    width: *width,
+                    height: *height,
+                },
+            ),
             _ => return None,
         };
         (!chat.is_secret()).then_some(ResumableUpload {

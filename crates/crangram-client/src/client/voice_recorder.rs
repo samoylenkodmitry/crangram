@@ -7,7 +7,10 @@ use cranpose_services::unix_time_ms;
 
 use super::{
     TelegramClient, random_i64,
-    transfers::{UploadReplyOptions, UploadVisibility, mark_upload_failed, push_optimistic_media},
+    transfers::{
+        UploadReplyOptions, UploadVisibility, can_restore_scheduled, enqueue_attachment,
+        push_optimistic_media,
+    },
 };
 use crate::{
     AttachmentKind, AttachmentOptions,
@@ -524,7 +527,7 @@ pub(super) fn enqueue_round_video(
         downloading: false,
         spoiler: false,
     };
-    if visibility == UploadVisibility::Live {
+    if visibility == UploadVisibility::Live || can_restore_scheduled(c, chat) {
         push_optimistic_media(
             c,
             chat,
@@ -560,15 +563,16 @@ pub(super) fn enqueue_round_video(
             random_id,
         },
     };
-    if let Err(err) = c.media.enqueue_upload(NewUpload {
-        file_name: video.file_name,
-        bytes: video.bytes,
-        payload,
-    }) {
-        mark_upload_failed(c, chat, random_id);
-        c.status_banner = Some(err.to_string());
-        c.mark_dirty();
-    }
+    enqueue_attachment(
+        c,
+        chat,
+        random_id,
+        NewUpload {
+            file_name: video.file_name,
+            bytes: video.bytes,
+            payload,
+        },
+    );
 }
 
 pub(crate) fn build_round_video_media(

@@ -512,3 +512,127 @@ fn send_round_video_sets_round_message_attribute_and_dimensions() {
         Some(MessageAttachment::Video { is_round: true, .. })
     )));
 }
+
+#[test]
+fn recorded_notes_keep_their_wire_format_after_interrupted_upload_and_lost_receipt() {
+    use crangram_client::{ConnectionStatus, DeliveryState, MessageRecovery};
+
+    use super::{
+        offline_composer::{accepted, restart},
+        support::CHAT,
+    };
+
+    for is_voice in [true, false] {
+        let mut part = None;
+        let mut submitted = None;
+        let mut app = SignedIn::new(move |body| {
+            if let Ok(chunk) = SaveFilePart::from_bytes(body) {
+                assert_eq!(chunk.file_part, 0);
+                if let Some(previous) = &part {
+                    assert_eq!(previous, body);
+                    return Reply::Result(true.to_bytes());
+                }
+                part = Some(body.to_vec());
+                return Reply::Disconnect;
+            }
+            if let Ok(send) = SendMedia::from_bytes(body) {
+                assert!(send.silent);
+                let enums::InputMedia::UploadedDocument(doc) = send.media else {
+                    panic!("expected a recorded note");
+                };
+                assert!(doc.attributes.iter().any(|attr| match attr {
+                    enums::DocumentAttribute::Audio(audio) =>
+                        is_voice
+                            && audio.voice
+                            && audio.waveform.as_ref().is_some_and(|w| !w.is_empty()),
+                    enums::DocumentAttribute::Video(video) =>
+                        !is_voice
+                            && video.round_message
+                            && (video.w, video.h, video.duration) == (240, 240, 7.0),
+                    _ => false,
+                }));
+                if let Some(previous) = &submitted {
+                    assert_eq!(previous, body);
+                    return accepted();
+                }
+                submitted = Some(body.to_vec());
+                return Reply::Disconnect;
+            }
+            Reply::Silence
+        });
+        let _guard = AudioGuard(cranpose_services::current_lifecycle_state());
+        cranpose_services::dispatch_lifecycle_state(cranpose_services::LifecycleState::Resumed);
+        let target = DraftTarget {
+            chat: CHAT,
+            topic_id: None,
+        };
+        if is_voice {
+            set_platform_input(Arc::new(FakeMicBackend { amplitude: 0.4 }));
+            app.client.dispatch(ClientCommand::StartVoiceRecording);
+            app.client.tick();
+            app.client.dispatch(ClientCommand::SendVoiceRecording {
+                target,
+                reply: None,
+                delivery: SendDeliveryMode::Silent,
+            });
+        } else {
+            app.client.dispatch(ClientCommand::SendRoundVideo {
+                target,
+                video: Box::new(RoundVideoUpload {
+                    file_name: "round.mp4".into(),
+                    mime_type: "video/mp4".into(),
+                    duration_secs: 7,
+                    width: 240,
+                    height: 240,
+                    bytes: vec![5; 1024],
+                    reply: None,
+                    delivery: SendDeliveryMode::Silent,
+                }),
+            });
+        }
+        for stage in [DeliveryState::UploadPaused, DeliveryState::Unconfirmed] {
+            assert!(
+                app.tick_until(|c| matches!(
+                    c.snapshot_ref().connection,
+                    ConnectionStatus::Error(_)
+                ))
+            );
+            restart(&mut app);
+            let row = &app.client.snapshot_ref().active_messages[0];
+            assert_eq!(row.delivery, stage);
+            let random_id = row.id;
+            app.client.dispatch(ClientCommand::RecoverMessage {
+                chat: CHAT,
+                random_id,
+                action: MessageRecovery::Retry,
+            });
+        }
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|m| m.delivery == DeliveryState::Sent)
+        }));
+        let attachment = app.client.snapshot_ref().active_messages[0]
+            .attachment
+            .as_ref();
+        if is_voice {
+            assert!(matches!(
+                attachment,
+                Some(MessageAttachment::VoiceNote {
+                    ogg_bytes: Some(_),
+                    ..
+                })
+            ));
+        } else {
+            assert!(matches!(
+                attachment,
+                Some(MessageAttachment::Video {
+                    is_round: true,
+                    duration_secs: 7,
+                    ..
+                })
+            ));
+        }
+    }
+}
