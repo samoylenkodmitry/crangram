@@ -56,7 +56,10 @@ pub(super) fn EmojiPacksTab(
             }
         })
     };
-    let submit = move || vm.get().on_search_custom_emoji_packs(input.field.text());
+    let submit = move || {
+        input.accept();
+        vm.get().on_search_custom_emoji_packs(input.field.text());
+    };
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()

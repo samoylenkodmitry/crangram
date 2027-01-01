@@ -1052,7 +1052,12 @@ pub(crate) fn StyledSearchField(
 ) {
     let state = input.field;
     let options = BasicTextFieldOptions {
-        on_keyboard_action: on_submit.map(|cb| KeyboardActionHandler::new(move |_| cb.call())),
+        on_keyboard_action: on_submit.map(|cb| {
+            KeyboardActionHandler::new(move |_| {
+                input.accept();
+                cb.call();
+            })
+        }),
         text_style: text_style(14.0, FontWeight::NORMAL, palette.text_primary),
         cursor_color: palette.accent,
         line_limits: TextFieldLineLimits::SingleLine,
@@ -1082,7 +1087,7 @@ pub(crate) fn StyledSearchField(
     let escape_focus = focus.clone();
     let clear_key = on_clear.clone();
     let glow = rememberFieldGlow();
-    search_input::SearchSpeech(input, focus.clone());
+    search_input::SearchSpeech(input, focus.clone(), placeholder.clone());
     // Single-line text fields route Enter to their IME action. A preview handler
     // here would submit a result when Enter targets the trailing button.
     let field_mod = glow
@@ -1092,7 +1097,7 @@ pub(crate) fn StyledSearchField(
                     .content_description(placeholder.clone())
                     .on_preview_key_event(move |event| {
                         if event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape {
-                            if input.dismiss(clear_key.as_ref(), &escape_focus) {
+                            if input.dismiss(&escape_focus) {
                                 return true;
                             }
                             if !state.with_text(str::is_empty)
@@ -1132,10 +1137,26 @@ pub(crate) fn StyledSearchField(
                     BoxSpec::new().content_alignment(Alignment::CENTER_START),
                     move || {
                         if state.with_text(str::is_empty) {
+                            let status = input.status();
+                            let modifier = if status.is_some() {
+                                Modifier::empty()
+                                    .test_tag("search-speech-status")
+                                    .live_region(cranpose::LiveRegionMode::Polite)
+                            } else {
+                                Modifier::empty()
+                            };
                             TextWithOptions(
-                                ph.clone(),
-                                Modifier::empty(),
-                                text_style(14.0, FontWeight::NORMAL, palette.text_muted),
+                                status.map_or_else(|| ph.clone(), str::to_owned),
+                                modifier,
+                                text_style(
+                                    14.0,
+                                    FontWeight::NORMAL,
+                                    if status.is_some() {
+                                        palette.text_primary
+                                    } else {
+                                        palette.text_muted
+                                    },
+                                ),
                                 single_line_options(),
                             );
                         }
