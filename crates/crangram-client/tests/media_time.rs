@@ -70,7 +70,7 @@ fn absolute_voice_positions_reuse_the_sink_and_respect_decoded_length() {
     };
     use crangram_voip::audio::OPUS_SAMPLE_RATE;
     use cranpose_audio::backend::{self, AudioOutputBackend, AudioSink, Renderer};
-    use cranpose_services::AudioError;
+    use cranpose_services::{AudioError, AudioFocus};
 
     #[derive(Default)]
     struct Output(std::sync::atomic::AtomicUsize);
@@ -105,7 +105,49 @@ fn absolute_voice_positions_reuse_the_sink_and_respect_decoded_length() {
         assert!((progress - expected).abs() < 0.01, "progress {progress}");
         assert!(bridge.playback_queued() > 0);
     }
-    player.stop(&mut bridge);
-    backend::clear_platform_output();
     assert_eq!(output.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    seek(&mut player, &mut bridge, 2);
+    let before = player.state();
+    let toggle = |player: &mut VoicePlayer, bridge: &mut CallAudioBridge| {
+        player
+            .toggle(chat, 44, &clip.ogg_bytes, bridge)
+            .expect("toggle voice note")
+    };
+    assert!(!toggle(&mut player, &mut bridge));
+    assert_eq!(
+        player.state(),
+        before,
+        "pause must discard buffered but unheard samples"
+    );
+    assert_eq!(bridge.playback_queued(), 0);
+    assert!(player.set_speed(1.5, &mut bridge));
+    assert!(player.seek(chat, 44, 0.25, &mut bridge));
+    let focus = |player: &mut VoicePlayer, bridge: &mut CallAudioBridge, event| {
+        player
+            .on_audio_focus(event, bridge)
+            .expect("platform focus");
+    };
+    focus(&mut player, &mut bridge, AudioFocus::LostTransient);
+    focus(&mut player, &mut bridge, AudioFocus::Gained);
+    assert!(
+        !player.is_playing(),
+        "a manual pause must survive an interruption"
+    );
+    assert!(!player.pump(&mut bridge));
+    assert_eq!(bridge.playback_queued(), 0);
+    assert!(toggle(&mut player, &mut bridge));
+    let resumed = player.state().expect("resumed note");
+    assert!((resumed.2 - 0.25).abs() < 0.01);
+    focus(&mut player, &mut bridge, AudioFocus::LostTransient);
+    assert!(!player.is_playing());
+    assert_eq!(bridge.playback_queued(), 0);
+    focus(&mut player, &mut bridge, AudioFocus::Gained);
+    assert!(player.is_playing());
+    assert_eq!(player.state(), Some(resumed));
+    assert!(bridge.playback_queued() > 0);
+    focus(&mut player, &mut bridge, AudioFocus::Lost);
+    focus(&mut player, &mut bridge, AudioFocus::Gained);
+    assert_eq!(player.state(), None);
+    assert!(!bridge.is_playing());
+    backend::clear_platform_output();
 }

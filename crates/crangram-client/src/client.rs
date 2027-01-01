@@ -2856,6 +2856,7 @@ impl TelegramClient {
             } => {
                 voice_recorder::handle_send_round_video(self, target, *video, Some(selection));
             }
+            ClientCommand::VoiceAudioFocus(focus) => messaging::handle_voice_focus(self, focus),
             ClientCommand::ToggleVoicePlayback { chat, message_id } => {
                 messaging::handle_voice_playback(self, chat, message_id, None);
             }
@@ -8598,7 +8599,7 @@ impl TelegramClient {
                             ..
                         }) = msg.attachment
                     {
-                        *playing = true;
+                        *playing = self.voice_player.is_playing();
                         *prog = progress;
                     }
                 }

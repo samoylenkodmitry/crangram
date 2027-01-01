@@ -1305,7 +1305,7 @@ pub(super) fn snapshot_with_voice(c: &TelegramClient) -> Option<Arc<Discussion>>
                 ..
             }) = msg.attachment
         {
-            *playing = true;
+            *playing = c.voice_player.is_playing();
             *prog = progress;
         }
     }

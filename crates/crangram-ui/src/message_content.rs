@@ -2088,6 +2088,13 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
                 } else {
                     IconKind::Play
                 },
+                if data.playing {
+                    "Pause voice note"
+                } else if clamped_progress > 0.0 {
+                    "Resume voice note"
+                } else {
+                    "Play voice note"
+                },
                 40.0,
                 palette,
                 move || data.media_vm.get().on_voice(chat, message_id),

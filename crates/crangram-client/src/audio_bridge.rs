@@ -36,6 +36,7 @@ pub struct CallAudioBridge {
     mic_level_bits: Arc<AtomicU32>,
     capture_active: Arc<AtomicBool>,
     playback_active: Arc<AtomicBool>,
+    voice_ducked: Arc<AtomicBool>,
     played_samples: Arc<AtomicU64>,
     source: Option<Box<dyn AudioSource>>,
     sink: Option<Box<dyn AudioSink>>,
@@ -59,6 +60,7 @@ impl CallAudioBridge {
             mic_level_bits: Arc::new(AtomicU32::new(0)),
             capture_active: Arc::new(AtomicBool::new(false)),
             playback_active: Arc::new(AtomicBool::new(false)),
+            voice_ducked: Arc::new(AtomicBool::new(false)),
             played_samples: Arc::new(AtomicU64::new(0)),
             source: None,
             playback_demand: None,
@@ -155,6 +157,7 @@ impl CallAudioBridge {
         let renderer = RingRenderer::new(
             Arc::clone(&self.playback_ring),
             Arc::clone(&self.playback_active),
+            Arc::clone(&self.voice_ducked),
             Arc::clone(&self.played_samples),
             self.playback_demand.clone(),
         );
@@ -170,10 +173,15 @@ impl CallAudioBridge {
         }
     }
 
+    pub(crate) fn duck_voice(&self, ducked: bool) {
+        self.voice_ducked.store(ducked, Ordering::Relaxed);
+    }
+
     /// Stops playback and drops the platform output stream.
     pub fn stop_playback(&mut self) {
         self.playback_active.store(false, Ordering::Release);
         self.sink = None;
+        self.duck_voice(false);
         self.playback_ring.clear();
         self.played_samples.store(0, Ordering::Relaxed);
     }
@@ -308,6 +316,7 @@ struct RingRenderer {
     demand: Option<coroflow::Sender<()>>,
     ring: Arc<SampleRing>,
     active: Arc<AtomicBool>,
+    voice_ducked: Arc<AtomicBool>,
     played_samples: Arc<AtomicU64>,
     sample_rate: f32,
     channels: usize,
@@ -321,6 +330,7 @@ impl RingRenderer {
     fn new(
         ring: Arc<SampleRing>,
         active: Arc<AtomicBool>,
+        voice_ducked: Arc<AtomicBool>,
         played_samples: Arc<AtomicU64>,
         demand: Option<coroflow::Sender<()>>,
     ) -> Self {
@@ -328,6 +338,7 @@ impl RingRenderer {
         Self {
             ring,
             active,
+            voice_ducked,
             played_samples,
             demand,
             sample_rate: nominal,
@@ -421,6 +432,13 @@ impl Renderer for RingRenderer {
             self.render_direct(out);
         } else {
             self.render_resampled(out);
+        }
+
+        // Apply the focus gain to queued audio too. Never change the decoded source.
+        if self.voice_ducked.load(Ordering::Relaxed) {
+            for sample in out {
+                *sample *= cranpose_services::DUCKED_GAIN;
+            }
         }
 
         let after = self.played_samples.load(Ordering::Relaxed);
