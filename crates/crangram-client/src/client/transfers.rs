@@ -352,11 +352,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         downloading: false,
     };
     let preview = if visibility == UploadVisibility::Scheduled {
-        // Keep only the local file descriptor. Never insert an optimistic scheduled
-        // message into live history or persist a restricted upload.
-        (!crate::updates::chat_protected(chat, &c.chats)
-            && super::send_as::input_peer_for(c, chat).is_none())
-        .then(document)
+        can_restore_scheduled(c, chat).then(document)
     } else if is_image {
         MessageAttachment::Photo {
             bytes: Some(SharedBytes::from(bytes.clone())),
@@ -429,19 +425,41 @@ pub(crate) fn handle_send_attachment_with_reply(
             is_round_video: false,
         },
     };
-    match c.media.enqueue_upload_from(
+    enqueue_attachment(
+        c,
+        chat,
+        random_id,
         NewUpload {
             file_name,
             bytes,
             payload,
         },
-        None,
-    ) {
-        Ok(job_id) => super::outgoing::checkpoint(c, job_id),
+    );
+}
+
+// The upload queue cannot reconstruct a different sender after restart.
+pub(super) fn can_restore_scheduled(c: &TelegramClient, chat: ChatId) -> bool {
+    !chat.is_secret()
+        && !crate::updates::chat_protected(chat, &c.chats)
+        && super::send_as::input_peer_for(c, chat).is_none()
+}
+
+pub(super) fn enqueue_attachment(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    random_id: i64,
+    upload: NewUpload,
+) -> bool {
+    match c.media.enqueue_upload_from(upload, None) {
+        Ok(job_id) => {
+            super::outgoing::checkpoint(c, job_id);
+            true
+        }
         Err(err) => {
             mark_upload_failed(c, chat, random_id);
             c.status_banner = Some(err.to_string());
             c.mark_dirty();
+            false
         }
     }
 }
@@ -566,13 +584,24 @@ pub(super) fn enqueue_voice_upload_with_reply(
     let Some(visibility) = reply.stage(c, chat, random_id) else {
         return false;
     };
-    if visibility == UploadVisibility::Live {
-        let local_attachment = MessageAttachment::VoiceNote {
-            duration_secs: encoded.duration_secs,
-            waveform: extract_waveform_bars(&encoded.waveform, 32),
-            playing: false,
-            progress: 0.0,
-            ogg_bytes: Some(SharedBytes::from(encoded.ogg_bytes.clone())),
+    let name = crate::media::VoiceEnvelope::NAME;
+    if visibility == UploadVisibility::Live || can_restore_scheduled(c, chat) {
+        let local_attachment = if visibility == UploadVisibility::Scheduled {
+            MessageAttachment::Document {
+                file_name: name.into(),
+                mime_type: crate::storage::OGG_MIME.into(),
+                size_bytes: encoded.ogg_bytes.len() as i64,
+                downloaded: true,
+                downloading: false,
+            }
+        } else {
+            MessageAttachment::VoiceNote {
+                duration_secs: encoded.duration_secs,
+                waveform: extract_waveform_bars(&encoded.waveform, crate::RECORDING_WAVEFORM_BARS),
+                playing: false,
+                progress: 0.0,
+                ogg_bytes: Some(SharedBytes::from(encoded.ogg_bytes.clone())),
+            }
         };
         push_optimistic_media(
             c,
@@ -601,16 +630,16 @@ pub(super) fn enqueue_voice_upload_with_reply(
             ttl_seconds: None,
         },
     };
-    if let Err(err) = c.media.enqueue_upload(NewUpload {
-        file_name: "voice.ogg".to_owned(),
-        bytes: encoded.ogg_bytes,
-        payload,
-    }) {
-        mark_upload_failed(c, chat, random_id);
-        c.status_banner = Some(err.to_string());
-        return false;
-    }
-    true
+    enqueue_attachment(
+        c,
+        chat,
+        random_id,
+        NewUpload {
+            file_name: name.to_owned(),
+            bytes: encoded.ogg_bytes,
+            payload,
+        },
+    )
 }
 
 pub(super) fn push_optimistic_media(
@@ -1699,27 +1728,7 @@ fn send_uploaded_cloud_media(
             ttl_seconds,
         } => (
             chat,
-            enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
-                nosound_video: false,
-                force_file: false,
-                spoiler: false,
-                file: input_file,
-                thumb: None,
-                mime_type: "audio/ogg".to_owned(),
-                attributes: vec![enums::DocumentAttribute::Audio(Box::new(
-                    types::DocumentAttributeAudio {
-                        voice: true,
-                        duration: duration_secs,
-                        title: None,
-                        performer: None,
-                        waveform: Some(waveform),
-                    },
-                ))],
-                stickers: None,
-                video_cover: None,
-                video_timestamp: None,
-                ttl_seconds,
-            })),
+            uploaded_voice(input_file, duration_secs, waveform, ttl_seconds),
             String::new(),
             random_id,
             reply_to,
@@ -1887,6 +1896,35 @@ pub(super) fn upload_request(
         allow_paid_stars: None,
         suggested_post: None,
     })
+}
+
+pub(super) fn uploaded_voice(
+    input_file: enums::InputFile,
+    duration_secs: i32,
+    waveform: Vec<u8>,
+    ttl_seconds: Option<i32>,
+) -> enums::InputMedia {
+    enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+        nosound_video: false,
+        force_file: false,
+        spoiler: false,
+        file: input_file,
+        thumb: None,
+        mime_type: crate::storage::OGG_MIME.to_owned(),
+        attributes: vec![enums::DocumentAttribute::Audio(Box::new(
+            types::DocumentAttributeAudio {
+                voice: true,
+                duration: duration_secs,
+                title: None,
+                performer: None,
+                waveform: Some(waveform),
+            },
+        ))],
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds,
+    }))
 }
 
 pub(super) fn uploaded_photo(

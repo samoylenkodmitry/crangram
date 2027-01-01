@@ -79,6 +79,9 @@ pub(crate) fn save(
         return Ok(false);
     };
     let format = match file.kind {
+        Kind::Voice(_) if mime_type == crate::storage::OGG_MIME && row.text.is_empty() => VOICE,
+        Kind::Round { .. } if mime_type.starts_with("video/") && row.text.is_empty() => ROUND,
+        Kind::Round { .. } | Kind::Voice(_) => return Ok(false),
         Kind::Photo if AttachmentKind::Media.sends_photo(mime_type) => PHOTO,
         Kind::Photo => return Ok(false),
         Kind::Document(kind) if matches!(attachment, MessageAttachment::Video { .. }) => {
@@ -125,6 +128,19 @@ pub(crate) fn save(
     bytes.extend_from_slice(&file.file_id.to_le_bytes());
     // Preserve both original document encodings. Older clients reject the new kind.
     bytes.push(format);
+    match file.kind {
+        Kind::Voice(note) => note.write(&mut bytes),
+        Kind::Round {
+            duration_secs,
+            width,
+            height,
+        } => {
+            for field in [duration_secs, width, height] {
+                bytes.extend_from_slice(&field.to_le_bytes());
+            }
+        }
+        _ => {}
+    }
     bytes.extend_from_slice(&file.digest);
     bytes.extend_from_slice(&size_bytes.to_le_bytes());
     for field in [file_name, mime_type, &row.text] {
@@ -170,6 +186,8 @@ fn read_schedule(input: &mut SliceReader<'_>) -> Result<SendDeliveryMode, Client
 
 const VIDEO: u8 = 2;
 const PHOTO: u8 = 3;
+const VOICE: u8 = 4;
+const ROUND: u8 = 5;
 
 fn is_video(mime: &str) -> bool {
     mime == "image/gif" || mime.starts_with("video/")
@@ -211,6 +229,30 @@ pub(super) fn decode(
         0 | VIDEO => Kind::Document(AttachmentKind::Media),
         1 => Kind::Document(AttachmentKind::File),
         PHOTO => Kind::Photo,
+        VOICE => {
+            let duration = input.i32()?;
+            let len = usize::from(input.u8()?);
+            Kind::Voice(
+                crate::media::VoiceEnvelope::new(duration, input.slice(len)?)
+                    .ok_or(ClientError::InvalidState("invalid voice note envelope"))?,
+            )
+        }
+        ROUND => {
+            let (duration_secs, width, height) = (input.i32()?, input.i32()?, input.i32()?);
+            if !(0..=crate::MAX_ROUND_VIDEO_SECS).contains(&duration_secs)
+                || width <= 0
+                || height <= 0
+            {
+                return Err(ClientError::InvalidState(
+                    "invalid round video dimensions or duration",
+                ));
+            }
+            Kind::Round {
+                duration_secs,
+                width,
+                height,
+            }
+        }
         _ => return Err(ClientError::InvalidState("invalid upload kind")),
     };
     let digest = input.fixed()?;
@@ -234,6 +276,14 @@ pub(super) fn decode(
     }
     if format == PHOTO && !AttachmentKind::Media.sends_photo(&mime_type) {
         return Err(ClientError::InvalidState("invalid photo upload type"));
+    }
+    if (format == VOICE
+        && (file_name != crate::media::VoiceEnvelope::NAME
+            || mime_type != crate::storage::OGG_MIME))
+        || (format == ROUND && !mime_type.starts_with("video/"))
+        || (matches!(format, VOICE | ROUND) && !text.is_empty())
+    {
+        return Err(ClientError::InvalidState("invalid pending recording"));
     }
     let attachment = if format == VIDEO {
         if !is_video(&mime_type) {
