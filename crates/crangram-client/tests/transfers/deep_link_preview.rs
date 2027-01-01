@@ -903,7 +903,7 @@ fn gift_preview_is_read_only_and_marks_the_intended_account_and_prior_use() {
     );
 }
 
-fn checked_gift(used: bool) -> Vec<u8> {
+pub(super) fn checked_gift(used: bool) -> Vec<u8> {
     types::payments::CheckedGiftCode {
         via_giveaway: !used,
         from_id: Some(enums::Peer::Channel(types::PeerChannel { channel_id: 42 })),

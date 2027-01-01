@@ -1395,7 +1395,7 @@ pub(crate) enum PendingRpc {
         seq: u64,
     },
     PaymentReceipt(u64),
-    Giveaway(ChatId, i64),
+    Giveaway(giveaway::Request),
     Checkout(u64),
     StarPayment {
         chat: ChatId,
@@ -4159,7 +4159,12 @@ impl TelegramClient {
             ClientCommand::OpenPaymentReceipt { chat, source } => {
                 payment_receipt::open(self, chat, source);
             }
-            ClientCommand::CheckGiveaway { chat, source } => giveaway::check(self, chat, source),
+            ClientCommand::CheckGiveaway { chat, source } => {
+                giveaway::check(self, chat, source, giveaway::Action::Status)
+            }
+            ClientCommand::ReviewGiveawayGift { chat, source } => {
+                giveaway::check(self, chat, source, giveaway::Action::ReviewGift)
+            }
             ClientCommand::ClosePaymentReceipt => payment_receipt::close(self),
             ClientCommand::RefreshContactPolicy(chat) => contact_policy::refresh(self, chat),
             ClientCommand::ConfirmPrivateText { quote, text } => {
@@ -6426,7 +6431,7 @@ impl TelegramClient {
             PendingRpc::StartBot { seq } => {
                 bot_interactions::on_bot_started(self, seq, body, now_ms);
             }
-            PendingRpc::Giveaway(chat, source) => giveaway::finish(self, chat, source, Some(body)),
+            PendingRpc::Giveaway(request) => giveaway::finish(self, request, Some(body)),
             PendingRpc::PaymentReceipt(seq) => payment_receipt::receive(self, seq, body),
             PendingRpc::StarPayment {
                 chat,
@@ -7818,8 +7823,8 @@ impl TelegramClient {
                 checkout::failed(self, seq, &error.message);
                 return;
             }
-            PendingRpc::Giveaway(chat, source) => {
-                giveaway::finish(self, chat, source, None);
+            PendingRpc::Giveaway(request) => {
+                giveaway::finish(self, request, None);
                 return;
             }
             PendingRpc::PaymentReceipt(seq) => {

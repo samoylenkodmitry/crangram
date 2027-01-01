@@ -1793,6 +1793,15 @@ impl ChatViewModel {
             && source > 0
     }
 
+    pub(crate) fn on_review_giveaway_gift(&self, source: i64) {
+        if self.can_check_giveaway(self.chat, source) {
+            self.telegram.dispatch(ClientCommand::ReviewGiveawayGift {
+                chat: self.chat,
+                source,
+            });
+        }
+    }
+
     pub(crate) fn on_check_giveaway(&self, source: i64) {
         if self.can_check_giveaway(self.chat, source) {
             self.telegram.dispatch(ClientCommand::CheckGiveaway {

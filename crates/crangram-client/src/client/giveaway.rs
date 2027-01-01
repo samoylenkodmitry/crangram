@@ -25,34 +25,66 @@ fn status(c: &mut TelegramClient, chat: ChatId, source: i64) -> Option<&mut Stat
     Some(status)
 }
 
-pub(super) fn check(c: &mut TelegramClient, chat: ChatId, source: i64) {
-    if !matches!(c.auth_stage, AuthStage::Authorized) || !c.app_lock.admits_content() {
-        return;
+pub(super) enum Action {
+    Status,
+    ReviewGift,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Request {
+    chat: ChatId,
+    source: i64,
+    account: i64,
+    review_sequence: Option<u64>,
+}
+
+fn current_account(c: &TelegramClient) -> Option<i64> {
+    if matches!(c.auth_stage, AuthStage::Authorized) && c.app_lock.admits_content() {
+        c.session.user_id
+    } else {
+        None
     }
+}
+
+pub(super) fn check(c: &mut TelegramClient, chat: ChatId, source: i64, action: Action) {
+    let Some(account) = current_account(c) else {
+        return;
+    };
     let Some(msg_id) = i32::try_from(source).ok().filter(|id| *id > 0) else {
         return;
+    };
+    let review_sequence = match action {
+        Action::Status => None,
+        Action::ReviewGift if c.deep_link_preview.is_open() || c.deep_link_preview.busy => return,
+        Action::ReviewGift => Some(c.deep_link_seq),
     };
     let Some(slot) = status(c, chat, source) else {
         return;
     };
-    if *slot == Status::Checking {
+    if *slot == Status::Checking || (review_sequence.is_some() && *slot != Status::PremiumWon) {
         return;
     }
     *slot = Status::Checking;
     c.bot_store.giveaways.insert(source);
     c.mark_dirty_slices(DirtySlices::MESSAGES);
+    let request = Request {
+        chat,
+        source,
+        account,
+        review_sequence,
+    };
     let Some(peer) = c.input_peer_for(chat) else {
-        return finish(c, chat, source, None);
+        return finish(c, request, None);
     };
     if tracked_rpc(
         &mut c.link,
         &mut c.pending_rpcs,
         &GetGiveawayInfo { peer, msg_id },
-        PendingRpc::Giveaway(chat, source),
+        PendingRpc::Giveaway(request),
     )
     .is_err()
     {
-        finish(c, chat, source, None);
+        finish(c, request, None);
     }
 }
 
@@ -97,16 +129,44 @@ fn answer(response: GiveawayInfo) -> String {
     }
 }
 
-pub(super) fn finish(c: &mut TelegramClient, chat: ChatId, source: i64, body: Option<&[u8]>) {
-    if let Some(slot) = status(c, chat, source)
-        && *slot == Status::Checking
+pub(super) fn finish(c: &mut TelegramClient, request: Request, body: Option<&[u8]>) {
+    let same_account = current_account(c) == Some(request.account);
+    let Some(slot) = status(c, request.chat, request.source) else {
+        return;
+    };
+    if *slot != Status::Checking {
+        return;
+    }
+
+    // A fresh result supplies the code only when the winner asks to review it.
+    let mut gift = None;
+    *slot = if !same_account {
+        Status::Idle
+    } else if let Some(response) = body.and_then(|bytes| GiveawayInfo::from_bytes(bytes).ok()) {
+        if let GiveawayInfo::Results(info) = &response
+            && info.winner
+            && !info.refunded
+            && info.stars_prize.is_none()
+            && let Some(link) = info
+                .gift_code_slug
+                .as_deref()
+                .and_then(crate::deep_link::gift_code)
+        {
+            gift = Some(link);
+            Status::PremiumWon
+        } else {
+            Status::Answer(answer(response))
+        }
+    } else {
+        Status::Unavailable
+    };
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+    if let Some(link) = gift
+        && request.review_sequence == Some(c.deep_link_seq)
+        && !c.deep_link_preview.is_open()
+        && !c.deep_link_preview.busy
     {
-        *slot = body
-            .and_then(|bytes| GiveawayInfo::from_bytes(bytes).ok())
-            .map_or(Status::Unavailable, |response| {
-                Status::Answer(answer(response))
-            });
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        super::deep_link_preview::open_extended_link(c, None, link);
     }
 }
 

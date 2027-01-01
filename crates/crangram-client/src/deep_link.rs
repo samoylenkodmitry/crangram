@@ -489,7 +489,7 @@ fn auction(slug: &str) -> Option<TelegramDeepLink> {
     })
 }
 
-fn gift_code(slug: &str) -> Option<TelegramDeepLink> {
+pub(crate) fn gift_code(slug: &str) -> Option<TelegramDeepLink> {
     valid_slug(slug).then(|| TelegramDeepLink::GiftCode(GiftCode(slug.to_owned())))
 }
 

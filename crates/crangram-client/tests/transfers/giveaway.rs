@@ -59,7 +59,15 @@ fn post() -> Vec<u8> {
     }
     page.to_bytes()
 }
-fn app(expected: i32, mut respond: impl FnMut() -> Reply + Send + 'static) -> SignedIn {
+fn app(expected: i32, respond: impl FnMut() -> Reply + Send + 'static) -> SignedIn {
+    app_with_gift(expected, respond, |_| panic!("unexpected gift check"))
+}
+
+fn app_with_gift(
+    expected: i32,
+    mut respond: impl FnMut() -> Reply + Send + 'static,
+    mut review: impl FnMut(String) -> Reply + Send + 'static,
+) -> SignedIn {
     let mut app = SignedIn::new(move |data| {
         if messages::GetDialogs::from_bytes(data).is_ok_and(|r| r.folder_id != Some(1)) {
             return Reply::Result(
@@ -77,6 +85,10 @@ fn app(expected: i32, mut respond: impl FnMut() -> Reply + Send + 'static) -> Si
             .is_ok_and(|r| matches!(r.peer,enums::InputPeer::Channel(p) if p.channel_id==51))
         {
             return Reply::Result(post());
+        }
+        assert!(payments::ApplyGiftCode::from_bytes(data).is_err());
+        if let Ok(req) = payments::CheckGiftCode::from_bytes(data) {
+            return review(req.slug);
         }
         if let Ok(req) = payments::GetGiveawayInfo::from_bytes(data) {
             assert_eq!(req.msg_id, expected);
@@ -183,29 +195,101 @@ fn a_check_is_scoped_to_the_open_giveaway_and_cannot_repeat_in_flight() {
     assert!(app.tick_until(|c| matches!(status(c), Some(GiveawayStatus::Idle))));
 }
 
+fn prize(slug: &str) -> types::payments::GiveawayInfoResults {
+    types::payments::GiveawayInfoResults {
+        winner: true,
+        refunded: false,
+        start_date: 1_700_000_000,
+        gift_code_slug: Some(slug.into()),
+        stars_prize: None,
+        finish_date: 1_800_000_000,
+        winners_count: 3,
+        activated_count: Some(2),
+    }
+}
+
 #[test]
-fn checking_the_winners_post_keeps_a_premium_code_out_of_the_timeline() {
-    let mut a = app(9, || {
-        Reply::Result(
-            types::payments::GiveawayInfoResults {
-                winner: true,
-                refunded: false,
-                start_date: 1_700_000_000,
-                gift_code_slug: Some("private-reward".into()),
-                stars_prize: None,
-                finish_date: 1_800_000_000,
-                winners_count: 3,
-                activated_count: Some(2),
-            }
-            .to_bytes(),
-        )
-    });
+fn checking_the_winners_post_keeps_the_code_private_and_rechecks_before_review() {
+    use crangram_client::{DeepLinkPreview, deep_link_preview::GiftStage};
+    let checks = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&checks);
+    let mut results = ["initial-reward", "fresh-reward"].into_iter();
+    let mut a = app_with_gift(
+        9,
+        move || Reply::Result(prize(results.next().expect("one request per action")).to_bytes()),
+        move |slug| {
+            assert_eq!(slug, "fresh-reward");
+            count.fetch_add(1, Ordering::SeqCst);
+            Reply::Result(super::deep_link_preview::checked_gift(false))
+        },
+    );
+    let review = ClientCommand::ReviewGiveawayGift {
+        chat: NEWS,
+        source: 9,
+    };
+    a.client.dispatch(review.clone());
     a.client.dispatch(ClientCommand::CheckGiveaway {
         chat: NEWS,
         source: 9,
     });
-    assert!(a.tick_until(|c|c.snapshot_ref().active_messages.iter().any(|m|m.id==9
-        && matches!(&m.attachment,Some(MessageAttachment::Giveaway{status:GiveawayStatus::Answer(answer),..}) if answer.contains("Premium")))));
+    assert!(a.tick_until(
+        |c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 9
+            && matches!(
+                &m.attachment,
+                Some(MessageAttachment::Giveaway {
+                    status: GiveawayStatus::PremiumWon,
+                    ..
+                })
+            ))
+    ));
     assert!(matches!(status(&a.client), Some(GiveawayStatus::Idle)));
-    assert!(!format!("{:?}", a.client.snapshot_ref().active_messages).contains("private-reward"));
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+    assert!(!a.client.snapshot_ref().deep_link_preview.is_open());
+    assert!(!format!("{:?}", a.client.snapshot_ref().active_messages).contains("initial-reward"));
+    a.client.dispatch(review.clone());
+    a.client.dispatch(review);
+    assert!(a.tick_until(|c| matches!(
+        &c.snapshot_ref().deep_link_preview.preview,
+        Some(DeepLinkPreview::GiftCode {
+            stage: GiftStage::Ready(_),
+            giveaway: true,
+            ..
+        })
+    )));
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    let state = &a.client.snapshot_ref().deep_link_preview;
+    assert!(state.raw_link.is_none());
+    assert!(!format!("{state:?}").contains("fresh-reward"));
+}
+
+#[test]
+fn a_changed_prize_cannot_open_a_premium_review() {
+    for changed in [
+        types::payments::GiveawayInfoResults {
+            refunded: true,
+            ..prize("canceled")
+        },
+        types::payments::GiveawayInfoResults {
+            winner: false,
+            ..prize("lost")
+        },
+        types::payments::GiveawayInfoResults {
+            stars_prize: Some(40),
+            ..prize("ambiguous")
+        },
+        prize("invalid/slug"),
+    ] {
+        let mut results = [prize("eligible"), changed].into_iter();
+        let mut a = app(7, move || {
+            Reply::Result(results.next().expect("one recheck").to_bytes())
+        });
+        check(&mut a);
+        assert!(a.tick_until(|c| matches!(status(c), Some(GiveawayStatus::PremiumWon))));
+        a.client.dispatch(ClientCommand::ReviewGiveawayGift {
+            chat: NEWS,
+            source: 7,
+        });
+        assert!(a.tick_until(|c| matches!(status(c), Some(GiveawayStatus::Answer(_)))));
+        assert!(!a.client.snapshot_ref().deep_link_preview.is_open());
+    }
 }
