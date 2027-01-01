@@ -39,6 +39,8 @@ pub enum CheckoutStatus {
     Unavailable,
     /// The validated form contains no payment credentials.
     Review(std::sync::Arc<InvoiceReview>),
+    /// One-time order with an identified provider and saved payment options.
+    SavedReview(std::sync::Arc<InvoiceReview>),
     /// Explicit review of a saved payment method for this order.
     Saved(std::sync::Arc<SavedCheckout>),
     /// Result for one submitted provider payment.
@@ -139,19 +141,14 @@ pub struct InvoiceReview {
     pub provider_fields: Vec<ContactField>,
     /// Whether the seller needs to quote delivery.
     pub flexible: bool,
-    /// An identified provider offers at least one saved method for this one-time order.
-    pub has_saved_methods: bool,
     /// Last delivery quote for the unchanged form.
     pub quote: OrderQuote,
 }
 
 impl InvoiceReview {
-    /// Amount the buyer can confirm after validation and any shipping selection.
+    /// Order total after validation and any shipping selection. This never authorizes payment.
     #[must_use]
-    pub fn saved_total(&self) -> Option<&str> {
-        if !self.has_saved_methods {
-            return None;
-        }
+    pub fn confirmed_total(&self) -> Option<&str> {
         match &self.quote {
             OrderQuote::Editing if self.fields.is_empty() && !self.flexible => Some(&self.subtotal),
             OrderQuote::Validated if !self.flexible => Some(&self.subtotal),

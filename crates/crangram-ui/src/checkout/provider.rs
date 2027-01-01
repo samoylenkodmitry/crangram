@@ -21,7 +21,7 @@ pub(super) fn PaymentMethod(
     palette: CrangramPalette,
 ) {
     let order = &saved.order;
-    let (Some(provider), Some(total)) = (&order.provider, order.saved_total()) else {
+    let (Some(provider), Some(total)) = (&order.provider, order.confirmed_total()) else {
         return;
     };
     Detail(format!("{} · {}", order.title, order.seller), palette);

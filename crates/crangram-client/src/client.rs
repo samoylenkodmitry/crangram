@@ -4961,6 +4961,14 @@ impl TelegramClient {
         self.cached_snapshot.clone()
     }
 
+    /// Returns the active draft that still needs a server write and has none in flight.
+    #[must_use]
+    pub fn retryable_draft(&self) -> Option<DraftTarget> {
+        self.active_chat
+            .map(|chat| DraftTarget::active(self, chat))
+            .filter(|target| target.needs_sync(self))
+    }
+
     /// Borrows the current cached snapshot without cloning untouched slices.
     #[must_use]
     pub const fn snapshot_ref(&self) -> &AppSnapshot {
@@ -8382,10 +8390,6 @@ impl TelegramClient {
                 Some(crate::DraftReply::External(selection)) => (None, Some(selection.clone())),
                 None => (None, None),
             };
-            self.cached_snapshot.retry_draft = self
-                .active_chat
-                .map(|chat| DraftTarget::active(self, chat))
-                .filter(|target| target.needs_sync(self));
             self.cached_snapshot.active_draft_preview = self
                 .active_chat
                 .map_or(DraftPreviewPreference::Automatic, |chat| {
@@ -8843,7 +8847,6 @@ fn empty_snapshot() -> AppSnapshot {
         stale_paid_previews: Vec::new(),
         active_messages: Vec::new(),
         active_draft_preview: DraftPreviewPreference::Automatic,
-        retry_draft: None,
         composer_card: None,
         active_draft_reply: None,
         active_draft_external: None,

@@ -68,7 +68,7 @@ fn active(c: &TelegramClient, session: u64) -> Option<(&Form, &Arc<InvoiceReview
     let form = c.bot_store.saved_form.as_ref()?;
     let view = c.bot_store.checkout.as_ref()?;
     let order = match &view.status {
-        CheckoutStatus::Review(order) => order,
+        CheckoutStatus::SavedReview(order) => order,
         CheckoutStatus::Saved(saved) => &saved.order,
         _ => return None,
     };
@@ -81,7 +81,7 @@ fn active(c: &TelegramClient, session: u64) -> Option<(&Form, &Arc<InvoiceReview
         && c.session.user_id == Some(form.account)
         && c.app_lock.visible()
         && super::unchanged(c, view, order)
-        && order.saved_total().is_some()
+        && order.confirmed_total().is_some()
         && (order.fields.is_empty() || form.info_id.is_some()))
     .then_some((form, order))
 }

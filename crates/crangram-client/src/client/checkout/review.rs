@@ -198,7 +198,6 @@ pub(super) fn form(
             provider_fields,
             recurring,
             flexible: invoice.flexible,
-            has_saved_methods: saved.is_some(),
             quote: OrderQuote::Editing,
         },
         form_id,

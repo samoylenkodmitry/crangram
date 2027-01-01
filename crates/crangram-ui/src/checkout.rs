@@ -42,7 +42,7 @@ pub(crate) fn ReviewDialog(chat: ChatId, vm: Handle<ChatViewModel>, palette: Cra
 fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
     let session = view.session;
     let source = view.source;
-    let test = matches!(&view.status,CheckoutStatus::Review(order) | CheckoutStatus::StarsReview(order) | CheckoutStatus::ConfirmStars(order) if order.offer.test)
+    let test = matches!(&view.status,CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order) | CheckoutStatus::StarsReview(order) | CheckoutStatus::ConfirmStars(order) if order.offer.test)
         || matches!(&view.status,CheckoutStatus::Saved(saved) if saved.order.offer.test);
     Text(
         if test { "Test order" } else { "Review order" },
@@ -106,7 +106,8 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
             let message = payment_message(*state);
             Detail(message.into(), palette);
         }
-        CheckoutStatus::Review(order) => {
+        CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order) => {
+            let saved = matches!(&view.status, CheckoutStatus::SavedReview(_));
             Detail(format!("{} · {}", order.title, order.seller), palette);
             if let Some(provider) = &order.provider {
                 Detail(format!("Payment provider · {provider}"), palette);
@@ -120,7 +121,7 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
             if !order.fields.is_empty() {
                 Delivery(order, session, vm, palette);
             }
-            if order.saved_total().is_some() {
+            if saved && order.confirmed_total().is_some() {
                 PillButton(
                     "Choose saved payment method".into(),
                     palette.accent,
@@ -128,7 +129,7 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
                     button("order-choose-method"),
                     move || vm.get().on_review_saved_payment(session),
                 );
-            } else if !order.has_saved_methods {
+            } else if !saved {
                 Detail("Review only. Payment is unavailable.".into(), palette);
             }
         }

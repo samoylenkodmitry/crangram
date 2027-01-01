@@ -2471,8 +2471,6 @@ pub struct AppSnapshot {
     pub stale_paid_previews: Vec<i64>,
     /// Link preview choice of the active chat or forum topic draft.
     pub active_draft_preview: crate::DraftPreviewPreference,
-    /// Unsynchronized local draft when no write is currently in flight.
-    pub retry_draft: Option<crate::client::DraftTarget>,
     /// Live metadata for the selected link in the active cloud composer.
     pub composer_card: Option<crate::ComposerCard>,
     /// Same-chat reply or selected excerpt in the open composer.

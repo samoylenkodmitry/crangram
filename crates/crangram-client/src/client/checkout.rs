@@ -223,7 +223,9 @@ fn review_mut(c: &mut TelegramClient, session: u64) -> Option<&mut InvoiceReview
         return None;
     }
     match &mut view.status {
-        CheckoutStatus::Review(order) => Some(Arc::make_mut(order)),
+        CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order) => {
+            Some(Arc::make_mut(order))
+        }
         _ => None,
     }
 }
@@ -237,7 +239,7 @@ pub(super) fn validate(c: &mut TelegramClient, session: u64, details: OrderDetai
     else {
         return;
     };
-    let CheckoutStatus::Review(order) = &view.status else {
+    let (CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order)) = &view.status else {
         return;
     };
     if order.fields.is_empty()
@@ -320,8 +322,13 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
                         Some(id),
                         None,
                     ),
-                    Some((review, None, saved)) => {
-                        (CheckoutStatus::Review(Arc::new(review)), None, saved)
+                    Some((review, None, Some(form))) => (
+                        CheckoutStatus::SavedReview(Arc::new(review)),
+                        None,
+                        Some(form),
+                    ),
+                    Some((review, None, None)) => {
+                        (CheckoutStatus::Review(Arc::new(review)), None, None)
                     }
                     None => (CheckoutStatus::Unavailable, None, None),
                 };
@@ -331,12 +338,12 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
                 view.status = status;
             }
         }
-        CheckoutStatus::Review(order)
+        CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order)
             if order.quote == OrderQuote::Checking && &order.offer == offer.terms() =>
         {
             let session = view.session;
             let (result, id) = review::delivery(body, order)
-                .filter(|(_, id)| !order.has_saved_methods || id.is_some())
+                .filter(|(_, id)| c.bot_store.saved_form.is_none() || id.is_some())
                 .unwrap_or((
                     OrderQuote::Failed(
                         "Delivery options unavailable. Check your address or retry.",
@@ -364,7 +371,9 @@ pub(super) fn failed(c: &mut TelegramClient, seq: u64, error: &str) {
     };
     match &mut view.status {
         CheckoutStatus::Loading => view.status = CheckoutStatus::Unavailable,
-        CheckoutStatus::Review(order) if order.quote == OrderQuote::Checking => {
+        CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order)
+            if order.quote == OrderQuote::Checking =>
+        {
             let message = match error {
                 "SHIPPING_NOT_AVAILABLE" => "The seller cannot deliver to this address.",
                 "ADDRESS_POSTCODE_INVALID" => "Check your postal code.",
