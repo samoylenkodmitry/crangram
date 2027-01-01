@@ -49,7 +49,9 @@ pub(crate) struct BotRuntimeStore {
     pub(crate) callback_seq: u64,
     pub(crate) checkout_seq: u64,
     pub(crate) saved_form: Option<super::checkout::provider::Form>,
-    pub(crate) provider_payments: HashMap<(ChatId, i64), (u64, crate::ProviderPayment)>,
+    pub(crate) giveaway_order: Option<std::sync::Arc<super::checkout::GiveawayOrder>>,
+    pub(crate) provider_payments:
+        HashMap<super::checkout::provider::Source, super::checkout::provider::Charge>,
     pub(crate) stars_form: Option<i64>,
     pub(crate) star_payments: HashMap<(ChatId, i64), (u64, crate::StarPayment)>,
     pub(crate) checkout: Option<crate::Checkout>,
@@ -133,10 +135,11 @@ pub(crate) fn ingest_message_markup(
     message: &types::Message,
 ) {
     let key = chat.stable_key();
-    if c.bot_store
-        .checkout
-        .as_ref()
-        .is_some_and(|v| v.chat == chat && v.source == message_id)
+    if c.bot_store.giveaway_order.is_none()
+        && c.bot_store
+            .checkout
+            .as_ref()
+            .is_some_and(|v| v.chat == chat && v.source == message_id)
         && (message.edit_date.is_some()
             || !matches!(&message.media,Some(enums::MessageMedia::Invoice(i)) if i.receipt_msg_id.is_none()))
     {

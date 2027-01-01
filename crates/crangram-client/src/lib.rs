@@ -195,8 +195,9 @@ mod channel_revenue;
 pub use channel_revenue::{ChannelBalances, ChannelRevenue, RevenueAmount, RevenueUnit};
 mod prepaid_giveaway;
 pub use prepaid_giveaway::{
-    GiveawayAccess, GiveawayAction, GiveawayChannel, GiveawayOptions, GiveawayPrize,
-    GiveawayReview, GiveawayStep, GiveawayTerms, PrepaidGiveaway,
+    GiveawayAccess, GiveawayAction, GiveawayCategory, GiveawayChannel, GiveawayOffer,
+    GiveawayOptions, GiveawayPrize, GiveawayPurchase, GiveawayReview, GiveawayStep, GiveawayTerms,
+    PrepaidGiveaway,
 };
 mod channel_boost;
 pub use channel_boost::{BoostAction, BoostSlot, BoostStep, ChannelBoost};

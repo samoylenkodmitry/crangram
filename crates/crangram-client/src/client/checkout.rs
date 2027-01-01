@@ -1,4 +1,7 @@
 //! Invoice review, voluntary order validation and explicit one-time Stars checkout.
+mod giveaway;
+pub(crate) use giveaway::GiveawayOrder;
+pub(super) use giveaway::{begin as start_giveaway, resume as resume_giveaway};
 pub(super) mod provider;
 mod review;
 pub(super) use review::gift_form;
@@ -16,6 +19,7 @@ use crate::{
 
 enum Source<'a> {
     Bot(&'a InvoiceOffer),
+    Giveaway(&'a GiveawayOrder),
     Post(InvoiceOffer, Publisher<'a>),
 }
 
@@ -29,6 +33,7 @@ impl Source<'_> {
     fn terms(&self) -> &InvoiceOffer {
         match self {
             Self::Bot(offer) => offer,
+            Self::Giveaway(order) => &order.quote,
             Self::Post(offer, _) => offer,
         }
     }
@@ -47,6 +52,11 @@ fn unchanged(c: &TelegramClient, view: &Checkout, order: &InvoiceReview) -> bool
 }
 
 fn offer(c: &TelegramClient, chat: ChatId, source: i64) -> Option<Source<'_>> {
+    if let Some(order) = &c.bot_store.giveaway_order
+        && order.matches(chat, source)
+    {
+        return order.current(c).then_some(Source::Giveaway(order));
+    }
     if c.active_chat != Some(chat) || chat.is_secret() || source <= 0 {
         return None;
     }
@@ -98,6 +108,9 @@ fn offer(c: &TelegramClient, chat: ChatId, source: i64) -> Option<Source<'_>> {
 }
 
 fn input(c: &TelegramClient, chat: ChatId, source: i64) -> Option<enums::InputInvoice> {
+    if let Some(order) = &c.bot_store.giveaway_order {
+        return order.invoice(c, chat, source);
+    }
     Some(enums::InputInvoice::Message(types::InputInvoiceMessage {
         peer: c.input_peer_for(chat)?,
         msg_id: i32::try_from(source).ok()?,
@@ -133,15 +146,20 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId, source: i64) {
         return;
     }
     super::payment_receipt::close(c);
+    c.bot_store.giveaway_order = None;
     c.bot_store.stars_form = None;
     c.bot_store.saved_form = None;
     let session = next(c);
-    if let Some((_, state)) = c.bot_store.provider_payments.get(&(chat, source)) {
+    if let Some(payment) = c
+        .bot_store
+        .provider_payments
+        .get(&provider::Source::Message(chat, source))
+    {
         c.bot_store.checkout = Some(Checkout {
             chat,
             source,
             session,
-            status: CheckoutStatus::Provider(state.clone()),
+            status: CheckoutStatus::Provider(payment.state.clone()),
         });
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
@@ -176,6 +194,7 @@ pub(super) fn open(c: &mut TelegramClient, chat: ChatId, source: i64) {
 }
 
 pub(super) fn dismiss(c: &mut TelegramClient) {
+    c.bot_store.giveaway_order = None;
     c.bot_store.saved_form = None;
     c.bot_store.stars_form = None;
     if c.bot_store.checkout.take().is_some() {
@@ -195,10 +214,11 @@ pub(super) fn close(c: &mut TelegramClient, session: u64) {
 
 // Another device may already have bought the item during review.
 pub(super) fn revealed(c: &mut TelegramClient, chat: ChatId, source: i64) {
-    if c.bot_store
-        .checkout
-        .as_ref()
-        .is_some_and(|view| view.chat == chat && view.source == source)
+    if c.bot_store.giveaway_order.is_none()
+        && c.bot_store
+            .checkout
+            .as_ref()
+            .is_some_and(|view| view.chat == chat && view.source == source)
     {
         dismiss(c);
     }
@@ -212,7 +232,7 @@ pub(super) fn deleted(c: &mut TelegramClient, channel: Option<i64>, removed: imp
         ChatId::Channel(id) => Some(id),
         _ => None,
     };
-    if channel == chat && removed(v.source) {
+    if c.bot_store.giveaway_order.is_none() && channel == chat && removed(v.source) {
         dismiss(c);
     }
 }
@@ -312,11 +332,14 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
     match &view.status {
         CheckoutStatus::Loading => {
             let post = match &offer {
-                Source::Bot(_) => None,
+                Source::Bot(_) | Source::Giveaway(_) => None,
                 Source::Post(_, publisher) => Some(*publisher),
             };
-            let (status, form_id, saved) =
-                match review::form(body, offer.terms(), post, c.session.user_id) {
+            let form = review::form(body, offer.terms(), post, c.session.user_id);
+            let (status, form_id, saved) = if let Source::Giveaway(order) = &offer {
+                order.review(form)
+            } else {
+                match form {
                     Some((review, Some(id), _)) => (
                         CheckoutStatus::StarsReview(Arc::new(review)),
                         Some(id),
@@ -331,7 +354,8 @@ pub(super) fn receive(c: &mut TelegramClient, seq: u64, body: &[u8]) {
                         (CheckoutStatus::Review(Arc::new(review)), None, None)
                     }
                     None => (CheckoutStatus::Unavailable, None, None),
-                };
+                }
+            };
             c.bot_store.saved_form = saved;
             c.bot_store.stars_form = form_id;
             if let Some(view) = c.bot_store.checkout.as_mut() {
@@ -370,6 +394,9 @@ pub(super) fn failed(c: &mut TelegramClient, seq: u64, error: &str) {
         return;
     };
     match &mut view.status {
+        CheckoutStatus::Loading if c.bot_store.giveaway_order.is_some() => {
+            view.status = giveaway::unavailable();
+        }
         CheckoutStatus::Loading => view.status = CheckoutStatus::Unavailable,
         CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order)
             if order.quote == OrderQuote::Checking =>

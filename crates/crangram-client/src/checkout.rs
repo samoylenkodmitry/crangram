@@ -22,7 +22,7 @@ pub struct InvoiceOffer {
 pub struct Checkout {
     /// Conversation containing the invoice.
     pub chat: ChatId,
-    /// Original invoice message ID.
+    /// Invoice message ID, or the client-generated random ID for a giveaway purchase.
     pub source: i64,
     /// Changes whenever a new review starts.
     pub session: u64,
@@ -45,6 +45,8 @@ pub enum CheckoutStatus {
     Saved(std::sync::Arc<SavedCheckout>),
     /// Result for one submitted provider payment.
     Provider(ProviderPayment),
+    /// A provider result with the exact submitted giveaway, even after reopening.
+    Giveaway(std::sync::Arc<crate::GiveawayPurchase>, ProviderPayment),
     /// Verified one-time Stars invoice, before any authorization.
     StarsReview(std::sync::Arc<InvoiceReview>),
     /// The buyer must approve the displayed recipient and amount for this session.

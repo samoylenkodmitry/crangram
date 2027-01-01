@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod giveaway;
+pub(crate) use giveaway::PurchaseDetails;
 
 type Boosts = Handle<ChannelBoostViewModel>;
 
@@ -54,7 +55,7 @@ pub(crate) fn ChannelBoostDialog(
             BoostStep::Choose(slots) => {
                 if panel.manages_giveaways {
                     PillButton(
-                        "Prepaid giveaways".into(),
+                        "Giveaways".into(),
                         palette.surface,
                         palette.accent_text,
                         Modifier::empty()
@@ -126,7 +127,10 @@ pub(crate) fn ChannelBoostDialog(
             if matches!(
                 panel.step,
                 BoostStep::Review(_)
-                    | BoostStep::Giveaway(crangram_client::GiveawayStep::Review(_))
+                    | BoostStep::Giveaway(
+                        crangram_client::GiveawayStep::Review(_)
+                            | crangram_client::GiveawayStep::PurchaseReview(_)
+                    )
             ) {
                 "Cancel"
             } else {
