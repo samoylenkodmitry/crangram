@@ -132,7 +132,7 @@ pub(super) fn restored_link(
 impl Submission {
     fn anchor(&self) -> Option<QuoteAnchor> {
         match self {
-            Self::Text(_, _, anchor) => *anchor,
+            Self::Text(_, _, anchor, _) => *anchor,
             Self::Restored(options) => options.quote,
             Self::RestoredDocument(file) => file.quote,
             _ => None,

@@ -481,6 +481,91 @@ fn saved_ringtones_upload_assign_exception_reset_remove_and_live_update_round_tr
 }
 
 #[test]
+fn inline_reply_waits_for_its_own_receipt_across_restart() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |data| {
+        if GetDialogs::from_bytes(data).is_ok() {
+            return Reply::Result(dm_dialogs().to_bytes());
+        }
+        if let Ok(request) = SendMessage::from_bytes(data) {
+            assert!(!request.clear_draft);
+            assert!(
+                matches!(request.reply_to, Some(enums::InputReplyTo::Message(parent))
+                if parent.reply_to_msg_id == 201)
+            );
+            let mut ids = lock(&sent);
+            ids.push(request.random_id);
+            return if ids.len() == 1 {
+                Reply::Error(400, "CHAT_WRITE_FORBIDDEN".into())
+            } else {
+                Reply::Result(types::UpdatesTooLong.to_bytes())
+            };
+        }
+        Reply::Silence
+    });
+    let alerts = Arc::new(CaptureAlerts::default());
+    set_platform_notifier(Arc::<CaptureAlerts>::clone(&alerts));
+    let _cleanup = NotifierCleanup;
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+    let link = NotificationLink::parse(&format!(
+        "crangram://notification/production/{}/user/{}/201",
+        super::support::ACCOUNT,
+        CHAT.stable_key()
+    ))
+    .expect("cloud notification");
+    let reply = || ClientCommand::HandleNotificationAction {
+        link,
+        action: NotificationQuickAction::InlineReply("Reply from the tray".into()),
+    };
+    app.client.dispatch(reply());
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|row| row.delivery == crangram_client::DeliveryState::Failed)
+    }));
+    assert!(!lock(&alerts.cancelled).contains(&link.to_string()));
+
+    app.client.dispatch(reply());
+    app.client.dispatch(reply());
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|row| row.delivery == crangram_client::DeliveryState::Unconfirmed)
+    }));
+    assert_eq!(lock(&requests).len(), 2);
+    let request = lock(&requests)[1];
+    assert!(!lock(&alerts.cancelled).contains(&link.to_string()));
+    super::offline_composer::restart(&mut app);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == CHAT)));
+    app.client.dispatch(reply());
+    app.client.tick();
+    assert_eq!(lock(&requests).len(), 2);
+    assert!(!lock(&alerts.cancelled).contains(&link.to_string()));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::MessageId(types::UpdateMessageId {
+                random_id: request,
+                id: 202,
+            }),
+            date: unix_time_secs() as i32,
+        }
+        .to_bytes(),
+    );
+    assert_eq!(
+        lock(&alerts.cancelled)
+            .iter()
+            .filter(|id| **id == link.to_string())
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
     struct BiometricHost;
     impl DeviceAuthenticator for BiometricHost {
@@ -727,7 +812,7 @@ fn os_notification_quick_actions_reply_read_mute_and_enforce_app_lock() {
             action: NotificationQuickAction::InlineReply("On it!".into()),
         });
     app.client.tick();
-    assert!(app.tick_until(|_| !lock(&sent_replies).is_empty()));
+    assert!(app.tick_until(|_| lock(&alerts.cancelled).contains(&topic_link.to_string())));
     assert_eq!(
         *lock(&sent_replies),
         vec![("On it!".to_owned(), false, Some(305), Some(9))]

@@ -28,6 +28,7 @@ enum Submission {
         TextRequest,
         Option<PreviewLayout>,
         Option<storage::outbox::QuoteAnchor>,
+        Option<crate::NotificationLink>,
     ),
     Restored(storage::outbox::Options),
     RestoredDocument(storage::outbox::document::Document),
@@ -54,6 +55,14 @@ pub(super) struct PendingOutgoing {
 }
 
 impl PendingOutgoing {
+    pub(super) fn alert(&self) -> Option<crate::NotificationLink> {
+        match self.retry()? {
+            Submission::Text(_, _, _, link) => *link,
+            Submission::Restored(options) => options.notification,
+            _ => None,
+        }
+    }
+
     fn upload_digest(&self) -> Option<&[u8; 32]> {
         match &self.state {
             OutgoingState::Uploading { digest, .. } => digest.as_ref(),
@@ -138,14 +147,17 @@ impl PendingOutgoing {
         target: DraftTarget,
         request: TextRequest,
         preview: Option<PreviewLayout>,
-        selection: Option<storage::outbox::QuoteAnchor>,
+        options: Option<&storage::outbox::Options>,
     ) -> Self {
         Self {
             chat: target.chat,
             topic_id: target.topic_id,
             schedule_row: None,
             state: OutgoingState::Submitted(Box::new(Submission::Text(
-                request, preview, selection,
+                request,
+                preview,
+                options.and_then(|o| o.quote),
+                options.and_then(|o| o.notification),
             ))),
         }
     }
@@ -248,6 +260,11 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
 
 pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> Option<ChatId> {
     let pending = discard(c, random_id)?;
+    if let Some(link) = pending.alert()
+        && c.session.account_key() == Some(link.account_key())
+    {
+        c.posted_alerts.dismiss(link);
+    }
     if pending.is_upload() {
         let chat = pending.chat;
         let digest = pending.upload_digest();
@@ -435,7 +452,7 @@ pub(super) fn recover(
     }
     let mut resumed = None;
     let (result, rpc) = match request {
-        Submission::Text(req, preview, _) => (
+        Submission::Text(req, preview, ..) => (
             req.send(&mut c.link),
             PendingRpc::SendText {
                 chat,

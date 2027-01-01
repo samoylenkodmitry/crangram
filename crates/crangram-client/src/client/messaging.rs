@@ -54,7 +54,7 @@ pub(super) enum TextReply {
     DraftQuote(crate::SelectedQuote),
     Direct {
         topic_id: Option<i32>,
-        parent: Option<i64>,
+        alert: Option<crate::NotificationLink>,
     },
 }
 
@@ -98,6 +98,7 @@ pub(super) fn handle_send_text(
         return DispatchFeedback::KeepDraft;
     }
     let from_composer = matches!(reply, TextReply::Local { .. } | TextReply::DraftQuote(_));
+    let mut notification = None;
     let (target, reply_to_id, quote, external, origin) = match reply {
         TextReply::Local { reply_to_id, quote } => (
             super::DraftTarget::active(c, chat),
@@ -113,7 +114,24 @@ pub(super) fn handle_send_text(
             Some(selection),
             MessageOrigin::Live,
         ),
-        TextReply::Direct { topic_id, parent } => {
+        TextReply::Direct { topic_id, alert } => {
+            let parent = if let Some(link) = alert {
+                let crate::notification_link::Target::Message {
+                    chat: destination,
+                    id,
+                    ..
+                } = link.target
+                else {
+                    return DispatchFeedback::KeepDraft;
+                };
+                if destination != chat || c.session.account_key() != Some(link.account_key()) {
+                    return DispatchFeedback::KeepDraft;
+                }
+                notification = Some(link);
+                Some(i64::from(id))
+            } else {
+                None
+            };
             let captured = super::DraftTarget { chat, topic_id };
             if !captured.valid() {
                 return DispatchFeedback::rejected(c, "Invalid forum topic for this chat.".into());
@@ -205,6 +223,7 @@ pub(super) fn handle_send_text(
     let layout = preview.layout();
     let options = if schedule.is_none() {
         Some(crate::storage::outbox::Options {
+            notification,
             silent: req.silent,
             send_as: req.send_as.as_ref().and_then(|sender| {
                 crate::updates::input_peer_to_chat_id(sender, c.session.user_id)
@@ -232,7 +251,7 @@ pub(super) fn handle_send_text(
             DispatchFeedback::KeepDraft
         };
     }
-    let body = match req.submit_now(c, target, random_id, layout, anchor) {
+    let body = match req.submit_now(c, target, random_id, layout, options.as_ref()) {
         Ok(sent) => sent,
         Err(reason) => return DispatchFeedback::rejected(c, reason),
     };
@@ -1272,7 +1291,7 @@ pub(crate) fn on_sent_message(
 ) {
     if let Ok(updates) = enums::Updates::from_bytes(body) {
         match updates {
-            enums::Updates::UpdateShortSentMessage(short) => {
+            enums::Updates::UpdateShortSentMessage(short) if short.out && short.id > 0 => {
                 let real_id = i64::from(short.id);
                 super::outgoing::confirm(c, random_id, real_id);
                 promote_optimistic_message(c, chat, random_id, real_id, short.date);
@@ -1338,6 +1357,9 @@ pub(crate) fn on_sent_message(
 }
 
 pub(crate) fn on_message_id(c: &mut TelegramClient, random_id: i64, real_id: i64) {
+    if real_id <= 0 {
+        return;
+    }
     let Some(chat) = super::outgoing::confirm(c, random_id, real_id) else {
         return;
     };
