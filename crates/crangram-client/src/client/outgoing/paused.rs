@@ -58,7 +58,11 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
             || delivery.schedule_date().is_some()
             || row.protected
             || row.ttl_seconds > 0
-            || !matches!(row.attachment, Some(MessageAttachment::Document { .. }))
+            || row
+                .attachment
+                .as_ref()
+                .and_then(MessageAttachment::local_upload)
+                .is_none()
             || send_as::input_peer_for(c, *chat).is_some()
             || reply_to.as_ref().map(TlSerialize::to_bytes)
                 != target
@@ -112,22 +116,21 @@ pub(super) fn resume(
     if send_as::input_peer_for(c, target.chat).is_some() {
         return Err("Select the original sender to resume this upload.");
     }
-    let Some(MessageAttachment::Document {
-        file_name,
-        mime_type,
-        ..
-    }) = &row.attachment
+    let Some((file_name, mime_type, _)) = row
+        .attachment
+        .as_ref()
+        .and_then(MessageAttachment::local_upload)
     else {
         return Err("The pending document is unavailable.");
     };
     Ok(NewUpload {
-        file_name: file_name.clone(),
+        file_name: file_name.to_owned(),
         bytes,
         payload: UploadPayload::CloudDocument {
             kind: file.kind,
             chat: target.chat,
-            file_name: file_name.clone(),
-            mime_type: mime_type.clone(),
+            file_name: file_name.to_owned(),
+            mime_type: mime_type.to_owned(),
             caption: row.text.clone(),
             reply_to: target.reply_header(row.reply_to_id),
             random_id: row.id,

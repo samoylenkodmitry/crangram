@@ -50,18 +50,16 @@ pub(crate) fn save(
     row: &ChatMessage,
     file: &Document,
 ) -> Result<bool, ClientError> {
-    let (
-        Some(account),
-        Some(MessageAttachment::Document {
-            file_name,
-            mime_type,
-            size_bytes,
-            ..
-        }),
-    ) = (session.account_key(), row.attachment.as_ref())
-    else {
+    let (Some(account), Some(attachment)) = (session.account_key(), row.attachment.as_ref()) else {
         return Ok(false);
     };
+    let Some((file_name, mime_type, size_bytes)) = attachment.local_upload() else {
+        return Ok(false);
+    };
+    let video = matches!(attachment, MessageAttachment::Video { .. });
+    if video && (file.kind != AttachmentKind::Media || !is_video(mime_type)) {
+        return Ok(false);
+    }
     let mut bytes = header(target, row)?;
     // Values 0 and 1 are the original submitted records. A truncated
     // partial upload must never be mistaken for a ready file.
@@ -74,7 +72,12 @@ pub(crate) fn save(
         }
     }
     bytes.extend_from_slice(&file.file_id.to_le_bytes());
-    bytes.push(u8::from(file.kind == AttachmentKind::File));
+    // Preserve both original document encodings. Older clients reject the new kind.
+    bytes.push(if video {
+        VIDEO
+    } else {
+        u8::from(file.kind == AttachmentKind::File)
+    });
     bytes.extend_from_slice(&file.digest);
     bytes.extend_from_slice(&size_bytes.to_le_bytes());
     for field in [file_name, mime_type, &row.text] {
@@ -93,6 +96,12 @@ pub(crate) fn save(
     Ok(true)
 }
 
+const VIDEO: u8 = 2;
+
+fn is_video(mime: &str) -> bool {
+    mime == "image/gif" || mime.starts_with("video/")
+}
+
 pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content), ClientError> {
     let flags = input.u8()?;
     let silent = flags & 1 != 0;
@@ -104,10 +113,11 @@ pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content),
         _ => return Err(ClientError::InvalidState("invalid document upload flags")),
     };
     let file_id = input.i64()?;
-    let kind = if input.bool_u8()? {
-        AttachmentKind::File
-    } else {
-        AttachmentKind::Media
+    let format = input.u8()?;
+    let kind = match format {
+        0 | VIDEO => AttachmentKind::Media,
+        1 => AttachmentKind::File,
+        _ => return Err(ClientError::InvalidState("invalid upload kind")),
     };
     let digest = input.fixed()?;
     let size_bytes = input.i64()?;
@@ -128,12 +138,19 @@ pub(super) fn decode(input: &mut SliceReader<'_>) -> Result<(RichText, Content),
             return Err(ClientError::InvalidState("invalid upload progress"));
         }
     }
-    let attachment = MessageAttachment::Document {
-        file_name,
-        mime_type,
-        size_bytes,
-        downloaded: true,
-        downloading: false,
+    let attachment = if format == VIDEO {
+        if !is_video(&mime_type) {
+            return Err(ClientError::InvalidState("invalid video upload type"));
+        }
+        MessageAttachment::local_video(file_name, mime_type, size_bytes)
+    } else {
+        MessageAttachment::Document {
+            file_name,
+            mime_type,
+            size_bytes,
+            downloaded: true,
+            downloading: false,
+        }
     };
     Ok((
         RichText {

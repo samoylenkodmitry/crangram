@@ -1,8 +1,8 @@
-//! Persist only ordinary documents whose complete send options we can reproduce.
+//! Keep an upload only when the original request can be rebuilt exactly.
 
 use crangram_tl::{
     TlSerialize,
-    api::enums::{DocumentAttribute, InputFile, InputMedia},
+    api::enums::{InputFile, InputMedia},
 };
 
 use super::{DraftTarget, SendMedia, TelegramClient};
@@ -26,18 +26,7 @@ pub(super) fn save(
     let InputMedia::UploadedDocument(media) = &request.media else {
         return Ok(false);
     };
-    if media.ttl_seconds.is_some()
-        || media.spoiler
-        || media.thumb.is_some()
-        || media.video_cover.is_some()
-        || media.video_timestamp.is_some()
-        || media.stickers.is_some()
-        || media.nosound_video
-        || !matches!(
-            media.attributes.as_slice(),
-            [DocumentAttribute::Filename(_)]
-        )
-        || request.send_as.is_some()
+    if request.send_as.is_some()
         || request.noforwards
         || request.invert_media
         || request.effect.is_some()
@@ -70,6 +59,18 @@ pub(super) fn save(
     } else {
         AttachmentKind::Media
     };
+    let Some((name, mime, _)) = row
+        .attachment
+        .as_ref()
+        .and_then(MessageAttachment::local_upload)
+    else {
+        return Ok(false);
+    };
+    if transfers::plain_document_media(media.file.clone(), kind, name.to_owned(), mime.to_owned())
+        != request.media
+    {
+        return Ok(false);
+    }
     document::save(
         session,
         target,
@@ -99,7 +100,10 @@ impl DocumentProblem {
                 .messages
                 .get_mut(&chat.stable_key())
                 .and_then(|rows| rows.iter_mut().find(|row| row.id == id && row.outgoing))
-            && let Some(MessageAttachment::Document { downloaded, .. }) = &mut row.attachment
+            && let Some(downloaded) = row
+                .attachment
+                .as_mut()
+                .and_then(MessageAttachment::local_upload_downloaded_mut)
         {
             paused = row.delivery == crate::DeliveryState::UploadPaused;
             *downloaded = false;
@@ -133,8 +137,9 @@ pub(in crate::client) fn pending_document(
     else {
         return Ok(None);
     };
-    let Some(MessageAttachment::Document { size_bytes, .. }) =
-        downloads::media_message(c, chat, id).and_then(|row| row.attachment.as_ref())
+    let Some((_, _, size_bytes)) = downloads::media_message(c, chat, id)
+        .and_then(|row| row.attachment.as_ref())
+        .and_then(MessageAttachment::local_upload)
     else {
         return Ok(None);
     };
@@ -143,7 +148,7 @@ pub(in crate::client) fn pending_document(
     let bytes = storage::load_media(&key)
         .map_err(|_| DocumentProblem::Unreadable)?
         .ok_or(DocumentProblem::Missing)?;
-    if usize::try_from(*size_bytes).ok() != Some(bytes.len())
+    if usize::try_from(size_bytes).ok() != Some(bytes.len())
         || crangram_crypto::sha256(&bytes) != *digest
     {
         return Err(DocumentProblem::Changed);
@@ -158,19 +163,18 @@ pub(super) fn rebuild(
     file: &Document,
     bytes: &[u8],
 ) -> Result<SendMedia, String> {
-    let Some(MessageAttachment::Document {
-        file_name,
-        mime_type,
-        ..
-    }) = &row.attachment
+    let Some((file_name, mime_type, _)) = row
+        .attachment
+        .as_ref()
+        .and_then(MessageAttachment::local_upload)
     else {
         return Err("The pending document is unavailable.".into());
     };
     let media = transfers::plain_document_media(
-        cloud_file(file.file_id, file_name.clone(), bytes),
+        cloud_file(file.file_id, file_name.to_owned(), bytes),
         file.kind,
-        file_name.clone(),
-        mime_type.clone(),
+        file_name.to_owned(),
+        mime_type.to_owned(),
     );
     let mut request = transfers::upload_request(
         c,

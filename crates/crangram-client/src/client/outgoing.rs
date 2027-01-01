@@ -220,7 +220,10 @@ pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> O
                 rows.iter_mut()
                     .find(|row| row.id == random_id && row.outgoing)
             })
-            && let Some(crate::MessageAttachment::Document { downloaded, .. }) = &mut row.attachment
+            && let Some(downloaded) = row
+                .attachment
+                .as_mut()
+                .and_then(crate::MessageAttachment::local_upload_downloaded_mut)
         {
             *downloaded = c.cached_media_keys.contains(&storage::media_blob_key(
                 &storage::message_media_cache_key(chat, real_id),

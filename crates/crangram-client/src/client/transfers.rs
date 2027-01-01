@@ -347,21 +347,8 @@ pub(crate) fn handle_send_attachment_with_reply(
         }
         .into()
     } else if is_video || is_gif {
-        MessageAttachment::Video {
-            file_name: file_name.clone(),
-            mime_type: mime_type.clone(),
-            duration_secs: 0,
-            width: 0,
-            height: 0,
-            is_gif,
-            is_round: false,
-            size_bytes: bytes.len() as i64,
-            thumb_bytes: None,
-            downloaded: true,
-            downloading: false,
-            spoiler: false,
-        }
-        .into()
+        MessageAttachment::local_video(file_name.clone(), mime_type.clone(), bytes.len() as i64)
+            .into()
     } else if is_audio {
         let track = crate::track_metadata::TrackMetadata::new(None, &file_name, &mime_type);
         MessageAttachment::Audio {

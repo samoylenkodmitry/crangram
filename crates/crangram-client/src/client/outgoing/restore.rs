@@ -50,7 +50,7 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
                 if matches!(file.stage, outbox::document::Stage::Uploading { .. }) {
                     row.delivery = DeliveryState::UploadPaused;
                 }
-                if let crate::MessageAttachment::Document { downloaded, .. } = &mut attachment {
+                if let Some(downloaded) = attachment.local_upload_downloaded_mut() {
                     *downloaded = c.cached_media_keys.contains(&storage::media_blob_key(
                         &storage::message_media_cache_key(chat, random_id),
                     ));
