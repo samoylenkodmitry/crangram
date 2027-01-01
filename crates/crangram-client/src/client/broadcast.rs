@@ -92,8 +92,7 @@ pub(super) fn play(c: &mut TelegramClient, call: GroupCallRef) {
     else {
         return;
     };
-    if !room.joined
-        || !room.rtmp_stream
+    if !room.can_watch_broadcast()
         || !c.group_call.open
         || c.group_call.loading
         || c.broadcast.request.is_some()

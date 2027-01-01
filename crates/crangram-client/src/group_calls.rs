@@ -347,6 +347,16 @@ pub struct ActiveGroupCall {
 }
 
 impl ActiveGroupCall {
+    /// Whether a joined viewer can start playback from this room.
+    #[must_use]
+    pub fn can_watch_broadcast(&self) -> bool {
+        self.joined
+            && self.schedule_date.is_none()
+            && self.rtmp_stream
+            && self.stream_dc_id.is_some()
+            && self.live_edge_ms().is_some()
+    }
+
     /// End of the available broadcast. Telegram uses channel 1 for unified RTMP.
     /// Other broadcasts may advertise multiple video sources.
     #[must_use]

@@ -176,6 +176,7 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
         .assert_exists();
     robot.find_by_tag("group-call-invite-link").assert_exists();
 
+    assert!(!robot.find_by_tag("group-call-watch").exists());
     assert!(robot.find_by_tag("group-call-reminder-toggle").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("group-call-raise-hand").click());
@@ -433,6 +434,7 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
 fn a_pending_broadcast_part_retries_once_after_the_protocol_delay() {
     use crangram_client::{BroadcastPlayback, BroadcastRetry};
     let mut snap = broadcast();
+    snap.group_call.room.as_mut().expect("room").schedule_date = None;
     snap.group_call.broadcast = Some(BroadcastPlayback {
         generation: 10,
         current: None,

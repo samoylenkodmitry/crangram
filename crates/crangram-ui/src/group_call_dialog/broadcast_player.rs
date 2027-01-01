@@ -85,6 +85,7 @@ fn StreamFrame(
         vm.get().on_part_ended(id);
     });
     let failed = rememberPlayerError(&player).read(Option::is_some);
+    cranpose::KeepScreenOn(!failed && playback.current.is_some());
     if failed || playback.current.is_none() {
         Text(
             if failed {

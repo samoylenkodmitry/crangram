@@ -151,12 +151,7 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
 
                             if let Some(room) = state.room.clone() {
                                 #[cfg(feature = "video")]
-                                if room.joined
-                                    && room.rtmp_stream
-                                    && room.stream_dc_id.is_some()
-                                    && room.live_edge_ms().is_some()
-                                    && !state.stream_channels_loading
-                                {
+                                if room.can_watch_broadcast() && !state.stream_channels_loading {
                                     broadcast_player::BroadcastPlayer(
                                         room.call_ref,
                                         state.broadcast.clone(),
