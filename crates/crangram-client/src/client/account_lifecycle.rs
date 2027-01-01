@@ -410,6 +410,11 @@ pub(crate) fn on_delete_account_result(c: &mut TelegramClient, seq: u64, body: &
         return;
     }
     if matches!(bool::from_bytes(body), Ok(true)) {
+        if let Some(account) = c.session.account_key()
+            && crate::storage::giveaway::forget_account(account).is_err()
+        {
+            log::warn!("Could not remove giveaway reminders on account deletion");
+        }
         auth::clear_local_auth_state(c);
         c.status_banner = Some("Telegram account permanently deleted".to_owned());
         c.mark_dirty();

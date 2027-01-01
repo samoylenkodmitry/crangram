@@ -5169,6 +5169,13 @@ pub enum ClientCommand {
     ReviewStarPayment(u64),
     /// Authorize the displayed Stars total for this confirmation session only.
     ConfirmStarPayment(u64),
+    /// Remove an unresolved local reminder after the payer checks the provider's records.
+    AcknowledgeGiveawayPayment {
+        /// Currently displayed checkout generation.
+        session: u64,
+        /// Random ID of the reviewed giveaway order.
+        order: i64,
+    },
     /// Dismiss the invoice. Closing cannot cancel a submitted payment.
     CloseCheckout(u64),
     /// Dismisses the active custom reply keyboard for the given chat.

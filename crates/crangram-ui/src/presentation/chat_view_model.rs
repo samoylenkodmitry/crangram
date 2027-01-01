@@ -1878,6 +1878,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::ConfirmStarPayment(session));
     }
 
+    pub(crate) fn on_acknowledge_giveaway_payment(&self, session: u64, order: i64) {
+        self.telegram
+            .dispatch(ClientCommand::AcknowledgeGiveawayPayment { session, order });
+    }
+
     pub(crate) fn on_close_checkout(&self, session: u64) {
         self.telegram
             .dispatch(ClientCommand::CloseCheckout(session));

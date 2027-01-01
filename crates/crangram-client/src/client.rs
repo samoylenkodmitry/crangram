@@ -4281,6 +4281,9 @@ impl TelegramClient {
             ClientCommand::ConfirmStarPayment(session) => {
                 checkout::stars::confirm(self, session);
             }
+            ClientCommand::AcknowledgeGiveawayPayment { session, order } => {
+                checkout::acknowledge_giveaway(self, session, order)
+            }
             ClientCommand::CloseCheckout(session) => checkout::close(self, session),
             ClientCommand::CheckOrder { session, details } => {
                 checkout::validate(self, session, details);

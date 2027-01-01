@@ -15,11 +15,12 @@ use crate::{
         chat_info, payment_receipt, random_i64,
     },
     schedule_now,
+    storage::giveaway as reminders,
 };
 
 #[derive(Clone, Debug)]
 pub(crate) struct GiveawayOrder {
-    account: i64,
+    account: crate::AccountKey,
     channel: ChatId,
     host: String,
     id: i64,
@@ -36,6 +37,14 @@ pub(super) fn unavailable() -> CheckoutStatus {
 }
 
 impl GiveawayOrder {
+    pub(super) fn reserve(&self) -> Result<(), crate::error::ClientError> {
+        reminders::reserve(self.account, self.channel, self.id, &self.purchase)
+    }
+
+    pub(super) fn settled(&self) -> Result<(), crate::error::ClientError> {
+        reminders::clear(self.account, self.channel, self.id)
+    }
+
     pub(super) fn result(&self, state: ProviderPayment) -> CheckoutStatus {
         CheckoutStatus::Giveaway(Arc::clone(&self.purchase), state)
     }
@@ -50,7 +59,7 @@ impl GiveawayOrder {
         };
         matches!(c.auth_stage, AuthStage::Authorized)
             && c.app_lock.visible()
-            && c.session.user_id == Some(self.account)
+            && c.session.account_key() == Some(self.account)
             && c.active_chat == Some(self.channel)
             && c.chats.get(&id).is_some_and(|chat| chat.title == self.host)
             && allowed(c, self.channel)
@@ -86,6 +95,12 @@ impl GiveawayOrder {
 }
 
 fn present(c: &mut TelegramClient, order: Arc<GiveawayOrder>, status: CheckoutStatus) -> u64 {
+    let session = open(c, order.channel, order.id, status);
+    c.bot_store.giveaway_order = Some(order);
+    session
+}
+
+fn open(c: &mut TelegramClient, channel: ChatId, id: i64, status: CheckoutStatus) -> u64 {
     payment_receipt::close(c);
     chat_info::handle_close_chat_info(c);
     c.bot_store.saved_form = None;
@@ -93,40 +108,105 @@ fn present(c: &mut TelegramClient, order: Arc<GiveawayOrder>, status: CheckoutSt
     let session = super::next(c);
     c.bot_store.checkout = Some(Checkout {
         session,
-        chat: order.channel,
-        source: order.id,
+        chat: channel,
+        source: id,
         status,
     });
-    c.bot_store.giveaway_order = Some(order);
+    c.bot_store.giveaway_order = None;
     c.mark_dirty_slices(crate::DirtySlices::MESSAGES);
     session
 }
 
-// Show the original terms with any outstanding verification request. A new
-// prize must never inherit a previous order's verification link or random ID.
-pub(in crate::client) fn resume(c: &mut TelegramClient, channel: ChatId) -> bool {
-    let Some(charge) = c
-        .bot_store
-        .provider_payments
-        .get(&Source::Giveaway(channel))
-    else {
-        return false;
-    };
-    let Some(order) = charge.giveaway.as_ref() else {
-        return false;
-    };
+fn active_account(c: &TelegramClient, channel: ChatId) -> Option<crate::AccountKey> {
     if c.active_chat != Some(channel)
-        || c.bot_store.checkout.is_some()
-        || c.session.user_id != Some(order.account)
         || !c.app_lock.visible()
         || !matches!(c.auth_stage, AuthStage::Authorized)
     {
-        return false;
+        return None;
     }
-    let status = order.result(charge.state.clone());
-    let original = Arc::clone(order);
-    present(c, original, status);
-    true
+    c.session.account_key()
+}
+
+// Only an in-memory order can retain a provider verification link.
+pub(in crate::client) fn resume(
+    c: &mut TelegramClient,
+    channel: ChatId,
+) -> Result<bool, &'static str> {
+    let account =
+        active_account(c, channel).ok_or("Open this chat to review giveaway payments.")?;
+    if c.bot_store.checkout.is_some() {
+        return Err("Close the current order first.");
+    }
+    if let Some(charge) = c
+        .bot_store
+        .provider_payments
+        .get(&Source::Giveaway(channel))
+    {
+        let order = charge
+            .giveaway
+            .as_ref()
+            .filter(|o| o.account == account)
+            .ok_or("Check the earlier giveaway payment first.")?;
+        let status = order.result(charge.state.clone());
+        let original = Arc::clone(order);
+        present(c, original, status);
+        return Ok(true);
+    }
+    let Some(saved) = reminders::load(account, channel)
+        .map_err(|_| "CranGram could not check previous giveaway payments. Check your storage before trying again.")? else {
+        return Ok(false);
+    };
+    // Do not reconstruct an invoice, a payment form or a verification link.
+    let status = CheckoutStatus::InterruptedGiveaway {
+        prize: saved.prize,
+        winners: saved.winners,
+        until: saved.until,
+        total: saved.total,
+        test: account.env == crangram_mtproto::Environment::Test,
+    };
+    open(c, channel, saved.id, status);
+    Ok(true)
+}
+
+// The payer explicitly reviewed the outcome elsewhere. No RPC is sent.
+pub(in crate::client) fn acknowledge(c: &mut TelegramClient, session: u64, order: i64) {
+    let Some(view) = c
+        .bot_store
+        .checkout
+        .as_ref()
+        .filter(|v| v.session == session && v.source == order)
+    else {
+        return;
+    };
+    let Some(account) = active_account(c, view.chat) else {
+        return;
+    };
+    let source = Source::Giveaway(view.chat);
+    match (&view.status, c.bot_store.provider_payments.get(&source)) {
+        (CheckoutStatus::InterruptedGiveaway { .. }, None) => {}
+        (CheckoutStatus::Giveaway(_, outcome), Some(charge))
+            if matches!(
+                outcome,
+                ProviderPayment::Unconfirmed | ProviderPayment::Verification(_)
+            ) && *outcome == charge.state
+                && charge
+                    .giveaway
+                    .as_ref()
+                    .is_some_and(|o| o.account == account && o.matches(view.chat, view.source)) => {
+        }
+        _ => return,
+    }
+    if reminders::clear(account, view.chat, view.source).is_err() {
+        cleanup_failed(c);
+        return;
+    }
+    c.bot_store.provider_payments.remove(&source);
+    super::dismiss(c);
+}
+
+pub(super) fn cleanup_failed(c: &mut TelegramClient) {
+    c.status_banner = Some("CranGram could not clear the local payment reminder. Check your storage and reopen Giveaways.".into());
+    c.mark_dirty_slices(crate::DirtySlices::BANNER);
 }
 
 pub(in crate::client) fn begin(
@@ -161,7 +241,10 @@ pub(in crate::client) fn begin(
         return Err("Could not create an order identifier.");
     }
     let order = GiveawayOrder {
-        account: c.session.user_id.ok_or("Sign in to review a purchase.")?,
+        account: c
+            .session
+            .account_key()
+            .ok_or("Sign in to review a purchase.")?,
         channel,
         host,
         id,

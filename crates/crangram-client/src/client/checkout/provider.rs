@@ -33,7 +33,9 @@ pub(crate) struct Charge {
 }
 
 fn source(c: &TelegramClient, view: &crate::Checkout) -> Source {
-    if c.bot_store.giveaway_order.is_some() {
+    if c.bot_store.giveaway_order.is_some()
+        || matches!(view.status, CheckoutStatus::InterruptedGiveaway { .. })
+    {
         Source::Giveaway(view.chat)
     } else {
         Source::Message(view.chat, view.source)
@@ -285,13 +287,7 @@ fn submit(c: &mut TelegramClient, session: u64, credentials: enums::InputPayment
         credentials,
         tip_amount: None,
     };
-    let request = Request::Submit(key, session);
-    let result = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &rpc,
-        PendingRpc::SavedPayment(request),
-    );
+    let result = send(c, Request::Submit(key, session), &rpc);
     if let enums::InputPaymentCredentials::Saved(card) = &mut rpc.credentials {
         card.tmp_password.zeroize();
         card.id.zeroize();
@@ -301,7 +297,9 @@ fn submit(c: &mut TelegramClient, session: u64, credentials: enums::InputPayment
     }
     rpc.requested_info_id.zeroize();
     c.bot_store.saved_form = None;
-    let outcome = if result.is_ok() {
+    let outcome = if let Err(reason) = result {
+        Outcome::Rejected(reason)
+    } else {
         c.bot_store.provider_payments.insert(
             key,
             Charge {
@@ -311,10 +309,40 @@ fn submit(c: &mut TelegramClient, session: u64, credentials: enums::InputPayment
             },
         );
         Outcome::Sending
-    } else {
-        Outcome::Rejected("The payment could not start. Reconnect and reopen this invoice.")
     };
     display(c, key, outcome);
+}
+
+// Flush the reminder before dispatch. All exits return to credential cleanup.
+fn send(
+    c: &mut TelegramClient,
+    request: Request,
+    rpc: &payments::SendPaymentForm,
+) -> Result<(), &'static str> {
+    if !c.link.is_ready() {
+        return Err("Reconnect and reopen this invoice. No payment was sent.");
+    }
+    if let Some(order) = &c.bot_store.giveaway_order {
+        order.reserve().map_err(|_| "No payment was sent. Reopen Giveaways to check the previous payment or check device storage.")?;
+    }
+    if tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        rpc,
+        PendingRpc::SavedPayment(request),
+    )
+    .is_err()
+    {
+        if c.bot_store
+            .giveaway_order
+            .as_ref()
+            .is_some_and(|order| order.settled().is_err())
+        {
+            super::giveaway::cleanup_failed(c);
+        }
+        return Err("The payment could not start. Reconnect and reopen this invoice.");
+    }
+    Ok(())
 }
 
 fn display(c: &mut TelegramClient, key: Source, state: Outcome) {
@@ -342,6 +370,13 @@ fn complete(c: &mut TelegramClient, key: Source, session: u64, result: Outcome) 
     if matches!(result, Outcome::Rejected(_))
         || (charge.giveaway.is_some() && result == Outcome::Paid)
     {
+        if charge
+            .giveaway
+            .as_ref()
+            .is_some_and(|order| order.settled().is_err())
+        {
+            super::giveaway::cleanup_failed(c);
+        }
         c.bot_store.provider_payments.remove(&key);
     } else {
         charge.state = result.clone();

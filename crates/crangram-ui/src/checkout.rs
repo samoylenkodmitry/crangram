@@ -27,7 +27,7 @@ pub(crate) fn ReviewDialog(chat: ChatId, vm: Handle<ChatViewModel>, palette: Cra
         return;
     };
     let session = view.session;
-    key(session, move || {
+    key((session, view.chat, view.source), move || {
         if let CheckoutStatus::Saved(saved) = &view.status
             && let Some(page) = &saved.page
         {
@@ -48,7 +48,10 @@ pub(crate) fn ReviewDialog(chat: ChatId, vm: Handle<ChatViewModel>, palette: Cra
 fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
     let session = view.session;
     let source = view.source;
-    let test = matches!(&view.status,CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order) | CheckoutStatus::StarsReview(order) | CheckoutStatus::ConfirmStars(order) if order.offer.test)
+    let test = matches!(
+        &view.status,
+        CheckoutStatus::InterruptedGiveaway { test: true, .. }
+    ) || matches!(&view.status,CheckoutStatus::Review(order) | CheckoutStatus::SavedReview(order) | CheckoutStatus::StarsReview(order) | CheckoutStatus::ConfirmStars(order) if order.offer.test)
         || matches!(&view.status,CheckoutStatus::Saved(saved) if saved.order.offer.test);
     Text(
         if test { "Test order" } else { "Review order" },
@@ -112,6 +115,36 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
             Detail("Giveaway payment".into(), palette);
             crate::channel_boost_dialog::PurchaseDetails(order, palette);
             provider::PaymentResult(result, palette);
+            if matches!(
+                result,
+                crangram_client::ProviderPayment::Unconfirmed
+                    | crangram_client::ProviderPayment::Verification(_)
+            ) {
+                PaymentReminder(session, source, vm, palette);
+            }
+        }
+        CheckoutStatus::InterruptedGiveaway {
+            prize,
+            winners,
+            until,
+            total,
+            ..
+        } => {
+            Detail("Previous giveaway payment".into(), palette);
+            Detail(
+                crate::channel_boost_dialog::giveaway_label(*prize, *winners),
+                palette,
+            );
+            Detail(format!("Total · {total}"), palette);
+            Detail(
+                format!(
+                    "Scheduled end · {}",
+                    crate::schedule_picker::delivery_label(*until)
+                ),
+                palette,
+            );
+            Detail("CranGram has no confirmed result for this order. Check your receipt or contact the provider before placing a new order.".into(), palette);
+            PaymentReminder(session, source, vm, palette);
         }
         CheckoutStatus::Payment(state) => {
             let message = payment_message(*state);
@@ -152,6 +185,36 @@ fn ReviewContent(view: &Checkout, vm: Handle<ChatViewModel>, palette: CrangramPa
         button("order-close"),
         move || vm.get().on_close_checkout(session),
     );
+}
+
+#[composable]
+fn PaymentReminder(session: u64, order: i64, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
+    let checked = rememberMutableStateOf(|| false);
+    if checked.get() {
+        Detail("Clearing this reminder lets you place a new order. It does not cancel or repeat the payment.".into(), palette);
+        PillButton(
+            "Keep reminder".into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            button("giveaway-reminder-keep"),
+            move || checked.set(false),
+        );
+        PillButton(
+            "Clear local reminder".into(),
+            palette.surface,
+            palette.accent_text,
+            button("giveaway-reminder-clear"),
+            move || vm.get().on_acknowledge_giveaway_payment(session, order),
+        );
+    } else {
+        PillButton(
+            "I checked the payment status".into(),
+            palette.surface_elevated,
+            palette.accent_text,
+            button("giveaway-reminder-review"),
+            move || checked.set(true),
+        );
+    }
 }
 
 fn button(tag: &'static str) -> Modifier {

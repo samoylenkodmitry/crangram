@@ -1,7 +1,9 @@
 //! Invoice review, voluntary order validation and explicit one-time Stars checkout.
 mod giveaway;
 pub(crate) use giveaway::GiveawayOrder;
-pub(super) use giveaway::{begin as start_giveaway, resume as resume_giveaway};
+pub(super) use giveaway::{
+    acknowledge as acknowledge_giveaway, begin as start_giveaway, resume as resume_giveaway,
+};
 pub(super) mod provider;
 mod review;
 pub(super) use review::gift_form;
