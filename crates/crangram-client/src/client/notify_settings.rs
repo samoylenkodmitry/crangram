@@ -349,8 +349,13 @@ pub(crate) fn handle_update(
         set_error(c, "Open chat notification settings before editing");
         return;
     };
-    if !slot.loaded || !c.raw_notify_settings.contains_key(&target) {
+    if slot.loading || !slot.loaded || !c.raw_notify_settings.contains_key(&target) {
         set_error(c, "Wait for notification settings to finish loading");
+        return;
+    }
+    if matches!(target, NotifyTarget::Peer(chat) if c.notify_settings.exception_reset_busy == Some(chat))
+    {
+        set_error(c, "Wait for the chat notification reset to finish");
         return;
     }
     if slot.busy || has_pending_update(&c.pending_rpcs, target) {
@@ -428,7 +433,7 @@ pub(crate) fn on_update_result(c: &mut TelegramClient, pending: NotifyUpdatePend
     }
 
     super::ringtone_files::observe_settings(c, &pending.next_raw);
-    let config = decode_config(&pending.next_raw);
+    let config = resolved_config(c, pending.target, &pending.next_raw);
     c.raw_notify_settings
         .insert(pending.target, pending.next_raw.clone());
 
@@ -452,8 +457,6 @@ pub(crate) fn on_update_result(c: &mut TelegramClient, pending: NotifyUpdatePend
             }
         }
     }
-    sync_dialog_muted_states(c, unix_time_secs() as i32);
-
     if !stale_peer {
         if let Some(slot) = slot_mut(&mut c.notify_settings, pending.target) {
             slot.busy = false;
@@ -464,6 +467,7 @@ pub(crate) fn on_update_result(c: &mut TelegramClient, pending: NotifyUpdatePend
         c.notify_settings.status_message = Some("Notification settings saved".into());
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
     }
+    sync_dialog_muted_states(c, unix_time_secs() as i32);
 }
 
 pub(crate) fn on_update_error(
@@ -548,7 +552,7 @@ pub(crate) fn on_exceptions_result(
             entries.push(NotifyExceptionEntry {
                 chat,
                 title,
-                config: decode_config(&u.notify_settings),
+                config: resolved_config(c, NotifyTarget::Peer(chat), &u.notify_settings),
             });
         }
     }
@@ -578,6 +582,10 @@ pub(crate) fn handle_reset_peer_exception(c: &mut TelegramClient, chat: ChatId) 
     }
     if c.notify_settings.resetting || c.notify_settings.exception_reset_busy.is_some() {
         set_error(c, "Wait for the previous notification reset to finish");
+        return;
+    }
+    if has_pending_update(&c.pending_rpcs, NotifyTarget::Peer(chat)) {
+        set_error(c, "Wait for the previous notification change to finish");
         return;
     }
     if !c.link.is_ready() {
@@ -625,6 +633,11 @@ pub(crate) fn on_reset_peer_exception_result(c: &mut TelegramClient, chat: ChatI
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     }
+    c.pending_rpcs.retain(|_, rpc| {
+        !matches!(rpc,
+            PendingRpc::GetNotifySettings(pending) if pending.target == NotifyTarget::Peer(chat)
+        )
+    });
     cancel_snooze(c, chat);
     c.raw_notify_settings.remove(&NotifyTarget::Peer(chat));
     c.mutes.set(chat, None, None);
@@ -632,14 +645,37 @@ pub(crate) fn on_reset_peer_exception_result(c: &mut TelegramClient, chat: ChatI
         .exceptions
         .retain(|entry| entry.chat != chat);
     if c.notify_settings.peer_target == Some(chat) {
-        let cat = category_for_chat(c, chat);
-        c.notify_settings.peer.config = c.notify_settings.category(cat).config.clone();
-        c.notify_settings.peer.busy = false;
+        restore_inheritance(c, chat);
     }
     sync_dialog_muted_states(c, unix_time_secs() as i32);
     c.notify_settings.error = None;
     c.notify_settings.status_message = Some("Chat notification exception cleared".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::DIALOGS));
+}
+
+// The next edit must send only changed fields. Copying defaults to the wire
+// would freeze inherited settings at their current values.
+fn restore_inheritance(c: &mut TelegramClient, chat: ChatId) {
+    let raw = types::PeerNotifySettings {
+        show_previews: None,
+        silent: None,
+        mute_until: None,
+        ios_sound: None,
+        android_sound: None,
+        other_sound: None,
+        stories_muted: None,
+        stories_hide_sender: None,
+        stories_ios_sound: None,
+        stories_android_sound: None,
+        stories_other_sound: None,
+    };
+    c.raw_notify_settings.insert(NotifyTarget::Peer(chat), raw);
+    let category = category_for_chat(c, chat);
+    c.notify_settings.peer = NotifySettingsSlot {
+        loaded: true,
+        config: c.notify_settings.category(category).config.clone(),
+        ..NotifySettingsSlot::default()
+    };
 }
 
 pub(crate) fn on_reset_peer_exception_error(
@@ -658,7 +694,7 @@ pub(super) fn apply_snooze(c: &mut TelegramClient, chat: ChatId, until: i32) {
     let target = NotifyTarget::Peer(chat);
     record_quick_mute(c, chat, until);
     if let Some(raw) = c.raw_notify_settings.get(&target) {
-        let config = decode_config(raw);
+        let config = resolved_config(c, target, raw);
         if let Some(slot) = slot_mut(&mut c.notify_settings, target) {
             slot.config = config.clone();
         }
@@ -758,12 +794,11 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
         slot.busy = false;
         slot.config = PeerNotifyConfig::default();
     }
-    if c.notify_settings.peer_target.is_some() {
-        c.notify_settings.peer.loaded = true;
-        c.notify_settings.peer.loading = false;
-        c.notify_settings.peer.busy = false;
-        c.notify_settings.peer.config = PeerNotifyConfig::default();
+    if let Some(chat) = c.notify_settings.peer_target {
+        restore_inheritance(c, chat);
     }
+    c.notify_settings.exceptions_loading = false;
+    c.notify_settings.exception_reset_busy = None;
     c.mutes = super::mutes::Mutes::default();
     c.notify_settings.topic_alerts = Default::default();
     for dialog in c.dialogs.values_mut() {
@@ -773,6 +808,9 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
     c.notify_settings.error = None;
     c.pending_rpcs.retain(|_, request| match request {
         PendingRpc::GetNotifySettings(_)
+        | PendingRpc::GetNotifyExceptions { .. }
+        | PendingRpc::UpdateNotifyConfig(_)
+        | PendingRpc::ResetPeerNotifyException(_)
         | PendingRpc::SnoozeDialog { .. }
         | PendingRpc::AlertTopic(..) => false,
         PendingRpc::TopicAction(action) => !action.changes_alerts(None),
@@ -807,10 +845,11 @@ pub(crate) fn on_live_notify_update(
         enums::NotifyPeer::NotifyPeer(p) => NotifyTarget::Peer(peer_to_chat_id(&p.peer)),
         _ => return,
     };
-    // A late settings read cannot replace a newer change from another device.
+    // A late read or a boolean acknowledgment must not replace a live server preference.
     let mut confirmed = None;
     c.pending_rpcs.retain(|_, rpc| match rpc {
         PendingRpc::GetNotifySettings(pending) => pending.target != target,
+        PendingRpc::UpdateNotifyConfig(pending) => pending.target != target,
         PendingRpc::SnoozeDialog {
             chat,
             until,
@@ -829,11 +868,23 @@ pub(crate) fn on_live_notify_update(
     }
     let raw = update.notify_settings.clone();
     super::ringtone_files::observe_settings(c, &raw);
-    c.raw_notify_settings.insert(target, raw.clone());
+    let config = resolved_config(c, target, &raw);
+    c.raw_notify_settings.insert(target, raw);
+    if let NotifyTarget::Peer(chat) = target
+        && let Some(entry) = c
+            .notify_settings
+            .exceptions
+            .iter_mut()
+            .find(|item| item.chat == chat)
+    {
+        entry.config = config.clone();
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+    }
     if let Some(slot) = slot_mut(&mut c.notify_settings, target) {
         slot.loaded = true;
         slot.loading = false;
-        slot.config = decode_config(&raw);
+        slot.busy = false;
+        slot.config = config;
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
     }
     sync_dialog_muted_states(c, now_secs);
@@ -964,6 +1015,24 @@ pub(crate) fn effective_show_previews(
 }
 
 pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
+    if c.notify_settings.peer.loaded
+        && let Some(chat) = c.notify_settings.peer_target
+        && let Some(raw) = c.raw_notify_settings.get(&NotifyTarget::Peer(chat))
+    {
+        let config = resolved_config(c, NotifyTarget::Peer(chat), raw);
+        if c.notify_settings.peer.config != config {
+            c.notify_settings.peer.config = config;
+            c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        }
+    }
+    // Re-arm the next inherited deadline even if every visible chat has an override.
+    let raw = &c.raw_notify_settings;
+    c.mutes.schedule_categories(
+        NotifyCategory::ALL
+            .into_iter()
+            .filter_map(|category| raw.get(&NotifyTarget::Category(category))?.mute_until),
+        now_secs,
+    );
     let updates: Vec<(i64, bool)> = c
         .dialogs
         .iter()
@@ -1043,7 +1112,7 @@ fn apply_loaded_settings(
     target: NotifyTarget,
     raw: types::PeerNotifySettings,
 ) {
-    let config = decode_config(&raw);
+    let config = resolved_config(c, target, &raw);
     if let NotifyTarget::Peer(chat) = target {
         c.mutes.set(chat, None, raw.mute_until);
     }
@@ -1188,17 +1257,32 @@ pub(super) fn alert_sound(
         .unwrap_or_default()
 }
 
-fn decode_config(raw: &types::PeerNotifySettings) -> PeerNotifyConfig {
-    let sound_src = configured_sound(raw, AlertKind::Message);
-    let story_sound_src = configured_sound(raw, AlertKind::Story);
+// Resolve inherited values for display only. The raw server settings retain
+// their absent fields for the next partial write.
+fn resolved_config(
+    c: &TelegramClient,
+    target: NotifyTarget,
+    raw: &types::PeerNotifySettings,
+) -> PeerNotifyConfig {
+    let defaults = PeerNotifyConfig::default();
+    let base = match target {
+        NotifyTarget::Category(_) => &defaults,
+        NotifyTarget::Peer(chat) => {
+            &c.notify_settings
+                .category(category_for_chat(c, chat))
+                .config
+        }
+    };
     PeerNotifyConfig {
-        show_previews: raw.show_previews.unwrap_or(true),
-        silent: raw.silent.unwrap_or(false),
-        mute_until: raw.mute_until.unwrap_or(0),
-        sound: sound_src.map_or(NotifySound::Default, decode_sound),
-        stories_muted: raw.stories_muted.unwrap_or(false),
-        stories_hide_sender: raw.stories_hide_sender.unwrap_or(false),
-        stories_sound: story_sound_src.map_or(NotifySound::Default, decode_sound),
+        show_previews: raw.show_previews.unwrap_or(base.show_previews),
+        silent: raw.silent.unwrap_or(base.silent),
+        mute_until: raw.mute_until.unwrap_or(base.mute_until),
+        sound: configured_sound(raw, AlertKind::Message)
+            .map_or_else(|| base.sound.clone(), decode_sound),
+        stories_muted: raw.stories_muted.unwrap_or(base.stories_muted),
+        stories_hide_sender: raw.stories_hide_sender.unwrap_or(base.stories_hide_sender),
+        stories_sound: configured_sound(raw, AlertKind::Story)
+            .map_or_else(|| base.stories_sound.clone(), decode_sound),
     }
 }
 

@@ -171,7 +171,7 @@ pub(super) fn NotificationDefaultsSection(
                     NotifyTarget::Category(active_cat),
                     &slot,
                     &state.ringtones,
-                    if !slot.busy && !state.resetting {
+                    if !slot.loading && !slot.busy && !state.resetting {
                         NotifyEditMode::Interactive
                     } else {
                         NotifyEditMode::Busy
