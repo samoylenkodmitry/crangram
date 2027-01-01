@@ -903,3 +903,121 @@ fn reviewing_the_last_visible_match_fetches_the_remaining_requests_for_that_sear
     assert_eq!(page.pending_requests_total, 1);
     assert!(!page.has_more_requests);
 }
+
+#[test]
+fn invite_decisions_never_expand_to_the_group_or_clear_a_reopened_queue() {
+    const LINK: &str = "https://t.me/+workshop";
+    let chat = ChatId::Group(955);
+    let mut held = false;
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetExportedChatInvites::from_bytes(data) {
+            let invites = if req.revoked {
+                vec![]
+            } else {
+                vec![exported(
+                    LINK,
+                    Some("Workshop"),
+                    false,
+                    false,
+                    true,
+                    None,
+                    None,
+                )]
+            };
+            return Reply::Result(
+                types::messages::ExportedChatInvites {
+                    count: invites.len() as i32,
+                    invites,
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetChatInviteImporters::from_bytes(data) {
+            assert!(req.requested && req.q.is_none());
+            return match req.link.as_deref() {
+                Some(LINK) if req.offset_date == 0 => Reply::Result(requester_page(921, 21, 2)),
+                Some(LINK) => {
+                    assert_eq!(req.offset_date, 21);
+                    Reply::Result(requester_page(922, 22, 2))
+                }
+                None if held => {
+                    held = false;
+                    Reply::FlushOldestHeldResult(
+                        enums::Updates::TooLong(types::UpdatesTooLong).to_bytes(),
+                    )
+                }
+                None => Reply::Result(requester_page(923, 23, 1)),
+                _ => panic!("unknown invite"),
+            };
+        }
+        if let Ok(req) = HideAllChatJoinRequests::from_bytes(data) {
+            assert_eq!(req.link.as_deref(), Some(LINK));
+            assert!(!req.approved);
+            held = true;
+            return Reply::Hold;
+        }
+        if HideChatJoinRequest::from_bytes(data).is_ok() {
+            return Reply::Error(400, "CHAT_ADMIN_REQUIRED".into());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    app.client.dispatch(ClientCommand::ReviewInviteRequests {
+        chat,
+        link: Some(LINK.into()),
+    });
+    app.client.tick();
+    app.client.dispatch(ClientCommand::SearchJoinRequests {
+        chat,
+        query: "late".into(),
+    });
+    app.client
+        .dispatch(ClientCommand::LoadMoreJoinRequests { chat });
+    app.client.tick();
+    let rows = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("invite");
+    assert_eq!(rows.request_link.as_deref(), Some(LINK));
+    assert_eq!(rows.pending_requests.len(), 2);
+    assert_eq!(rows.pending_requests[1].user_id, 922);
+    assert!(!rows.has_more_requests);
+    let decide = |link| ClientCommand::DecideAllJoinRequests {
+        chat,
+        link,
+        decision: JoinRequestDecision::Decline,
+    };
+    app.client.dispatch(decide(None));
+    app.client.dispatch(decide(Some(LINK.into())));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .expect("pending")
+            .busy
+    );
+    app.client.dispatch(ClientCommand::CloseChatInvites);
+    app.client.dispatch(ClientCommand::LoadChatInvites(chat));
+    app.client.tick();
+    let queue = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .as_ref()
+        .expect("reopened");
+    assert!(queue.request_link.is_none());
+    assert_eq!(queue.pending_requests[0].user_id, 923);
+    app.client.dispatch(ClientCommand::DecideJoinRequest {
+        chat,
+        user_id: 923,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().chat_invites.is_none());
+}

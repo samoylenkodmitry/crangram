@@ -98,7 +98,9 @@ pub struct ChatInvitesState {
     pub active_links: Vec<ChatInviteLinkView>,
     /// Revoked invite links.
     pub revoked_links: Vec<ChatInviteLinkView>,
-    /// Server-side filter for the current page of join requests. Empty shows all requests.
+    /// Exact invite for the current queue. Telegram forbids combining this with name search.
+    pub request_link: Option<String>,
+    /// Name or username filter for the group-wide queue.
     pub request_query: String,
     /// Pending join requests awaiting administrator review.
     pub pending_requests: Vec<PendingJoinRequestView>,
@@ -123,6 +125,20 @@ pub struct ChatInvitesState {
 }
 
 impl ChatInvitesState {
+    /// A decision must belong to the current, loaded queue and an active invite.
+    #[must_use]
+    pub fn can_review_requests(&self) -> bool {
+        !self.busy
+            && !self.loading
+            && !self.loading_more
+            && !self.pending_requests.is_empty()
+            && self.request_link.as_ref().is_none_or(|link| {
+                self.active_links
+                    .iter()
+                    .any(|invite| !invite.revoked && invite.link == *link)
+            })
+    }
+
     /// Creates an empty initial invite-management state scoped to `chat`.
     #[must_use]
     pub const fn for_chat(chat: ChatId) -> Self {
@@ -130,6 +146,7 @@ impl ChatInvitesState {
             chat,
             active_links: Vec::new(),
             revoked_links: Vec::new(),
+            request_link: None,
             request_query: String::new(),
             pending_requests: Vec::new(),
             pending_requests_total: 0,

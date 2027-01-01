@@ -3715,6 +3715,9 @@ impl TelegramClient {
                 };
                 invite_links::handle_load_more_invite_links(self, chat, kind);
             }
+            ClientCommand::ReviewInviteRequests { chat, link } => {
+                invite_links::handle_review_invite_requests(self, chat, link);
+            }
             ClientCommand::SearchJoinRequests { chat, query } => {
                 invite_links::handle_search_join_requests(self, chat, query);
             }

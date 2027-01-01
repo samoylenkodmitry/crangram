@@ -4367,6 +4367,13 @@ pub enum ClientCommand {
         /// Name or username to match.
         query: String,
     },
+    /// Reviews requests for one invite or returns to the complete queue.
+    ReviewInviteRequests {
+        /// Group or channel in the open invite panel.
+        chat: ChatId,
+        /// An active invite from that panel. None restores all join requests.
+        link: Option<String>,
+    },
     /// Loads the next cursor page of pending join requests (`messages.getChatInviteImporters`).
     LoadMoreJoinRequests {
         /// Target group or channel.

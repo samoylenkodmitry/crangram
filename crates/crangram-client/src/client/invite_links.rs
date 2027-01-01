@@ -1,6 +1,6 @@
 //! Client orchestration for invite link CRUD and pending join request review (`G06`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
@@ -45,6 +45,7 @@ pub(crate) struct DecideJoinRequestPending {
 #[derive(Clone, Debug)]
 pub(crate) struct DecideAllRequestsPending {
     pub(crate) chat: ChatId,
+    link: Option<String>,
     pub(crate) decision: JoinRequestDecision,
 }
 
@@ -53,6 +54,7 @@ pub(crate) fn handle_load_chat_invites(c: &mut TelegramClient, chat: ChatId) {
         return;
     }
     cancel_request_pages(&mut c.pending_rpcs);
+    let busy = has_pending_mutations(&c.pending_rpcs, chat);
     let ready = c.link.is_ready();
     let peer = c.input_peer_for(chat);
     let state = c
@@ -62,6 +64,7 @@ pub(crate) fn handle_load_chat_invites(c: &mut TelegramClient, chat: ChatId) {
         *state = ChatInvitesState::for_chat(chat);
         c.invite_requester_cache.clear();
     }
+    state.busy = busy;
     if !ready {
         state.loading = false;
         state.error = Some("Reconnect to load invite links".into());
@@ -183,10 +186,41 @@ pub(crate) fn handle_load_more_invite_links(
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
+pub(crate) fn handle_review_invite_requests(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    link: Option<String>,
+) {
+    let Some(state) = c
+        .chat_invites
+        .as_mut()
+        .filter(|s| s.chat == chat && !s.busy)
+    else {
+        return;
+    };
+    if let Some(url) = &link
+        && (url.is_empty()
+            || !state
+                .active_links
+                .iter()
+                .any(|invite| !invite.revoked && &invite.link == url))
+    {
+        return;
+    }
+    state.request_link = link;
+    state.request_query.clear();
+    state.status_message = None;
+    replace_request_page(c, chat);
+}
+
 pub(crate) fn handle_search_join_requests(c: &mut TelegramClient, chat: ChatId, query: String) {
     let Some(state) = c.chat_invites.as_mut().filter(|s| s.chat == chat) else {
         return;
     };
+    // A delayed name search from the previous tab must not replace an invite queue.
+    if state.request_link.is_some() {
+        return;
+    }
     let term = query.trim();
     if state.request_query == term && (state.error.is_none() || state.loading) {
         return;
@@ -246,16 +280,16 @@ fn load_requests(
             InvitePageMode::Replace,
         ),
     };
-    let query = c
-        .chat_invites
-        .as_ref()
-        .filter(|s| s.chat == chat && !s.request_query.is_empty());
+    let Some(queue) = c.chat_invites.as_ref().filter(|s| s.chat == chat) else {
+        return Err("The request list has closed".into());
+    };
     let req = functions::messages::GetChatInviteImporters {
         requested: true,
         subscription_expired: false,
         peer,
-        link: None,
-        q: query.map(|s| s.request_query.clone()),
+        link: queue.request_link.clone(),
+        q: (queue.request_link.is_none() && !queue.request_query.is_empty())
+            .then(|| queue.request_query.clone()),
         offset_date,
         offset_user,
         limit: JOIN_REQUESTS_LIMIT,
@@ -281,7 +315,7 @@ pub(crate) fn handle_load_more_join_requests(c: &mut TelegramClient, chat: ChatI
     let cursor = c
         .chat_invites
         .as_ref()
-        .filter(|s| s.chat == chat && s.has_more_requests)
+        .filter(|s| s.chat == chat && s.has_more_requests && !s.busy)
         .and_then(|state| state.pending_requests.last().map(|r| (r.date, r.user_id)));
     let Some((offset_date, last_user_id)) = cursor else {
         return;
@@ -442,20 +476,27 @@ pub(crate) fn on_invite_importers_result(
                 state.pending_requests = requests;
             }
             InvitePageMode::Append => {
-                for req in requests {
-                    if !state
-                        .pending_requests
-                        .iter()
-                        .any(|existing| existing.user_id == req.user_id)
-                    {
-                        state.pending_requests.push(req);
-                    }
-                }
+                let mut seen: HashSet<_> = state
+                    .pending_requests
+                    .iter()
+                    .map(|row| row.user_id)
+                    .collect();
+                state
+                    .pending_requests
+                    .extend(requests.into_iter().filter(|row| seen.insert(row.user_id)));
             }
         }
         let made_progress =
             mode == InvitePageMode::Replace || state.pending_requests.len() > prev_len;
         state.pending_requests_total = data.count.max(state.pending_requests.len() as i32);
+        if let Some(link) = &state.request_link
+            && let Some(invite) = state
+                .active_links
+                .iter_mut()
+                .find(|item| item.link == *link)
+        {
+            invite.requested = state.pending_requests_total;
+        }
         state.has_more_requests =
             page_non_empty && made_progress && (state.pending_requests.len() as i32) < data.count;
         let still_loading = has_pending_loads(&c.pending_rpcs, chat);
@@ -725,7 +766,9 @@ pub(crate) fn handle_decide_join_request(
         return;
     };
     if !c.chat_invites.as_ref().is_some_and(|s| {
-        s.chat == chat && !s.busy && s.pending_requests.iter().any(|row| row.user_id == user_id)
+        s.chat == chat
+            && s.can_review_requests()
+            && s.pending_requests.iter().any(|row| row.user_id == user_id)
     }) {
         return;
     }
@@ -771,7 +814,15 @@ pub(crate) fn on_decide_join_request_result(
     body: &[u8],
     now_ms: u64,
 ) {
-    sync::handle_updates_bytes(c, body, now_ms);
+    let Ok(updates) = enums::Updates::from_bytes(body) else {
+        set_invites_error(
+            c,
+            pending.chat,
+            "Telegram did not confirm the decision".into(),
+        );
+        return;
+    };
+    sync::process_updates(c, updates, now_ms);
     if let Some(state) = c.chat_invites.as_mut()
         && state.chat == pending.chat
     {
@@ -781,6 +832,14 @@ pub(crate) fn on_decide_join_request_result(
             .retain(|r| r.user_id != pending.user_id);
         if state.pending_requests.len() < before {
             state.pending_requests_total = state.pending_requests_total.saturating_sub(1);
+            if let Some(link) = &state.request_link
+                && let Some(invite) = state
+                    .active_links
+                    .iter_mut()
+                    .find(|item| item.link == *link)
+            {
+                invite.requested = state.pending_requests_total;
+            }
         }
         state.busy = has_pending_mutations(&c.pending_rpcs, pending.chat);
         state.error = None;
@@ -808,12 +867,13 @@ pub(crate) fn handle_decide_all_join_requests(
     link: Option<String>,
     decision: JoinRequestDecision,
 ) {
-    // Telegram's bulk decision applies to the entire list, irrespective of search.
-    if !c
-        .chat_invites
-        .as_ref()
-        .is_some_and(|s| s.chat == chat && s.request_query.is_empty() && !s.busy && !s.loading)
-    {
+    // Telegram cannot limit a bulk decision by name. Never broaden an invite decision.
+    if !c.chat_invites.as_ref().is_some_and(|s| {
+        s.chat == chat
+            && s.request_query.is_empty()
+            && s.request_link == link
+            && s.can_review_requests()
+    }) {
         return;
     }
     if !c.link.is_ready() {
@@ -840,7 +900,11 @@ pub(crate) fn handle_decide_all_join_requests(
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::HideAllChatJoinRequests(Box::new(DecideAllRequestsPending { chat, decision })),
+        PendingRpc::HideAllChatJoinRequests(Box::new(DecideAllRequestsPending {
+            chat,
+            decision,
+            link: req.link.clone(),
+        })),
     ) {
         set_invites_error(c, chat, reason);
         return;
@@ -854,23 +918,59 @@ pub(crate) fn on_decide_all_requests_result(
     body: &[u8],
     now_ms: u64,
 ) {
-    sync::handle_updates_bytes(c, body, now_ms);
+    let Ok(updates) = enums::Updates::from_bytes(body) else {
+        set_invites_error(
+            c,
+            pending.chat,
+            "Telegram did not confirm the decision".into(),
+        );
+        return;
+    };
+    sync::process_updates(c, updates, now_ms);
     if let Some(state) = c.chat_invites.as_mut()
         && state.chat == pending.chat
     {
+        state.busy = has_pending_mutations(&c.pending_rpcs, pending.chat);
+        if state.request_link != pending.link || !state.request_query.is_empty() {
+            replace_request_page(c, pending.chat);
+            return;
+        }
         state.pending_requests.clear();
         state.pending_requests_total = 0;
-        state.busy = has_pending_mutations(&c.pending_rpcs, pending.chat);
+        state.has_more_requests = false;
+        for invite in &mut state.active_links {
+            if pending
+                .link
+                .as_ref()
+                .is_none_or(|link| invite.link == *link)
+            {
+                invite.requested = 0;
+            }
+        }
         state.error = None;
-        state.status_message = Some(match pending.decision {
-            JoinRequestDecision::Approve => "Approved all pending join requests".into(),
-            JoinRequestDecision::Decline => "Declined all pending join requests".into(),
+        state.status_message = Some(match (pending.decision, pending.link.is_some()) {
+            (JoinRequestDecision::Approve, true) => "Approved requests for this invite".into(),
+            (JoinRequestDecision::Decline, true) => "Declined requests for this invite".into(),
+            (JoinRequestDecision::Approve, false) => "Approved all pending join requests".into(),
+            (JoinRequestDecision::Decline, false) => "Declined all pending join requests".into(),
         });
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn on_invite_rpc_error(c: &mut TelegramClient, chat: ChatId, err: &RpcErrorInfo) {
+    if matches!(
+        err.message.as_str(),
+        "CHAT_ADMIN_REQUIRED" | "CHANNEL_PRIVATE" | "USER_BANNED_IN_CHANNEL"
+    ) && c
+        .chat_invites
+        .as_ref()
+        .is_some_and(|panel| panel.chat == chat)
+    {
+        // Telegram can reject a decision before the new rights arrive in a chat update.
+        handle_close_chat_invites(c);
+        return;
+    }
     set_invites_error(c, chat, format_rpc_error(err));
 }
 
@@ -882,7 +982,7 @@ pub(crate) fn on_update_pending_join_requests(
     if let Some(state) = c.chat_invites.as_mut()
         && state.chat == chat
     {
-        if state.request_query.is_empty() {
+        if state.request_query.is_empty() && state.request_link.is_none() {
             state.pending_requests_total = update.requests_pending.max(0);
         }
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
