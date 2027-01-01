@@ -57,6 +57,14 @@ impl GroupCallOffer {
         self.source.cast_signed()
     }
 
+    /// Telegram places a primary stream and a retransmission stream after the audio SSRC.
+    /// Both must be nonzero. One layer needs one FID pair and no SIM group.
+    #[must_use]
+    pub fn camera_sources(&self) -> Option<[i32; 2]> {
+        let primary = self.source.checked_add(1)?;
+        Some([primary.cast_signed(), primary.checked_add(1)?.cast_signed()])
+    }
+
     /// Local ICE username fragment.
     #[must_use]
     pub fn ufrag(&self) -> &str {

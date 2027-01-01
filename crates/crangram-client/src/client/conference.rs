@@ -19,7 +19,8 @@ use zeroize::Zeroize;
 use super::{
     PendingRpc, TelegramClient, format_rpc_error,
     group_calls::{
-        connection::offer_request, extract_input_group_call, input_group_call, set_error,
+        connection::{MediaOffer, offer_request},
+        extract_input_group_call, input_group_call, set_error,
     },
     sync, tracked_rpc,
 };
@@ -178,7 +179,12 @@ fn prepare(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), Strin
     }
     let me = c.session.user_id.ok_or("Sign in to join")?;
     let (crypto, block) = Conference::propose(me, tip, entropy).map_err(|e| e.to_string())?;
-    let (offer, mut req) = offer_request(call, None)?;
+    let media = if visit.audio && cranpose_services::camera_supported() {
+        MediaOffer::WithCamera
+    } else {
+        MediaOffer::AudioOnly
+    };
+    let (offer, mut req) = offer_request(call, None, media)?;
     req.public_key = Some(crypto.public_key());
     req.block = Some(block);
     let sent = request(c, id, &req, Operation::Join);

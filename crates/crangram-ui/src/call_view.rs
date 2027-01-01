@@ -384,7 +384,12 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                     );
 
                     if call_inner.local_video_active {
-                        LocalCameraPreviewCard(palette);
+                        LocalCameraPreviewCard(
+                            Modifier::empty()
+                                .align(Alignment::TOP_END)
+                                .padding_each(0.0, 56.0, 0.0, 0.0),
+                            palette,
+                        );
                     }
 
                     let call_col = call_inner.clone();
@@ -666,7 +671,7 @@ pub(crate) fn crop_src_rect(src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> R
 }
 
 #[composable]
-fn LocalCameraPreviewCard(palette: CrangramPalette) {
+pub(crate) fn LocalCameraPreviewCard(modifier: Modifier, palette: CrangramPalette) {
     let lenses_state = rememberCameraLenses().get();
     let active_facing = lenses_state
         .active
@@ -705,117 +710,111 @@ fn LocalCameraPreviewCard(palette: CrangramPalette) {
     };
     let current_bitmap = preview.get().map(|(_, bmp)| bmp);
 
-    Box(
-        Modifier::empty()
-            .align(Alignment::TOP_END)
-            .padding_each(0.0, 56.0, 0.0, 0.0),
-        BoxSpec::new(),
-        move || {
-            let bmp = current_bitmap.clone();
-            let lenses = lenses_state.clone();
-            Box(
-                Modifier::empty()
-                    .size_points(116.0, 154.0)
-                    .background(Color::from_rgb_u8(0x13, 0x22, 0x33))
-                    .rounded_corners(16.0)
-                    .clip_to_bounds()
-                    .border(
-                        1.5,
-                        Brush::solid(Color::from_rgba_u8(255, 255, 255, 76)),
-                        RoundedCornerShape::uniform(16.0),
-                    ),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    if let Some(bitmap) = bmp.clone() {
-                        Canvas(Modifier::empty().fill_max_size(), move |scope| {
-                            let size = scope.size();
-                            let src = crop_src_rect(
-                                bitmap.width() as f32,
-                                bitmap.height() as f32,
-                                size.width,
-                                size.height,
-                            );
-                            let dst = Rect::from_origin_size(Point { x: 0.0, y: 0.0 }, size);
-                            scope.draw_image_src(bitmap.clone(), src, dst, 1.0, None);
-                        });
-                    } else {
-                        Column(
-                            Modifier::empty().padding(10.0),
-                            ColumnSpec::new()
-                                .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
-                                .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
-                            move || {
-                                VectorIcon(IconKind::Video, palette.accent_text, 24.0);
-                                Text(
-                                    status_hint,
-                                    Modifier::empty(),
-                                    text_style(
-                                        11.0,
-                                        FontWeight::MEDIUM,
-                                        Color::from_rgb_u8(206, 222, 238),
-                                    ),
-                                );
-                            },
+    Box(modifier, BoxSpec::new(), move || {
+        let bmp = current_bitmap.clone();
+        let lenses = lenses_state.clone();
+        Box(
+            Modifier::empty()
+                .size_points(116.0, 154.0)
+                .background(Color::from_rgb_u8(0x13, 0x22, 0x33))
+                .rounded_corners(16.0)
+                .clip_to_bounds()
+                .border(
+                    1.5,
+                    Brush::solid(Color::from_rgba_u8(255, 255, 255, 76)),
+                    RoundedCornerShape::uniform(16.0),
+                ),
+            BoxSpec::new().content_alignment(Alignment::CENTER),
+            move || {
+                if let Some(bitmap) = bmp.clone() {
+                    Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                        let size = scope.size();
+                        let src = crop_src_rect(
+                            bitmap.width() as f32,
+                            bitmap.height() as f32,
+                            size.width,
+                            size.height,
                         );
-                    }
-                    Box(
-                        Modifier::empty()
-                            .align(Alignment::BOTTOM_START)
-                            .padding(6.0)
-                            .background(Color::from_rgba_u8(0x0B, 0x15, 0x20, 0xB0))
-                            .rounded_corners(8.0)
-                            .padding_symmetric(7.0, 2.0),
-                        BoxSpec::new(),
+                        let dst = Rect::from_origin_size(Point { x: 0.0, y: 0.0 }, size);
+                        scope.draw_image_src(bitmap.clone(), src, dst, 1.0, None);
+                    });
+                } else {
+                    Column(
+                        Modifier::empty().padding(10.0),
+                        ColumnSpec::new()
+                            .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
+                            .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
                         move || {
+                            VectorIcon(IconKind::Video, palette.accent_text, 24.0);
                             Text(
-                                "You",
+                                status_hint,
                                 Modifier::empty(),
                                 text_style(
-                                    10.5,
-                                    FontWeight::SEMI_BOLD,
-                                    Color::from_rgb_u8(245, 248, 252),
+                                    11.0,
+                                    FontWeight::MEDIUM,
+                                    Color::from_rgb_u8(206, 222, 238),
                                 ),
                             );
                         },
                     );
-                    if has_multiple_lenses {
-                        let lenses_click = lenses.clone();
-                        Box(
-                            Modifier::empty().align(Alignment::BOTTOM_END).padding(4.0),
-                            BoxSpec::new(),
-                            move || {
-                                let l = lenses_click.clone();
-                                VectorIconButton(
-                                    IconKind::SwitchCamera,
-                                    IconButtonSpec::compact(
-                                        Color::from_rgba_u8(0x0B, 0x15, 0x20, 0xC8),
-                                        Color::from_rgb_u8(245, 248, 252),
-                                        30.0,
-                                    ),
-                                    move || {
-                                        if l.lenses.len() < 2 {
-                                            return;
-                                        }
-                                        let current_idx = l
-                                            .active
-                                            .as_deref()
-                                            .and_then(|active| {
-                                                l.lenses.iter().position(|item| item.id == active)
-                                            })
-                                            .unwrap_or(0);
-                                        let next = &l.lenses[(current_idx + 1) % l.lenses.len()];
-                                        if let Some(cam) = camera() {
-                                            let _ = cam.use_lens(&next.id);
-                                        }
-                                    },
-                                );
-                            },
+                }
+                Box(
+                    Modifier::empty()
+                        .align(Alignment::BOTTOM_START)
+                        .padding(6.0)
+                        .background(Color::from_rgba_u8(0x0B, 0x15, 0x20, 0xB0))
+                        .rounded_corners(8.0)
+                        .padding_symmetric(7.0, 2.0),
+                    BoxSpec::new(),
+                    move || {
+                        Text(
+                            "You",
+                            Modifier::empty(),
+                            text_style(
+                                10.5,
+                                FontWeight::SEMI_BOLD,
+                                Color::from_rgb_u8(245, 248, 252),
+                            ),
                         );
-                    }
-                },
-            );
-        },
-    );
+                    },
+                );
+                if has_multiple_lenses {
+                    let lenses_click = lenses.clone();
+                    Box(
+                        Modifier::empty().align(Alignment::BOTTOM_END).padding(4.0),
+                        BoxSpec::new(),
+                        move || {
+                            let l = lenses_click.clone();
+                            VectorIconButton(
+                                IconKind::SwitchCamera,
+                                IconButtonSpec::compact(
+                                    Color::from_rgba_u8(0x0B, 0x15, 0x20, 0xC8),
+                                    Color::from_rgb_u8(245, 248, 252),
+                                    30.0,
+                                ),
+                                move || {
+                                    if l.lenses.len() < 2 {
+                                        return;
+                                    }
+                                    let current_idx = l
+                                        .active
+                                        .as_deref()
+                                        .and_then(|active| {
+                                            l.lenses.iter().position(|item| item.id == active)
+                                        })
+                                        .unwrap_or(0);
+                                    let next = &l.lenses[(current_idx + 1) % l.lenses.len()];
+                                    if let Some(cam) = camera() {
+                                        let _ = cam.use_lens(&next.id);
+                                    }
+                                },
+                            );
+                        },
+                    );
+                }
+            },
+        );
+    });
 }
 
 #[composable]

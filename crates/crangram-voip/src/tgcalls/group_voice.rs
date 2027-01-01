@@ -15,7 +15,8 @@ use crate::{
 const MAX_SAMPLES: usize = OPUS_SAMPLE_RATE as usize * 120 / 1000;
 const AUDIO_LEVEL_FLAG: u8 = 1;
 const VOICE_FLAG: u8 = 0x80;
-const AUDIO_CHANNEL: u32 = 0;
+// Telegram uses the same replay channel for all real-time call media.
+pub(super) const MEDIA_CHANNEL: u32 = 0;
 
 /// A conference requires its current authenticated membership on every packet.
 pub enum GroupPrivacy<'a> {
@@ -134,7 +135,7 @@ impl GroupVoice {
                 let Some(user) = speaker.user else {
                     return Ok(());
                 };
-                let Ok((bytes, 0)) = crypto.open(user, AUDIO_CHANNEL, packet.payload, now_ms)
+                let Ok((bytes, 0)) = crypto.open(user, MEDIA_CHANNEL, packet.payload, now_ms)
                 else {
                     return Ok(());
                 };
@@ -214,7 +215,7 @@ impl GroupVoice {
             GroupPrivacy::Conference(crypto) => {
                 self.encoded[n..n + 2].copy_from_slice(&[AUDIO_LEVEL_FLAG, level]);
                 let sealed = crypto
-                    .seal(AUDIO_CHANNEL, &self.encoded[..n + 2], &[], now_ms)
+                    .seal(MEDIA_CHANNEL, &self.encoded[..n + 2], &[], now_ms)
                     .map_err(|_| TgCallsError::Closed)?;
                 transport.send(&sealed, level)
             }

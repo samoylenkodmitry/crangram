@@ -480,6 +480,48 @@ fn ActiveRoomBody(
             Modifier::empty().test_tag("group-call-self-mute"),
             move || vm.get().on_toggle_microphone(audio),
         );
+        if is_conference && let Some(camera) = audio.camera {
+            use crangram_client::{ConferenceCamera, ConferenceCameraAction};
+            let enable = camera == ConferenceCamera::Off;
+            let label = match camera {
+                ConferenceCamera::Off => "Share camera",
+                ConferenceCamera::Starting => "Cancel camera start",
+                ConferenceCamera::On => "Stop sharing camera",
+                ConferenceCamera::Stopping => "Stopping camera…",
+            };
+            PillButtonEnabled(
+                label.to_owned(),
+                if enable {
+                    palette.surface_elevated
+                } else {
+                    palette.accent
+                },
+                if enable {
+                    palette.text_primary
+                } else {
+                    palette.text_on_accent
+                },
+                if enable {
+                    audio.ready && !busy
+                } else {
+                    camera != ConferenceCamera::Stopping
+                },
+                Modifier::empty().test_tag("conference-camera"),
+                move || {
+                    vm.get().on_conference_camera(
+                        audio.visit,
+                        if enable {
+                            ConferenceCameraAction::Share
+                        } else {
+                            ConferenceCameraAction::Stop
+                        },
+                    )
+                },
+            );
+            if camera == ConferenceCamera::On {
+                crate::call_view::LocalCameraPreviewCard(Modifier::empty(), palette);
+            }
+        }
     }
     if is_conference {
         conference::ConferencePanel(state.conference, busy, vm, palette);

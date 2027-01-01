@@ -575,6 +575,28 @@ pub struct ConferenceChat {
     pub sent: Option<i64>,
 }
 
+/// A camera may only start on a local request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConferenceCameraAction {
+    /// Ask Telegram to enable video, then open the camera.
+    Share,
+    /// Cancel immediately, including during startup.
+    Stop,
+}
+
+/// The camera is optional even when the conference has audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConferenceCamera {
+    /// No local camera session.
+    Off,
+    /// Waiting for Telegram or the platform. A stop action cancels this request.
+    Starting,
+    /// The camera has opened for this visit.
+    On,
+    /// Local capture has ended. The server update is still pending.
+    Stopping,
+}
+
 /// Live state for one request to join room audio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupAudioState {
@@ -586,6 +608,8 @@ pub struct GroupAudioState {
     pub changing: bool,
     /// True only after local consent and server confirmation.
     pub microphone: bool,
+    /// Present only for an encrypted visit with a negotiated camera format.
+    pub camera: Option<ConferenceCamera>,
 }
 
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).

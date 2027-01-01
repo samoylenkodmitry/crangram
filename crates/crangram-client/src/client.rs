@@ -1346,6 +1346,7 @@ pub(crate) enum PendingRpc {
     },
     RoomSpeakers(u64),
     RoomMicrophone(room_audio::Request),
+    ConferenceCamera(room_audio::camera::Request),
     EditGroupCallParticipant {
         call_id: i64,
         peer: ChatId,
@@ -2512,6 +2513,7 @@ impl TelegramClient {
             ClientCommand::TrimMemory(level) => data_usage::trim(self, level),
             ClientCommand::Interrupted => {
                 room_audio::mute(self);
+                room_audio::camera::stop(self);
                 age_check::cover(self);
                 if self.mini_apps.age_check != crate::AgeCheck::Closed {
                     age_check::cancel(self);
@@ -3183,6 +3185,9 @@ impl TelegramClient {
             ClientCommand::JoinConferenceAudio => conference::join(self, conference::Mode::Audio),
             ClientCommand::SetRoomMicrophone { visit, enabled } => {
                 room_audio::microphone(self, room_audio::Request { visit, enabled })
+            }
+            ClientCommand::SetConferenceCamera { visit, action } => {
+                room_audio::camera::change(self, visit, action)
             }
             ClientCommand::RefreshConference(visit) => conference::refresh(self, visit),
             ClientCommand::SendConferenceText { visit, text } => {
@@ -6370,6 +6375,9 @@ impl TelegramClient {
             PendingRpc::GetGroupCallParticipants { call_id } => {
                 group_calls::on_load_more_participants_result(self, call_id, body);
             }
+            PendingRpc::ConferenceCamera(request) => {
+                room_audio::camera::response(self, request, Ok((body, now_ms)))
+            }
             PendingRpc::RoomSpeakers(visit) => {
                 room_audio::sources::response(self, visit, Some(body))
             }
@@ -7354,6 +7362,10 @@ impl TelegramClient {
             }
             PendingRpc::CreateConferenceCall { seq } | PendingRpc::GetGroupCall { seq, .. } => {
                 group_calls::on_sequenced_group_call_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::ConferenceCamera(request) => {
+                room_audio::camera::response(self, request, Err(format_rpc_error(&error)));
                 return;
             }
             PendingRpc::RoomSpeakers(visit) => {

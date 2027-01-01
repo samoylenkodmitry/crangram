@@ -2,6 +2,7 @@ mod cert;
 mod error;
 mod group_offer;
 mod group_transport;
+mod group_video;
 mod group_voice;
 mod h264_enc;
 mod rtp_srtp;

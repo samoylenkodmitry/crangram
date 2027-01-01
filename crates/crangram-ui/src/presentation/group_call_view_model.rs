@@ -86,6 +86,15 @@ impl GroupCallViewModel {
         self.telegram.dispatch(ClientCommand::JoinConferenceAudio);
     }
 
+    pub(crate) fn on_conference_camera(
+        &self,
+        visit: u64,
+        action: crangram_client::ConferenceCameraAction,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetConferenceCamera { visit, action });
+    }
+
     pub(crate) fn on_toggle_microphone(&self, state: crangram_client::GroupAudioState) {
         let visit = state.visit;
         let enabled = !state.microphone;

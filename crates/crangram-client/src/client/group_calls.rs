@@ -423,6 +423,7 @@ pub(crate) fn on_load_room_result(
 }
 
 pub(crate) fn handle_leave_room(c: &mut TelegramClient) {
+    super::room_audio::camera::stop(c);
     super::room_audio::mute(c);
     if c.conference.is_some() {
         super::conference::leave(c);
