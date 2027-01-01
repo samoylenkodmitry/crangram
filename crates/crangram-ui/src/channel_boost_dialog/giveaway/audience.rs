@@ -19,11 +19,12 @@ pub(super) struct Draft {
 
 #[composable]
 pub(super) fn Fields(options: &GiveawayOptions, palette: CrangramPalette) -> Draft {
-    let draft = Draft {
-        countries: rememberMutableStateOf(Vec::new),
-        channels: rememberMutableStateOf(Vec::new),
-        description: remember(|| TextFieldState::new("")).with(|field| *field),
-    };
+    let draft = remember(|| Draft {
+        countries: mutableStateOf(Vec::new()),
+        channels: mutableStateOf(Vec::new()),
+        description: TextFieldState::new(""),
+    })
+    .with(|state| *state);
     let editing = rememberMutableStateOf(|| false);
     PillButton(
         "Eligibility and extra prize".into(),
