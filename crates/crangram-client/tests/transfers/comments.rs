@@ -108,6 +108,7 @@ struct Thread {
     searches: Mutex<Vec<(String, i32)>>,
     forwards: Mutex<Vec<Vec<i32>>>,
     sent: Mutex<Vec<functions::messages::SendMessage>>,
+    send_result: Mutex<Option<Vec<u8>>>,
     pages: Mutex<Vec<(i32, i32)>>,
     card: Mutex<Option<functions::messages::SendMedia>>,
     album: Mutex<Option<functions::messages::SendMultiMedia>>,
@@ -131,7 +132,9 @@ fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
         }
         if let Ok(request) = functions::messages::SendMessage::from_bytes(query) {
             lock(&log.sent).push(request);
-            return Reply::Silence;
+            return lock(&log.send_result)
+                .take()
+                .map_or(Reply::Silence, Reply::Result);
         }
         if let Ok(forward) = functions::messages::ForwardMessages::from_bytes(query) {
             lock(&log.forwards).push(forward.id);
@@ -336,6 +339,77 @@ fn the_newest_page_replaces_a_run_that_does_not_reach_it() {
         ids(&view(&app.client)),
         comments(COMMENTS - 2 * PAGE + 1..=COMMENTS)
     );
+}
+
+#[test]
+fn a_comment_requires_the_selected_source_and_a_send_receipt() {
+    use crangram_client::{LinkPreview, MessageQuote, SendDeliveryMode, client::DispatchFeedback};
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|client| view(client).messages.len() == PAGE as usize));
+    let first = i64::from(ROOT + 1);
+    let original = format!("Text {first}");
+    let send = |parent| {
+        ClientCommand::Discussion(
+            THREAD,
+            DiscussionAction::SendRich {
+                text: "Keep this comment".to_owned(),
+                entities: Vec::new(),
+                reply_to_id: parent,
+                quote: MessageQuote::selected(&original, &[], 0, original.len()),
+                preview: LinkPreview::Automatic,
+                delivery_mode: SendDeliveryMode::Normal,
+            },
+        )
+    };
+    for wrong in [None, Some(first + 1)] {
+        assert_eq!(
+            app.client.dispatch_with_feedback(send(wrong)),
+            DispatchFeedback::KeepDraft
+        );
+        app.client.tick();
+        assert!(matches!(
+            view(&app.client).status,
+            DiscussionStatus::Failed(_)
+        ));
+    }
+    assert!(lock(&log.sent).is_empty());
+    *lock(&log.send_result) = Some(
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![],
+            date: 1,
+            seq: 1,
+        }
+        .to_bytes(),
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(Some(first))),
+        DispatchFeedback::Handled
+    );
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(Some(first))),
+        DispatchFeedback::KeepDraft
+    );
+    assert!(
+        app.tick_until(|c| matches!(view(c).status, DiscussionStatus::Failed(_))
+            && !lock(&log.sent).is_empty())
+    );
+    assert_eq!(view(&app.client).sent, 0);
+    let Reply::Result(receipt) = super::offline_composer::accepted() else {
+        panic!("receipt")
+    };
+    *lock(&log.send_result) = Some(receipt);
+    assert_eq!(
+        app.client.dispatch_with_feedback(send(Some(first))),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|c| view(c).sent == 1));
+    let sent = lock(&log.sent);
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|rpc| matches!(&rpc.reply_to, Some(enums::InputReplyTo::Message(h))
+        if i64::from(h.reply_to_msg_id) == first && h.top_msg_id == Some(ROOT) && h.quote_text.as_deref() == Some(original.as_str()))));
 }
 
 #[test]

@@ -35,8 +35,12 @@ pub(super) fn checkpoint(
             Some(peer) => crate::updates::input_peer_to_chat_id(peer, c.session.user_id)?,
             None => target.chat,
         };
-        let original = downloads::cloud_message(c, source, i64::from(id))?;
-        if original.external_quote_id(source) != Some(id) || chat_protected(source, &c.chats) {
+        let original = crate::client::discussion::find_message(c, source, i64::from(id))
+            .or_else(|| downloads::cloud_message(c, source, i64::from(id)))?;
+        if original.external_quote_id(source) != Some(id)
+            || chat_protected(source, &c.chats)
+            || !crate::client::sync::available(c, source, id)
+        {
             return None;
         }
         let quote = crate::MessageQuote::at(original, header.quote_offset?, text.len())?;
@@ -67,18 +71,34 @@ pub(super) fn validate_media(
     if let Some(InputReplyTo::Message(header)) = reply
         && header.reply_to_peer_id.is_none()
         && header.quote_text.is_some()
-        // A new post may come from a thread outside the local history.
-        // A saved selection or a retry always needs its source.
-        && c.pending_random_ids.get(&request.random_id).is_some_and(|pending|
-            !matches!(pending.state, super::OutgoingState::Uploading { checkpoint: None, .. }))
     {
         let target = DraftTarget {
             chat,
             topic_id: header.top_msg_id,
         };
         let parent = Some(i64::from(header.reply_to_msg_id));
-        if checkpoint(c, target, parent, reply).is_none() {
-            return Err("The original quote changed or is unavailable. Select the text again.");
+        // Fresh uploads can come from outside the cached topic. Recheck every
+        // known source, including uploads without a resumable checkpoint.
+        let saved = c
+            .pending_random_ids
+            .get(&request.random_id)
+            .is_some_and(|pending| {
+                !matches!(
+                    pending.state,
+                    super::OutgoingState::Uploading {
+                        checkpoint: None,
+                        cached_quote: false,
+                        ..
+                    }
+                )
+            });
+        if chat_protected(chat, &c.chats)
+            || !crate::client::sync::available(c, chat, header.reply_to_msg_id)
+            || ((saved
+                || downloads::cloud_message(c, chat, i64::from(header.reply_to_msg_id)).is_some())
+                && checkpoint(c, target, parent, reply).is_none())
+        {
+            return Err(quoted_reply::CHANGED);
         }
     }
     quoted_reply::validate_header(c, chat, reply)

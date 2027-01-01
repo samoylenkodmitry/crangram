@@ -181,9 +181,16 @@ impl UploadChoice {
         target: super::DraftTarget,
     ) -> Result<UploadReplyOptions, &'static str> {
         match self {
-            Self::Local(options) => Ok(UploadReplyOptions::new(c, options, |id| {
-                target.upload_reply_ids(id)
-            })),
+            Self::Local(options) => {
+                if let Some(reply) = &options.reply
+                    && let Some(quote) = &reply.quote
+                {
+                    super::quoted_reply::checked(c, target.chat, reply.message_id, quote)?;
+                }
+                Ok(UploadReplyOptions::new(c, options, |id| {
+                    target.upload_reply_ids(id)
+                }))
+            }
             Self::Quoted {
                 selection,
                 kind,
@@ -199,7 +206,7 @@ impl UploadChoice {
                     delivery,
                     parent: None,
                     header,
-                    external: Some(excerpt),
+                    excerpt: Some(excerpt),
                 })
             }
         }
@@ -210,7 +217,7 @@ impl UploadChoice {
 pub(crate) struct UploadReplyOptions {
     kind: crate::AttachmentKind,
     delivery: crate::SendDeliveryMode,
-    external: Option<crate::ReplyExcerpt>,
+    pub(super) excerpt: Option<crate::ReplyExcerpt>,
     pub(super) parent: Option<i64>,
     pub(crate) header: Option<enums::InputReplyTo>,
 }
@@ -238,10 +245,8 @@ impl UploadReplyOptions {
             return None;
         }
         let target = super::DraftTarget::active(c, chat);
-        c.pending_random_ids.insert(
-            random_id,
-            super::outgoing::PendingOutgoing::uploading(target, self.delivery, None),
-        );
+        c.pending_random_ids
+            .insert(random_id, self.pending(c, target, None));
         Some(UploadVisibility::Scheduled)
     }
 
@@ -256,13 +261,15 @@ impl UploadReplyOptions {
             id.and_then(|n| i32::try_from(n).ok().filter(|&i| i > 0)),
             root,
         );
-        if let Some(quote) = options.reply.and_then(|value| value.quote) {
+        let excerpt = options.reply.and_then(|value| value.quote).map(|quote| {
+            let preview = crate::ReplyExcerpt::from(&*quote.preview());
             quote.apply_with_users(&mut header, |uid| c.input_user_for(uid));
-        }
+            preview
+        });
         Self {
             kind: options.kind,
             delivery: options.delivery,
-            external: None,
+            excerpt,
             parent,
             header,
         }
@@ -275,11 +282,17 @@ impl UploadReplyOptions {
         })
     }
 
-    pub(super) fn preview(&self) -> Option<String> {
-        match self.header.as_ref()? {
-            enums::InputReplyTo::Message(reply) => reply.quote_text.clone(),
-            _ => None,
-        }
+    pub(super) fn pending(
+        &self,
+        c: &TelegramClient,
+        target: super::DraftTarget,
+        cached: Option<&[u8]>,
+    ) -> super::outgoing::PendingOutgoing {
+        let original = self
+            .parent
+            .filter(|_| self.excerpt.is_some())
+            .and_then(|id| super::downloads::cloud_message(c, target.chat, id));
+        super::outgoing::PendingOutgoing::uploading(target, self.delivery, cached, original)
     }
 }
 
@@ -646,10 +659,7 @@ pub(super) fn push_optimistic_media(
         forwarded_from: None,
         forwarded_from_chat: None,
         reply_to_id: reply.parent,
-        reply_preview: reply
-            .external
-            .clone()
-            .or_else(|| reply.preview().map(Into::into)),
+        reply_preview: reply.excerpt.clone(),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(attachment),
@@ -669,11 +679,7 @@ pub(super) fn push_optimistic_media(
             c.mark_dirty();
         }
         other => {
-            let pending = super::outgoing::PendingOutgoing::uploading(
-                super::DraftTarget::active(c, other),
-                reply.delivery,
-                cached,
-            );
+            let pending = reply.pending(c, super::DraftTarget::active(c, other), cached);
             if reply.delivery.schedule_date().is_some() {
                 c.pending_random_ids
                     .insert(random_id, pending.with_schedule_row(msg));

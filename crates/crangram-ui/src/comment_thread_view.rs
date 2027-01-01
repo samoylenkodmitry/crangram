@@ -276,19 +276,26 @@ fn DiscussionPane(
         }
     };
 
-    let submitted = rememberMutableStateOf(|| None::<(u64, u64)>);
+    let submitted = rememberMutableStateOf(|| {
+        None::<(u64, u64, ComposerMode, crangram_client::SendDeliveryMode)>
+    });
     // Set while the newest page loads for a reader who asked for it.
     let to_newest = rememberMutableStateOf(|| false);
     // Clear the comment composer only after Telegram acknowledges delivery while unchanged.
-    LaunchedEffect(sent, async move |_| {
-        if let Some((previous, revision)) = submitted.get_non_reactive()
+    let failed = matches!(view.status, DiscussionStatus::Failed(_));
+    LaunchedEffect((sent, failed), async move |_| {
+        if let Some((previous, revision, mode, delivery)) = submitted.get_non_reactive()
             && previous < sent
         {
-            if draft_state.text_revision() == revision {
+            if draft_state.text_revision() == revision
+                && vm.get().on_comment_confirmed(group_chat, &mode, delivery)
+            {
                 draft_state.edit(TextFieldBuffer::clear);
             }
             submitted.set(None);
             to_newest.set(has_newer);
+        } else if failed {
+            submitted.set(None);
         }
     });
 
@@ -709,9 +716,14 @@ fn DiscussionPane(
         if text.trim().is_empty() {
             return;
         }
-        let is_edit = matches!(vm.get().composer_mode().value(), ComposerMode::Edit { .. });
-        if !is_edit {
-            submitted.set(Some((sent, draft_state.text_revision())));
+        let mode = vm.get().composer_mode().value();
+        if !matches!(mode, ComposerMode::Edit { .. }) {
+            submitted.set(Some((
+                sent,
+                draft_state.text_revision(),
+                mode,
+                vm.get().delivery_mode().value(),
+            )));
         }
         if vm.get().on_submit_composer(group_chat, &text) {
             composer_state.edit(TextFieldBuffer::clear);

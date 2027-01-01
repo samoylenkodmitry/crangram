@@ -2,16 +2,14 @@
 //! any message IDs or authorizing payment. Do not open or mark a chat read.
 use crangram_tl::api::enums;
 use cranpose_services::unix_time_secs;
+use quoted_reply::{CHANGED, matches};
 
 use super::{AlbumRoute, PendingRpc, TelegramClient, dispatch_send_multi_media, fail_batch};
 use crate::{
-    ChatId, ChatMessage, DraftReply, MessageQuote,
+    ChatId, DraftReply,
     client::{downloads::cloud_message, message_lookup, quoted_reply, sync},
     updates::chat_protected,
 };
-
-const CHANGED: &str =
-    "The original quote changed or is unavailable. Remove the quote or select the text again.";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Request {
@@ -19,13 +17,6 @@ pub(crate) struct Request {
     source: ChatId,
     id: i64,
     cached: bool,
-}
-
-fn matches(message: &ChatMessage, source: ChatId, id: i64, quote: &MessageQuote) -> bool {
-    message
-        .external_quote_id(source)
-        .is_some_and(|n| i64::from(n) == id)
-        && quote.matches(message)
 }
 
 // A restored album can precede the history page for its original topic.
@@ -37,14 +28,7 @@ pub(super) fn check_local(c: &TelegramClient, chat: ChatId) -> Result<(), &'stat
     let Some(quote) = &reply.quote else {
         return Ok(());
     };
-    if reply.message_id <= 0
-        || chat_protected(chat, &c.chats)
-        || cloud_message(c, chat, reply.message_id)
-            .is_some_and(|row| !matches(row, chat, reply.message_id, quote))
-    {
-        return Err(CHANGED);
-    }
-    Ok(())
+    quoted_reply::checked(c, chat, reply.message_id, quote).map(|_| ())
 }
 
 pub(super) fn submit(c: &mut TelegramClient, batch: u64) {
