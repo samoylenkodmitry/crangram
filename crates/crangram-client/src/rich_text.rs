@@ -1,8 +1,41 @@
 //! HTML-to-Telegram rich text conversion and UTF-16 entity encoding.
 
+use std::borrow::Cow;
+
 use crangram_tl::api::{enums, types};
 
 use crate::model::{TextSpan, TextStyleKind};
+
+/// Conceals spoiler entities on surfaces without an explicit reveal action.
+/// Use this only for display. Byte offsets and Telegram payloads refer to the original.
+#[must_use]
+pub fn preview_text<'a>(text: &'a str, spans: &[TextSpan]) -> Cow<'a, str> {
+    let mut hidden: Vec<_> = spans
+        .iter()
+        .filter(|s| {
+            matches!(s.kind, TextStyleKind::Spoiler) && s.start < s.end && s.start < text.len()
+        })
+        .map(|s| (s.start, s.end))
+        .collect();
+    if hidden.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    hidden.sort_unstable();
+    let mut next = hidden.into_iter().peekable();
+    let mut until = 0;
+    let mut masked = String::with_capacity(text.len());
+    for (start, ch) in text.char_indices() {
+        while let Some((_, end)) = next.next_if(|(offset, _)| *offset < start + ch.len_utf8()) {
+            until = until.max(end);
+        }
+        masked.push(if start < until && !ch.is_whitespace() {
+            '•'
+        } else {
+            ch
+        });
+    }
+    Cow::Owned(masked)
+}
 
 /// Plain message text paired with UTF-8 byte-offset formatting spans.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

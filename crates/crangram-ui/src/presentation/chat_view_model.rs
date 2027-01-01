@@ -586,8 +586,7 @@ impl ChatViewModel {
                             .active_messages
                             .iter()
                             .find(|msg| msg.id == message_id)
-                            .filter(|msg| !msg.protected && !msg.text.is_empty())
-                            .map_or_else(|| "Message".to_owned(), |msg| msg.text.clone()),
+                            .map_or_else(|| "Message".to_owned(), |msg| msg.reply_label()),
                     ),
                 };
                 ComposerMode::Reply {

@@ -57,7 +57,7 @@ impl VerifiedQuote {
     pub(super) fn local(header: Option<enums::InputReplyTo>, quote: crate::MessageQuote) -> Self {
         Self {
             header,
-            excerpt: quote.text().into(),
+            excerpt: (&*quote.preview()).into(),
             quote,
         }
     }
@@ -97,7 +97,7 @@ pub(super) fn prepare(
         original.sender_name.clone()
     };
     let preview = ReplyExcerpt {
-        text: Arc::from(selection.excerpt.text()),
+        text: Arc::from(&*selection.excerpt.preview()),
         source: Some(Arc::new(QuoteSource {
             chat: selection.source,
             message_id: Some(selection.message_id),

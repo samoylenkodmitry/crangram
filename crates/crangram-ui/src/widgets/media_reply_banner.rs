@@ -18,7 +18,7 @@ pub(crate) fn MediaReplyBanner(
 ) {
     let label = reply.quote().map_or_else(
         || "Replying to a message".to_owned(),
-        |quote| format!("Replying to “{}”", quote.text()),
+        |quote| format!("Replying to “{}”", quote.preview()),
     );
     Row(
         Modifier::empty().fill_max_width(),
