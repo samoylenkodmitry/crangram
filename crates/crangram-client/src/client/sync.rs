@@ -18,7 +18,7 @@ use crate::{
     },
     storage::{load_media, media_blob_key},
     updates::{
-        AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
+        AccountKind, SyncState, build_poll_attachment, extract_chat_record,
         extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
         extract_peer_avatar_target, extract_reactions_with_alts, extract_typing_label,
         extract_user_record, extract_webpage_from_page, format_user_status, message_date,
@@ -1889,6 +1889,7 @@ fn ingest_profiles(
 ) {
     let now_secs = unix_time_secs() as i32;
     let self_uid = c.session.user_id;
+    super::age_check::observe(c, users, chats);
     for user in users {
         if let Some(mut rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
@@ -2204,14 +2205,28 @@ pub(super) fn visible_message(
     msg: &enums::Message,
     now_secs: i32,
 ) -> Option<crate::updates::ExtractedMessage> {
-    if let Some((ChatId::Channel(channel), id, _)) = message_date(msg)
-        && c.hidden_through
-            .get(&channel)
-            .is_some_and(|limit| id <= *limit)
+    let (chat, id, _) = message_date(msg)?;
+    let restrictions = c
+        .restricted_peers
+        .get(&chat)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !available(c, chat, id)
+        || (!restrictions.is_empty() && matches!(msg, enums::Message::Service(_)))
     {
         return None;
     }
-    extract_chat_message(msg, &c.users, &c.chats, now_secs)
+    crate::updates::extract_scoped_message(msg, &c.users, &c.chats, now_secs, restrictions)
+}
+
+pub(super) fn available(c: &TelegramClient, chat: ChatId, id: i32) -> bool {
+    match chat {
+        ChatId::Channel(channel) => c
+            .hidden_through
+            .get(&channel)
+            .is_none_or(|limit| id > *limit),
+        _ => true,
+    }
 }
 
 pub(crate) fn ingest_message(

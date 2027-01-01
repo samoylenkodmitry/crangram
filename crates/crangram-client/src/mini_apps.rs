@@ -287,6 +287,8 @@ pub enum AgeCheck {
     /// No verification is open.
     #[default]
     Closed,
+    /// A restricted profile needs an explicit tap before checking access.
+    Profile(ChatId),
     /// A request to Telegram is outstanding.
     Checking,
     /// Telegram does not currently require a video check.

@@ -104,6 +104,10 @@ fn AgeCheckDialog(
 ) {
     use crangram_client::AgeCheck;
     let message = match &check {
+        AgeCheck::Profile(_) => {
+            "Telegram has restricted this profile. Check access before viewing its details."
+                .to_owned()
+        }
         AgeCheck::Checking => "Checking the requirements with Telegram…".to_owned(),
         AgeCheck::Unavailable => "Telegram could not confirm the current age requirements.".into(),
         AgeCheck::NotRequired => {
@@ -126,6 +130,7 @@ fn AgeCheckDialog(
         _ => return,
     };
     let offer = matches!(check, AgeCheck::Offer { .. });
+    let profile = matches!(check, AgeCheck::Profile(_));
     let retry = check == AgeCheck::Unavailable;
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -153,9 +158,11 @@ fn AgeCheckDialog(
                         Modifier::empty(),
                         text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
                     );
-                    if offer || retry {
+                    if offer || profile || retry {
                         PillButton(
-                            if offer {
+                            if profile {
+                                "18+ · Check access"
+                            } else if offer {
                                 "Open verification app"
                             } else {
                                 "Retry"
@@ -165,7 +172,7 @@ fn AgeCheckDialog(
                             palette.text_on_accent,
                             Modifier::empty().test_tag("age-check-continue"),
                             move || {
-                                if offer {
+                                if offer || profile {
                                     vm.get().on_accept_age();
                                 } else {
                                     vm.get().on_check_age();

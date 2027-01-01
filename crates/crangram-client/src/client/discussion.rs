@@ -38,6 +38,13 @@ pub(super) struct Session {
     pending: Option<i64>,
 }
 
+pub(super) fn includes(c: &TelegramClient, chat: ChatId) -> bool {
+    c.discussion.as_ref().is_some_and(|session| {
+        chat == ChatId::Channel(session.view.target.channel_id)
+            || session.endpoint.is_some_and(|ep| ep.group_chat() == chat)
+    })
+}
+
 pub(super) fn close(c: &mut TelegramClient) {
     if let Some(session) = c.discussion.take() {
         super::age_check::cover(c);

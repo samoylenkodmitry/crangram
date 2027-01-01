@@ -558,6 +558,7 @@ pub(super) fn clear_on_disconnect(c: &mut TelegramClient) {
 
 pub(super) fn clear_on_auth_reset(c: &mut TelegramClient) {
     c.covered_messages.clear();
+    c.restricted_peers.clear();
     c.mini_apps = crate::MiniAppsState::default();
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }

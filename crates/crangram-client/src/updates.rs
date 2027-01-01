@@ -1789,6 +1789,16 @@ pub fn extract_chat_message(
     chats: &HashMap<i64, ChatRecord>,
     now_secs: i32,
 ) -> Option<ExtractedMessage> {
+    extract_scoped_message(msg, users, chats, now_secs, &[])
+}
+
+pub(crate) fn extract_scoped_message(
+    msg: &enums::Message,
+    users: &HashMap<i64, UserRecord>,
+    chats: &HashMap<i64, ChatRecord>,
+    now_secs: i32,
+    restrictions: &[types::RestrictionReason],
+) -> Option<ExtractedMessage> {
     match msg {
         enums::Message::Message(m) => {
             let chat = peer_to_chat_id(&m.peer_id);
@@ -1809,9 +1819,10 @@ pub fn extract_chat_message(
             } else {
                 peer_display_name(users, chats, &m.peer_id)
             };
-            if m.restriction_reason
-                .as_ref()
-                .is_some_and(|list| !list.is_empty())
+            if !restrictions.is_empty()
+                || m.restriction_reason
+                    .as_ref()
+                    .is_some_and(|list| !list.is_empty())
             {
                 // Do not expose captions, link cards, quotes or downloads before a decision.
                 let message = ChatMessage {

@@ -20,6 +20,13 @@ use crate::{
 const SHARED_MEDIA_LIMIT: i32 = 36;
 
 pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
+    if super::age_check::profile(c, chat) {
+        return;
+    }
+    show_profile(c, chat);
+}
+
+pub(super) fn show_profile(c: &mut TelegramClient, chat: ChatId) {
     c.channel_boost = None;
     super::calendar::close_profile(c);
     super::community_discovery::sync_linked_community_for_chat(c, Some(chat));
