@@ -81,6 +81,7 @@ pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
 }
 
 fn clear_room(c: &mut TelegramClient) {
+    super::room_audio::stop(c);
     super::conference::clear(c);
     c.group_call.room = None;
     c.group_connection = None;
@@ -88,6 +89,10 @@ fn clear_room(c: &mut TelegramClient) {
 
 pub(crate) fn handle_close_sheet(c: &mut TelegramClient) {
     if c.group_call.open {
+        if c.group_call.audio.is_some() && c.conference.is_none() {
+            handle_leave_room(c);
+            super::room_audio::stop(c);
+        }
         super::conference::leave(c);
         super::broadcast::cancel(c);
         c.group_call_seq = c.group_call_seq.wrapping_add(1);
@@ -418,6 +423,7 @@ pub(crate) fn on_load_room_result(
 }
 
 pub(crate) fn handle_leave_room(c: &mut TelegramClient) {
+    super::room_audio::mute(c);
     if c.conference.is_some() {
         super::conference::leave(c);
         return;
@@ -435,6 +441,7 @@ pub(crate) fn handle_leave_room(c: &mut TelegramClient) {
         set_error(c, "Reconnect to leave this room cleanly");
         return;
     }
+    super::room_audio::stop(c);
     let req = functions::phone::LeaveGroupCall {
         call: input_group_call(room.call_ref),
         source: room.self_source,
@@ -1204,6 +1211,7 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
             {
                 let room = build_room_from_tl(c, target, gc, &[], String::new());
                 super::broadcast::cancel(c);
+                super::room_audio::stop(c);
                 c.group_connection = None;
                 c.group_call.room = Some(room);
             }
@@ -1232,7 +1240,13 @@ pub(crate) fn on_live_participants_update(
         && room.call_ref.id == call_ref.id
     {
         room.version = u.version;
+        let mut departed = false;
+        let mut silenced = false;
         for (peer, left, view) in updates {
+            if view.is_self && view.source == room.self_source {
+                departed |= left;
+                silenced |= view.muted;
+            }
             if left {
                 room.participants.retain(|p| p.peer != peer);
             } else {
@@ -1244,12 +1258,29 @@ pub(crate) fn on_live_participants_update(
                 upsert_participant(&mut room.participants, view);
             }
         }
+        if departed {
+            room.joined = false;
+            super::room_audio::stop(c);
+            super::conference::clear(c);
+        } else if silenced {
+            super::room_audio::mute(c);
+        }
         super::broadcast::participants_changed(c);
         c.mark_dirty_slices(DirtySlices::CALL);
     }
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    if c.room_audio.is_some() {
+        super::room_audio::stop(c);
+        c.group_connection = None;
+        if let Some(room) = &mut c.group_call.room {
+            room.joined = false;
+            room.self_muted = true;
+            room.media_mode = None;
+        }
+        c.group_call.error = Some("Disconnected from room audio".into());
+    }
     let changed = c.group_call.loading
         || c.group_call.busy
         || c.group_call.participants_loading
@@ -1266,6 +1297,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    super::room_audio::stop(c);
     super::conference::clear(c);
     super::broadcast::cancel(c);
     c.group_call_seq = c.group_call_seq.wrapping_add(1);

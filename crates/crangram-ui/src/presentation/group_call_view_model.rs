@@ -82,6 +82,17 @@ impl GroupCallViewModel {
             .dispatch(ClientCommand::JoinGroupCall { mode, invite_hash });
     }
 
+    pub(crate) fn on_join_conference_audio(&self) {
+        self.telegram.dispatch(ClientCommand::JoinConferenceAudio);
+    }
+
+    pub(crate) fn on_toggle_microphone(&self, state: crangram_client::GroupAudioState) {
+        let visit = state.visit;
+        let enabled = !state.microphone;
+        self.telegram
+            .dispatch(ClientCommand::SetRoomMicrophone { visit, enabled });
+    }
+
     pub(crate) fn on_join_conference_chat(&self) {
         self.telegram.dispatch(ClientCommand::JoinConferenceChat);
     }

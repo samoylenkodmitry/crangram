@@ -3278,6 +3278,15 @@ pub enum ClientCommand {
     },
     /// Join the loaded conference for encrypted text with microphone and camera off.
     JoinConferenceChat,
+    /// Join an encrypted conference with playback enabled and microphone off.
+    JoinConferenceAudio,
+    /// Change only this visit's microphone. Remote updates cannot grant consent.
+    SetRoomMicrophone {
+        /// Active audio visit.
+        visit: u64,
+        /// Request microphone capture.
+        enabled: bool,
+    },
     /// Fetch missing server blocks for the current authenticated visit.
     RefreshConference(u64),
     /// Send an end-to-end encrypted in-call text for the indicated visit.
