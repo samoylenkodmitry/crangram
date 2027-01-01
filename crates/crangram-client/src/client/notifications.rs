@@ -459,6 +459,46 @@ pub(super) fn resume(c: &mut TelegramClient) {
     }
 }
 
+// Do not let a late confirmation interrupt a call, abandon a recording or
+// execute under a different account. An ordinary quick action can never switch.
+pub(super) fn switch_for_action(
+    c: &mut TelegramClient,
+    from: crate::AccountKey,
+    link: NotificationLink,
+    action: NotificationQuickAction,
+) {
+    let owner = link.account_key();
+    if c.app_lock.hides_alerts()
+        || !c.app_lock.admits_content()
+        || !matches!(c.auth_stage, AuthStage::Authorized)
+        || c.session.account_key() != Some(from)
+        || c.accounts.active_account != Some(from)
+        || c.accounts.is_adding_account()
+        || owner == from
+        || !c.accounts.has_account(owner)
+        || !matches!(link.target, Target::Message { .. } | Target::Secret(_))
+        || matches!(&action, NotificationQuickAction::InlineReply(text) if text.trim().is_empty())
+    {
+        return;
+    }
+    if c.active_call.is_some()
+        || c.group_call.busy
+        || c.group_call.room.as_ref().is_some_and(|room| room.joined)
+        || c.voice_recorder.phase.is_active()
+    {
+        action_unavailable(c);
+        return;
+    }
+    super::accounts::handle_switch_account(c, owner);
+    if c.session.account_key() != Some(owner) || c.accounts.active_account != Some(owner) {
+        action_unavailable(c);
+        return;
+    }
+    // The new connection may still be starting. The normal action path owns
+    // the queue and rechecks the dialog's permissions when it resumes.
+    handle_action(c, link, action);
+}
+
 pub(super) fn handle_action(
     c: &mut TelegramClient,
     link: NotificationLink,

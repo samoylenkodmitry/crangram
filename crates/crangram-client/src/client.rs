@@ -3986,6 +3986,9 @@ impl TelegramClient {
             } => {
                 ringtones::handle_save_ringtone(self, id, access_hash, file_reference, action);
             }
+            ClientCommand::SwitchForNotificationAction { from, link, action } => {
+                notifications::switch_for_action(self, from, link, action);
+            }
             ClientCommand::HandleNotificationAction { link, action } => {
                 notifications::handle_action(self, link, action);
             }

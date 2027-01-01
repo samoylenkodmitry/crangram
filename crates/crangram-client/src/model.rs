@@ -4693,6 +4693,15 @@ pub enum ClientCommand {
         /// Quick action chosen by the user on the notification surface.
         action: crate::NotificationQuickAction,
     },
+    /// Switches accounts for a native alert after the user confirms the destination.
+    SwitchForNotificationAction {
+        /// Account that displayed the confirmation.
+        from: crate::AccountKey,
+        /// Notification owned by a different registered account.
+        link: crate::NotificationLink,
+        /// Original system button or inline reply.
+        action: crate::NotificationQuickAction,
+    },
     /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
     OpenInstantView {
         /// Target article URL (may contain a `#anchor` fragment).
