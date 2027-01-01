@@ -1218,7 +1218,7 @@ pub(crate) fn AttachmentView(
             width,
             height,
             caption,
-            downloading,
+            still,
             spoiler,
         } => PhotoAttachment(
             PhotoViewData {
@@ -1228,17 +1228,19 @@ pub(crate) fn AttachmentView(
                 width,
                 height,
                 caption,
-                downloading,
+                still,
                 spoiler,
                 max_width: ctx.max_width,
             },
             ctx.lightbox,
             palette,
+            vm,
         ),
         MessageAttachment::LivePhoto {
             bytes,
             width,
             height,
+            still,
             video_bytes,
             duration_secs,
             mode,
@@ -1256,6 +1258,7 @@ pub(crate) fn AttachmentView(
                     height,
                     duration_secs,
                     initial_mode: mode,
+                    still,
                     video_bytes,
                     caption,
                     downloading,
@@ -1738,7 +1741,7 @@ struct PhotoViewData {
     width: i32,
     height: i32,
     caption: String,
-    downloading: bool,
+    still: crangram_client::PhotoStill,
     spoiler: bool,
     max_width: f32,
 }
@@ -1846,6 +1849,7 @@ fn PhotoAttachment(
     data: PhotoViewData,
     lightbox: MutableState<Option<LightboxPhoto>>,
     palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
 ) {
     let spoiler_revealed = crate::media_cards::rememberMediaReveal(
         data.spoiler.then_some((data.chat, data.message_id)),
@@ -1898,7 +1902,7 @@ fn PhotoAttachment(
                                 .clickable(move |_: Point| {
                                     lightbox.set(Some(LightboxPhoto { chat, message_id }));
                                 }),
-                            BoxSpec::new(),
+                            BoxSpec::new().content_alignment(Alignment::CENTER),
                             move || {
                                 AsyncImage(
                                     request.clone(),
@@ -1924,11 +1928,19 @@ fn PhotoAttachment(
                                         );
                                     },
                                 );
+                                crate::media_gallery::PhotoDownloadButton(
+                                    data.still,
+                                    message_id,
+                                    palette,
+                                    move |photo_id| {
+                                        vm.get().on_download_photo(chat, message_id, photo_id);
+                                    },
+                                );
                             },
                         );
                     }
                     _ => {
-                        let dim = if data.downloading {
+                        let dim = if data.still == crangram_client::PhotoStill::Downloading {
                             "Downloading…".to_string()
                         } else if data.width > 0 && data.height > 0 {
                             format!("Photo · {}×{}", data.width, data.height)
@@ -1942,6 +1954,20 @@ fn PhotoAttachment(
                                 .rounded_corners(10.0),
                             BoxSpec::new().content_alignment(Alignment::CENTER),
                             move || {
+                                if matches!(
+                                    data.still,
+                                    crangram_client::PhotoStill::Deferred { .. }
+                                ) {
+                                    crate::media_gallery::PhotoDownloadButton(
+                                        data.still,
+                                        message_id,
+                                        palette,
+                                        move |photo_id| {
+                                            vm.get().on_download_photo(chat, message_id, photo_id);
+                                        },
+                                    );
+                                    return;
+                                }
                                 let dim_row = dim.clone();
                                 Row(
                                     Modifier::empty(),
@@ -1949,7 +1975,7 @@ fn PhotoAttachment(
                                         .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                                         .vertical_alignment(VerticalAlignment::CenterVertically),
                                     move || {
-                                        if data.downloading {
+                                        if data.still == crangram_client::PhotoStill::Downloading {
                                             CircularProgressIndicator(
                                                 Modifier::empty().size_points(16.0, 16.0),
                                                 palette.accent,

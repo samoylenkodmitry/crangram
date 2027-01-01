@@ -151,7 +151,7 @@ fn spaced_channel_cards_keep_their_posts_across_an_album_and_older_pages() {
             width: 800,
             height: 600,
             caption: String::new(),
-            downloading: false,
+            still: crangram_client::PhotoStill::Preview,
             spoiler: false,
         });
     }

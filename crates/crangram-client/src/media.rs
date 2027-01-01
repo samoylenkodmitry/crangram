@@ -89,6 +89,8 @@ pub enum DownloadTarget {
         access_hash: i64,
         /// Current file reference bytes.
         file_reference: Vec<u8>,
+        /// Expected byte size of this rendition when the server supplies it.
+        size: Option<u64>,
         /// Photo size type code (e.g. `"m"`, `"x"`, `"y"`).
         thumb_size: String,
         /// Storage DC ID.
@@ -383,6 +385,9 @@ impl DownloadTarget {
     }
 
     fn complete_size(&self, len: usize) -> bool {
+        if let Self::CloudPhoto { size, .. } = self {
+            return len > 0 && size.is_none_or(|length| u64::try_from(len) == Ok(length));
+        }
         !matches!(self, Self::Ringtone { size, .. } | Self::EffectSticker { size, .. } | Self::CloudDocument { kind: CloudDocKind::Motion { size }, .. } if len != *size)
     }
 
@@ -1054,6 +1059,13 @@ impl MediaQueue {
     /// Enqueues a file download, serving immediately from `blob_store` if already cached.
     pub fn enqueue_download(&mut self, cache_key: String, target: DownloadTarget) {
         self.enqueue_download_with_cache(cache_key, target, CacheLookup::CheckDisk);
+    }
+
+    /// Returns whether a transfer for this variant is already in progress.
+    pub(crate) fn downloading(&self, key: &str) -> bool {
+        self.downloads
+            .iter()
+            .any(|job| !job.failed && job.cache_key == key)
     }
 
     /// Enqueues a file download with explicit disk-cache probing behavior.

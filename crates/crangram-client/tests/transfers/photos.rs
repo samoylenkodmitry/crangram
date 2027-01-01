@@ -72,6 +72,88 @@ fn the_photos_of_a_chat_arrive_whole_and_are_kept_without_a_flush() {
 }
 
 #[test]
+fn a_photo_over_the_selected_limit_waits_for_the_exact_variant() {
+    use crangram_client::{AutoDownloadRuleSet, ClientCommand, NetworkKind, PhotoStill};
+    let mut app = SignedIn::new(answer);
+    app.client.dispatch(ClientCommand::SaveAutoDownloadRules {
+        network: NetworkKind::WiFi,
+        rules: AutoDownloadRuleSet {
+            photo_size_max: 0,
+            ..AutoDownloadRuleSet::default_wifi()
+        },
+    });
+    assert!(
+        app.tick_until(|client| client.snapshot_ref().active_messages.len() == PHOTOS as usize)
+    );
+    let first = |client: &TelegramClient| {
+        client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .find(|row| row.id == 1)
+            .and_then(|row| match &row.attachment {
+                Some(MessageAttachment::Photo { still, .. }) => Some(*still),
+                _ => None,
+            })
+    };
+    let deferred = Some(PhotoStill::Deferred {
+        photo_id: 1,
+        size: Some(PHOTO_BYTES as u64),
+    });
+    assert_eq!(first(&app.client), deferred);
+    app.client.dispatch(ClientCommand::DownloadPhoto {
+        chat: CHAT,
+        message_id: 1,
+        photo_id: 2,
+    });
+    assert_eq!(first(&app.client), deferred);
+    app.client.dispatch(ClientCommand::DownloadPhoto {
+        chat: CHAT,
+        message_id: 1,
+        photo_id: 1,
+    });
+    assert!(app.tick_until(|client| first(client) == Some(PhotoStill::Original)));
+    assert_eq!(shown_photos(&app.client), 1);
+}
+
+#[test]
+fn a_truncated_original_offers_retry_instead_of_export() {
+    use crangram_client::{ClientCommand, PhotoStill};
+    let mut first = true;
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(history(&[(1, photo(1, PHOTO_BYTES))]));
+        }
+        if first && file_part(query).is_some() {
+            first = false;
+            return file(vec![1, 2, 3]);
+        }
+        answer(query)
+    });
+    assert!(app.tick_until(
+        |client| client.snapshot_ref().active_messages.iter().any(|row| {
+            matches!(
+                &row.attachment,
+                Some(MessageAttachment::Photo {
+                    still: PhotoStill::Deferred { photo_id: 1, .. },
+                    ..
+                })
+            ) && row
+                .attachment
+                .as_ref()
+                .and_then(MessageAttachment::original_photo)
+                .is_none()
+        })
+    ));
+    app.client.dispatch(ClientCommand::DownloadPhoto {
+        chat: CHAT,
+        message_id: 1,
+        photo_id: 1,
+    });
+    assert!(app.tick_until(|client| shown_photos(client) == 1));
+}
+
+#[test]
 fn an_export_requires_a_current_source_even_with_a_cached_file() {
     use crangram_client::{
         ChatId, ClientCommand,

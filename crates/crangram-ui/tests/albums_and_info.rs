@@ -45,7 +45,7 @@ fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
             width: 800,
             height: 600,
             caption: String::new(),
-            downloading: false,
+            still: crangram_client::PhotoStill::Preview,
             spoiler: false,
         }),
         ttl_seconds: 0,

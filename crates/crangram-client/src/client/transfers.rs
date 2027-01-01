@@ -350,7 +350,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             width: 0,
             height: 0,
             caption: caption.clone(),
-            downloading: false,
+            still: crate::PhotoStill::Original,
             spoiler: false,
         }
         .into()
@@ -1363,15 +1363,9 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
                 match (&mut msg.attachment, is_photo, is_voice) {
-                    (
-                        Some(MessageAttachment::Photo {
-                            bytes, downloading, ..
-                        }),
-                        true,
-                        _,
-                    ) => {
+                    (Some(MessageAttachment::Photo { bytes, still, .. }), true, _) => {
                         *bytes = shared;
-                        *downloading = false;
+                        *still = crate::PhotoStill::Original;
                     }
                     (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), _, true) => {
                         *ogg_bytes = shared;
@@ -1403,21 +1397,18 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
 
 fn apply_photo_download(msg: &mut ChatMessage, shared: &SharedBytes) {
     match msg.attachment {
-        Some(MessageAttachment::LivePhoto {
+        Some(MessageAttachment::Photo {
+            ref mut bytes,
+            ref mut still,
+            ..
+        })
+        | Some(MessageAttachment::LivePhoto {
             ref mut bytes,
             ref mut still,
             ..
         }) => {
             *bytes = Some(shared.clone());
             *still = crate::model::LivePhotoStill::Original;
-        }
-        Some(MessageAttachment::Photo {
-            ref mut bytes,
-            ref mut downloading,
-            ..
-        }) => {
-            *bytes = Some(shared.clone());
-            *downloading = false;
         }
         Some(MessageAttachment::WebPage {
             ref mut photo_bytes,
@@ -1504,23 +1495,6 @@ fn apply_thumb_download(msg: &mut ChatMessage, shared: &SharedBytes) {
     }
 }
 
-fn discard_failed_preview(message: &mut ChatMessage) {
-    if let Some(MessageAttachment::LivePhoto { still, .. }) = &mut message.attachment
-        && *still == crate::model::LivePhotoStill::Downloading
-    {
-        *still = crate::model::LivePhotoStill::Preview;
-    }
-    // Telegram's stripped thumbnail cannot be exported as the original.
-    if let Some(MessageAttachment::Photo {
-        downloading, bytes, ..
-    }) = &mut message.attachment
-        && *downloading
-    {
-        *bytes = None;
-        *downloading = false;
-    }
-}
-
 fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> DirtySlices {
     let mut dirty = DirtySlices::NONE;
     if let DownloadTarget::CloudPhoto {
@@ -1537,22 +1511,8 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
         ));
     }
     match target {
-        DownloadTarget::CloudPhoto {
-            chat, message_id, ..
-        } => {
-            if let Some(msg) = c
-                .messages
-                .get_mut(&chat.stable_key())
-                .and_then(|rows| rows.iter_mut().find(|m| m.id == message_id))
-            {
-                discard_failed_preview(msg);
-                if c.active_chat == Some(chat) {
-                    dirty.insert(DirtySlices::MESSAGES);
-                }
-            }
-            if super::discussion::for_message_mut(c, chat, message_id, discard_failed_preview) {
-                dirty.insert(DirtySlices::DISCUSSION);
-            }
+        photo @ DownloadTarget::CloudPhoto { .. } => {
+            dirty.insert(super::photo_transfers::failed(c, photo));
         }
         DownloadTarget::CloudDocument {
             chat,
@@ -1573,12 +1533,14 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
         } => {
             if let Some(list) = c.secret_messages.get_mut(&chat_id)
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-                && let Some(
-                    MessageAttachment::Photo { downloading, .. }
-                    | MessageAttachment::Document { downloading, .. },
-                ) = &mut msg.attachment
             {
-                *downloading = false;
+                match &mut msg.attachment {
+                    Some(MessageAttachment::Photo { still, .. }) => {
+                        *still = crate::PhotoStill::Preview
+                    }
+                    Some(MessageAttachment::Document { downloading, .. }) => *downloading = false,
+                    _ => {}
+                }
                 if c.active_chat == Some(ChatId::Secret(chat_id)) {
                     dirty.insert(DirtySlices::MESSAGES);
                 }

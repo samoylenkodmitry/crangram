@@ -545,6 +545,7 @@ pub(super) fn cover(c: &mut TelegramClient) {
     }
     for ((chat, id), placeholder) in std::mem::take(&mut c.covered_messages) {
         c.media.cancel_message_downloads(chat, id);
+        c.pending_photos.remove(&(chat.stable_key(), id));
         c.pending_doc_downloads.remove(&(chat.stable_key(), id));
         replace(c, chat, id, placeholder);
     }

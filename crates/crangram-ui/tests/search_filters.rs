@@ -145,7 +145,7 @@ fn local_media_search_requires_the_same_author_and_keyword() {
             width: 400,
             height: 200,
             caption: m.text.clone(),
-            downloading: false,
+            still: crangram_client::PhotoStill::Preview,
             spoiler: false,
         });
     }

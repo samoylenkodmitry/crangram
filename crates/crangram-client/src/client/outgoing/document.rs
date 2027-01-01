@@ -136,7 +136,7 @@ pub(super) fn confirmed(
                 width: 0,
                 height: 0,
                 caption: caption.to_owned(),
-                downloading: false,
+                still: crate::PhotoStill::Original,
                 spoiler: false,
             };
         }

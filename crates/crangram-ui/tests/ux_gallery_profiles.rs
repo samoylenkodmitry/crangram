@@ -57,7 +57,7 @@ fn photo_message(id: i64, caption: &str) -> ChatMessage {
             width: 320,
             height: 180,
             caption: String::new(),
-            downloading: false,
+            still: crangram_client::PhotoStill::Original,
             spoiler: false,
         }),
         ttl_seconds: 0,
@@ -475,6 +475,26 @@ fn changing_gallery(
     robot.wait_for_motion();
     robot.find_by_tag("media-gallery-modal").assert_exists();
     (robot, updates)
+}
+
+#[test]
+fn gallery_keeps_save_and_share_hidden_for_a_static_inline_preview() {
+    let mut snap = conversation();
+    let mut item = photo_message(11, "Preview");
+    let Some(MessageAttachment::Photo { still, .. }) = &mut item.attachment else {
+        panic!("expected photo");
+    };
+    *still = crangram_client::PhotoStill::Preview;
+    assert!(
+        item.attachment
+            .as_ref()
+            .and_then(MessageAttachment::original_photo)
+            .is_none()
+    );
+    snap.active_messages = vec![item];
+    let (mut robot, _) = changing_gallery(&snap);
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    assert!(!robot.find_by_tag("gallery-share").exists());
 }
 
 #[test]

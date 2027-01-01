@@ -471,7 +471,7 @@ fn comment_media_cards_render_and_play_files_and_reply() {
         width: 800,
         height: 600,
         caption: "Diagram".into(),
-        downloading: false,
+        still: crangram_client::PhotoStill::Preview,
         spoiler: false,
     });
     let audio_comment = audio_comment("Why_Engineers_Overengineer_a_Traffic_Light.m4a");

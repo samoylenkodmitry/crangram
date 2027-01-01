@@ -337,7 +337,7 @@ fn AlbumTile(
     match msg.attachment {
         Some(MessageAttachment::Photo {
             bytes,
-            downloading,
+            still,
             spoiler,
             ..
         }) => {
@@ -385,15 +385,23 @@ fn AlbumTile(
                             || {},
                             |_| {},
                         );
-                    } else if downloading {
+                    } else if still == crangram_client::PhotoStill::Downloading {
                         CircularProgressIndicator(
                             Modifier::empty().size_points(18.0, 18.0),
                             palette.accent,
                             2.0,
                         );
-                    } else {
+                    } else if !matches!(still, crangram_client::PhotoStill::Deferred { .. }) {
                         VectorIcon(IconKind::Photo, palette.text_muted, 22.0);
                     }
+                    crate::media_gallery::PhotoDownloadButton(
+                        still,
+                        msg_id,
+                        palette,
+                        move |photo_id| {
+                            media_vm.get().on_download_photo(chat_id, msg_id, photo_id);
+                        },
+                    );
                 },
             );
         }

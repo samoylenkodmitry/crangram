@@ -40,7 +40,7 @@ fn spoilered_photo_and_video_stay_veiled_until_tapped_to_reveal() {
                 width: 320,
                 height: 240,
                 caption: "Secret view".into(),
-                downloading: false,
+                still: crangram_client::PhotoStill::Original,
                 spoiler: true,
             }),
             ..snap.active_messages[0].clone()
