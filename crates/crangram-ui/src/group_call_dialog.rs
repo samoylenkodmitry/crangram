@@ -6,12 +6,12 @@ mod broadcast_player;
 mod conference;
 #[cfg(feature = "video")]
 mod receiver;
+mod recording;
 
 use crangram_client::{
     ActiveGroupCall, ChatId, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction,
-    GroupCallScreenShareAction, GroupCallSettingsAction, JoinMutedPolicy, ScheduledReminderAction,
-    VideoOrientation,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallScreenShareAction,
+    GroupCallSettingsAction, JoinMutedPolicy, ScheduledReminderAction,
 };
 use cranpose::{
     liquid::LiquidTheme,
@@ -179,6 +179,26 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                                 }
                             }
                             if let Some(room) = state.room.clone() {
+                                if !floating
+                                    && state.recording_stopped == Some(room.call_ref)
+                                    && room.record_start_date.is_none()
+                                    && vm.get().self_user_id().is_some()
+                                {
+                                    let call = room.call_ref;
+                                    PillButtonEnabled(
+                                        if room.joined {
+                                            "Leave and open Saved Messages"
+                                        } else {
+                                            "Open Saved Messages"
+                                        }
+                                        .into(),
+                                        palette.surface_elevated,
+                                        palette.accent_text,
+                                        !state.busy,
+                                        Modifier::empty().test_tag("group-call-record-saved"),
+                                        move || vm.get().on_open_recordings(call),
+                                    );
+                                }
                                 #[cfg(feature = "video")]
                                 if state.broadcast.is_some()
                                     || (room.can_watch_broadcast()
@@ -653,7 +673,8 @@ fn ActiveRoomBody(
 
     // Host moderation, recording, and invite link controls.
     if room.can_manage {
-        let recording = room.record_start_date.is_some();
+        let started = room.record_start_date;
+        let allow_recording = !is_conference && (started.is_some() || room.schedule_date.is_none());
         let join_muted = room.join_muted;
         Column(
             Modifier::empty()
@@ -673,6 +694,11 @@ fn ActiveRoomBody(
                     Modifier::empty(),
                     text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
                 );
+                if allow_recording {
+                    cranpose::prelude::key((call_ref, started), || {
+                        recording::Controls(call_ref, started, busy, vm, palette);
+                    });
+                }
                 FlowRow(
                     Modifier::empty().fill_max_width(),
                     FlowSpec::new()
@@ -680,36 +706,6 @@ fn ActiveRoomBody(
                         .cross_axis_spacing(6.0),
                     move || {
                         if !is_conference {
-                            PillButtonEnabled(
-                                if recording {
-                                    "Stop Recording"
-                                } else {
-                                    "Record Video"
-                                }
-                                .to_owned(),
-                                if recording {
-                                    palette.danger_red
-                                } else {
-                                    palette.surface_elevated
-                                },
-                                if recording {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                !busy,
-                                Modifier::empty().test_tag("group-call-record-toggle"),
-                                move || {
-                                    vm.get().on_toggle_record(if recording {
-                                        GroupCallRecordAction::Stop
-                                    } else {
-                                        GroupCallRecordAction::StartVideo {
-                                            title: None,
-                                            orientation: VideoOrientation::Landscape,
-                                        }
-                                    });
-                                },
-                            );
                             PillButtonEnabled(
                                 if join_muted {
                                     "Joiners: Muted"

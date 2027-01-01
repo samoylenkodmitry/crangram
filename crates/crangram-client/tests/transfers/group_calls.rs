@@ -959,6 +959,98 @@ fn a_broken_stream_envelope_stops_without_publishing_media() {
 }
 
 #[test]
+fn an_empty_recording_reply_reads_once_and_never_invents_a_start_time() {
+    let reads = Arc::new(Mutex::new(0));
+    let checks = Arc::clone(&reads);
+    let mut app = SignedIn::new(move |query| {
+        if GetGroupCall::from_bytes(query).is_ok() {
+            *lock(&checks) += 1;
+            return broadcast_at(Some(2));
+        }
+        if let Ok(request) = ToggleGroupCallRecord::from_bytes(query) {
+            assert!(request.start && !request.video);
+            assert_eq!(request.title.as_deref(), Some("Roundtable"));
+            assert!(request.video_portrait.is_none());
+            return Reply::Result(empty_updates());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(open_broadcast());
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
+    app.client.dispatch(ClientCommand::ToggleGroupCallRecord {
+        call: GroupCallRef {
+            id: CALL_ID,
+            access_hash: CALL_HASH,
+        },
+        expected_start: None,
+        action: GroupCallRecordAction::StartAudio {
+            title: Some("Roundtable".into()),
+        },
+    });
+    assert!(app.tick_until(|c| {
+        let group = &c.snapshot_ref().group_call;
+        !group.busy
+            && group
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("did not confirm"))
+    }));
+    let group = &app.client.snapshot_ref().group_call;
+    assert_eq!(*lock(&reads), 2);
+    assert!(
+        group
+            .room
+            .as_ref()
+            .expect("room")
+            .record_start_date
+            .is_none()
+    );
+    assert!(group.status_message.is_none());
+    assert!(group.recording_stopped.is_none());
+}
+
+#[test]
+fn partial_room_updates_keep_host_rights_and_the_live_stream_route() {
+    let mut app = SignedIn::new(|query| {
+        if GetGroupCall::from_bytes(query).is_ok() {
+            return broadcast_at(Some(2));
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(open_broadcast());
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
+    let mut call = sample_group_call(None, false, Some(1_700_000_501));
+    if let enums::GroupCall::GroupCall(room) = &mut call {
+        room.min = true;
+        room.creator = false;
+        room.can_change_join_muted = false;
+        room.stream_dc_id = Some(4);
+        room.join_muted = false;
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::GroupCall(types::UpdateGroupCall {
+                live_story: false,
+                peer: None,
+                call,
+            }),
+            date: 1_700_000_502,
+        }
+        .to_bytes(),
+    );
+    let room = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .room
+        .as_ref()
+        .expect("broadcast");
+    assert!(room.can_manage && room.join_muted && room.rtmp_stream);
+    assert_eq!(room.stream_dc_id, Some(2));
+    assert_eq!(room.record_start_date, Some(1_700_000_501));
+}
+
+#[test]
 fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
     let screen_events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let record_events = Arc::new(Mutex::new(Vec::<(bool, bool)>::new()));
@@ -1018,7 +1110,16 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
         }
         if let Ok(req) = ToggleGroupCallRecord::from_bytes(data) {
             lock(&rec_dc).push((req.start, req.video));
-            return Reply::Result(empty_updates());
+            let mut updates =
+                types::Updates::from_bytes(&empty_updates()).expect("update envelope");
+            updates
+                .updates
+                .push(enums::Update::GroupCall(types::UpdateGroupCall {
+                    live_story: false,
+                    peer: None,
+                    call: sample_group_call(None, true, req.start.then_some(1_700_000_510)),
+                }));
+            return Reply::Result(updates.to_bytes());
         }
         Reply::Silence
     });
@@ -1102,24 +1203,38 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
     assert_eq!(*lock(&screen_events), vec!["start", "stop"]);
 
     // 4. Start and stop video recording -> updates recording indicator.
-    app.client.dispatch(ClientCommand::ToggleGroupCallRecord(
-        GroupCallRecordAction::StartVideo {
+    let call = GroupCallRef {
+        id: CALL_ID,
+        access_hash: CALL_HASH,
+    };
+    app.client.dispatch(ClientCommand::ToggleGroupCallRecord {
+        call,
+        expected_start: None,
+        action: GroupCallRecordAction::StartVideo {
             title: Some("Release Keynote".into()),
             orientation: VideoOrientation::Landscape,
         },
-    ));
+    });
     app.client.tick();
     assert!(app.tick_until(|c| {
         c.snapshot_ref()
             .group_call
             .room
             .as_ref()
-            .is_some_and(|r| r.record_start_date.is_some() && r.record_video_active)
+            .is_some_and(|r| r.record_start_date == Some(1_700_000_510) && r.record_video_active)
     }));
 
-    app.client.dispatch(ClientCommand::ToggleGroupCallRecord(
-        GroupCallRecordAction::Stop,
-    ));
+    app.client.dispatch(ClientCommand::ToggleGroupCallRecord {
+        call,
+        expected_start: Some(1_700_000_509),
+        action: GroupCallRecordAction::Stop,
+    });
+    assert!(!app.client.snapshot_ref().group_call.busy);
+    app.client.dispatch(ClientCommand::ToggleGroupCallRecord {
+        call,
+        expected_start: Some(1_700_000_510),
+        action: GroupCallRecordAction::Stop,
+    });
     app.client.tick();
     assert!(app.tick_until(|c| {
         c.snapshot_ref()
@@ -1129,6 +1244,10 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
             .is_some_and(|r| r.record_start_date.is_none())
     }));
     assert_eq!(*lock(&record_events), vec![(true, true), (false, false)]);
+    assert_eq!(
+        app.client.snapshot_ref().group_call.recording_stopped,
+        Some(call)
+    );
 }
 
 #[test]
