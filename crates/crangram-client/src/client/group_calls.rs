@@ -2,6 +2,7 @@
 //! and live broadcasts with viewer mode, screen sharing, recording indicators, and stream replay (`C02`).
 
 pub(super) mod connection;
+pub(super) mod recording;
 
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
@@ -12,9 +13,9 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, format_rpc_error, random_i32, sync, tracked_rpc};
 use crate::{
     ActiveGroupCall, ChatId, DirtySlices, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction, GroupCallRef,
-    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState, JoinMutedPolicy,
-    RoomMessagesPolicy, ScheduledReminderAction, VideoOrientation,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRef, GroupCallScreenShareAction,
+    GroupCallSettingsAction, GroupCallState, JoinMutedPolicy, RoomMessagesPolicy,
+    ScheduledReminderAction,
     updates::{UserRecord, peer_to_chat_id},
 };
 
@@ -81,6 +82,7 @@ pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
 }
 
 fn clear_room(c: &mut TelegramClient) {
+    recording::detach(c);
     super::room_audio::stop(c);
     super::conference::clear(c);
     c.group_call.room = None;
@@ -89,6 +91,7 @@ fn clear_room(c: &mut TelegramClient) {
 
 pub(crate) fn handle_close_sheet(c: &mut TelegramClient) {
     if c.group_call.open {
+        recording::detach(c);
         if c.group_call.audio.is_some() && c.conference.is_none() {
             handle_leave_room(c);
             super::room_audio::stop(c);
@@ -338,6 +341,7 @@ pub(crate) fn handle_load_room(
         set_error(c, "Reconnect to load room details");
         return;
     }
+    recording::detach(c);
     super::broadcast::cancel(c);
     if c.group_call
         .room
@@ -399,6 +403,24 @@ pub(crate) fn on_load_room_result(
             }
             c.group_call.status_message = Some("This room has ended".into());
             c.mark_dirty_slices(DirtySlices::CALL);
+        }
+        enums::GroupCall::GroupCall(gc) if gc.min => {
+            if let Some(room) = c
+                .group_call
+                .room
+                .as_mut()
+                .filter(|room| room.call_ref.id == gc.id)
+            {
+                if gc.version >= room.version {
+                    apply_tl_call_to_room(room, &gc);
+                }
+                c.mark_dirty_slices(DirtySlices::CALL);
+            } else {
+                set_error(
+                    c,
+                    "Telegram returned incomplete room details. Refresh the room.",
+                );
+            }
         }
         enums::GroupCall::GroupCall(gc) => {
             let room = build_room_from_tl(
@@ -722,95 +744,6 @@ pub(crate) fn on_edit_participant_result(
                 GroupCallParticipantAction::SetVolume(pct) => {
                     part.volume_percent = pct.clamp(0, 200);
                 }
-            }
-        }
-    }
-    c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn handle_toggle_record(c: &mut TelegramClient, action: GroupCallRecordAction) {
-    if c.group_call.busy {
-        return;
-    }
-    let Some(room) = c.group_call.room.clone() else {
-        return;
-    };
-    if room.kind == GroupCallKind::Conference {
-        set_error(
-            c,
-            "Media controls are unavailable in a text-only conference",
-        );
-        return;
-    }
-    if !c.link.is_ready() {
-        set_error(c, "Reconnect to control room recording");
-        return;
-    }
-    let (start, video, title, video_portrait) = match &action {
-        GroupCallRecordAction::StartAudio { title } => (true, false, title.clone(), None),
-        GroupCallRecordAction::StartVideo { title, orientation } => (
-            true,
-            true,
-            title.clone(),
-            Some(*orientation == VideoOrientation::Portrait),
-        ),
-        GroupCallRecordAction::Stop => (false, false, None, None),
-    };
-    let req = functions::phone::ToggleGroupCallRecord {
-        start,
-        video,
-        call: input_group_call(room.call_ref),
-        title,
-        video_portrait,
-    };
-    c.group_call.busy = true;
-    c.group_call.error = None;
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &req,
-        PendingRpc::ToggleGroupCallRecord {
-            call_id: room.call_ref.id,
-            action,
-        },
-    ) {
-        c.group_call.busy = false;
-        c.group_call.error = Some(reason);
-    }
-    c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn on_toggle_record_result(
-    c: &mut TelegramClient,
-    call_id: i64,
-    action: GroupCallRecordAction,
-    body: &[u8],
-    now_ms: u64,
-) {
-    c.group_call.busy = false;
-    sync::handle_updates_bytes(c, body, now_ms);
-    if let Some(ref mut room) = c.group_call.room
-        && room.call_ref.id == call_id
-    {
-        match action {
-            GroupCallRecordAction::StartAudio { .. } => {
-                if room.record_start_date.is_none() {
-                    room.record_start_date = Some((now_ms / 1_000) as i32);
-                }
-                room.record_video_active = false;
-                c.group_call.status_message = Some("Audio recording started".into());
-            }
-            GroupCallRecordAction::StartVideo { .. } => {
-                if room.record_start_date.is_none() {
-                    room.record_start_date = Some((now_ms / 1_000) as i32);
-                }
-                room.record_video_active = true;
-                c.group_call.status_message = Some("Video recording started".into());
-            }
-            GroupCallRecordAction::Stop => {
-                room.record_start_date = None;
-                room.record_video_active = false;
-                c.group_call.status_message = Some("Recording stopped".into());
             }
         }
     }
@@ -1163,28 +1096,38 @@ pub(crate) fn on_group_call_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
+fn broadcast_end(c: &mut TelegramClient, id: i64) {
+    c.chat_group_calls.retain(|_, call| call.id != id);
+    refresh_active_chat_call(c);
+    if c.group_call
+        .room
+        .as_ref()
+        .is_some_and(|room| room.call_ref.id == id)
+    {
+        super::broadcast::cancel(c);
+        clear_room(c);
+        c.group_call.status_message = Some("Room ended".into());
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
+}
+
 pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::UpdateGroupCall) {
     let peer_chat = u.peer.as_ref().map(peer_to_chat_id);
     match &u.call {
         enums::GroupCall::Discarded(disc) => {
-            if let Some(chat) = peer_chat {
-                c.chat_group_calls.remove(&chat.stable_key());
-            } else {
-                c.chat_group_calls.retain(|_, v| v.id != disc.id);
-            }
-            refresh_active_chat_call(c);
-            if c.group_call
-                .room
-                .as_ref()
-                .is_some_and(|r| r.call_ref.id == disc.id)
-            {
-                super::broadcast::cancel(c);
-                clear_room(c);
-                c.group_call.status_message = Some("Room ended".into());
-                c.mark_dirty_slices(DirtySlices::CALL);
-            }
+            broadcast_end(c, disc.id);
         }
         enums::GroupCall::GroupCall(gc) => {
+            let previous = c
+                .group_call
+                .room
+                .as_ref()
+                .filter(|room| room.call_ref.id == gc.id);
+            if (gc.min && previous.is_none())
+                || previous.is_some_and(|room| room.version > gc.version)
+            {
+                return;
+            }
             let call_ref = GroupCallRef {
                 id: gc.id,
                 access_hash: gc.access_hash,
@@ -1199,7 +1142,12 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
                 && room.call_ref.id == gc.id
             {
                 let previous = room.stream_dc_id;
+                let recording = room.record_start_date;
                 apply_tl_call_to_room(room, gc);
+                if recording != room.record_start_date {
+                    c.group_call.recording_stopped = None;
+                    c.group_call.status_message = None;
+                }
                 if previous != room.stream_dc_id {
                     room.stream_channels.clear();
                     // Channel discovery checks the selected timestamp against the new edge.
@@ -1210,6 +1158,7 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
                 && ((target.is_some() && c.group_call.target_chat == target)
                     || (peer_chat.is_none() && c.group_call.target_chat.is_none()))
             {
+                recording::detach(c);
                 let room = build_room_from_tl(c, target, gc, &[], String::new());
                 super::broadcast::cancel(c);
                 super::room_audio::stop(c);
@@ -1420,20 +1369,32 @@ fn apply_tl_call_to_room(room: &mut ActiveGroupCall, gc: &types::GroupCall) {
     if let Some(title) = gc.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         title.clone_into(&mut room.title);
     }
-    room.join_muted = gc.join_muted;
-    room.can_manage = gc.can_change_join_muted || gc.creator;
-    room.messages_enabled = gc.messages_enabled;
-    room.schedule_date = gc.schedule_date;
-    room.schedule_subscribed = gc.schedule_start_subscribed;
-    room.record_start_date = gc.record_start_date;
-    room.record_video_active = gc.record_video_active;
-    room.rtmp_stream = gc.rtmp_stream;
-    if !gc.min || gc.stream_dc_id.is_some() {
+    // Telegram's min groupCall omits host permissions and the stream route.
+    // https://core.telegram.org/constructor/groupCall
+    if !gc.min {
+        room.join_muted = gc.join_muted;
+        room.can_manage = gc.can_change_join_muted || gc.creator;
+        room.schedule_subscribed = gc.schedule_start_subscribed;
         room.stream_dc_id = stream_dc(gc);
+        if gc.invite_link.is_some() {
+            room.invite_link.clone_from(&gc.invite_link);
+        }
     }
-    room.listeners_hidden = gc.listeners_hidden;
-    if gc.invite_link.is_some() {
-        room.invite_link.clone_from(&gc.invite_link);
+    if !gc.min || gc.schedule_date.is_some() {
+        room.schedule_date = gc.schedule_date;
+    }
+    if !gc.min || gc.record_start_date.is_some() {
+        room.record_start_date = gc.record_start_date;
+        room.record_video_active = gc.record_start_date.is_some() && gc.record_video_active;
+    }
+    if !gc.min || gc.rtmp_stream {
+        room.rtmp_stream = gc.rtmp_stream;
+    }
+    if !gc.min || gc.messages_enabled {
+        room.messages_enabled = gc.messages_enabled;
+    }
+    if !gc.min || gc.listeners_hidden {
+        room.listeners_hidden = gc.listeners_hidden;
     }
     room.version = gc.version;
 }

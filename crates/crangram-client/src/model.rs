@@ -3411,7 +3411,14 @@ pub enum ClientCommand {
         action: crate::GroupCallParticipantAction,
     },
     /// Starts or stops host audio/video recording (`phone.toggleGroupCallRecord`, `C02`).
-    ToggleGroupCallRecord(crate::GroupCallRecordAction),
+    ToggleGroupCallRecord {
+        /// Room visible when the host confirmed the action.
+        call: crate::GroupCallRef,
+        /// Recording start time visible on the control. None for a new recording.
+        expected_start: Option<i32>,
+        /// Audio, video or stop.
+        action: crate::GroupCallRecordAction,
+    },
     /// Starts or stops screen sharing (`phone.joinGroupCallPresentation` / `leaveGroupCallPresentation`, `C02`).
     ToggleGroupCallScreenShare(crate::GroupCallScreenShareAction),
     /// Exports a listener or speaker invitation link (`phone.exportGroupCallInvite`, `C01`).

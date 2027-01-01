@@ -166,9 +166,37 @@ impl GroupCallViewModel {
             .dispatch(ClientCommand::EditGroupCallParticipant { peer, action });
     }
 
-    pub(crate) fn on_toggle_record(&self, action: GroupCallRecordAction) {
+    pub(crate) fn on_toggle_record(
+        &self,
+        call: GroupCallRef,
+        expected_start: Option<i32>,
+        action: GroupCallRecordAction,
+    ) {
         self.telegram
-            .dispatch(ClientCommand::ToggleGroupCallRecord(action));
+            .dispatch(ClientCommand::ToggleGroupCallRecord {
+                call,
+                expected_start,
+                action,
+            });
+    }
+
+    pub(crate) fn on_open_recordings(&self, call: GroupCallRef) {
+        let state = self.telegram.group_call().value();
+        if state.recording_stopped != Some(call)
+            || state
+                .room
+                .as_ref()
+                .is_none_or(|room| room.call_ref != call || room.record_start_date.is_some())
+        {
+            return;
+        }
+        if let Some(chat) = self.self_user_id() {
+            if state.room.as_ref().is_some_and(|room| room.joined) {
+                self.on_leave();
+            }
+            self.on_close_sheet();
+            self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
+        }
     }
 
     pub(crate) fn on_toggle_screen_share(&self, action: GroupCallScreenShareAction) {

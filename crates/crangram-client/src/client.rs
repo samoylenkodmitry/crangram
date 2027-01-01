@@ -1378,10 +1378,8 @@ pub(crate) enum PendingRpc {
         peer: ChatId,
         action: crate::GroupCallParticipantAction,
     },
-    ToggleGroupCallRecord {
-        call_id: i64,
-        action: crate::GroupCallRecordAction,
-    },
+    ToggleGroupCallRecord(group_calls::recording::Request),
+    ConfirmGroupCallRecord(group_calls::recording::Request),
     ToggleGroupCallScreenShare {
         call_id: i64,
         action: crate::GroupCallScreenShareAction,
@@ -3333,8 +3331,12 @@ impl TelegramClient {
             ClientCommand::EditGroupCallParticipant { peer, action } => {
                 group_calls::handle_edit_participant(self, peer, action);
             }
-            ClientCommand::ToggleGroupCallRecord(action) => {
-                group_calls::handle_toggle_record(self, action);
+            ClientCommand::ToggleGroupCallRecord {
+                call,
+                expected_start,
+                action,
+            } => {
+                group_calls::recording::change(self, call, expected_start, action);
             }
             ClientCommand::ToggleGroupCallScreenShare(action) => {
                 group_calls::handle_toggle_screen_share(self, action);
@@ -6597,8 +6599,11 @@ impl TelegramClient {
             } => {
                 group_calls::on_edit_participant_result(self, call_id, peer, action, body, now_ms);
             }
-            PendingRpc::ToggleGroupCallRecord { call_id, action } => {
-                group_calls::on_toggle_record_result(self, call_id, action, body, now_ms);
+            PendingRpc::ToggleGroupCallRecord(request) => {
+                group_calls::recording::changed(self, request, body, now_ms);
+            }
+            PendingRpc::ConfirmGroupCallRecord(request) => {
+                group_calls::recording::confirmed(self, request, body);
             }
             PendingRpc::ToggleGroupCallScreenShare { call_id, action } => {
                 group_calls::on_toggle_screen_share_result(self, call_id, action, body, now_ms);
@@ -7598,12 +7603,16 @@ impl TelegramClient {
                 group_calls::connection::rejected(self, seq, &error);
                 return;
             }
+            PendingRpc::ToggleGroupCallRecord(request)
+            | PendingRpc::ConfirmGroupCallRecord(request) => {
+                group_calls::recording::failed(self, request, format_rpc_error(&error));
+                return;
+            }
             PendingRpc::CreateGroupCall { .. }
             | PendingRpc::LeaveGroupCall { .. }
             | PendingRpc::DiscardGroupCall { .. }
             | PendingRpc::GetGroupCallParticipants { .. }
             | PendingRpc::EditGroupCallParticipant { .. }
-            | PendingRpc::ToggleGroupCallRecord { .. }
             | PendingRpc::ToggleGroupCallScreenShare { .. }
             | PendingRpc::ExportGroupCallInvite { .. }
             | PendingRpc::ToggleGroupCallSettings { .. }

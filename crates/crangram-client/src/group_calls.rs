@@ -703,6 +703,8 @@ pub struct GroupCallState {
     pub stream_channels_loading: bool,
     /// Playback only starts after an explicit request in a joined broadcast.
     pub broadcast: Option<BroadcastPlayback>,
+    /// Room whose recording stop Telegram confirmed for this host.
+    pub recording_stopped: Option<GroupCallRef>,
     /// Latest validation or RPC error message.
     pub error: Option<String>,
     /// Latest confirmed status message.

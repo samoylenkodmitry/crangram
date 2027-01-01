@@ -188,6 +188,8 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
     robot.wait_for_motion();
     assert!(robot.find_by_tag("group-call-record-toggle").click());
     robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-record-confirm").click());
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("group-call-export-invite").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("group-call-replay-back").click());
@@ -213,7 +215,11 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
     )));
     assert!(recorded.iter().any(|c| matches!(
         c,
-        ClientCommand::ToggleGroupCallRecord(GroupCallRecordAction::Stop)
+        ClientCommand::ToggleGroupCallRecord {
+            expected_start: Some(1_700_000_100),
+            action: GroupCallRecordAction::Stop,
+            ..
+        }
     )));
     assert!(recorded.iter().any(|c| matches!(
         c,
@@ -231,6 +237,43 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
             action: GroupCallParticipantAction::AllowSelfUnmute,
         }
     )));
+}
+
+#[test]
+fn host_selects_portrait_recording_and_confirms_before_dispatch() {
+    let mut snap = broadcast();
+    let room = snap.group_call.room.as_mut().expect("room");
+    room.schedule_date = None;
+    room.record_start_date = None;
+    room.record_video_active = false;
+    let call = room.call_ref;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    for tag in [
+        "group-call-record-toggle",
+        "group-call-record-video",
+        "group-call-record-portrait",
+    ] {
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    }
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ToggleGroupCallRecord { .. }))
+    );
+    assert!(robot.find_by_tag("group-call-record-confirm").click());
+    assert!(commands.borrow().iter().any(
+        |cmd| matches!(cmd, ClientCommand::ToggleGroupCallRecord {
+        call: selected,
+        expected_start: None,
+        action: GroupCallRecordAction::StartVideo {
+            orientation: crangram_client::VideoOrientation::Portrait, title: None
+        }
+    } if *selected == call)
+    ));
 }
 
 #[test]
