@@ -35,15 +35,7 @@ pub(super) fn toggle_tags(c: &mut TelegramClient, visibility: crate::FolderTagVi
         return;
     }
     let request = functions::messages::ToggleDialogFilterTags { enabled };
-    match super::tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &request,
-        PendingRpc::ToggleDialogFilterTags(visibility),
-    ) {
-        Ok(_) => begin(c),
-        Err(reason) => set_error(c, reason),
-    }
+    start_write(c, &request, PendingRpc::ToggleDialogFilterTags(visibility));
 }
 
 pub(super) fn on_tags_toggled(
@@ -121,6 +113,35 @@ pub(super) fn reorder_pins(c: &mut TelegramClient, id: i32, order: Vec<ChatId>) 
     }
     if changed {
         handle_save_folder(c, rule);
+    }
+}
+
+pub(super) fn edit_folder(c: &mut TelegramClient, original: &FolderRule, rule: FolderRule) {
+    if c.folder_editor.busy {
+        return;
+    }
+    if original.id != rule.id
+        || !c.dialog_filters.iter().any(|filter| {
+            filter.id() == rule.id && &FolderRule::from_dialog_filter_rule(filter) == original
+        })
+    {
+        set_error(
+            c,
+            "This folder changed on another device. Review the latest version before saving.",
+        );
+        return;
+    }
+    handle_save_folder(c, rule);
+}
+
+fn start_write(
+    c: &mut TelegramClient,
+    request: &impl crangram_tl::TlFunction,
+    pending: PendingRpc,
+) {
+    match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, request, pending) {
+        Ok(_) => begin(c),
+        Err(reason) => set_error(c, reason),
     }
 }
 
@@ -208,13 +229,12 @@ pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
             return;
         }
     };
-    begin(c);
-
     let req = functions::messages::UpdateDialogFilter {
         id,
         filter: Some(tl_filter),
     };
-    c.send_rpc_tracked(
+    start_write(
+        c,
         &req,
         PendingRpc::UpdateDialogFilter {
             id,
@@ -235,10 +255,8 @@ pub(crate) fn handle_delete_folder(c: &mut TelegramClient, id: i32) {
         set_error(c, "Reconnect before deleting a chat folder");
         return;
     }
-    begin(c);
-
     let req = functions::messages::UpdateDialogFilter { id, filter: None };
-    c.send_rpc_tracked(&req, PendingRpc::UpdateDialogFilter { id, saved: None });
+    start_write(c, &req, PendingRpc::UpdateDialogFilter { id, saved: None });
 }
 
 pub(crate) fn handle_reorder_folders(c: &mut TelegramClient, requested: Vec<i32>) {
@@ -269,12 +287,10 @@ pub(crate) fn handle_reorder_folders(c: &mut TelegramClient, requested: Vec<i32>
         set_error(c, "Reconnect before reordering chat folders");
         return;
     }
-    begin(c);
-
     let req = functions::messages::UpdateDialogFiltersOrder {
         order: order.clone(),
     };
-    c.send_rpc_tracked(&req, PendingRpc::UpdateDialogFiltersOrder { order });
+    start_write(c, &req, PendingRpc::UpdateDialogFiltersOrder { order });
 }
 
 pub(crate) fn on_folder_updated(
@@ -290,6 +306,7 @@ pub(crate) fn on_folder_updated(
     }
     c.folder_editor.error = None;
     if let Some(rule) = saved {
+        c.folder_editor.confirm(id);
         let title = rule.title.clone();
         upsert_dialog_filter(c, rule.into_dialog_filter_rule());
         c.status_banner = Some(format!("Saved folder \"{title}\""));
@@ -348,23 +365,37 @@ pub(crate) fn on_update_dialog_filter(
     filter: Option<&enums::DialogFilter>,
 ) {
     // A late pin or edit confirmation must not restore a deleted or replaced filter.
-    let previous = c.pending_rpcs.len();
-    c.pending_rpcs.retain(
-        |_, rpc| !matches!(rpc, PendingRpc::UpdateDialogFilter {id: pending, ..} if *pending == id),
-    );
-    if c.pending_rpcs.len() != previous {
+    let incoming = filter.and_then(|f| extract_dialog_filter_rule(f, c.session.user_id));
+    let request = c.pending_rpcs.iter().find_map(|(&key, rpc)| {
+        matches!(rpc, PendingRpc::UpdateDialogFilter { id: pending, .. } if *pending == id)
+            .then_some(key)
+    });
+    if let Some(key) = request
+        && let Some(PendingRpc::UpdateDialogFilter { saved, .. }) = c.pending_rpcs.remove(&key)
+    {
         c.folder_editor.busy = false;
-    }
-    match filter {
-        Some(f) => {
-            remember_filter_peers(c, f);
-            if let Some(rule) = extract_dialog_filter_rule(f, c.session.user_id)
-                && rule.id() >= MIN_CUSTOM_FOLDER_ID
+        match (saved, incoming.as_ref()) {
+            (Some(expected), Some(actual))
+                if expected.as_ref() == &FolderRule::from_dialog_filter_rule(actual) =>
             {
-                upsert_dialog_filter(c, rule);
+                c.folder_editor.confirm(id)
             }
+            (None, None) if filter.is_none() => c.folder_editor.error = None,
+            _ => set_error(
+                c,
+                "Another device changed this folder before Telegram confirmed the edit.",
+            ),
         }
-        None => remove_dialog_filter(c, id),
+    }
+    if let Some(f) = filter {
+        remember_filter_peers(c, f);
+        if let Some(rule) = incoming
+            && rule.id() >= MIN_CUSTOM_FOLDER_ID
+        {
+            upsert_dialog_filter(c, rule);
+        }
+    } else {
+        remove_dialog_filter(c, id);
     }
     sync::recompute_folder_unreads(c);
     c.mark_dirty_slices(DirtySlices::DIALOGS);

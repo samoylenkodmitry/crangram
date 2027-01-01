@@ -70,11 +70,11 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 623 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
-| Partial | 38 | CranGram implements part of the workflow. The row names the remaining check. |
+| Tested | 622 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Partial | 40 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 44 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
-| In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
+| In v0.1.20 | 47 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
@@ -249,7 +249,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Create and remove a folder | Tested | Settings creates, reorders and deletes filters. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
+| Create and remove a folder | Tested | Settings creates, reorders and deletes filters. A failed save keeps the draft open. A conflict lets the user reload the server version or save a regular folder as a new one. The new paths have source checks only. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
 | Edit included and excluded chats | Tested | The editor shows [Telegram’s configured limits](https://core.telegram.org/api/config#dialog_filters_chats_limit_default) for the signed-in plan. Pinned chats count once toward the included list. An over-limit folder can lose peers after a downgrade. Unknown limits defer to Telegram. These changes have source checks only. | [Client](crates/crangram-client/tests/transfers/folders.rs) |
 | Read folder checkbox state | In v0.1.20 | The accessible checkbox change replaces a missing glyph. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Preview a shared folder | Tested | The preview lets a user join selected chats. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
@@ -297,7 +297,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Saved Messages and history
 
 <details>
-<summary>20 checks · S07 S08 M05 M15</summary>
+<summary>21 checks · S07 S08 M05 M15</summary>
 
 [Saved messages](https://core.telegram.org/api/saved-messages) · [Read state](https://core.telegram.org/api/views) · [Pinned messages](https://core.telegram.org/api/pin) · [Updates](https://core.telegram.org/api/updates)
 

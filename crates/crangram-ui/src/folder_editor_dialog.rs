@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    ChatId, DialogSummary, FolderLimits, FolderRule, FolderTagColor, MAX_FOLDER_TITLE_CHARS,
+    ChatId, DialogSummary, FolderLimits, FolderReceipt, FolderRule, FolderTagColor,
+    MAX_FOLDER_TITLE_CHARS,
 };
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
-        ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, key,
-        remember, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier,
+        Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
+        composable, key, remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
@@ -121,7 +122,9 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                 },
                             );
 
-                            if let Some(err) = editor_col.error.clone() {
+                            if let Some(err) = editor_col.error.clone()
+                                && editing.read(Option::is_none)
+                            {
                                 Text(
                                     err,
                                     Modifier::empty().test_tag("folder-manager-error"),
@@ -161,15 +164,14 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                     FolderFormSettings {
                                         busy: editor_col.busy,
                                         colors_enabled: premium && editor_col.tags_enabled,
+                                        saved: editor_col.saved,
+                                        error: editor_col.error.clone(),
                                         limits,
                                         rules: Arc::clone(&rules_col),
                                     },
                                     palette,
-                                    move || editing.set(None),
-                                    move |saved| {
-                                        vm.get().on_save_folder(saved);
-                                        editing.set(None);
-                                    },
+                                    editing,
+                                    move |original, saved| vm.get().on_save_folder(original, saved),
                                 );
                             } else {
                                 if premium {
@@ -574,6 +576,8 @@ fn TagColors(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalette
 #[derive(Clone)]
 struct FolderFormSettings {
     busy: bool,
+    saved: Option<FolderReceipt>,
+    error: Option<String>,
     colors_enabled: bool,
     limits: FolderLimits,
     rules: Arc<[FolderRule]>,
@@ -585,30 +589,76 @@ fn FolderEditorForm(
     dialogs: Arc<[DialogSummary]>,
     settings: FolderFormSettings,
     palette: CrangramPalette,
-    on_cancel: impl Fn() + 'static,
-    on_save: impl Fn(FolderRule) + 'static,
+    editing: cranpose::MutableState<Option<FolderRule>>,
+    on_save: impl Fn(Option<Arc<FolderRule>>, FolderRule) + 'static,
 ) {
     let FolderFormSettings {
         busy,
+        saved,
+        error,
         colors_enabled,
         limits,
         rules,
     } = settings;
     let title_state = remember(|| TextFieldState::new(initial.title.clone())).with(|s| *s);
+    let original = rememberMutableStateOf(|| (initial.id != 0).then(|| Arc::new(initial.clone())));
     let draft = rememberMutableStateOf(move || initial);
+    let submitted = rememberMutableStateOf(|| None::<(Option<FolderReceipt>, FolderRule)>);
     let active_bucket = rememberMutableStateOf(|| PeerBucket::Include);
-    let cancel_cb = std::rc::Rc::new(on_cancel);
+    let attempted = rememberMutableStateOf(|| false);
     let save_cb = std::rc::Rc::new(on_save);
+
+    // Only a confirmed save may dismiss this form. A later keystroke belongs to the next edit.
+    let latest = Arc::clone(&rules);
+    let failed = error.is_some();
+    LaunchedEffect((saved, busy, failed), async move |_| {
+        if busy {
+            return;
+        }
+        let Some((before, sent)) = submitted.get_non_reactive() else {
+            return;
+        };
+        if failed {
+            submitted.set(None);
+            return;
+        }
+        let Some(receipt) =
+            saved.filter(|r| Some(*r) != before && (sent.id == 0 || sent.id == r.id))
+        else {
+            return;
+        };
+        let Some(confirmed) = latest.iter().find(|r| r.id == receipt.id) else {
+            return;
+        };
+        submitted.set(None);
+        let mut now = draft.get_non_reactive();
+        now.title = title_state.text();
+        now.normalize();
+        if now == sent {
+            editing.set(None);
+        } else {
+            attempted.set(false);
+            editing.set(Some(confirmed.clone()));
+            original.set(Some(Arc::new(confirmed.clone())));
+            draft.update(|rule| rule.id = receipt.id);
+        }
+    });
 
     let current = draft.get();
     let title_text = title_state.text();
     let trimmed_len = title_text.trim().chars().count();
     let title_valid = trimmed_len > 0 && trimmed_len <= MAX_FOLDER_TITLE_CHARS;
     let previous = rules.iter().find(|r| r.id == current.id);
+    let stale = original.read(|base| base.as_deref() != previous);
     let issue = if current.id == 0 && !limits.can_create(rules.len()) {
         Some("The account has reached its chat folder limit.".to_owned())
     } else if current.id != 0 && previous.is_none() {
         Some("This folder was deleted on another device.".to_owned())
+    } else if stale {
+        Some(
+            "Another device changed this folder. Review the latest version before saving."
+                .to_owned(),
+        )
     } else {
         limits.violation(&current, previous)
     };
@@ -860,6 +910,49 @@ fn FolderEditorForm(
         }
     }
 
+    if let Some(message) = error.filter(|_| !stale && attempted.get()) {
+        Text(
+            message,
+            Modifier::empty().test_tag("folder-save-error"),
+            text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+        );
+    }
+    if stale {
+        if let Some(remote) = previous {
+            let remote = Arc::new(remote.clone());
+            PillButtonEnabled(
+                "Load latest version".into(),
+                palette.surface,
+                palette.accent_text,
+                !busy,
+                Modifier::empty().test_tag("folder-reload"),
+                move || {
+                    submitted.set(None);
+                    attempted.set(false);
+                    title_state.set_text(&remote.title);
+                    draft.set(remote.as_ref().clone());
+                    original.set(Some(Arc::clone(&remote)));
+                },
+            );
+        }
+        if !current.is_chatlist && limits.can_create(rules.len()) {
+            PillButtonEnabled(
+                "Keep as new folder".into(),
+                palette.surface,
+                palette.accent_text,
+                !busy,
+                Modifier::empty().test_tag("folder-save-copy"),
+                move || {
+                    submitted.set(None);
+                    original.set(None);
+                    attempted.set(false);
+                    draft.update(FolderRule::make_copy);
+                    editing.set(Some(draft.get_non_reactive()));
+                },
+            );
+        }
+    }
+
     if !title_valid || !current.has_inclusion() {
         let hint = if !title_valid {
             format!("Enter a folder name (1–{MAX_FOLDER_TITLE_CHARS} characters).")
@@ -877,7 +970,6 @@ fn FolderEditorForm(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            let cancel_btn = std::rc::Rc::clone(&cancel_cb);
             let save_btn = std::rc::Rc::clone(&save_cb);
             let title_save = title_state;
             PillButton(
@@ -887,7 +979,7 @@ fn FolderEditorForm(
                 Modifier::empty()
                     .weight(1.0)
                     .test_tag("folder-editor-cancel"),
-                move || cancel_btn(),
+                move || editing.set(None),
             );
             PillButtonEnabled(
                 "Save folder".to_owned(),
@@ -899,7 +991,9 @@ fn FolderEditorForm(
                     let mut final_rule = draft.get_non_reactive();
                     final_rule.title = title_save.text();
                     final_rule.normalize();
-                    save_btn(final_rule);
+                    attempted.set(true);
+                    submitted.set(Some((saved, final_rule.clone())));
+                    save_btn(original.get_non_reactive(), final_rule);
                 },
             );
         },

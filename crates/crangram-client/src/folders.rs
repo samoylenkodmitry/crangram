@@ -251,6 +251,19 @@ impl FolderRule {
         }
     }
 
+    /// Copies a regular filter into a new draft without carrying server-owned metadata.
+    pub fn make_copy(&mut self) {
+        if self.is_chatlist {
+            return;
+        }
+        self.id = 0;
+        let icon = self.appearance.icon.take();
+        self.appearance = FolderAppearance {
+            icon,
+            ..FolderAppearance::default()
+        };
+    }
+
     /// Returns `true` when at least one chat category or explicit peer is included.
     #[must_use]
     pub fn has_inclusion(&self) -> bool {
@@ -434,9 +447,19 @@ impl FolderLimits {
     }
 }
 
+/// A successful folder write. Repeated writes of the same folder have distinct receipts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FolderReceipt {
+    /// Folder ID allocated or updated by Telegram.
+    pub id: i32,
+    sequence: u64,
+}
+
 /// Async status of folder create/edit/delete/reorder requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderEditorState {
+    /// Last confirmed save in this account. Errors and unrelated refreshes never advance it.
+    pub saved: Option<FolderReceipt>,
     /// Quotas for the signed-in user. Unknown values defer to Telegram.
     pub limits: FolderLimits,
     /// Number of custom filters before Telegram's All Chats tab. Archive is local.
@@ -447,6 +470,14 @@ pub struct FolderEditorState {
     pub busy: bool,
     /// Latest validation or Telegram RPC error message.
     pub error: Option<String>,
+}
+
+impl FolderEditorState {
+    pub(crate) fn confirm(&mut self, id: i32) {
+        let sequence = self.saved.map_or(1, |r| r.sequence.wrapping_add(1));
+        self.saved = Some(FolderReceipt { id, sequence });
+        self.error = None;
+    }
 }
 
 fn resolve_peer_list(

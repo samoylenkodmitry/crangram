@@ -294,7 +294,7 @@ mod fact_check;
 pub use fact_check::MessageFactCheck;
 mod folders;
 pub use folders::{
-    FolderAppearance, FolderEditorState, FolderLimits, FolderRule, FolderTagColor,
+    FolderAppearance, FolderEditorState, FolderLimits, FolderReceipt, FolderRule, FolderTagColor,
     FolderTagVisibility, MAX_FOLDER_TITLE_CHARS,
 };
 pub mod forum;

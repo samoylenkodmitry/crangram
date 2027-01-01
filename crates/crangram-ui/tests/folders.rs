@@ -256,9 +256,14 @@ fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
         let log = Rc::clone(&commands);
         let mut snapshot = labeled_folders(premium, enabled);
         snapshot.folder_editor.limits.folders = Some(if premium { 7 } else { 3 });
-        let mut robot = render(snapshot, move |cmd| {
+        let updates = coroflow::MutableStateFlow::new(snapshot.clone());
+        let observer = crangram_ui::PreviewCommands::new(move |cmd| {
             log.borrow_mut().push(cmd);
-        });
+        })
+        .with_snapshots(updates.as_state_flow());
+        let time = Rc::new(coroflow::TestScheduler::new());
+        let mut robot = support::render_commands(snapshot, observer, Some(Rc::clone(&time)));
+        time.advance_until_idle();
         support::open_settings(&mut robot);
         robot.wait_for_motion();
         scroll_to(&mut robot, "settings-folders", 600.0);
@@ -335,8 +340,39 @@ fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
         assert!(robot.find_by_tag("folder-editor-save").click());
         robot.wait_for_motion();
         assert!(commands.borrow().iter().any(|cmd| matches!(
-            cmd, ClientCommand::SaveFolder(rule)
-                if rule.id == 2 && rule.appearance.tag() == Some(FolderTagColor::Blue)
+            cmd, ClientCommand::EditFolder { original, rule }
+                if original.id == 2 && original.appearance.tag() == Some(FolderTagColor::Red)
+                    && rule.id == 2 && rule.appearance.tag() == Some(FolderTagColor::Blue)
         )));
+        let mut next = updates.value();
+        next.folder_editor.error = Some("Telegram rejected the folder update".into());
+        updates.set(next);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        robot.find_by_tag("folder-save-error").assert_exists();
+        assert_checkbox(
+            &mut robot,
+            "folder-color-Blue",
+            Check {
+                checked: true,
+                enabled: true,
+            },
+        );
+        let mut next = updates.value();
+        next.folder_rules[0].title = "Remote".into();
+        updates.set(next);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        scroll_to(&mut robot, "folder-reload", 680.);
+        assert!(robot.find_by_tag("folder-reload").click());
+        robot.wait_for_motion();
+        assert_checkbox(
+            &mut robot,
+            "folder-color-Red",
+            Check {
+                checked: true,
+                enabled: true,
+            },
+        );
     }
 }

@@ -329,8 +329,15 @@ impl SettingsViewModel {
             }));
     }
 
-    pub(crate) fn on_save_folder(&self, rule: crangram_client::FolderRule) {
-        self.telegram.dispatch(ClientCommand::SaveFolder(rule));
+    pub(crate) fn on_save_folder(
+        &self,
+        original: Option<Arc<crangram_client::FolderRule>>,
+        rule: crangram_client::FolderRule,
+    ) {
+        self.telegram.dispatch(match original {
+            Some(original) => ClientCommand::EditFolder { original, rule },
+            None => ClientCommand::SaveFolder(rule),
+        });
     }
 
     pub(crate) fn on_delete_folder(&self, id: i32) {
