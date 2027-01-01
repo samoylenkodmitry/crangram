@@ -2,7 +2,7 @@
 mod reactions;
 
 use crangram_client::{
-    ConferenceChat, ConferenceMessage, SendDeliveryMode, TextStyleKind,
+    ConferenceChat, ConferenceMessage, ConferenceVerification, SendDeliveryMode, TextStyleKind,
     rich_text::{ComposeSyntax, preview_text},
 };
 use cranpose::{
@@ -64,6 +64,15 @@ pub(super) fn ConferencePanel(
             Modifier::empty(),
             text_style(13.0, FontWeight::BOLD, palette.accent_text),
         );
+        if chat.refresh_delayed {
+            Text(
+                "Conference updates are delayed. CranGram will retry automatically.",
+                Modifier::empty()
+                    .test_tag("conference-refresh-delayed")
+                    .live_region(cranpose::LiveRegionMode::Polite),
+                text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+            );
+        }
         if let Some(symbols) = chat.emojis {
             crate::call_verification::VerificationCard(
                 symbols,
@@ -75,10 +84,15 @@ pub(super) fn ConferencePanel(
                 palette.text_primary,
             );
         } else {
-            let status = if chat.verifying {
-                "Waiting for participants to confirm their keys…"
-            } else {
-                "Catching up on conference updates…"
+            let status = match chat.verification {
+                Some(ConferenceVerification::Commitments(count)) => {
+                    format!("Checking keys · {count} of {} responses", chat.participants)
+                }
+                Some(ConferenceVerification::Confirmations(count)) => format!(
+                    "Confirming keys · {count} of {} responses",
+                    chat.participants
+                ),
+                None => "Catching up on conference updates…".to_owned(),
             };
             Text(
                 status,

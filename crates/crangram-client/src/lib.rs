@@ -149,6 +149,7 @@ pub use call_history::{
     PendingCallFeedback,
 };
 mod group_calls;
+pub use crangram_voip::conference::VerificationProgress as ConferenceVerification;
 pub use group_calls::{
     ActiveGroupCall, BroadcastIntent, BroadcastPart, BroadcastPlayback, BroadcastQuality,
     BroadcastRetry, BroadcastSource, BroadcastTile, BroadcastVideo, ConferenceCamera,

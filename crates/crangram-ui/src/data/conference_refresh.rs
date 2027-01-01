@@ -15,7 +15,11 @@ pub(super) fn start(repo: TelegramRepository, scope: &MainScope) {
         .group_call()
         .map(|state| {
             state.joined_conference().map(|chat| {
-                let interval = if chat.verifying { VERIFYING } else { JOINED };
+                let interval = if chat.verification.is_some() {
+                    VERIFYING
+                } else {
+                    JOINED
+                };
                 (chat.call_ref, chat.visit, interval)
             })
         })

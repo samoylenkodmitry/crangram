@@ -596,8 +596,10 @@ impl std::fmt::Debug for ConferenceMessage {
 pub struct ConferenceChat {
     /// Call whose membership Telegram confirmed for this visit.
     pub call_ref: GroupCallRef,
-    /// A new membership has started a round of verification.
-    pub verifying: bool,
+    /// Current verification phase and participant response count, if pending.
+    pub verification: Option<crate::ConferenceVerification>,
+    /// A scheduled refresh has yet to recover from a temporary server error.
+    pub refresh_delayed: bool,
     /// Identifies the visit across asynchronous refresh and send actions.
     pub visit: u64,
     /// Number of identities in the signed membership.

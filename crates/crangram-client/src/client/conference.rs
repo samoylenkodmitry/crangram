@@ -53,11 +53,18 @@ struct Joining {
     offer: GroupCallOffer,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshStatus {
+    Current,
+    Delayed,
+}
+
 struct Active {
     crypto: Conference,
     offsets: [i32; 2],
     reading: Option<usize>,
     required_offsets: [i32; 2],
+    refresh: [RefreshStatus; 2],
     delivered: BTreeSet<(i64, i64)>,
     retry: Option<(i32, Vec<u8>)>,
 }
@@ -70,7 +77,7 @@ pub(crate) struct Request {
 enum Operation {
     Latest,
     Join,
-    Page(usize),
+    Page { chain: usize, offset: i32 },
     Publish { height: i32, block: Vec<u8> },
     Send(ConferenceMessage, messages::Origin),
     Leave,
@@ -225,7 +232,8 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
     let emojis = crypto.fingerprint();
     c.group_call.conference = Some(ConferenceChat {
         call_ref: visit.call,
-        verifying: emojis.is_none(),
+        verification: crypto.verification_progress(),
+        refresh_delayed: false,
         visit: visit.id,
         participants: crypto.participants(),
         emojis,
@@ -239,6 +247,7 @@ fn joined(c: &mut TelegramClient, updates: &enums::Updates) -> Result<(), String
         offsets,
         reading: None,
         required_offsets: offsets,
+        refresh: [RefreshStatus::Current; 2],
         delivered: BTreeSet::new(),
         retry: None,
     });
@@ -291,20 +300,20 @@ pub(super) fn response(c: &mut TelegramClient, req: Request, body: &[u8], now_ms
     }
     // Joining messages are already authenticated above. Once joined the common
     // update path ignores their earlier offsets and delivers the rest in order.
-    let page = if let Operation::Page(chain) = req.operation {
-        let full = updates::full_page(c, chain, &reply);
+    let page = if let Operation::Page { chain, offset } = req.operation {
+        let status = updates::page_status(c, chain, offset, &reply);
         c.conference
             .as_mut()
             .and_then(|v| v.active.as_mut())
             .map(|active| {
                 active.reading = Some(chain);
-                (chain, active.offsets[chain], full)
+                (chain, offset, status)
             })
     } else {
         None
     };
     sync::process_updates(c, reply, now_ms);
-    if let Some((chain, before, full)) = page
+    if let Some((chain, requested, status)) = page
         && let Some(active) = c
             .conference
             .as_mut()
@@ -312,8 +321,17 @@ pub(super) fn response(c: &mut TelegramClient, req: Request, body: &[u8], now_ms
             .and_then(|v| v.active.as_mut())
     {
         active.reading = None;
-        if full && active.offsets[chain] > before {
-            updates::fetch(c, chain);
+        match status {
+            updates::PageStatus::Complete
+                if active.offsets[chain] == active.required_offsets[chain] =>
+            {
+                updates::record_refresh(c, chain, RefreshStatus::Current);
+            }
+            // A live update can advance the cursor while the page is in flight.
+            updates::PageStatus::More if active.offsets[chain] > requested => {
+                updates::fetch(c, chain);
+            }
+            _ => {}
         }
     }
 }
@@ -383,7 +401,7 @@ pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInf
         && visit.active.is_some()
         && matches!(
             req.operation,
-            Operation::Page(_) | Operation::Publish { .. }
+            Operation::Page { .. } | Operation::Publish { .. }
         )
     {
         let interrupted = match req.operation {
@@ -404,7 +422,9 @@ pub(super) fn rejected(c: &mut TelegramClient, req: Request, error: &RpcErrorInf
         }
         Operation::Publish { height, .. }
             if visit.active.as_ref().and_then(|a| a.crypto.height()) != Some(height) => {}
-        Operation::Page(_) if error.code >= 500 => set_error(c, &format_rpc_error(error)),
+        Operation::Page { chain, .. } if error.code >= 500 => {
+            updates::record_refresh(c, chain, RefreshStatus::Delayed)
+        }
         _ => abort(c, &format_rpc_error(error)),
     }
 }

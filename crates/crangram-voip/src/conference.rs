@@ -7,3 +7,4 @@ mod session;
 mod verification;
 
 pub use session::{Conference, ConferenceError, Entropy};
+pub use verification::VerificationProgress;

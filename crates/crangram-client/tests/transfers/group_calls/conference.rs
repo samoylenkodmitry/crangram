@@ -131,6 +131,68 @@ fn server(data: &[u8]) -> Reply {
 }
 
 #[test]
+fn a_failed_membership_refresh_recovers_without_rejoining_or_leaving_a_banner() {
+    let mut first = true;
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = phone::GetGroupCallChainBlocks::from_bytes(data)
+            && req.offset >= 0
+        {
+            assert_eq!(req.limit, 50);
+            match req.sub_chain_id {
+                0 => {
+                    assert_eq!(req.offset, 1);
+                    if std::mem::take(&mut first) {
+                        return Reply::Error(500, "INTERNAL".into());
+                    }
+                }
+                1 => assert_eq!(req.offset, 0),
+                _ => panic!("unexpected chain"),
+            }
+            return updates(vec![enums::Update::GroupCallChainBlocks(Box::new(
+                types::UpdateGroupCallChainBlocks {
+                    call: req.call,
+                    sub_chain_id: req.sub_chain_id,
+                    next_offset: req.offset,
+                    blocks: vec![],
+                },
+            ))]);
+        }
+        server(data)
+    });
+    app.client.dispatch(ClientCommand::CreateConferenceCall);
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
+    app.client.dispatch(ClientCommand::JoinConferenceChat);
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.joined_conference().is_some()));
+    let chat = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .joined_conference()
+        .expect("joined");
+    let visit = chat.visit;
+    assert_eq!(
+        chat.verification,
+        Some(crangram_client::ConferenceVerification::Commitments(0))
+    );
+    app.client.dispatch(ClientCommand::RefreshConference(visit));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .joined_conference()
+            .is_some_and(|chat| chat.refresh_delayed)
+    }));
+    assert!(app.client.snapshot_ref().group_call.error.is_none());
+    app.client.dispatch(ClientCommand::RefreshConference(visit));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .joined_conference()
+            .is_some_and(|chat| chat.visit == visit && !chat.refresh_delayed)
+    }));
+    assert!(app.client.snapshot_ref().group_call.error.is_none());
+}
+
+#[test]
 fn rejected_mute_rejoins_audio_without_reopening_capture_or_accepting_old_refreshes() {
     let mut app = SignedIn::new(server);
     set_platform_sockets(Arc::new(RoomSockets(sockets())));
