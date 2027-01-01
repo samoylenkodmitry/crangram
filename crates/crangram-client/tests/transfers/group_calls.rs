@@ -740,7 +740,14 @@ fn live_bytes(offset: i32) -> Reply {
     )
 }
 
-fn viewer(mut segment: impl FnMut(i64) -> Reply + Send + 'static) -> SignedIn {
+fn viewer(segment: impl FnMut(i64) -> Reply + Send + 'static) -> SignedIn {
+    viewer_with_clock(|| 120_721, segment)
+}
+
+fn viewer_with_clock(
+    edge: impl Fn() -> i64 + Send + 'static,
+    mut segment: impl FnMut(i64) -> Reply + Send + 'static,
+) -> SignedIn {
     let mut app = SignedIn::new(move |data| {
         if GetGroupCall::from_bytes(data).is_ok() {
             return broadcast_at(Some(2));
@@ -751,7 +758,7 @@ fn viewer(mut segment: impl FnMut(i64) -> Reply + Send + 'static) -> SignedIn {
                     channels: vec![types::GroupCallStreamChannel {
                         channel: 1,
                         scale: 4,
-                        last_timestamp_ms: 120_721,
+                        last_timestamp_ms: edge(),
                     }],
                 }
                 .to_bytes(),
@@ -860,6 +867,81 @@ fn combined_stream_buffers_only_one_part_ahead_and_restarts_on_seek() {
     app.client.tick();
     assert!(app.client.snapshot_ref().group_call.broadcast.is_none());
     assert_eq!(&*lock(&times), &[118_000, 119_000, 120_000, 63_000, 64_000]);
+}
+
+#[test]
+fn a_paused_replay_reloads_the_live_clock_and_rejects_the_old_players_resume() {
+    use crangram_client::BroadcastIntent;
+    let edge = Arc::new(Mutex::new(120_721));
+    let server = Arc::clone(&edge);
+    let mut app = viewer_with_clock(move || *lock(&server), |_| live_bytes(0));
+    let buffered_at = |client: &crangram_client::TelegramClient, timestamp| {
+        client
+            .snapshot_ref()
+            .group_call
+            .broadcast
+            .as_ref()
+            .is_some_and(|p| {
+                p.next.is_some()
+                    && p.current
+                        .as_ref()
+                        .is_some_and(|part| part.at_ms == timestamp)
+            })
+    };
+    assert!(app.tick_until(|c| buffered_at(c, 118_000)));
+    let original = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .broadcast
+        .as_ref()
+        .expect("live")
+        .generation;
+    app.client.dispatch(ClientCommand::SetBroadcastIntent {
+        generation: original,
+        intent: BroadcastIntent::Pause,
+    });
+    app.client
+        .dispatch(ClientCommand::SeekGroupCallReplay(Some(62_500)));
+    assert!(app.tick_until(|c| buffered_at(c, 62_000)));
+    let replay = app
+        .client
+        .snapshot_ref()
+        .group_call
+        .broadcast
+        .as_ref()
+        .expect("replay");
+    assert_eq!(replay.intent, BroadcastIntent::Pause);
+    let previous = replay.generation;
+    assert_ne!(previous, original);
+
+    *lock(&edge) = 375_999;
+    app.client
+        .dispatch(ClientCommand::SeekGroupCallReplay(None));
+    assert!(app.tick_until(|c| buffered_at(c, 373_000)));
+    app.client.dispatch(ClientCommand::SetBroadcastIntent {
+        generation: previous,
+        intent: BroadcastIntent::Play,
+    });
+    app.client.tick();
+    let state = &app.client.snapshot_ref().group_call;
+    let current = state.broadcast.as_ref().expect("fresh live edge");
+    assert_eq!(current.intent, BroadcastIntent::Pause);
+    assert_eq!(
+        state.room.as_ref().expect("room").live_edge_ms(),
+        Some(375_999)
+    );
+    app.client.dispatch(ClientCommand::SetBroadcastIntent {
+        generation: current.generation,
+        intent: BroadcastIntent::Play,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .broadcast
+            .as_ref()
+            .is_some_and(|p| p.intent == BroadcastIntent::Play)
+    }));
 }
 
 #[test]

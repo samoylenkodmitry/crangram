@@ -413,6 +413,7 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
     );
     snap.group_call.broadcast = Some(crangram_client::BroadcastPlayback {
         generation: 56,
+        intent: crangram_client::BroadcastIntent::Play,
         source: crangram_client::BroadcastSource::Auto,
         retry: None,
         current: None,
@@ -425,6 +426,15 @@ fn watch_controls_require_a_joined_stream_and_stop_only_the_active_visit() {
         .find_by_tag("group-call-playback-status")
         .assert_exists();
     assert!(!robot.find_by_tag("group-call-refresh").exists());
+    assert!(robot.find_by_tag("group-call-playback-toggle").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetBroadcastIntent {
+            generation: 56,
+            intent: crangram_client::BroadcastIntent::Pause
+        }
+    )));
     assert!(robot.find_by_tag("group-call-stop").click());
     robot.wait_for_motion();
     assert!(
@@ -443,6 +453,7 @@ fn a_pending_broadcast_part_retries_once_after_the_protocol_delay() {
     snap.group_call.room.as_mut().expect("room").schedule_date = None;
     snap.group_call.broadcast = Some(BroadcastPlayback {
         generation: 10,
+        intent: crangram_client::BroadcastIntent::Play,
         source: crangram_client::BroadcastSource::Auto,
         current: None,
         next: None,

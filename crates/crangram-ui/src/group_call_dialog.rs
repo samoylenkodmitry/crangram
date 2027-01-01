@@ -848,7 +848,9 @@ fn ActiveRoomBody(
                         );
                     },
                 );
-                if let Some(end) = edge {
+                if let Some(end) = edge
+                    && !stream_channels_loading
+                {
                     let current = replay.unwrap_or(end);
                     let step = std::time::Duration::from_secs(30);
                     let millis = i64::try_from(step.as_millis()).unwrap_or(i64::MAX);
@@ -868,8 +870,8 @@ fn ActiveRoomBody(
                                 Modifier::empty().test_tag("group-call-replay-back"),
                                 move || vm.get().on_seek_replay(Some(back)),
                             );
-                            if replay.is_some() {
-                                if forward < end {
+                            if replay.is_some() || watching {
+                                if replay.is_some() && forward < end {
                                     PillButton(
                                         format!("Forward {}s", step.as_secs()),
                                         palette.surface_elevated,

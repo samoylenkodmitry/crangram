@@ -207,6 +207,16 @@ impl GroupCallViewModel {
     }
 
     #[cfg(feature = "video")]
+    pub(crate) fn on_broadcast_intent(
+        &self,
+        generation: u64,
+        intent: crangram_client::BroadcastIntent,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetBroadcastIntent { generation, intent });
+    }
+
+    #[cfg(feature = "video")]
     pub(crate) fn on_broadcast_source(
         &self,
         generation: u64,

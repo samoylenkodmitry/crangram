@@ -1,8 +1,8 @@
 //! Live room playback. The player owns the media clock and signals each transition.
 
 use crangram_client::{
-    ActiveGroupCall, BroadcastPart, BroadcastPlayback, BroadcastSource, BroadcastTile,
-    BroadcastVideo, GroupCallMediaMode,
+    ActiveGroupCall, BroadcastIntent, BroadcastPart, BroadcastPlayback, BroadcastSource,
+    BroadcastTile, BroadcastVideo, GroupCallMediaMode,
 };
 use cranpose::{
     DisposableEffect, LaunchedEffect, PlayerDisplayMode,
@@ -411,6 +411,8 @@ fn StreamFrame(
     palette: CrangramPalette,
 ) {
     let player = rememberPlayer();
+    let generation = playback.generation;
+    let intent = playback.intent;
     let installed = rememberMutableStateOf(|| None::<u64>);
     let queued = rememberMutableStateOf(|| None::<u64>);
     let events = rememberPlayerEvents(&player);
@@ -418,6 +420,24 @@ fn StreamFrame(
     CollectEvents(events, player.id(), move |event| {
         let Some(id) = installed.get() else { return };
         match event {
+            PlayerEvent::PlayWhenReadyChanged(ready) => {
+                // Clearing a finished playlist is not a user pause.
+                if playlist.media_item_count() != 0
+                    && playlist.play_when_ready() == ready
+                    && matches!(
+                        playlist.playback_state(),
+                        PlayerState::Ready | PlayerState::Buffering
+                    )
+                {
+                    let next = if ready {
+                        BroadcastIntent::Play
+                    } else {
+                        BroadcastIntent::Pause
+                    };
+                    vm.get().on_broadcast_intent(generation, next);
+                }
+                return;
+            }
             PlayerEvent::MediaItemTransition { index: 1 } => {
                 let Some(next) = queued.get() else { return };
                 playlist.remove_media_item(0);
@@ -436,13 +456,17 @@ fn StreamFrame(
     });
     let failed = rememberPlayerError(&player).read(Option::is_some);
     let playing = rememberIsPlaying(&player).value();
-    let paused = rememberMutableStateOf(|| false);
     cranpose::KeepScreenOn(playing && !failed);
     let tracks = rememberTracksState(&player);
-    if let Some(part) = &playback.current
-        && !window.active()
-    {
-        if window.is_supported && (part.video.is_some() || part.mime.starts_with("video/")) {
+    if !window.active() {
+        if window.is_supported
+            && playback.current.as_ref().is_some_and(|part| {
+                part.video.is_some()
+                    || part.companion.is_some()
+                    || part.grid.iter().any(|tile| tile.video.is_some())
+                    || part.mime.starts_with("video/")
+            })
+        {
             PillButton(
                 "Picture in picture".into(),
                 palette.surface_elevated,
@@ -477,7 +501,7 @@ fn StreamFrame(
         PillButton(
             if failed {
                 "Retry playback"
-            } else if playing {
+            } else if intent == BroadcastIntent::Play {
                 "Pause"
             } else {
                 "Play"
@@ -487,13 +511,14 @@ fn StreamFrame(
             palette.accent_text,
             Modifier::empty().test_tag("group-call-playback-toggle"),
             move || {
-                paused.set(playing);
-                if playing {
-                    control.pause();
+                let choice = if failed || intent == BroadcastIntent::Pause {
+                    BroadcastIntent::Play
                 } else {
-                    if failed {
-                        control.prepare();
-                    }
+                    BroadcastIntent::Pause
+                };
+                vm.get().on_broadcast_intent(generation, choice);
+                if failed {
+                    control.prepare();
                     control.play();
                 }
             },
@@ -554,7 +579,7 @@ fn StreamFrame(
         }
         let next = playback.next;
         LaunchedEffect(
-            (current.id, next.as_ref().map(|part| part.id)),
+            (current.id, next.as_ref().map(|part| part.id), intent),
             async move |_| {
                 let start = installed.get() != Some(current.id);
                 if start {
@@ -571,9 +596,11 @@ fn StreamFrame(
                 }
                 if start {
                     player.prepare();
-                    if !paused.get_non_reactive() {
-                        player.play();
-                    }
+                }
+                match intent {
+                    BroadcastIntent::Play if !player.play_when_ready() && !failed => player.play(),
+                    BroadcastIntent::Pause if player.play_when_ready() => player.pause(),
+                    _ => {}
                 }
             },
         );

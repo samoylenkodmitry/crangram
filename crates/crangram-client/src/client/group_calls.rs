@@ -1136,17 +1136,15 @@ pub(crate) fn handle_seek_replay(c: &mut TelegramClient, timestamp_ms: Option<i6
     };
     if room.live_edge_ms().is_none()
         || !c.group_call.open
+        || c.group_call.loading
+        || c.group_call.stream_channels_loading
         || c.group_call.busy
         || timestamp_ms.is_some_and(|at| at < 0)
     {
         return;
     }
     room.replay_timestamp_ms = room.replay_position(timestamp_ms);
-    let call = room.call_ref;
-    if c.group_call.broadcast.is_some() {
-        super::broadcast::cancel(c);
-        super::broadcast::play(c, call);
-    }
+    super::broadcast::seek(c);
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
@@ -1204,7 +1202,7 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
                 apply_tl_call_to_room(room, gc);
                 if previous != room.stream_dc_id {
                     room.stream_channels.clear();
-                    room.replay_timestamp_ms = None;
+                    // Channel discovery checks the selected timestamp against the new edge.
                     super::broadcast::route_changed(c);
                 }
             } else if c.group_call.open
