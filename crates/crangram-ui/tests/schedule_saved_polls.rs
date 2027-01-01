@@ -601,8 +601,9 @@ struct SequenceMediaPicker {
 impl FilePicker for SequenceMediaPicker {
     fn pick_file(
         &self,
-        _options: FilePickerOptions,
+        options: FilePickerOptions,
     ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+        assert!(options.mime_types().iter().any(|mime| mime == "video/mp4"));
         let idx = self.next.fetch_add(1, Ordering::Relaxed);
         let entry = self.files.get(idx).cloned();
         Box::pin(async move {
@@ -632,8 +633,9 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     set_platform_file_picker(Rc::new(SequenceMediaPicker {
         files: vec![
+            ("empty.png", "image/png", Vec::new()),
             ("question.png", "image/png", vec![0x89, b'P', b'N', b'G']),
-            ("choice0.mp4", "video/mp4", vec![0, 0, 0, 1]),
+            ("choice0.mp4", "application/octet-stream", vec![0, 0, 0, 1]),
             ("explain.jpg", "image/jpeg", vec![0xFF, 0xD8, 0xFF, 0xD9]),
         ],
         next: AtomicUsize::new(0),
@@ -641,7 +643,17 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
 
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
-    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    let first_try = std::cell::Cell::new(true);
+    let preview = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_feedback(move |cmd| {
+            use crangram_client::client::DispatchFeedback;
+            if matches!(cmd, ClientCommand::CreatePoll(_)) && first_try.replace(false) {
+                DispatchFeedback::KeepDraft
+            } else {
+                DispatchFeedback::Handled
+            }
+        });
+    let mut robot = support::render_commands(conversation(), preview, None);
     robot.set_viewport(600, 960);
     robot.wait_for_motion();
 
@@ -655,6 +667,11 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
     robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-attach-question-media").click());
     robot.wait_for_motion();
+    robot.find_by_tag("poll-attachment-status").assert_exists();
+    assert!(!robot.find_by_tag("poll-question-media-chip").exists());
+    assert!(robot.find_by_tag("poll-attach-question-media").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("poll-attachment-status").exists());
     robot
         .find_by_tag("poll-question-media-chip")
         .assert_exists();
@@ -684,13 +701,19 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
 
     assert!(robot.find_by_tag("poll-create-submit").click());
     robot.wait_for_motion();
+    robot
+        .find_by_tag("poll-question-media-chip")
+        .assert_exists();
+    assert!(robot.find_by_tag("poll-create-submit").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("poll-question-media-chip").exists());
     clear_platform_file_picker();
 
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
         ClientCommand::CreatePoll(draft)
             if draft.question_media.as_ref().is_some_and(|m| m.file_name == "question.png")
-                && draft.option_media.first().and_then(Option::as_ref).is_some_and(|m| m.file_name == "choice0.mp4")
+                && draft.option_media.first().and_then(Option::as_ref).is_some_and(|m| m.file_name == "choice0.mp4" && m.mime_type == "video/mp4")
                 && draft.solution_media.as_ref().is_some_and(|m| m.file_name == "explain.jpg")
     )));
     drop(robot);

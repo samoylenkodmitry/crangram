@@ -3516,7 +3516,7 @@ impl TelegramClient {
                 message_id,
                 options,
             } => messaging::handle_vote_poll(self, chat, message_id, options),
-            ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, *draft),
+            ClientCommand::CreatePoll(draft) => return polls::handle_create_poll(self, *draft),
             ClientCommand::ClosePoll { chat, message_id } => {
                 polls::handle_close_poll(self, chat, message_id);
             }
@@ -4740,6 +4740,9 @@ impl TelegramClient {
                 stickers_gifs::handle_move_sticker_set(self, set_id, direction);
             }
             ClientCommand::CreateStickerPack(draft) => {
+                if !self.app_lock.admits_content() {
+                    return DispatchFeedback::KeepDraft;
+                }
                 stickers_gifs::handle_create_sticker_pack(self, draft);
             }
             ClientCommand::SaveGif {
@@ -8126,9 +8129,14 @@ impl TelegramClient {
                 }
                 return;
             }
-            PendingRpc::UploadPollMedia { batch_id, .. } => {
-                if let Some(target_dc) = error.migrate_dc() {
+            PendingRpc::UploadPollMedia { batch_id, slot } => {
+                if let Some(target_dc) = error.migrate_dc()
+                    && target_dc.bare_id() != self.session.home_dc.bare_id()
+                {
+                    // This request has already left pending_rpcs. Disconnect only
+                    // restores the other outstanding media references.
                     auth::handle_migration_error(self, &pending, target_dc);
+                    polls::queue_attachment(self, batch_id, slot);
                 } else {
                     polls::on_upload_rpc_error(self, batch_id, &error);
                 }

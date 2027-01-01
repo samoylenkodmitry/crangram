@@ -10,7 +10,7 @@ use crangram_tl::{
 };
 use cranpose_services::unix_time_secs;
 
-use super::{messaging, random_i64, sync};
+use super::{DispatchFeedback, messaging, random_i64, sync, tracked_rpc};
 use crate::{
     client::{PendingRpc, TelegramClient},
     media::{NewUpload, UploadPayload},
@@ -61,50 +61,41 @@ struct PollSnapshot {
     outgoing: bool,
 }
 
-pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
+pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) -> DispatchFeedback {
+    if !c.app_lock.admits_content() {
+        return DispatchFeedback::KeepDraft;
+    }
     let validated = match draft.validated() {
         Ok(v) => v,
-        Err(err) => {
-            c.status_banner = Some(err.to_string());
-            c.mark_dirty();
-            return;
-        }
+        Err(err) => return DispatchFeedback::rejected(c, err.to_string()),
     };
     if let ChatId::Channel(cid) = validated.chat
         && let Some(rec) = c.chats.get(&cid)
         && !rec.can_post
     {
-        c.status_banner = Some("You do not have permission to post polls in this channel".into());
-        c.mark_dirty();
-        return;
+        return DispatchFeedback::rejected(
+            c,
+            "You do not have permission to post polls in this channel".into(),
+        );
     }
     let Some(peer) = c.input_peer_for(validated.chat) else {
-        c.status_banner = Some("Unable to resolve chat for poll".into());
-        c.mark_dirty();
-        return;
+        return DispatchFeedback::rejected(c, "Unable to resolve chat for poll".into());
     };
-
-    let mut pending_uploads = Vec::new();
-    if let Some(ref media) = validated.question_media {
-        pending_uploads.push((PollMediaSlot::Question, media.clone()));
-    }
-    for (idx, item) in validated.option_media.iter().enumerate() {
-        if let Some(media) = item {
-            pending_uploads.push((PollMediaSlot::Option(idx), media.clone()));
-        }
-    }
-    if let Some(ref media) = validated.solution_media {
-        pending_uploads.push((PollMediaSlot::Solution, media.clone()));
+    if !c.link.is_ready() {
+        return DispatchFeedback::rejected(c, "Reconnect to send this poll.".into());
     }
 
+    let pending_uploads: Vec<_> = std::iter::once(PollMediaSlot::Question)
+        .chain((0..validated.options.len()).map(PollMediaSlot::Option))
+        .chain(std::iter::once(PollMediaSlot::Solution))
+        .filter(|slot| validated.attachment(*slot).is_some())
+        .collect();
     if pending_uploads.is_empty() {
-        dispatch_poll_send_media(c, peer, validated, &HashMap::new());
-        return;
+        return dispatch_poll_send_media(c, peer, validated, &HashMap::new());
     }
 
     c.poll_uploads.next_batch_id = c.poll_uploads.next_batch_id.wrapping_add(1).max(1);
     let batch_id = c.poll_uploads.next_batch_id;
-    let chat = validated.chat;
     c.poll_uploads.in_flight.insert(
         batch_id,
         InFlightPoll {
@@ -114,27 +105,39 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
         },
     );
 
-    for (slot, media) in pending_uploads {
-        let spec = PollMediaUploadSpec {
-            batch_id,
-            chat,
-            slot,
-            file_name: media.file_name.clone(),
-            mime_type: media.mime_type.clone(),
-            is_photo: media.is_photo(),
-        };
-        if let Err(err) = c.media.enqueue_upload(NewUpload {
-            file_name: media.file_name,
-            bytes: media.bytes.as_slice().to_vec(),
-            payload: UploadPayload::PollMedia(Box::new(spec)),
-        }) {
-            c.poll_uploads.in_flight.remove(&batch_id);
-            c.status_banner = Some(format!("Failed to queue poll media: {err}"));
-            c.mark_dirty();
-            return;
+    for slot in pending_uploads {
+        if !queue_attachment(c, batch_id, slot) {
+            return DispatchFeedback::KeepDraft;
         }
     }
     c.mark_dirty();
+    DispatchFeedback::Handled
+}
+
+pub(super) fn queue_attachment(c: &mut TelegramClient, batch_id: u64, slot: PollMediaSlot) -> bool {
+    let Some(batch) = c.poll_uploads.in_flight.get(&batch_id) else {
+        return false;
+    };
+    let Some(media) = batch.draft.attachment(slot) else {
+        return false;
+    };
+    let spec = PollMediaUploadSpec {
+        batch_id,
+        chat: batch.draft.chat,
+        slot,
+        file_name: media.file_name.clone(),
+        mime_type: media.mime_type.clone(),
+        is_photo: media.is_photo(),
+    };
+    if let Err(err) = c.media.enqueue_upload(NewUpload {
+        file_name: media.file_name.clone(),
+        bytes: media.bytes.as_slice().to_vec(),
+        payload: UploadPayload::PollMedia(Box::new(spec)),
+    }) {
+        fail_poll_upload(c, batch_id, &format!("Failed to queue poll media: {err}"));
+        return false;
+    }
+    true
 }
 
 pub(crate) fn on_file_uploaded(
@@ -146,9 +149,11 @@ pub(crate) fn on_file_uploaded(
         return;
     };
     let Some(peer) = c.input_peer_for(batch.draft.chat) else {
-        c.poll_uploads.in_flight.remove(&spec.batch_id);
-        c.status_banner = Some("Unable to resolve chat for poll media upload".into());
-        c.mark_dirty();
+        fail_poll_upload(
+            c,
+            spec.batch_id,
+            "Unable to resolve chat for poll media upload",
+        );
         return;
     };
     let media = if spec.is_photo {
@@ -166,15 +171,18 @@ pub(crate) fn on_file_uploaded(
                 file_name: spec.file_name,
             },
         )];
-        if spec.mime_type.starts_with("video/") {
+        if spec.mime_type.starts_with("video/")
+            && let Some(media) = batch.draft.attachment(spec.slot)
+            && let Some(probe) = crate::probe_video_mp4(media.bytes.as_slice())
+        {
             attributes.push(enums::DocumentAttribute::Video(Box::new(
                 types::DocumentAttributeVideo {
                     round_message: false,
                     supports_streaming: true,
-                    nosound: false,
-                    duration: 0.0,
-                    w: 0,
-                    h: 0,
+                    nosound: !probe.has_audio,
+                    duration: f64::from(probe.duration_ms) / 1000.0,
+                    w: probe.width as i32,
+                    h: probe.height as i32,
                     preload_prefix_size: None,
                     video_start_ts: None,
                     video_codec: None,
@@ -200,13 +208,17 @@ pub(crate) fn on_file_uploaded(
         peer,
         media,
     };
-    c.send_rpc_tracked(
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
         &req,
         PendingRpc::UploadPollMedia {
             batch_id: spec.batch_id,
             slot: spec.slot,
         },
-    );
+    ) {
+        fail_poll_upload(c, spec.batch_id, &reason);
+    }
 }
 
 pub(crate) fn on_upload_media_result(
@@ -300,6 +312,7 @@ pub(crate) fn on_upload_rpc_error(c: &mut TelegramClient, batch_id: u64, error: 
 
 fn fail_poll_upload(c: &mut TelegramClient, batch_id: u64, message: &str) {
     if c.poll_uploads.in_flight.remove(&batch_id).is_some() {
+        c.media.discard_poll_uploads(batch_id);
         c.status_banner = Some(message.to_owned());
         c.mark_dirty();
     }
@@ -310,7 +323,7 @@ fn dispatch_poll_send_media(
     peer: enums::InputPeer,
     validated: ValidatedPollDraft,
     resolved_media: &HashMap<PollMediaSlot, enums::InputMedia>,
-) {
+) -> DispatchFeedback {
     let parsed_question = parse_markdown(&validated.question);
     let question_entities = encode_entities(&parsed_question.text, &parsed_question.entities);
     let answers = validated
@@ -433,13 +446,18 @@ fn dispatch_poll_send_media(
         allow_paid_stars: None,
         suggested_post: None,
     };
-    c.send_rpc_tracked(
+    match tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
         &req,
         PendingRpc::SendMedia {
             chat: validated.chat,
             random_id,
         },
-    );
+    ) {
+        Ok(_) => DispatchFeedback::Handled,
+        Err(reason) => DispatchFeedback::rejected(c, reason),
+    }
 }
 
 pub(crate) fn handle_close_poll(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
@@ -815,6 +833,19 @@ pub(crate) fn on_poll_action_error(c: &mut TelegramClient, action: &str, err: &R
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    // The media queue resumes unfinished file parts itself. Only files already
+    // handed to messages.uploadMedia lose their slot when pending RPCs clear.
+    let interrupted: Vec<_> = c
+        .pending_rpcs
+        .values()
+        .filter_map(|rpc| match rpc {
+            PendingRpc::UploadPollMedia { batch_id, slot } => Some((*batch_id, *slot)),
+            _ => None,
+        })
+        .collect();
+    for (batch, slot) in interrupted {
+        queue_attachment(c, batch, slot);
+    }
     if let Some(state) = c.poll_voters.as_mut()
         && state.loading
     {
@@ -825,6 +856,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.poll_uploads.in_flight.clear();
     c.poll_voters = None;
     c.poll_voters_request_seq = c.poll_voters_request_seq.wrapping_add(1);
 }

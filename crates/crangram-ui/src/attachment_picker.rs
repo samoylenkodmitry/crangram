@@ -166,6 +166,12 @@ fn chooser(target: &AttachmentTarget, kind: AttachmentKind) -> FilePickerOptions
             &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
         ),
     };
+    picker
+        .with_title(title)
+        .with_filter(media_filter(label, extensions))
+}
+
+pub(crate) fn media_filter(label: &str, extensions: &[&str]) -> FileFilter {
     // Android filters by MIME. Desktop file panels generally use extensions.
     let mut mime_types = Vec::new();
     for extension in extensions {
@@ -174,9 +180,7 @@ fn chooser(target: &AttachmentTarget, kind: AttachmentKind) -> FilePickerOptions
             mime_types.push(mime);
         }
     }
-    picker
-        .with_title(title)
-        .with_filter(FileFilter::new(label, extensions).with_mime_types(&mime_types))
+    FileFilter::new(label, extensions).with_mime_types(&mime_types)
 }
 
 fn can_replace_media_target(repo: &TelegramRepository, chat: ChatId, message_id: i64) -> bool {

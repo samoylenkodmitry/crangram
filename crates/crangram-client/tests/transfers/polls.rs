@@ -348,6 +348,30 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
     assert!(app.client.snapshot().status_banner.is_some());
     assert!(sent_polls.lock().expect("lock").is_empty());
 
+    let mut with_media = PollDraft::new(CHAT, None);
+    with_media.question = "Which answer?".into();
+    with_media.options = vec!["A".into(), " ".into(), "B".into()];
+    with_media.option_media = vec![
+        None,
+        Some(PollMediaDraft {
+            file_name: "answer.png".into(),
+            mime_type: "image/png".into(),
+            bytes: SharedBytes::from(vec![1u8, 2]),
+        }),
+    ];
+    assert_eq!(
+        app.client
+            .dispatch_with_feedback(ClientCommand::CreatePoll(Box::new(with_media))),
+        crangram_client::client::DispatchFeedback::KeepDraft
+    );
+    assert!(
+        app.client
+            .snapshot()
+            .status_banner
+            .as_deref()
+            .is_some_and(|msg| msg.contains("answer 2"))
+    );
+
     app.client
         .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
             question: "Quiz missing answer".into(),
@@ -1141,6 +1165,9 @@ fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incom
                     })
                 }
                 enums::InputMedia::UploadedDocument(doc) => {
+                    assert!(doc.attributes.iter().any(|attribute| matches!(attribute,
+                        enums::DocumentAttribute::Video(video) if video.duration > 0.0 && video.w == 64 && video.h == 64
+                    )));
                     enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
                         nopremium: false,
                         spoiler: false,
@@ -1309,7 +1336,24 @@ fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incom
                 Some(PollMediaDraft {
                     file_name: "option-clip.mp4".into(),
                     mime_type: "video/mp4".into(),
-                    bytes: SharedBytes::from(vec![0, 0, 0, 1, 0x67, 0x42]),
+                    bytes: {
+                        let frames = [0, 500, 1000].map(|ms| {
+                            crangram_client::CapturedRgbaFrame::new(
+                                64,
+                                64,
+                                vec![(ms / 10) as u8; 64 * 64 * 4],
+                                ms,
+                            )
+                            .expect("frame")
+                        });
+                        SharedBytes::from(
+                            crangram_client::recompress_rgba_video(
+                                &frames,
+                                crangram_client::MediaQuality::Original,
+                            )
+                            .expect("encode poll video"),
+                        )
+                    },
                 }),
                 None,
             ],
