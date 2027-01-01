@@ -25,8 +25,11 @@ struct FixedPhotoPicker {
 impl FilePicker for FixedPhotoPicker {
     fn pick_file(
         &self,
-        _options: FilePickerOptions,
+        options: FilePickerOptions,
     ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+        let types = options.mime_types();
+        assert!(types.iter().any(|mime| mime == "image/jpeg"));
+        assert!(types.iter().any(|mime| mime == "image/webp"));
         let mut meta = ContentMetadata::named(self.name.clone());
         meta.mime_type = Some(self.mime.clone());
         let bytes = self.bytes.clone();

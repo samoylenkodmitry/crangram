@@ -1525,9 +1525,26 @@ impl ChatViewModel {
         });
     }
 
-    pub(crate) fn on_create_poll(&self, draft: crangram_client::PollDraft) {
+    pub(crate) fn file_accounts(&self) -> StateFlow<crangram_client::AccountsState> {
+        self.telegram.accounts()
+    }
+
+    pub(crate) fn file_access(&self) -> Option<crate::data::PickerAccess> {
+        crate::data::PickerAccess::capture(&self.telegram)
+    }
+
+    pub(crate) fn file_access_current(&self, access: &crate::data::PickerAccess) -> bool {
+        access.current(&self.telegram)
+    }
+
+    pub(crate) fn file_unlocked(&self, access: &crate::data::PickerAccess) -> bool {
+        access.unlocked(&self.telegram)
+    }
+
+    pub(crate) fn on_create_poll(&self, draft: crangram_client::PollDraft) -> bool {
         self.telegram
-            .dispatch(ClientCommand::CreatePoll(Box::new(draft)));
+            .dispatch_with_feedback(ClientCommand::CreatePoll(Box::new(draft)))
+            == DispatchFeedback::Handled
     }
 
     pub(crate) fn on_add_poll_answer(&self, chat: ChatId, message_id: i64, text: String) {

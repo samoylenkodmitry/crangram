@@ -1905,6 +1905,18 @@ impl MediaQueue {
         })
     }
 
+    pub(crate) fn discard_poll_uploads(&mut self, batch: u64) {
+        self.uploads.retain(|job| {
+            !matches!(&job.payload,
+            UploadPayload::PollMedia(spec) if spec.batch_id == batch)
+        });
+        self.ready_uploads.retain(|ready| {
+            !matches!(ready,
+            ReadyUpload::Cloud { payload: UploadPayload::PollMedia(spec), .. }
+            if spec.batch_id == batch)
+        });
+    }
+
     /// Whether a sticker-pack creation upload is still queued or ready to submit.
     #[must_use]
     pub fn has_pending_sticker_pack_upload(&self) -> bool {

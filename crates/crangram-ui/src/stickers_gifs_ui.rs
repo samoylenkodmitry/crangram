@@ -8,14 +8,13 @@ use crangram_client::{
 };
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, FileFilter, FilePickerOptions,
-        LinearArrangement, Modifier, MutableState, Row, RowSpec, ScrollState, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
-        rememberMutableStateOf, rememberOpenFileLauncher,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, FilePickerOptions, LinearArrangement,
+        Modifier, MutableState, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions,
+        VerticalAlignment, composable, mutableStateOf, remember, rememberMutableStateOf,
     },
     text::FontWeight,
 };
-use cranpose_coroflow::{Handle, rememberCoroutineScope};
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     list_actions::ActionDialog,
@@ -65,6 +64,24 @@ impl CreatePackForm {
 
 #[composable]
 pub(crate) fn StickerPackManagerDialog(
+    picker: Arc<ExpressionPickerState>,
+    catalog: Arc<StickerGifCatalogState>,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+    on_dismiss: Callback,
+) {
+    let account = vm
+        .get()
+        .file_accounts()
+        .collectAsStateWithLifecycle()
+        .read(|state| state.active_account);
+    cranpose::prelude::key(account, move || {
+        StickerPackDialog(picker, catalog, palette, vm, on_dismiss);
+    });
+}
+
+#[composable]
+fn StickerPackDialog(
     picker: Arc<ExpressionPickerState>,
     catalog: Arc<StickerGifCatalogState>,
     palette: CrangramPalette,
@@ -448,38 +465,26 @@ fn CreatePackSection(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let scope = rememberCoroutineScope();
-    let file_launcher = rememberOpenFileLauncher("crangram.sticker-pack-image", move |picked| {
-        let Ok(Some(handle)) = picked else {
-            return;
-        };
-        let next_id_state = form.next_pick_id;
-        let picked_state = form.picked_file;
-        let err_state = form.error;
-        scope.get().launch(async move {
-            let meta = handle.metadata();
-            let name = if meta.name.is_empty() {
-                "sticker.webp".to_owned()
-            } else {
-                meta.name
-            };
-            match handle.read_all().await {
-                Ok(bytes) => {
-                    let id = next_id_state.get_non_reactive().saturating_add(1);
-                    next_id_state.set(id);
-                    picked_state.set(Some(PickedStickerFile {
-                        id,
-                        name,
-                        bytes: Arc::from(bytes),
-                    }));
-                    err_state.set(None);
-                }
-                Err(err) => {
-                    err_state.set(Some(format!("Could not read sticker image: {err}")));
-                }
+    let file_launcher = crate::chat_file_picker::rememberChatFilePicker(
+        "crangram.sticker-pack-image",
+        "sticker.webp",
+        vm,
+        move |(), result| match result {
+            Ok(file) => {
+                let id = form.next_pick_id.get_non_reactive().wrapping_add(1);
+                form.next_pick_id.set(id);
+                form.picked_file.set(Some(PickedStickerFile {
+                    id,
+                    name: file.name,
+                    bytes: Arc::from(file.bytes),
+                }));
+                form.error.set(None);
             }
-        });
-    });
+            Err(reason) => form.error.set(Some(reason.to_owned())),
+        },
+    );
+    let picking = file_launcher.pending().is_some();
+    let submit_picker = file_launcher.clone();
 
     StyledTextField(
         form.title,
@@ -514,22 +519,27 @@ fn CreatePackSection(
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let launcher = file_launcher.clone();
-            PillButton(
-                "Choose Image".into(),
+            PillButtonEnabled(
+                if picking {
+                    "Loading image…"
+                } else {
+                    "Choose Image"
+                }
+                .into(),
                 palette.surface,
                 palette.accent_text,
+                !busy && !picking,
                 Modifier::empty().test_tag("sticker-create-pick-file-btn"),
                 move || {
-                    if !launcher.is_in_flight() {
-                        launcher.launch(
-                            FilePickerOptions::default()
-                                .with_title("Choose Sticker Image")
-                                .with_filter(FileFilter::new(
-                                    "Sticker Images",
-                                    &["webp", "png", "jpg", "jpeg", "bmp", "gif", "heic"],
-                                )),
-                        );
-                    }
+                    launcher.choose(
+                        (),
+                        FilePickerOptions::default()
+                            .with_title("Choose Sticker Image")
+                            .with_filter(crate::attachment_picker::media_filter(
+                                "Sticker Images",
+                                &["webp", "png", "jpg", "jpeg", "bmp", "gif", "heic"],
+                            )),
+                    );
                 },
             );
             Text(
@@ -547,7 +557,9 @@ fn CreatePackSection(
     if let Some(err) = form.error.get() {
         Text(
             err,
-            Modifier::empty().test_tag("sticker-create-error"),
+            Modifier::empty()
+                .test_tag("sticker-create-error")
+                .live_region(cranpose::LiveRegionMode::Polite),
             text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
         );
     }
@@ -560,11 +572,14 @@ fn CreatePackSection(
         .into(),
         palette.accent,
         palette.text_on_accent,
-        !busy && !cutout_busy,
+        !busy && !cutout_busy && !picking && submit_picker.ready(),
         Modifier::empty()
             .fill_max_width()
             .test_tag("sticker-create-submit-btn"),
         move || {
+            if !submit_picker.ready() {
+                return;
+            }
             let (file_name, bytes) = match form.cutout.resolve_upload(form.picked_file.get()) {
                 Ok(out) => out,
                 Err(msg) => {

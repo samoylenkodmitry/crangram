@@ -13,15 +13,15 @@ use cranpose::{
     liquid::LiquidTheme,
     prelude::{
         Alignment, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Column, ColumnSpec,
-        FileFilter, FilePickerOptions, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, key, remember, rememberLazyListState,
-        rememberMutableStateOf, rememberOpenFileLauncher,
+        FilePickerOptions, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement,
+        Modifier, Point, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions,
+        VerticalAlignment, composable, key, remember, rememberLazyListState,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect, rememberCoroutineScope};
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     data::AppServices,
@@ -86,28 +86,13 @@ enum PollPickTarget {
     Solution,
 }
 
-fn infer_poll_media_mime(name: &str, declared: Option<&str>) -> String {
-    if let Some(mime) = declared.filter(|m| !m.trim().is_empty()) {
-        return mime.to_owned();
-    }
-    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "mp4" | "mov" | "m4v" => "video/mp4",
-        "webm" => "video/webm",
-        _ => "application/octet-stream",
-    }
-    .to_owned()
-}
-
 fn poll_media_picker_options() -> FilePickerOptions {
-    FilePickerOptions::default().with_filter(FileFilter::new(
-        "Media",
-        &["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "webm"],
-    ))
+    FilePickerOptions::default()
+        .with_title("Choose poll media")
+        .with_filter(crate::attachment_picker::media_filter(
+            "Media",
+            &["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "webm"],
+        ))
 }
 
 #[composable]
@@ -118,7 +103,24 @@ pub(crate) fn PollComposerDialog(
     palette: CrangramPalette,
     on_close: Callback,
 ) {
-    let scope = rememberCoroutineScope();
+    let account = vm
+        .get()
+        .file_accounts()
+        .collectAsStateWithLifecycle()
+        .read(|state| state.active_account);
+    key((account, chat, topic_id), move || {
+        PollComposer(chat, topic_id, vm, palette, on_close);
+    });
+}
+
+#[composable]
+fn PollComposer(
+    chat: ChatId,
+    topic_id: Option<i32>,
+    vm: Handle<ChatViewModel>,
+    palette: CrangramPalette,
+    on_close: Callback,
+) {
     let question_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let description_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let solution_field = remember(|| TextFieldState::new("")).with(|s| *s);
@@ -134,46 +136,47 @@ pub(crate) fn PollComposerDialog(
     let question_media = rememberMutableStateOf(|| None::<PollMediaDraft>);
     let option_media_map = rememberMutableStateOf(BTreeMap::<u32, PollMediaDraft>::new);
     let solution_media = rememberMutableStateOf(|| None::<PollMediaDraft>);
-    let pick_target = rememberMutableStateOf(|| None::<PollPickTarget>);
+    let pick_error = rememberMutableStateOf(|| None::<&'static str>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
-    let media_launcher = rememberOpenFileLauncher("crangram.poll-media", move |picked| {
-        let Some(target) = pick_target.get_non_reactive() else {
-            return;
-        };
-        let Ok(Some(handle)) = picked else {
-            return;
-        };
-        scope.get().launch(async move {
-            let meta = handle.metadata();
-            let file_name = if meta.name.trim().is_empty() {
-                "poll-media.bin".to_owned()
-            } else {
-                meta.name.clone()
-            };
-            let mime_type = infer_poll_media_mime(&file_name, meta.mime_type.as_deref());
-            let Ok(bytes) = handle.read_all().await else {
-                return;
-            };
-            if bytes.is_empty() {
+    let media_launcher = crate::chat_file_picker::rememberChatFilePicker(
+        "crangram.poll-media",
+        "poll-media.bin",
+        vm,
+        move |target, result| {
+            if let PollPickTarget::Option(id) = target
+                && !option_fields
+                    .get_non_reactive()
+                    .iter()
+                    .any(|(key, _)| *key == id)
+            {
                 return;
             }
+            if target == PollPickTarget::Solution && !settings.get_non_reactive().quiz {
+                return;
+            }
+            let file = match result {
+                Ok(file) => file,
+                Err(reason) => {
+                    pick_error.set(Some(reason));
+                    return;
+                }
+            };
+            pick_error.set(None);
             let attached = PollMediaDraft {
-                file_name,
-                mime_type,
-                bytes: SharedBytes::from(bytes),
+                file_name: file.name,
+                mime_type: file.mime,
+                bytes: SharedBytes::from(file.bytes),
             };
             match target {
                 PollPickTarget::Question => question_media.set(Some(attached)),
-                PollPickTarget::Option(id) => {
-                    let mut next = option_media_map.get_non_reactive();
-                    next.insert(id, attached);
-                    option_media_map.set(next);
-                }
+                PollPickTarget::Option(id) => option_media_map.update(|media| {
+                    media.insert(id, attached);
+                }),
                 PollPickTarget::Solution => solution_media.set(Some(attached)),
             }
-        });
-    });
+        },
+    );
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let on_close = on_close.clone();
@@ -214,7 +217,8 @@ pub(crate) fn PollComposerDialog(
                 solution_media: if cfg.quiz { sol_media.clone() } else { None },
             };
             let validation = draft.validate();
-            let can_create = validation.is_ok();
+            let loading = launcher_outer.pending().is_some();
+            let can_create = validation.is_ok() && !loading && launcher_outer.ready();
             let close_hdr = on_close.clone();
             let close_submit = on_close.clone();
             let is_quiz = cfg.quiz;
@@ -328,8 +332,10 @@ pub(crate) fn PollComposerDialog(
                                         palette.accent_text,
                                         Modifier::empty().test_tag("poll-attach-question-media"),
                                         move || {
-                                            pick_target.set(Some(PollPickTarget::Question));
-                                            q_launcher.launch(poll_media_picker_options());
+                                            q_launcher.choose(
+                                                PollPickTarget::Question,
+                                                poll_media_picker_options(),
+                                            );
                                         },
                                     );
                                 }
@@ -439,10 +445,8 @@ pub(crate) fn PollComposerDialog(
                                                                 "poll-attach-option-media-{idx}"
                                                             )),
                                                             move || {
-                                                                pick_target.set(Some(
+                                                                attach_launcher.choose(
                                                                     PollPickTarget::Option(id),
-                                                                ));
-                                                                attach_launcher.launch(
                                                                     poll_media_picker_options(),
                                                                 );
                                                             },
@@ -583,8 +587,10 @@ pub(crate) fn PollComposerDialog(
                                             Modifier::empty()
                                                 .test_tag("poll-attach-solution-media"),
                                             move || {
-                                                pick_target.set(Some(PollPickTarget::Solution));
-                                                sol_launcher.launch(poll_media_picker_options());
+                                                sol_launcher.choose(
+                                                    PollPickTarget::Solution,
+                                                    poll_media_picker_options(),
+                                                );
                                             },
                                         );
                                     }
@@ -592,7 +598,27 @@ pub(crate) fn PollComposerDialog(
                             },
                         );
 
-                        if let Err(err) = validation.clone() {
+                        if loading || pick_error.get().is_some() {
+                            Text(
+                                if loading {
+                                    "Loading attachment…"
+                                } else {
+                                    pick_error.get().unwrap_or_default()
+                                },
+                                Modifier::empty()
+                                    .test_tag("poll-attachment-status")
+                                    .live_region(cranpose::LiveRegionMode::Polite),
+                                text_style(
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    if loading {
+                                        palette.accent_text
+                                    } else {
+                                        palette.danger_red
+                                    },
+                                ),
+                            );
+                        } else if let Err(err) = validation.clone() {
                             Text(
                                 err.to_string(),
                                 Modifier::empty()
@@ -602,6 +628,7 @@ pub(crate) fn PollComposerDialog(
                             );
                         }
 
+                        let submit_picker = launcher_box.clone();
                         let submit_draft = draft.clone();
                         let close_after = close_submit.clone();
                         PillButtonEnabled(
@@ -618,8 +645,11 @@ pub(crate) fn PollComposerDialog(
                                 .fill_max_width()
                                 .test_tag("poll-create-submit"),
                             move || {
-                                vm.get().on_create_poll(submit_draft.clone());
-                                close_after.call();
+                                if submit_picker.ready()
+                                    && vm.get().on_create_poll(submit_draft.clone())
+                                {
+                                    close_after.call();
+                                }
                             },
                         );
                     },

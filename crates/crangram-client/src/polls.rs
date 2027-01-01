@@ -147,6 +147,9 @@ pub enum PollValidationError {
     /// Auto-close timer below Telegram's minimum duration.
     #[error("Time limit must be at least {MIN_POLL_CLOSE_PERIOD_SECS} seconds")]
     InvalidClosePeriod,
+    /// An attachment needs a named answer, otherwise trimming would drop it.
+    #[error("Enter text for answer {0} or remove its attachment")]
+    MissingMediaOptionText(usize),
     /// Attached poll media file was empty.
     #[error("Attached poll media cannot be empty")]
     EmptyMedia,
@@ -175,6 +178,16 @@ pub(crate) struct ValidatedPollDraft {
     pub(crate) question_media: Option<PollMediaDraft>,
     pub(crate) option_media: Vec<Option<PollMediaDraft>>,
     pub(crate) solution_media: Option<PollMediaDraft>,
+}
+
+impl ValidatedPollDraft {
+    pub(crate) fn attachment(&self, slot: PollMediaSlot) -> Option<&PollMediaDraft> {
+        match slot {
+            PollMediaSlot::Question => self.question_media.as_ref(),
+            PollMediaSlot::Option(index) => self.option_media.get(index)?.as_ref(),
+            PollMediaSlot::Solution => self.solution_media.as_ref(),
+        }
+    }
 }
 
 fn validate_poll_media(media: &PollMediaDraft) -> Result<(), PollValidationError> {
@@ -245,6 +258,16 @@ impl PollDraft {
             validate_poll_media(media)?;
         }
 
+        for (idx, media) in self.option_media.iter().enumerate() {
+            if media.is_some()
+                && self
+                    .options
+                    .get(idx)
+                    .is_none_or(|text| text.trim().is_empty())
+            {
+                return Err(PollValidationError::MissingMediaOptionText(idx + 1));
+            }
+        }
         let mut options = Vec::with_capacity(self.options.len());
         let mut option_media = Vec::with_capacity(self.options.len());
         let mut remapped_correct = Vec::new();

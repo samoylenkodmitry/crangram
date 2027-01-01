@@ -26,6 +26,7 @@ mod channel_boost_dialog;
 mod channel_direct_messages_dialog;
 mod channel_feed_dialog;
 mod chat_bars;
+mod chat_file_picker;
 mod chat_info_extended;
 mod chat_info_view;
 mod chat_menu;
