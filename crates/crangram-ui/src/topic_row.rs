@@ -143,7 +143,7 @@ impl TopicLine {
                 .as_deref()
                 .map(str::trim)
                 .filter(|draft| !draft.is_empty())
-                .map(str::to_owned),
+                .map(crangram_client::rich_text::draft_preview),
             preview: topic.preview.clone(),
             time: topic.time_label.clone(),
             unread: topic.unread_count,

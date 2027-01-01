@@ -101,6 +101,16 @@ impl Forum {
 }
 
 #[test]
+fn topic_rows_hide_draft_spoilers_and_link_destinations() {
+    let mut snapshot = forum();
+    let source = "[Plan ||予定||](https://example.org/plan)";
+    snapshot.forum_topics[1].draft = Some(source.into());
+    let mut robot = render(snapshot, |_| {});
+    robot.find_by_text("Plan ••").assert_exists();
+    assert!(!robot.find_by_text(source).exists());
+}
+
+#[test]
 fn the_topics_lie_one_under_another_with_their_last_messages() {
     let mut robot = render(forum(), |_| {});
     let mut row = |tag: &str| {

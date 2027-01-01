@@ -37,6 +37,17 @@ pub fn preview_text<'a>(text: &'a str, spans: &[TextSpan]) -> Cow<'a, str> {
     Cow::Owned(masked)
 }
 
+/// Returns a read-only preview of a composer's Markdown. Hide spoilers and
+/// omit link destinations without modifying the source used to sync or send.
+#[must_use]
+pub fn draft_preview(markdown: &str) -> String {
+    let parsed = parse_markdown(markdown);
+    match preview_text(&parsed.text, &parsed.entities) {
+        Cow::Borrowed(_) => parsed.text,
+        Cow::Owned(masked) => masked,
+    }
+}
+
 /// Plain message text paired with UTF-8 byte-offset formatting spans.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RichText {
@@ -629,9 +640,6 @@ pub fn parse_markdown(input: &str) -> RichText {
         if bytes[i] == b'['
             && let Some((label, url, consumed)) = parse_markdown_link(&input[i..])
         {
-            let start = text.len();
-            text.push_str(label);
-            let end = text.len();
             let kind = if let Some(uid) = crate::parse_user_mention_url(url) {
                 TextStyleKind::MentionName(uid)
             } else if let Some((date, format)) = crate::parse_formatted_date_url(url) {
@@ -639,7 +647,7 @@ pub fn parse_markdown(input: &str) -> RichText {
             } else {
                 TextStyleKind::Link(url.to_owned())
             };
-            spans.push(TextSpan { start, end, kind });
+            append_inline(&mut text, &mut spans, label, kind);
             i += consumed;
             continue;
         }
@@ -653,20 +661,9 @@ pub fn parse_markdown(input: &str) -> RichText {
                 && !inner.starts_with(char::is_whitespace)
                 && !inner.ends_with(char::is_whitespace)
             {
-                let start = text.len();
-                let nested = parse_markdown(inner);
-                text.push_str(&nested.text);
-                let end = text.len();
-                if end > start {
-                    spans.push(TextSpan { start, end, kind });
-                    for mut child in nested.entities {
-                        child.start += start;
-                        child.end += start;
-                        spans.push(child);
-                    }
-                    i += 2 + rel_close + 2;
-                    continue;
-                }
+                append_inline(&mut text, &mut spans, inner, kind);
+                i += 2 + rel_close + 2;
+                continue;
             }
         }
 
@@ -680,6 +677,22 @@ pub fn parse_markdown(input: &str) -> RichText {
     RichText {
         text,
         entities: spans,
+    }
+}
+
+fn append_inline(text: &mut String, spans: &mut Vec<TextSpan>, inner: &str, kind: TextStyleKind) {
+    let start = text.len();
+    let nested = parse_markdown(inner);
+    text.push_str(&nested.text);
+    spans.push(TextSpan {
+        start,
+        end: text.len(),
+        kind,
+    });
+    for mut child in nested.entities {
+        child.start += start;
+        child.end += start;
+        spans.push(child);
     }
 }
 
@@ -915,27 +928,62 @@ pub fn format_entities_as_markdown(text: &str, entities: &[TextSpan]) -> String 
         return text.to_owned();
     }
     valid.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
-    let mut out = String::with_capacity(text.len() + valid.len() * 8);
-    let mut cursor = 0usize;
-    for span in valid {
-        if span.start < cursor {
+    markdown_range(text, &valid, 0..text.len(), &mut Vec::new())
+}
+
+// A Telegram span can contain several styles, even on exactly the same range.
+// Only paired styles and link labels can nest. A repeated opener cannot be
+// parsed inside itself, which also bounds recursion for duplicate entities.
+fn markdown_range(
+    text: &str,
+    spans: &[&TextSpan],
+    range: std::ops::Range<usize>,
+    parents: &mut Vec<&'static str>,
+) -> String {
+    let mut out = String::with_capacity(range.len());
+    let mut cursor = range.start;
+    for (index, span) in spans.iter().enumerate() {
+        if span.start < cursor || span.end > range.end {
+            continue;
+        }
+        let wrapper = match span.kind {
+            TextStyleKind::Bold => Some("**"),
+            TextStyleKind::Italic => Some("__"),
+            TextStyleKind::Strike => Some("~~"),
+            TextStyleKind::Spoiler => Some("||"),
+            TextStyleKind::Link(_)
+            | TextStyleKind::MentionName(_)
+            | TextStyleKind::FormattedDate { .. } => Some("["),
+            _ => None,
+        };
+        if wrapper.is_some_and(|marker| parents.contains(&marker)) {
             continue;
         }
         out.push_str(&text[cursor..span.start]);
-        let inner = &text[span.start..span.end];
+        let rest = &spans[index + 1..];
+        let children = &rest[..rest.partition_point(|next| next.start < span.end)];
+        let nested;
+        let inner = if let Some(marker) = wrapper
+            && !children.is_empty()
+        {
+            parents.push(marker);
+            nested = markdown_range(text, children, span.start..span.end, parents);
+            parents.pop();
+            nested.as_str()
+        } else {
+            &text[span.start..span.end]
+        };
         push_markdown_span(&mut out, inner, &span.kind);
         cursor = span.end;
     }
-    out.push_str(&text[cursor..]);
+    out.push_str(&text[cursor..range.end]);
     out
 }
 
 fn is_markdown_reconstructable(kind: &TextStyleKind, inner: &str) -> bool {
     match kind {
-        TextStyleKind::Bold
-        | TextStyleKind::Italic
-        | TextStyleKind::Strike
-        | TextStyleKind::Spoiler => {
+        TextStyleKind::Spoiler => !inner.trim().is_empty(),
+        TextStyleKind::Bold | TextStyleKind::Italic | TextStyleKind::Strike => {
             !inner.is_empty()
                 && !inner.starts_with(char::is_whitespace)
                 && !inner.ends_with(char::is_whitespace)
@@ -973,9 +1021,14 @@ fn push_markdown_span(out: &mut String, inner: &str, kind: &TextStyleKind) {
             out.push_str("~~");
         }
         TextStyleKind::Spoiler => {
+            // The composer treats spaces next to inline delimiters as literal markup.
+            let start = inner.len() - inner.trim_start().len();
+            let end = inner.trim_end().len();
+            out.push_str(&inner[..start]);
             out.push_str("||");
-            out.push_str(inner);
+            out.push_str(&inner[start..end]);
             out.push_str("||");
+            out.push_str(&inner[end..]);
         }
         TextStyleKind::Code => {
             out.push('`');
