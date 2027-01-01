@@ -112,8 +112,9 @@ fn one_external_reply_header_addresses_every_photo_in_the_album() {
     let mut id = 0;
     let mut app = quote_server(move |query| {
         if let Ok(request) = SendMultiMedia::from_bytes(query) {
+            let result = crate::album_composer::receipt(&request.multi_media);
             *record.lock().expect("send") = Some(request);
-            return Reply::Result(empty_updates());
+            return result;
         }
         album_upload(query, &mut id)
     });
@@ -151,7 +152,7 @@ fn deletion_during_album_upload_retains_the_items_until_explicitly_detached() {
             assert!(request.reply_to.is_none());
             assert_eq!(request.multi_media.len(), 2);
             seen.store(true, Ordering::SeqCst);
-            return Reply::Result(empty_updates());
+            return crate::album_composer::receipt(&request.multi_media);
         }
         album_upload(data, &mut id)
     });

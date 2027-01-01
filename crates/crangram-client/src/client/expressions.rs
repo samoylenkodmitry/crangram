@@ -566,6 +566,7 @@ pub(super) fn show_topic(c: &mut TelegramClient, chat: ChatId, next: Option<Topi
         current.seek(target.anchor());
     }
     if c.active_topic.is_some() {
+        super::album_composer::resume(c, chat);
         super::pinned::ensure_loaded(c, chat, c.topic_id());
         request_topic(c, chat);
     } else {

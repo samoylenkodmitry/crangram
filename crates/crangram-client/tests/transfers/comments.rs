@@ -170,8 +170,9 @@ fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
             );
         }
         if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(query) {
+            let result = super::album_composer::receipt(&req.multi_media);
             *lock(&log.album) = Some(req);
-            return Reply::Result(types::UpdatesTooLong.to_bytes());
+            return result;
         }
         if calls::<functions::upload::SaveFilePart>(query)
             || calls::<functions::messages::UploadMedia>(query)

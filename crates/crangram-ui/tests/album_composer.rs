@@ -76,6 +76,31 @@ fn an_uncertain_album_keeps_the_warning_and_requires_an_explicit_retry() {
 }
 
 #[test]
+fn a_paused_album_can_be_kept_or_discarded_without_sending() {
+    for (tag, keep) in [("album-keep", true), ("album-discard", false)] {
+        let mut snap = album();
+        snap.album_composer.paused = true;
+        snap.album_composer.error =
+            Some("Delivery unconfirmed. Check this chat before retrying.".into());
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&actions);
+        let mut robot = render(snap, move |cmd| match cmd {
+            ClientCommand::SendAlbum => panic!("must not send the restored album"),
+            ClientCommand::KeepAlbumForLater => sink.borrow_mut().push(true),
+            ClientCommand::CloseAlbumComposer => sink.borrow_mut().push(false),
+            _ => {}
+        });
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        robot.find_by_text("Paused album (2)").assert_exists();
+        assert!(actions.borrow().is_empty());
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+        assert_eq!(&*actions.borrow(), &[keep]);
+    }
+}
+
+#[test]
 fn album_composer_dialog_reorders_toggles_options_and_sends() {
     let snap = album();
     let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));

@@ -5491,6 +5491,8 @@ pub enum ClientCommand {
     },
     /// Closes the album composer and discards queued items.
     CloseAlbumComposer,
+    /// Saves changes to a paused album and returns to the conversation without sending.
+    KeepAlbumForLater,
     /// Adds one photo or video item to the album composer (at most 10 items).
     AddAlbumItem {
         /// Destination cloud chat.
