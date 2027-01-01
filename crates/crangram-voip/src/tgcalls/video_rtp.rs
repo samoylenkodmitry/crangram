@@ -6,6 +6,7 @@ use super::RtpMarker;
 const ANNEX_B_START_CODE: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
 const MAX_FU_A_PAYLOAD: usize = 1_160;
 const MAX_ACCESS_UNIT_BYTES: usize = 512 * 1024;
+pub(super) const MAX_PICTURE_PACKETS: usize = MAX_ACCESS_UNIT_BYTES.div_ceil(MAX_FU_A_PAYLOAD);
 const NAL_TYPE_STAP_A: u8 = 24;
 const NAL_TYPE_FU_A: u8 = 28;
 const NAL_TYPE_IDR: u8 = 5;
@@ -857,6 +858,13 @@ pub enum RtcpFeedbackEvent {
 /// Parses an unencrypted compound RTCP packet and extracts peer feedback events (PLI, FIR, REMB).
 #[must_use]
 pub fn parse_rtcp_feedback(compound: &[u8]) -> Vec<RtcpFeedbackEvent> {
+    feedback_with_nacks(compound, |_, _, _| {})
+}
+
+pub(super) fn feedback_with_nacks(
+    compound: &[u8],
+    mut nack: impl FnMut(u32, u16, u16),
+) -> Vec<RtcpFeedbackEvent> {
     let mut events = Vec::new();
     let mut pos = 0usize;
     while pos + 4 <= compound.len() {
@@ -873,6 +881,26 @@ pub fn parse_rtcp_feedback(compound: &[u8]) -> Vec<RtcpFeedbackEvent> {
             break;
         }
         let chunk = &compound[pos..pos + pkt_len];
+        let padding = if first & 0x20 != 0 {
+            let len = usize::from(chunk[pkt_len - 1]);
+            if len == 0 || len > pkt_len - 4 || pos + pkt_len != compound.len() {
+                break;
+            }
+            len
+        } else {
+            0
+        };
+        let chunk = &chunk[..pkt_len - padding];
+        if pt == 205 && fmt == 1 && chunk.len() >= 16 && chunk.len().is_multiple_of(4) {
+            let media = u32::from_be_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+            for &[a, b, c, d] in chunk[12..].as_chunks::<4>().0 {
+                nack(
+                    media,
+                    u16::from_be_bytes([a, b]),
+                    u16::from_be_bytes([c, d]),
+                );
+            }
+        }
         if pt == 206 {
             match fmt {
                 1 | 4 => events.push(RtcpFeedbackEvent::KeyframeRequest),

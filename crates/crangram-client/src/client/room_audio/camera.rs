@@ -89,6 +89,9 @@ impl Capture {
         if !self.running {
             return Ok(());
         }
+        transport
+            .recover_camera(now_ms)
+            .map_err(|e| e.to_string())?;
         let Ok(frame) = self.frames.try_recv() else {
             return Ok(());
         };
@@ -229,6 +232,7 @@ pub(in crate::client) fn change(
     };
     // Revoke locally before any network work, including a pending start.
     session.camera.capture = None;
+    session.transport.stop_camera();
     let request = Request {
         visit,
         id: random_i64(),

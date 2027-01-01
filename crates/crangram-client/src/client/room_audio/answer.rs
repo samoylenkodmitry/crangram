@@ -1,7 +1,9 @@
 use std::net::{IpAddr, SocketAddr};
 
 use crangram_tl::api::enums;
-use crangram_voip::tgcalls::{GroupAnswer, GroupCandidate};
+use crangram_voip::tgcalls::{
+    GroupAnswer, GroupCandidate, GroupRtx, H264_CLOCK_RATE, OPUS_PAYLOAD_TYPE,
+};
 use serde_json::Value;
 
 pub(in crate::client) fn parameters(updates: &enums::Updates) -> Option<&str> {
@@ -45,27 +47,62 @@ fn candidate(item: &Value) -> Option<GroupCandidate> {
 
 // The SFU chooses the dynamic payload ID. FU-A fragmentation needs RFC 6184
 // non-interleaved mode. An absent or incompatible offer leaves audio available.
-fn camera_payload(video: &Value) -> Option<u8> {
+fn payload(codecs: &[Value], codec: &Value, name: &str) -> Option<u8> {
+    let pt = u8::try_from(number(&codec["id"])?).ok()?;
+    let valid = (96..=127).contains(&pt)
+        && pt != OPUS_PAYLOAD_TYPE
+        && codec["name"].as_str()?.eq_ignore_ascii_case(name)
+        && number(&codec["clockrate"])? == H264_CLOCK_RATE
+        && codecs
+            .iter()
+            .filter(|c| number(&c["id"]) == Some(u32::from(pt)))
+            .count()
+            == 1;
+    valid.then_some(pt)
+}
+
+fn retransmission(codecs: &[Value], primary: &Value, pt: u8) -> Option<GroupRtx> {
+    if !primary["rtcp-fbs"]
+        .as_array()?
+        .iter()
+        .any(|fb| fb["type"] == "nack" && fb["subtype"].as_str().is_none_or(str::is_empty))
+    {
+        return None;
+    }
+    let mut matches = codecs.iter().filter_map(|codec| {
+        let payload_type = payload(codecs, codec, "rtx")?;
+        let params = &codec["parameters"];
+        if number(&params["apt"])? != u32::from(pt) {
+            return None;
+        }
+        let retention_ms = match params.get("rtx-time") {
+            None => None,
+            Some(value) => Some(number(value)?),
+        };
+        Some(GroupRtx {
+            payload_type,
+            retention_ms,
+        })
+    });
+    let format = matches.next()?;
+    matches.next().is_none().then_some(format)
+}
+
+fn camera_format(video: &Value) -> Option<(u8, Option<GroupRtx>)> {
     let codecs = video["payload-types"].as_array()?;
     codecs.iter().find_map(|codec| {
-        let pt = u8::try_from(number(&codec["id"])?).ok()?;
-        let valid = (96..=127).contains(&pt)
-            && pt != crangram_voip::tgcalls::OPUS_PAYLOAD_TYPE
-            && codec["name"].as_str()?.eq_ignore_ascii_case("h264")
-            && number(&codec["clockrate"])? == crangram_voip::tgcalls::H264_CLOCK_RATE
-            && number(&codec["parameters"]["packetization-mode"])? == 1
-            && codecs
-                .iter()
-                .filter(|c| number(&c["id"]) == Some(u32::from(pt)))
-                .count()
-                == 1;
-        valid.then_some(pt)
+        let pt = payload(codecs, codec, "h264")?;
+        if number(&codec["parameters"]["packetization-mode"])? != 1 {
+            return None;
+        }
+        Some((pt, retransmission(codecs, codec, pt)))
     })
 }
 
 pub(in crate::client) fn parse(updates: &enums::Updates) -> Option<GroupAnswer> {
     let mut value: Value = serde_json::from_str(parameters(updates)?).ok()?;
-    let camera_payload = camera_payload(&value["video"]);
+    let (camera_payload, camera_rtx) =
+        camera_format(&value["video"]).map_or((None, None), |(pt, rtx)| (Some(pt), rtx));
     let transport = value.get_mut("transport")?;
     let fingerprints = transport["fingerprints"]
         .as_array()?
@@ -92,6 +129,7 @@ pub(in crate::client) fn parse(updates: &enums::Updates) -> Option<GroupAnswer> 
     };
     Some(GroupAnswer {
         camera_payload,
+        camera_rtx,
         ufrag,
         password,
         fingerprints,
