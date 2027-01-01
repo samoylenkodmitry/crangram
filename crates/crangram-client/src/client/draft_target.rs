@@ -1,6 +1,6 @@
 //! Local and cloud writes address the composer that produced the edit.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use crangram_tl::{
     TlDeserialize,
@@ -76,10 +76,58 @@ impl DraftPreviewPreference {
 pub(super) struct Version {
     sync: DraftSync,
     revision: u64,
+    conflict: Option<Arc<DraftConflict>>,
+}
+
+/// A different Telegram copy received while this device has an unsaved edit.
+/// The local edit stays in the account cache. A dialog page can restore this
+/// alternative after restart without persisting a second copy of the message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftConflict {
+    /// The composer to which both drafts belong.
+    pub target: DraftTarget,
+    /// The remote Markdown, empty for a deletion or a reply without text.
+    pub text: String,
+    /// Reply header received from Telegram, if the source allows it.
+    pub reply: Option<DraftReply>,
+    /// Link preview position of the remote draft.
+    pub preview: DraftPreviewPreference,
+    /// Message effect to match against the active Telegram effects catalog.
+    pub effect: Option<i64>,
+    date: Option<i32>,
+}
+
+/// The copy selected after reviewing a draft conflict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftChoice {
+    /// Save this device's draft on Telegram.
+    Local,
+    /// Use the copy already on Telegram without another network write.
+    Telegram,
+}
+
+impl Version {
+    pub(super) fn forget_conflicting_reply(
+        &mut self,
+        key: i64,
+        matches: impl Fn(&i64, &DraftReply) -> bool,
+    ) -> bool {
+        if let Some(conflict) = self.conflict.as_mut()
+            && conflict
+                .reply
+                .as_ref()
+                .is_some_and(|reply| matches(&key, reply))
+        {
+            Arc::make_mut(conflict).reply = None;
+            return true;
+        }
+        false
+    }
 }
 
 pub(crate) struct Write {
     target: DraftTarget,
+    reviewed: Option<Arc<DraftConflict>>,
     revision: u64,
 }
 
@@ -87,17 +135,23 @@ impl Write {
     pub(super) fn on_result(self, client: &mut TelegramClient, body: &[u8]) {
         if !matches!(bool::from_bytes(body), Ok(true)) {
             self.failed(client);
-        } else if let Some(version) = client.draft_versions.get_mut(&self.target)
+            return;
+        }
+        if let Some(version) = client.draft_versions.get_mut(&self.target)
             && version.revision == self.revision
             && version.sync.pending
+            && version.conflict == self.reviewed
         {
             version.sync.pending = false;
+            version.conflict = None;
             self.target.persist(client);
-            client.mark_dirty_slices(DirtySlices::MESSAGES);
         }
+        // The last response can belong to an older revision.
+        client.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 
     pub(super) fn failed(self, client: &mut TelegramClient) {
+        client.mark_dirty_slices(DirtySlices::MESSAGES);
         if client
             .draft_versions
             .get(&self.target)
@@ -470,7 +524,55 @@ impl DraftTarget {
                 .any(|rpc| matches!(rpc,PendingRpc::SaveDraft(write) if write.target==self))
     }
 
+    pub(super) fn conflict(self, c: &TelegramClient) -> Option<&Arc<DraftConflict>> {
+        c.draft_versions.get(&self)?.conflict.as_ref()
+    }
+
+    pub(super) fn resolve(
+        c: &mut TelegramClient,
+        draft: &Arc<DraftConflict>,
+        current: &str,
+        choice: DraftChoice,
+    ) {
+        let target = draft.target;
+        if !matches!(c.auth_stage, AuthStage::Authorized)
+            || !target.needs_sync(c)
+            || !c.app_lock.visible()
+            || !target
+                .conflict(c)
+                .is_some_and(|pending| Arc::ptr_eq(pending, draft))
+            || target.cached_text(c).unwrap_or_default() != current
+        {
+            return;
+        }
+        match choice {
+            DraftChoice::Local => target.retry_current(c, current),
+            DraftChoice::Telegram => {
+                let version = target.version(c);
+                version.revision += 1;
+                version.sync.pending = false;
+                version.conflict = None;
+                target.store(c, &draft.text);
+                let reply = draft
+                    .reply
+                    .as_ref()
+                    .filter(|r| draft_reply::accepts(target, c, r));
+                target.store_reply(c, reply.cloned());
+                target.store_preview(c, draft.preview);
+                target.apply_effect(c, draft.effect);
+                target.persist(c);
+                c.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
+        }
+    }
+
     pub(super) fn retry(self, c: &mut TelegramClient, current: &str) {
+        if self.conflict(c).is_none() {
+            self.retry_current(c, current);
+        }
+    }
+
+    fn retry_current(self, c: &mut TelegramClient, current: &str) {
         if !matches!(c.auth_stage, AuthStage::Authorized)
             || !self.needs_sync(c)
             || !c.app_lock.visible()
@@ -490,7 +592,7 @@ impl DraftTarget {
             c.mark_dirty_slices(DirtySlices::BANNER);
             return;
         }
-        self.send_cloud_draft(c, crate::parse_markdown(current));
+        self.write_cloud_draft(c, crate::parse_markdown(current));
         if self.needs_sync(c) {
             c.status_banner = Some(
                 "The draft is still saved on this device. Check the conversation and reply.".into(),
@@ -510,6 +612,16 @@ impl DraftTarget {
     }
 
     fn send_cloud_draft(self, c: &mut TelegramClient, parsed: crate::RichText) {
+        if self.conflict(c).is_some() {
+            self.version(c).revision += 1;
+            self.persist(c);
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+            return;
+        }
+        self.write_cloud_draft(c, parsed);
+    }
+
+    fn write_cloud_draft(self, c: &mut TelegramClient, parsed: crate::RichText) {
         // An options-only edit can start from a list page. Preserve the original
         // Markdown as well as the edit before the network can acknowledge it.
         if !parsed.text.is_empty()
@@ -528,6 +640,7 @@ impl DraftTarget {
         version.sync.pending = true;
         let write = Write {
             target: self,
+            reviewed: version.conflict.clone(),
             revision: version.revision,
         };
         self.persist(c);
@@ -610,6 +723,7 @@ impl DraftTarget {
         if let Some(version) = c.draft_versions.get_mut(&self) {
             version.revision += 1;
             version.sync.pending = false;
+            version.conflict = None;
         }
         if changed || self.stored_sync(c).is_some() {
             self.persist(c);
@@ -668,13 +782,28 @@ impl DraftTarget {
         }
         if matching || version.sync.pending {
             let confirmed = matching && version.sync.pending;
+            let mut changed = false;
             if matching {
                 version.sync.pending = false;
+                version.conflict = None;
+            } else {
+                let alternative = DraftConflict {
+                    target: self,
+                    text: decoded.unwrap_or_default(),
+                    reply,
+                    effect,
+                    preview: incoming_pref,
+                    date,
+                };
+                if version.conflict.as_deref() != Some(&alternative) {
+                    version.conflict = Some(Arc::new(alternative));
+                    changed = true;
+                }
             }
             if stored != Some(version.sync) && (stored.is_some() || self.cached_text(c).is_some()) {
                 self.persist(c);
             }
-            if confirmed {
+            if confirmed || changed {
                 c.mark_dirty_slices(DirtySlices::MESSAGES);
             }
             return;
