@@ -467,6 +467,36 @@ pub(crate) fn PillButton(
 }
 
 #[composable]
+pub(crate) fn CheckOption(
+    label: String,
+    tag: &'static str,
+    checked: bool,
+    palette: CrangramPalette,
+    change: impl Fn(bool) + Copy + 'static,
+) {
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            cranpose::liquid::LiquidCheckbox(
+                Modifier::empty()
+                    .test_tag(tag)
+                    .content_description(label.clone()),
+                checked,
+                change,
+            );
+            Text(
+                label.clone(),
+                Modifier::empty()
+                    .weight(1.0)
+                    .clickable(move |_| change(!checked)),
+                text_style(14.0, FontWeight::NORMAL, palette.text_primary),
+            );
+        },
+    );
+}
+
+#[composable]
 pub(crate) fn PillButtonEnabled(
     label: String,
     bg: Color,

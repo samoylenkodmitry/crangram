@@ -238,6 +238,7 @@ fn tracked_rpc(
 
 pub(crate) enum PendingRpc {
     ChannelBoost(channel_boost::Request),
+    PrepaidGiveaway(channel_boost::giveaway::Request),
     Discussion(discussion::Request),
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
@@ -5259,6 +5260,9 @@ impl TelegramClient {
                 kind,
                 step,
             } => unread_alerts::on_read_all_result(self, chat, topic_id, kind, step, body),
+            PendingRpc::PrepaidGiveaway(req) => {
+                channel_boost::giveaway::received(self, req, body, now_ms);
+            }
             PendingRpc::ChannelBoost(req) => channel_boost::received(self, req, body),
             PendingRpc::PaidPrivateText(submission) => {
                 private_text::received(self, submission, body, now_ms);
@@ -6758,6 +6762,10 @@ impl TelegramClient {
                 ..
             } => {
                 unread_alerts::on_read_all_error(self, chat, topic_id, kind, &error);
+                return;
+            }
+            PendingRpc::PrepaidGiveaway(req) => {
+                channel_boost::giveaway::failed(self, req, format_rpc_error(&error));
                 return;
             }
             PendingRpc::ChannelBoost(req) => {
