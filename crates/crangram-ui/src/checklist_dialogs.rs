@@ -16,6 +16,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::ChatViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -394,34 +395,11 @@ pub(crate) fn ChecklistEditDialog(
 
 #[composable]
 fn PermissionToggle(spec: ChecklistToggleSpec, palette: CrangramPalette, on_toggle: Callback) {
-    Row(
-        Modifier::empty().fill_max_width(),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Text(
-                spec.label,
-                Modifier::empty().weight(1.0),
-                text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
-            );
-            let cb = on_toggle.clone();
-            PillButton(
-                if spec.enabled { "On" } else { "Off" }.to_owned(),
-                if spec.enabled {
-                    palette.accent
-                } else {
-                    palette.surface
-                },
-                if spec.enabled {
-                    palette.text_on_accent
-                } else {
-                    palette.text_secondary
-                },
-                Modifier::empty().test_tag(spec.tag),
-                move || cb.call(),
-            );
-        },
+    SwitchRow(
+        SwitchLabel::new(spec.label, spec.tag),
+        spec.enabled,
+        palette,
+        move |_| on_toggle.call(),
     );
 }
 

@@ -21,6 +21,7 @@ use crate::{
     presentation::{
         AlbumComposerViewModel, AppEvent, AppMessages, EffectPickerViewModel, EffectTarget,
     },
+    switch_row::{InlineSwitch, SwitchLabel},
     theme::{CrangramPalette, text_style},
     widgets::{
         CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -466,20 +467,16 @@ fn AlbumItemCard(
                         move || vm.get().on_move_item(item_id, AlbumMoveDirection::Down),
                     );
                     if props.item.kind != AlbumMediaKind::Document {
-                        PillButtonEnabled(
-                            match spoiler {
-                                AlbumSpoilerMode::Visible => "Spoiler: Off",
-                                AlbumSpoilerMode::Spoiler => "Spoiler: On",
-                            }
-                            .into(),
-                            palette.surface_elevated,
-                            palette.accent_text,
-                            !props.sending,
-                            Modifier::empty().test_tag(format!("album-item-spoiler-{item_id}")),
-                            move || {
-                                let next = match spoiler {
-                                    AlbumSpoilerMode::Visible => AlbumSpoilerMode::Spoiler,
-                                    AlbumSpoilerMode::Spoiler => AlbumSpoilerMode::Visible,
+                        InlineSwitch(
+                            SwitchLabel::new("Spoiler", format!("album-item-spoiler-{item_id}"))
+                                .enabled(!props.sending),
+                            spoiler == AlbumSpoilerMode::Spoiler,
+                            palette.text_primary,
+                            move |is_on| {
+                                let next = if is_on {
+                                    AlbumSpoilerMode::Spoiler
+                                } else {
+                                    AlbumSpoilerMode::Visible
                                 };
                                 vm.get().on_set_spoiler(item_id, next);
                             },

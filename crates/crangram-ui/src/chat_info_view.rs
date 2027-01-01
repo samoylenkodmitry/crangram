@@ -49,8 +49,8 @@ use crate::{
     },
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline, PillButton,
-        content_image_key, format_compact_u32, glass_modal_modifier, single_line_options,
+        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, PillButton, content_image_key,
+        format_compact_u32, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -93,10 +93,6 @@ impl GroupRowPosition {
             Self::Single | Self::Last => 20.0,
             Self::First | Self::Middle => 0.0,
         }
-    }
-
-    fn has_trailing_divider(self) -> bool {
-        matches!(self, Self::First | Self::Middle)
     }
 }
 
@@ -993,9 +989,6 @@ fn MemberInfoRow(
                     );
                 },
             );
-            if position.has_trailing_divider() {
-                GlassHairline(palette, 62.0, 12.0);
-            }
         },
     );
 }
@@ -1217,9 +1210,6 @@ fn SharedMediaRow(
                     }
                 },
             );
-            if position.has_trailing_divider() {
-                GlassHairline(palette, 68.0, 12.0);
-            }
         },
     );
 }

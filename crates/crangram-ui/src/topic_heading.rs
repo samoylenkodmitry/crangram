@@ -15,8 +15,6 @@ use crate::{
     widgets::Callback,
 };
 
-const FILTERS: [TopicFilter; 3] = [TopicFilter::All, TopicFilter::Unread, TopicFilter::Pinned];
-
 const TABS: UnderlineTabsSpec = UnderlineTabsSpec {
     text: 20.0,
     height: 46.0,
@@ -53,19 +51,21 @@ pub(crate) fn TopicHeading(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    let tabs: Arc<[UnderlineTab]> = FILTERS
+                    let tabs: Arc<[UnderlineTab]> = TopicFilter::ALL
                         .into_iter()
                         .map(|filter| tab(filter, unread))
                         .collect();
                     UnderlineTabs(
                         tabs,
-                        FILTERS.iter().position(|filter| *filter == view.filter),
+                        TopicFilter::ALL
+                            .iter()
+                            .position(|filter| *filter == view.filter),
                         TABS,
                         palette,
                         Modifier::empty().weight(1.0),
                         move |at| {
                             vm.get().on_view_topics(TopicView {
-                                filter: FILTERS[at],
+                                filter: TopicFilter::ALL[at],
                                 ..view
                             });
                         },

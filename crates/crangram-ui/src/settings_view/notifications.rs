@@ -19,6 +19,8 @@ use crate::{
     data::AppServices,
     icons::{IconKind, VectorIcon},
     presentation::{AppEvent, AppMessages, NotifySettingsViewModel},
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, PillButtonEnabled, single_line_options},
 };
@@ -116,36 +118,14 @@ pub(super) fn NotificationDefaultsSection(
                 },
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    for cat in NotifyCategory::ALL {
-                        let is_active = cat == active_cat;
-                        PillButton(
-                            cat.label().to_owned(),
-                            if is_active {
-                                palette.accent
-                            } else {
-                                palette.surface_elevated
-                            },
-                            if is_active {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty()
-                                .test_tag(format!("settings-notify-tab-{}", cat.slug())),
-                            move || {
-                                selected_cat.set(cat);
-                                show_add_exception.set(false);
-                            },
-                        );
-                    }
-                },
-            );
+            let tabs = NotifyCategory::ALL.map(|cat| {
+                let tag = format!("settings-notify-tab-{}", cat.slug());
+                (cat, Segment::tagged(cat.label(), tag))
+            });
+            ChoiceRow(tabs.to_vec(), active_cat, palette, move |cat| {
+                selected_cat.set(cat);
+                show_add_exception.set(false);
+            });
 
             if let Some(err) = state.error.clone() {
                 Text(
@@ -985,34 +965,10 @@ fn format_ringtone_meta(tone: &SavedRingtone) -> String {
 
 #[composable]
 fn NotifyToggleRow(spec: NotifyToggleSpec, palette: CrangramPalette, on_toggle: Callback) {
-    Row(
-        Modifier::empty().fill_max_width(),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Text(
-                spec.label,
-                Modifier::empty().weight(1.0),
-                text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
-            );
-            let toggle = on_toggle.clone();
-            PillButtonEnabled(
-                if spec.enabled { "On" } else { "Off" }.to_owned(),
-                if spec.enabled {
-                    palette.accent
-                } else {
-                    palette.surface_elevated
-                },
-                if spec.enabled {
-                    palette.text_on_accent
-                } else {
-                    palette.text_secondary
-                },
-                spec.interactive,
-                Modifier::empty().test_tag(spec.tag),
-                move || toggle.call(),
-            );
-        },
+    SwitchRow(
+        SwitchLabel::new(spec.label, spec.tag).enabled(spec.interactive),
+        spec.enabled,
+        palette,
+        move |_| on_toggle.call(),
     );
 }

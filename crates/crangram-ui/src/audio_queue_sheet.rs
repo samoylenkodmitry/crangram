@@ -18,6 +18,7 @@ use crate::{
     list_actions::ActionDialog,
     presentation::MediaPlayerViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{InlineSwitch, SwitchLabel},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, glass_modal_modifier, single_line_options},
 };
@@ -211,24 +212,11 @@ fn AudioQueueControlsRow(
                 Modifier::empty().test_tag("audio-bar-next-btn"),
                 move || media_vm.get().on_audio_next(AudioStepTrigger::Manual),
             );
-            PillButton(
-                if shuffle_on {
-                    "Shuffle: On".to_owned()
-                } else {
-                    "Shuffle: Off".to_owned()
-                },
-                if shuffle_on {
-                    palette.accent_soft
-                } else {
-                    palette.surface
-                },
-                if shuffle_on {
-                    palette.accent_text
-                } else {
-                    palette.text_primary
-                },
-                Modifier::empty().test_tag("audio-bar-shuffle-btn"),
-                move || media_vm.get().on_toggle_audio_shuffle(),
+            InlineSwitch(
+                SwitchLabel::new("Shuffle", "audio-bar-shuffle-btn"),
+                shuffle_on,
+                palette.text_primary,
+                move |_| media_vm.get().on_toggle_audio_shuffle(),
             );
             PillButton(
                 repeat_mode.label().to_owned(),

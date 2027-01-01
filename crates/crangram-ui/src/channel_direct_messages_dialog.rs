@@ -22,6 +22,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::ChannelDirectMessagesViewModel,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
@@ -179,58 +180,21 @@ pub(crate) fn ChannelDirectMessagesSlot(services: Handle<AppServices>, palette: 
                             if st.can_manage_inbox {
                                 let enabled = st.inbox_enabled;
                                 let busy = st.updating_permission;
-                                Row(
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .background(palette.surface)
-                                        .rounded_corners(12.0)
-                                        .padding(10.0),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        Text(
-                                            if enabled {
-                                                "Free Direct Messages: Enabled"
-                                            } else {
-                                                "Direct Messages: Disabled"
-                                            },
-                                            Modifier::empty().weight(1.0),
-                                            text_style(
-                                                12.5,
-                                                FontWeight::SEMI_BOLD,
-                                                palette.text_primary,
-                                            ),
-                                        );
-                                        PillButtonEnabled(
-                                            if busy {
-                                                "Saving…".into()
-                                            } else if enabled {
-                                                "Disable".into()
-                                            } else {
-                                                "Enable Free".into()
-                                            },
-                                            if enabled {
-                                                palette.danger_soft
-                                            } else {
-                                                palette.accent
-                                            },
-                                            if enabled {
-                                                palette.danger_red
-                                            } else {
-                                                palette.text_on_accent
-                                            },
-                                            !busy,
-                                            Modifier::empty().test_tag("channel-dm-perm-toggle"),
-                                            move || {
-                                                let next = if enabled {
-                                                    ChannelInboxPermission::Disabled
-                                                } else {
-                                                    ChannelInboxPermission::FreeDirectMessages
-                                                };
-                                                vm.get().on_set_permission(channel, next);
-                                            },
-                                        );
+                                SwitchRow(
+                                    SwitchLabel::new(
+                                        "Free direct messages",
+                                        "channel-dm-perm-toggle",
+                                    )
+                                    .enabled(!busy),
+                                    enabled,
+                                    palette,
+                                    move |is_on| {
+                                        let next = if is_on {
+                                            ChannelInboxPermission::FreeDirectMessages
+                                        } else {
+                                            ChannelInboxPermission::Disabled
+                                        };
+                                        vm.get().on_set_permission(channel, next);
                                     },
                                 );
                             }

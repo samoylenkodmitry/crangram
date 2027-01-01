@@ -27,6 +27,7 @@ use crate::{
     paper_plane::PaperPlane,
     phone_form::{PhoneForm, PhoneFormState},
     presentation::AuthViewModel,
+    switch_row::ChoiceRow,
     theme::{CrangramPalette, centered_text_style, link_style, text_style},
     widgets::{
         Callback, ConnectionDot, FocusRef, InputFieldSpec, PillButton, PillButtonEnabled,
@@ -451,47 +452,11 @@ fn EnvToggleRow(
     palette: CrangramPalette,
     on_select: impl Fn(Environment) + 'static,
 ) {
-    let pick = Rc::new(on_select);
-    Row(
-        Modifier::empty().fill_max_width(),
-        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
-        move || {
-            let p1 = Rc::clone(&pick);
-            let prod = selected == Environment::Production;
-            PillButton(
-                "Production".to_string(),
-                if prod {
-                    palette.accent
-                } else {
-                    palette.surface
-                },
-                if prod {
-                    palette.text_on_accent
-                } else {
-                    palette.text_secondary
-                },
-                Modifier::empty().weight(1.0),
-                move || p1(Environment::Production),
-            );
-            let p2 = Rc::clone(&pick);
-            let test = selected == Environment::Test;
-            PillButton(
-                "Test server".to_string(),
-                if test {
-                    palette.warning_amber
-                } else {
-                    palette.surface
-                },
-                if test {
-                    palette.text_on_accent
-                } else {
-                    palette.text_secondary
-                },
-                Modifier::empty().weight(1.0),
-                move || p2(Environment::Test),
-            );
-        },
-    );
+    let servers = vec![
+        (Environment::Production, "Production".into()),
+        (Environment::Test, "Test server".into()),
+    ];
+    ChoiceRow(servers, selected, palette, on_select);
 }
 
 #[composable]

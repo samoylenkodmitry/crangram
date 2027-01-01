@@ -2,37 +2,29 @@
 
 use std::sync::Arc;
 
-use coroflow::FlowExt;
 use crangram_client::{
     EditTopicDraft, ForumManageState, ForumPaging, ForumTopicLayout, GeneralTopicVisibility,
     PinnedTopicMove, TopicAction, TopicClosedState, TopicHistory, TopicPinAction,
     model::{ChatId, ForumTopicSummary},
 };
 use cranpose::{
-    prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LazyListState, Modifier, PaddingValues, Text, composable,
-        rememberMutableStateOf, window_insets,
-    },
-    text::FontWeight,
+    prelude::{Box, BoxSpec, Column, ColumnSpec, Modifier, composable, rememberMutableStateOf},
     widgets::Scaffold,
 };
-use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     forum_manage_dialog::{
         DeleteTopicConfirmDialog, ForumManageFloatingBar, ForumTopicEditorDialog, TopicEditorMode,
         TopicMutationAvailability,
     },
-    header_blur::{HeaderWords, ListGrows, ListVeil},
     icons::IconKind,
     list_actions::{ActionChip, QuickMenu, QuickMenuItem},
-    presentation::{ChatViewModel, TopicFilter, TopicView},
-    theme::{CrangramPalette, text_style},
-    topic_heading::TopicHeading,
-    topic_row::{self, TopicLine, TopicRow},
+    presentation::ChatViewModel,
+    theme::CrangramPalette,
+    topic_pages::{TopicLists, TopicPages, TopicPagesModel},
     topic_tabs::{OpenTopic, TopicTabs},
-    widgets::{Callback, CrangramVerticalScrollbar, GlassHairline, PillButton},
+    widgets::{Callback, GlassHairline},
 };
 
 /// The parts of the page that the header and the edge of the screen cover.
@@ -54,7 +46,7 @@ pub(crate) struct ForumTopicsModel {
 pub(crate) fn ForumTopicsPage(
     chat_id: ChatId,
     model: ForumTopicsModel,
-    list: LazyListState,
+    lists: TopicLists,
     covered: CoveredEdges,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
@@ -262,27 +254,6 @@ pub(crate) fn ForumTopicsPage(
         );
     }
     let view = vm.get().topic_view().collectAsStateWithLifecycle().get();
-    let rows: Arc<[TopicPlace]> = TopicPlace::all(view, &topics).into();
-    let unread = topics.iter().filter(|topic| topic.unread_count > 0).count();
-    // The heading is the first item of the list.
-    let last = rows.len();
-    if let ForumPaging::More { after_topic } = paging {
-        CollectFlow(
-            (chat_id, after_topic, last),
-            snapshotFlow(move || {
-                list.with_layout_info(|info| {
-                    info.visible_items_info
-                        .last()
-                        .is_some_and(|row| row.index >= last)
-                })
-                .unwrap_or_default()
-            })
-            .filter(|visible| *visible)
-            .take(1),
-            move |_| vm.get().on_load_more_topics(chat_id, paging),
-        );
-    }
-    let safe_top = window_insets().safe_area.top;
     let top_topics = Arc::clone(&topics);
     let bottom_topics = Arc::clone(&topics);
     Scaffold(
@@ -348,151 +319,19 @@ pub(crate) fn ForumTopicsPage(
             );
         },
         move |padding| {
-            let topics = Arc::clone(&topics);
-            let rows = Arc::clone(&rows);
-            Box(
-                Modifier::empty().fill_max_size(),
-                BoxSpec::new(),
-                move || {
-                    let topics = Arc::clone(&topics);
-                    let rows = Arc::clone(&rows);
-                    LazyColumn(
-                        Modifier::empty().fill_max_size(),
-                        list,
-                        LazyColumnSpec::new().content_padding(PaddingValues::new(
-                            padding.start,
-                            padding.top,
-                            padding.end,
-                            padding.bottom,
-                        )),
-                        move |scope| {
-                            scope.item(move || {
-                                Box(
-                                    Modifier::empty().padding_each(6.0, 0.0, 6.0, 20.0),
-                                    BoxSpec::new(),
-                                    move || TopicHeading(view, unread, palette, vm),
-                                );
-                            });
-                            let (keys, topics) = (Arc::clone(&rows), Arc::clone(&topics));
-                            scope.items(
-                                LazyItems::new(last).key(move |at| keys[at].key()),
-                                move |at| {
-                                    let line = match rows[at] {
-                                        TopicPlace::Everything => TopicLine::all_messages(),
-                                        TopicPlace::Topic { at, .. } => TopicLine::of(&topics[at]),
-                                    };
-                                    TopicRow(
-                                        at,
-                                        line,
-                                        palette,
-                                        move |id| menu.set(Some((chat_id, id))),
-                                        move |topic_id| {
-                                            vm.get().on_select_forum_topic(chat_id, topic_id);
-                                        },
-                                    );
-                                    if at + 1 < last {
-                                        GlassHairline(
-                                            palette,
-                                            topic_row::TITLE_START,
-                                            topic_row::END,
-                                        );
-                                    }
-                                },
-                            );
-                            if matches!(paging, ForumPaging::Retry | ForumPaging::Loading) {
-                                scope.item(move || ForumFooter(chat_id, paging, palette, vm));
-                            } else if last == 0 {
-                                scope.item(move || NoTopics(view.filter, palette));
-                            }
-                        },
-                    );
-                    ListVeil(list, ListGrows::Down, HeaderWords::title(safe_top));
-                    CrangramVerticalScrollbar(
-                        list,
-                        palette,
-                        Modifier::empty().align(Alignment::CENTER_END).padding_each(
-                            0.0,
-                            padding.top,
-                            0.0,
-                            padding.bottom,
-                        ),
-                    );
+            TopicPages(
+                TopicPagesModel {
+                    chat_id,
+                    topics: Arc::clone(&topics),
+                    paging,
+                    view,
                 },
+                lists,
+                padding,
+                palette,
+                vm,
+                move |topic| menu.set(Some((chat_id, topic))),
             );
-        },
-    );
-}
-
-/// One row of the list.
-#[derive(Clone, Copy, PartialEq)]
-enum TopicPlace {
-    /// The messages of every topic.
-    Everything,
-    /// A topic, and its place among the loaded ones.
-    Topic { id: i32, at: usize },
-}
-
-impl TopicPlace {
-    fn all(view: TopicView, topics: &[ForumTopicSummary]) -> Vec<Self> {
-        let everything = (view.filter == TopicFilter::All).then_some(Self::Everything);
-        let topics = view.shown(topics).into_iter().map(|at| Self::Topic {
-            id: topics[at].id,
-            at,
-        });
-        everything.into_iter().chain(topics).collect()
-    }
-
-    fn key(self) -> u64 {
-        match self {
-            Self::Everything => 0,
-            Self::Topic { id, .. } => u64::from(id.cast_unsigned()) + 1,
-        }
-    }
-}
-
-#[composable]
-fn NoTopics(filter: TopicFilter, palette: CrangramPalette) {
-    let text = match filter {
-        TopicFilter::Pinned => "No pinned topics",
-        TopicFilter::All | TopicFilter::Unread => "Every topic is read",
-    };
-    Text(
-        text,
-        Modifier::empty()
-            .test_tag("no-topics")
-            .padding_symmetric(12.0, 8.0),
-        text_style(17.0, FontWeight::NORMAL, palette.text_secondary),
-    );
-}
-
-#[composable]
-fn ForumFooter(
-    chat_id: ChatId,
-    paging: ForumPaging,
-    palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
-) {
-    Box(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(12.0, 8.0),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            if paging == ForumPaging::Retry {
-                PillButton(
-                    "Retry loading topics".into(),
-                    palette.surface,
-                    palette.accent_text,
-                    Modifier::empty().test_tag("retry-forum-topics"),
-                    move || vm.get().on_load_more_topics(chat_id, ForumPaging::Retry),
-                );
-            } else {
-                Text(
-                    "Loading topics…",
-                    Modifier::empty().test_tag("loading-forum-topics"),
-                    text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
-                );
-            }
         },
     );
 }

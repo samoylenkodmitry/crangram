@@ -18,6 +18,8 @@ use cranpose_coroflow::{Handle, rememberCoroutineScope};
 
 use crate::{
     presentation::{AdjustmentKind, MediaEditorSession, MediaEditorViewModel},
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, InputFieldSpec, PillButton, StyledTextField},
 };
@@ -565,34 +567,19 @@ pub(crate) fn VideoEditTool(
                 Modifier::empty(),
                 text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
             );
-            FlowRow(
-                Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(6.0)
-                    .cross_axis_spacing(6.0),
-                move || {
-                    for quality in MediaQuality::ALL {
-                        let selected = quality == active_quality;
-                        let tag = format!(
-                            "media-editor-video-quality-{}",
-                            quality.label().to_lowercase()
-                        );
-                        PillButton(
-                            quality.label().to_owned(),
-                            if selected {
-                                palette.accent_soft
-                            } else {
-                                palette.surface
-                            },
-                            if selected {
-                                palette.accent_text
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().test_tag(&tag),
-                            move || editor_vm.get().on_set_quality(quality),
-                        );
-                    }
+            let qualities = MediaQuality::ALL.map(|quality| {
+                let tag = format!(
+                    "media-editor-video-quality-{}",
+                    quality.label().to_lowercase()
+                );
+                (quality, Segment::tagged(quality.label(), tag))
+            });
+            ChoiceRow(
+                qualities.to_vec(),
+                active_quality,
+                palette,
+                move |quality| {
+                    editor_vm.get().on_set_quality(quality);
                 },
             );
 

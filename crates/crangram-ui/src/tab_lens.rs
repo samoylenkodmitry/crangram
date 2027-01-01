@@ -157,16 +157,41 @@ pub(crate) fn TabLens(
 
 const SEGMENT_HEIGHT: f32 = 40.0;
 
+/// The label of one choice, and the tag that marks its cell.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Segment {
+    label: String,
+    tag: Option<String>,
+}
+
+impl Segment {
+    pub(crate) fn tagged(label: impl Into<String>, tag: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            tag: Some(tag.into()),
+        }
+    }
+}
+
+impl From<&str> for Segment {
+    fn from(label: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            tag: None,
+        }
+    }
+}
+
 /// A row of equal segments with one choice. Its lens follows a finger and turns to clear glass
 /// under it.
 #[composable]
 pub(crate) fn SegmentedChoice(
-    labels: Vec<&'static str>,
+    segments: Vec<Segment>,
     selected: Option<usize>,
     palette: CrangramPalette,
-    on_select: impl Fn(usize) + Copy + 'static,
+    on_select: impl Fn(usize) + Clone + 'static,
 ) {
-    let has_many = labels.len() > 4;
+    let has_many = segments.len() > 4;
     let style = LiquidSegmentedStyle {
         track: palette.text_primary.with_alpha(0.08),
         // A choice that is none of the segments leaves the lens without a colour.
@@ -192,8 +217,12 @@ pub(crate) fn SegmentedChoice(
             selected.unwrap_or(0),
             on_select,
             |scope| {
-                for label in labels {
-                    scope.segment(label);
+                for Segment { label, tag } in segments {
+                    let cell = match tag {
+                        Some(tag) => Modifier::empty().test_tag(tag),
+                        None => Modifier::empty(),
+                    };
+                    scope.segment_with(cell, label);
                 }
             },
         );

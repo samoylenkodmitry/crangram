@@ -9,9 +9,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, VerticalAlignment, composable, key, remember,
-        rememberMutableStateOf,
+        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, Text,
+        TextFieldState, VerticalAlignment, composable, key, remember, rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -23,6 +22,7 @@ use crate::{
         ChannelSignatureSetting, ChatSettingsViewModel, ContentProtectionSetting, PreHistorySetting,
     },
     quiet_tap::QuietTap as _,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -323,34 +323,27 @@ fn LoadedSettingsBody(
                 } else {
                     PreHistorySetting::Hidden
                 };
-                SettingToggleRow(
-                    "History for New Members",
-                    if state.pre_history_hidden {
-                        "Hidden"
-                    } else {
-                        "Visible"
-                    },
-                    "chat-settings-prehistory-toggle",
-                    can_edit_info,
+                SwitchRow(
+                    SwitchLabel::new(
+                        "Hide history from new members",
+                        "chat-settings-prehistory-toggle",
+                    )
+                    .enabled(can_edit_info),
+                    state.pre_history_hidden,
                     palette,
-                    Callback::new(move || vm.get().on_set_pre_history(chat, next_setting)),
+                    move |_| vm.get().on_set_pre_history(chat, next_setting),
                 );
             }
 
             if state.kind == EditableChatKind::Channel {
                 let next_sig = !state.signatures_enabled;
                 let cur_prof = state.signature_profiles_enabled;
-                SettingToggleRow(
-                    "Sign Channel Messages",
-                    if state.signatures_enabled {
-                        "On"
-                    } else {
-                        "Off"
-                    },
-                    "chat-settings-signatures-toggle",
-                    can_edit_info,
+                SwitchRow(
+                    SwitchLabel::new("Sign channel messages", "chat-settings-signatures-toggle")
+                        .enabled(can_edit_info),
+                    state.signatures_enabled,
                     palette,
-                    Callback::new(move || {
+                    move |_| {
                         vm.get().on_set_signatures(
                             chat,
                             ChannelSignatureSetting {
@@ -358,21 +351,16 @@ fn LoadedSettingsBody(
                                 profiles_enabled: next_sig && cur_prof,
                             },
                         );
-                    }),
+                    },
                 );
                 if state.signatures_enabled {
                     let next_prof = !state.signature_profiles_enabled;
-                    SettingToggleRow(
-                        "Show Author Profiles",
-                        if state.signature_profiles_enabled {
-                            "On"
-                        } else {
-                            "Off"
-                        },
-                        "chat-settings-profiles-toggle",
-                        can_edit_info,
+                    SwitchRow(
+                        SwitchLabel::new("Show author profiles", "chat-settings-profiles-toggle")
+                            .enabled(can_edit_info),
+                        state.signature_profiles_enabled,
                         palette,
-                        Callback::new(move || {
+                        move |_| {
                             vm.get().on_set_signatures(
                                 chat,
                                 ChannelSignatureSetting {
@@ -380,7 +368,7 @@ fn LoadedSettingsBody(
                                     profiles_enabled: next_prof,
                                 },
                             );
-                        }),
+                        },
                     );
                 }
             }
@@ -390,13 +378,13 @@ fn LoadedSettingsBody(
             } else {
                 ContentProtectionSetting::Protected
             };
-            SettingToggleRow(
-                "Protect Content (No Forwards)",
-                if state.no_forwards { "On" } else { "Off" },
-                "chat-settings-noforwards-toggle",
-                can_edit_info,
+            SwitchRow(
+                SwitchLabel::new("Protect content", "chat-settings-noforwards-toggle")
+                    .note("Nobody can forward or save the messages.")
+                    .enabled(can_edit_info),
+                state.no_forwards,
                 palette,
-                Callback::new(move || vm.get().on_set_content_protection(chat, next_protect)),
+                move |_| vm.get().on_set_content_protection(chat, next_protect),
             );
 
             if state.kind == EditableChatKind::BasicGroup && state.can_migrate {
@@ -472,67 +460,4 @@ fn UsernameStatusLine(status: &UsernameCheckState, palette: CrangramPalette) {
             );
         }
     }
-}
-
-#[composable]
-fn SettingToggleRow(
-    label: &str,
-    value: &str,
-    tag: &'static str,
-    enabled: bool,
-    palette: CrangramPalette,
-    on_click: Callback,
-) {
-    let label_owned = label.to_owned();
-    let value_owned = value.to_owned();
-    Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface_elevated)
-            .rounded_corners(10.0)
-            .padding_symmetric(12.0, 10.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Text(
-                label_owned.clone(),
-                Modifier::empty().weight(1.0),
-                text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
-            );
-            let click_cb = on_click.clone();
-            let val_text = value_owned.clone();
-            let pill_bg = if enabled {
-                palette.accent_soft
-            } else {
-                palette.surface
-            };
-            let pill_fg = if enabled {
-                palette.accent_text
-            } else {
-                palette.text_muted
-            };
-            Box(
-                crate::glass::pill(
-                    Modifier::empty()
-                        .test_tag(tag)
-                        .clickable(move |_: Point| {
-                            if enabled {
-                                click_cb.call();
-                            }
-                        })
-                        .padding_symmetric(12.0, 5.0),
-                    pill_bg,
-                ),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    Text(
-                        val_text.clone(),
-                        Modifier::empty(),
-                        text_style(12.0, FontWeight::SEMI_BOLD, pill_fg),
-                    );
-                },
-            );
-        },
-    );
 }

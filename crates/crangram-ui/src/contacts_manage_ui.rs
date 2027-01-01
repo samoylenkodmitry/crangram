@@ -17,6 +17,7 @@ use cranpose_services::{
 
 use crate::{
     presentation::{NewChatViewModel, SettingsViewModel},
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, ConfirmActionRow, InputFieldSpec, PillButton, StyledTextField},
 };
@@ -333,26 +334,12 @@ pub(crate) fn ContactsSyncSettingsCard(
                     request_contacts_permission,
                 );
             }
-            PillButton(
-                if enabled {
-                    "Address-Book Sync: On".to_owned()
-                } else {
-                    "Address-Book Sync: Off (Opt-In)".to_owned()
-                },
-                if enabled {
-                    palette.accent_soft
-                } else {
-                    palette.surface
-                },
-                palette.accent_text,
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("settings-contacts-sync-toggle"),
-                move || {
-                    if !busy {
-                        vm.get().on_set_address_book_sync_enabled(!enabled);
-                    }
-                },
+            SwitchRow(
+                SwitchLabel::new("Address-book sync", "settings-contacts-sync-toggle")
+                    .enabled(!busy),
+                enabled,
+                palette,
+                move |enabled| vm.get().on_set_address_book_sync_enabled(enabled),
             );
             if enabled {
                 if matches!(

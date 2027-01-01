@@ -24,6 +24,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::StoriesViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{InlineSwitch, SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -231,24 +232,17 @@ pub(crate) fn StoryOverlayControls(
                         );
                     }
                     if emoji_now.is_some() {
-                        PillButton(
-                            if dark_now { "Dark: On" } else { "Dark: Off" }.to_owned(),
-                            palette.surface_elevated,
-                            palette.accent_text,
-                            Modifier::empty().test_tag(format!("{prefix}-reaction-dark")),
-                            move || editor.reaction_dark.set(!dark_now),
+                        InlineSwitch(
+                            SwitchLabel::new("Dark", format!("{prefix}-reaction-dark")),
+                            dark_now,
+                            palette.text_primary,
+                            move |dark| editor.reaction_dark.set(dark),
                         );
-                        PillButton(
-                            if flipped_now {
-                                "Flipped: On"
-                            } else {
-                                "Flipped: Off"
-                            }
-                            .to_owned(),
-                            palette.surface_elevated,
-                            palette.accent_text,
-                            Modifier::empty().test_tag(format!("{prefix}-reaction-flip")),
-                            move || editor.reaction_flipped.set(!flipped_now),
+                        InlineSwitch(
+                            SwitchLabel::new("Flipped", format!("{prefix}-reaction-flip")),
+                            flipped_now,
+                            palette.text_primary,
+                            move |flipped| editor.reaction_flipped.set(flipped),
                         );
                     }
                 },
@@ -658,37 +652,17 @@ pub(crate) fn LiveStoryDialog(
                                         }
                                     },
                                 );
-                                FlowRow(
-                                    Modifier::empty().fill_max_width(),
-                                    FlowSpec::new()
-                                        .main_axis_spacing(6.0)
-                                        .cross_axis_spacing(6.0),
-                                    move || {
-                                        PillButton(
-                                            if chat_on {
-                                                "Chat Overlay: On"
-                                            } else {
-                                                "Chat Overlay: Off"
-                                            }
-                                            .to_owned(),
-                                            palette.surface,
-                                            palette.accent_text,
-                                            Modifier::empty().test_tag("live-story-chat-toggle"),
-                                            move || messages_enabled.set(!chat_on),
-                                        );
-                                        PillButton(
-                                            if rtmp_on {
-                                                "RTMP App: On"
-                                            } else {
-                                                "RTMP App: Off"
-                                            }
-                                            .to_owned(),
-                                            palette.surface,
-                                            palette.text_primary,
-                                            Modifier::empty().test_tag("live-story-rtmp-toggle"),
-                                            move || rtmp_stream.set(!rtmp_on),
-                                        );
-                                    },
+                                SwitchRow(
+                                    SwitchLabel::new("Chat overlay", "live-story-chat-toggle"),
+                                    chat_on,
+                                    palette,
+                                    move |is_on| messages_enabled.set(is_on),
+                                );
+                                SwitchRow(
+                                    SwitchLabel::new("RTMP app", "live-story-rtmp-toggle"),
+                                    rtmp_on,
+                                    palette,
+                                    move |is_on| rtmp_stream.set(is_on),
                                 );
                                 PillButtonEnabled(
                                     if state.publishing {

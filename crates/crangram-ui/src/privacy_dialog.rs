@@ -12,13 +12,14 @@ use cranpose::{
         ScrollState, Text, VerticalAlignment, composable, key, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::SettingsViewModel,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{CrangramVerticalScrollbar, PillButton, glass_modal_modifier},
 };
@@ -286,41 +287,22 @@ fn PrivacyRuleEditor(
                 Modifier::empty(),
                 text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
             );
-            FlowRow(
-                Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(8.0)
-                    .cross_axis_spacing(8.0),
-                move || {
-                    for (choice, tag) in [
-                        (PrivacyAudience::Everybody, "privacy-audience-everybody"),
-                        (PrivacyAudience::MyContacts, "privacy-audience-contacts"),
-                        (PrivacyAudience::Nobody, "privacy-audience-nobody"),
-                    ] {
-                        if kind == PrivacySettingKind::PhoneDiscovery
-                            && choice == PrivacyAudience::Nobody
-                        {
-                            continue;
-                        }
-                        let active = current_audience == choice;
-                        PillButton(
-                            choice.label().to_owned(),
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.surface
-                            },
-                            if active {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty()
-                                .test_tag(tag)
-                                .semantics(move |node| node.selected = Some(active)),
-                            move || audience.set(choice),
-                        );
-                    }
+            let audiences = [
+                (PrivacyAudience::Everybody, "privacy-audience-everybody"),
+                (PrivacyAudience::MyContacts, "privacy-audience-contacts"),
+                (PrivacyAudience::Nobody, "privacy-audience-nobody"),
+            ]
+            .into_iter()
+            .filter(|(choice, _)| {
+                kind != PrivacySettingKind::PhoneDiscovery || *choice != PrivacyAudience::Nobody
+            })
+            .map(|(choice, tag)| (choice, Segment::tagged(choice.label(), tag)));
+            ChoiceRow(
+                audiences.collect(),
+                current_audience,
+                palette,
+                move |choice| {
+                    audience.set(choice);
                 },
             );
 

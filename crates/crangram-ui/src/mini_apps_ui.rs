@@ -36,6 +36,7 @@ use crate::{
         pin_mini_app_shortcut,
     },
     presentation::{AppEvent, AppMessages, MiniAppsViewModel},
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, PillButton, PillButtonEnabled, glass_modal_modifier,
@@ -879,35 +880,26 @@ fn ActiveMiniAppDialog(
                                 );
                                 MiniAppSwitcherStrip(minimized_for_strip.clone(), vm, palette);
                                 let require_confirm = guard == MiniAppCloseGuard::RequireConfirm;
+                                SwitchRow(
+                                    SwitchLabel::new(
+                                        "Ask before closing",
+                                        "mini-app-close-guard-toggle",
+                                    ),
+                                    require_confirm,
+                                    palette,
+                                    move |asks| {
+                                        vm.get().on_set_close_guard(if asks {
+                                            MiniAppCloseGuard::RequireConfirm
+                                        } else {
+                                            MiniAppCloseGuard::AllowImmediate
+                                        });
+                                    },
+                                );
                                 Row(
                                     Modifier::empty().fill_max_width(),
                                     RowSpec::new()
                                         .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                                     move || {
-                                        PillButton(
-                                            if require_confirm {
-                                                "Close Guard: On"
-                                            } else {
-                                                "Close Guard: Off"
-                                            }
-                                            .to_owned(),
-                                            if require_confirm {
-                                                palette.accent_soft
-                                            } else {
-                                                palette.surface
-                                            },
-                                            palette.accent_text,
-                                            Modifier::empty()
-                                                .weight(1.0)
-                                                .test_tag("mini-app-close-guard-toggle"),
-                                            move || {
-                                                vm.get().on_set_close_guard(if require_confirm {
-                                                    MiniAppCloseGuard::AllowImmediate
-                                                } else {
-                                                    MiniAppCloseGuard::RequireConfirm
-                                                });
-                                            },
-                                        );
                                         if query_id.is_some() {
                                             PillButton(
                                                 "Keep Alive".to_owned(),

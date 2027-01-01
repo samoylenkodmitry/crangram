@@ -62,7 +62,7 @@ pub(super) fn Audience(vm: Handle<SettingsViewModel>, editor: Owner, p: Crangram
         return;
     }
     SegmentedChoice(
-        vec!["Only selected", "All except"],
+        vec!["Only selected".into(), "All except".into()],
         Some(usize::from(filter.exclude_selected)),
         p,
         move |i| editor.edit(|f| f.exclude_selected = i == 1),

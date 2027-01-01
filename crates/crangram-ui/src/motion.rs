@@ -146,10 +146,6 @@ pub(crate) enum Entrance {
     Pop,
     /// A row of a list on the first screen, in its order.
     Row(u8),
-    /// A screen that opens over the last one.
-    Forward,
-    /// The screen under the one that closed.
-    Back,
     SentMessage,
     ReceivedMessage,
 }
@@ -158,7 +154,6 @@ impl Entrance {
     fn animation(self) -> AnimationType {
         match self {
             Self::Panel | Self::Page => LiquidMotion::snappy(),
-            Self::Forward | Self::Back => LiquidMotion::smooth(),
             Self::Pop | Self::SentMessage | Self::ReceivedMessage => LiquidMotion::bouncy(),
             Self::Piece(order) => AnimationType::Tween(
                 AnimationSpec::tween(300, OVERSHOOT).with_delay(u64::from(order) * 45),
@@ -193,9 +188,6 @@ impl Entrance {
             Self::Piece(_) => slide(0.0, 12.0, scaled(0.16, TransformOrigin::new(0.5, 0.0))),
             Self::Pop => scaled(1.0, TransformOrigin::CENTER),
             Self::Row(_) => slide(0.0, 26.0, start),
-            // The screens of the navigation host fade by themselves.
-            Self::Forward => slide(72.0, 0.0, GraphicsLayer::default()),
-            Self::Back => slide(-40.0, 0.0, GraphicsLayer::default()),
             Self::SentMessage => slide(0.0, 30.0, scaled(0.34, TransformOrigin::new(1.0, 1.0))),
             Self::ReceivedMessage => slide(0.0, 30.0, scaled(0.34, TransformOrigin::new(0.0, 1.0))),
         }
@@ -331,6 +323,11 @@ pub(crate) fn screen_fade() -> AnimationType {
     } else {
         tween(260, Easing::FastOutSlowInEasing)
     }
+}
+
+/// How one screen pushes the other one out.
+pub(crate) fn screen_push() -> AnimationType {
+    tween(320, Easing::FastOutSlowInEasing)
 }
 
 /// Opens and closes the room for `content` with it.

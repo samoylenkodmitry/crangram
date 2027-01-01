@@ -13,6 +13,8 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     presentation::NotifySettingsViewModel,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::PillButtonEnabled,
 };
@@ -128,43 +130,17 @@ pub(super) fn ReactionsNotifySubsection(
                             Modifier::empty(),
                             text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
                         );
-                        Row(
-                            Modifier::empty().fill_max_width(),
-                            RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                            move || {
-                                for choice in ReactionAlertAudience::ALL {
-                                    let selected = choice == active;
-                                    let cfg_for_btn = cfg_click.clone();
-                                    PillButtonEnabled(
-                                        choice.label().to_owned(),
-                                        if selected {
-                                            palette.accent
-                                        } else {
-                                            palette.surface
-                                        },
-                                        if selected {
-                                            palette.text_on_accent
-                                        } else {
-                                            palette.text_primary
-                                        },
-                                        !busy,
-                                        Modifier::empty()
-                                            .weight(1.0)
-                                            .semantics(move |cfg| cfg.selected = Some(selected))
-                                            .test_tag(format!(
-                                                "settings-react-notify-{}-{}",
-                                                row.slug(),
-                                                choice.slug()
-                                            )),
-                                        move || {
-                                            let next =
-                                                row.with_audience(cfg_for_btn.clone(), choice);
-                                            vm.get().on_update_reactions(next);
-                                        },
-                                    );
-                                }
-                            },
-                        );
+                        let choices = ReactionAlertAudience::ALL.map(|choice| {
+                            let tag =
+                                format!("settings-react-notify-{}-{}", row.slug(), choice.slug());
+                            (choice, Segment::tagged(choice.label(), tag))
+                        });
+                        ChoiceRow(choices.to_vec(), active, palette, move |choice| {
+                            if !busy {
+                                let next = row.with_audience(cfg_click.clone(), choice);
+                                vm.get().on_update_reactions(next);
+                            }
+                        });
                     },
                 );
             }

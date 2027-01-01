@@ -40,8 +40,7 @@ use crate::{
     presentation::{ChatList, DialogListViewModel, ListPlace},
     theme::{CrangramPalette, text_style},
     widgets::{
-        AvatarSpec, CrangramVerticalScrollbar, GlassHairline, PillButton, content_image_key,
-        single_line_options,
+        AvatarSpec, CrangramVerticalScrollbar, PillButton, content_image_key, single_line_options,
     },
 };
 
@@ -50,8 +49,6 @@ const ROW_RADIUS: f32 = 18.0;
 const AVATAR: f32 = 46.0;
 /// The room beside a row. Two folders that lie side by side in a swipe keep no wide gap.
 pub(crate) const ROW_EDGE: f32 = 10.0;
-/// The names of the chats start here.
-pub(crate) const NAMES_AT: f32 = 66.0;
 // The light of a chosen row ends this far from the edge of the pane.
 const SELECTION_GAP: f32 = 2.0;
 // The last row can rise over the button that starts a chat.
@@ -473,9 +470,6 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                             ChatRow(chat, labels, None, searching, idx, order, ctx);
                                         }
                                     });
-                                }
-                                if idx + 1 < end {
-                                    GlassHairline(palette, NAMES_AT, ROW_EDGE);
                                 }
                             },
                         );

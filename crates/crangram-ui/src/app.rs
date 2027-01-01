@@ -12,40 +12,43 @@ use cranpose::{
     MutableState,
     liquid::LiquidTheme,
     prelude::{
-        Alignment, AppBadgeCount, BackHandler, Box, BoxSpec, CollectEvents, Color, Column,
+        Alignment, AppBadgeCount, BackGesture, BackHandler, Box, BoxSpec, CollectEvents, Column,
         ColumnSpec, CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key,
-        KeyEvent, KeyEventType, LinearArrangement, Modifier, ProtectScreenCapture, Row, RowSpec,
-        Size, Text, UnhandledKeyEvents, VerticalAlignment, composable, derivedStateOf, key,
-        local_indication, local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
+        KeyEvent, KeyEventType, Modifier, PredictiveBackHandler, ProtectScreenCapture, Row,
+        RowSpec, Size, UnhandledKeyEvents, composable, derivedStateOf, key, local_indication,
+        local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
         rememberOpenFileLauncher, window_insets,
     },
-    text::FontWeight,
+    widgets::DialogSpec,
 };
 use cranpose_coroflow::{
     CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, rememberCoroutineScope,
     rememberHandle, snapshotFlow, viewModel,
 };
-use cranpose_navigation::{NavController, NavHostWith, NavOptions, rememberNavController};
+use cranpose_navigation::{
+    NavController, NavHostWithTransitions, NavOptions, NavTransitions, SwipeBackArea,
+    rememberNavController,
+};
 
 use crate::{
     auth_view::AuthView,
     call_view::CallOverlaySlot,
     chat_info_view::ChatInfoSlot,
     comment_thread_view::DiscussionSlot,
+    cover::{local_cover, rememberCover},
     data::{AppServices, GlassStyle, TelegramRepository},
     deep_link_sheet::DeepLinkSlot,
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
     glass::soft_indication,
     glass_panel::GlassPanelSlot,
-    icons::{IconButtonSpec, IconKind, VectorIconButton},
     instant_view_sheet::InstantViewSlot,
     live_glass::{LiveGlass, provide_live_glass},
     media_player::{GlobalAudioBar, VideoPlayerSlot},
     message_view::{
         EmptyChatPlaceholder, MessagePane, MessagePaneDeps, MessagePaneDrop, MessagePaneLayout,
     },
-    motion::{Entrance, Unfolding, entering, rememberLatest, screen_fade},
+    motion::{screen_fade, screen_push},
     poll_dialogs::PollVotersSlot,
     presentation::{
         AppEvent, AppMessages, AttachmentKind, AttachmentTarget, CallPresentation, CallViewModel,
@@ -54,9 +57,11 @@ use crate::{
     report_dialog::ReportSlot,
     save_files::SaveExportedFiles,
     scheduled_view::ScheduledSlot,
+    search_header::HEADER_HEIGHT,
     secret_sheet::SecretChatSheet,
     settings_view::SettingsDialog,
-    theme::{ApplySystemBars, CrangramPalette, palette, text_style},
+    swipe_out::rememberSwipeOut,
+    theme::{ApplySystemBars, CrangramPalette, palette},
     tide::TideSurface,
     wallpaper::{Wallpaper, local_appearance},
     widgets::Callback,
@@ -212,6 +217,8 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         AppBadgeCount(0);
     }
 
+    let safe_area = crate::lifted_insets::lifted_safe_area();
+    let cover = rememberCover();
     cranpose::ProvideLayoutDirection(layout_direction, move || {
         LiquidTheme(colors.liquid_theme(), move || {
             let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
@@ -227,9 +234,15 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
                             local_indication().provides(soft_indication(colors)),
                             local_appearance().provides(look),
                             crate::device_lock::local_lock().provides(gate),
+                            local_safe_area_insets().provides(safe_area),
+                            local_cover().provides(Some(cover)),
                         ],
                         move || {
-                            Wallpaper(colors);
+                            Box(
+                                cover.hides(Modifier::empty().fill_max_size()),
+                                BoxSpec::new(),
+                                move || Wallpaper(colors),
+                            );
                             if let (Some(vm), Some(state)) = (gate, lock_state)
                                 && !state.admits_content()
                             {
@@ -837,9 +850,13 @@ fn AuthorizedShell(
             }),
         BoxSpec::new(),
         move || {
+            let shell = Modifier::empty().fill_max_size();
+            let shell = match local_cover().current() {
+                Some(cover) => cover.hides(shell),
+                None => shell,
+            };
             Box(
-                Modifier::empty()
-                    .fill_max_size()
+                shell
                     .padding_each(insets.safe_area.left, 0.0, insets.safe_area.right, 0.0)
                     .report_size_state(shell_size),
                 BoxSpec::new(),
@@ -875,7 +892,6 @@ fn AuthorizedShell(
                         ColumnSpec::new(),
                         move || {
                             CallOverlaySlot(call_vm, CallPresentation::Minimized, colors);
-                            StatusBannerSlot(services, colors);
                             GlobalAudioBar(media_vm, colors);
                         },
                     );
@@ -942,6 +958,8 @@ fn AuthorizedShell(
                 },
             );
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
+            let under_header = insets.safe_area.top + global_top_size.get().height + HEADER_HEIGHT;
+            crate::notice::NoticeSlot(services, under_header, colors);
             if let Some(start) = show_settings.get() {
                 key(start, move || {
                     ViewModelStoreOwner(move || {
@@ -1123,7 +1141,13 @@ fn StackedShell(ctx: ShellContext) {
     } else {
         360.0
     };
-    NavHostWith(ctx.nav, screen_fade(), move |route| match route {
+    // The screens have no ground of their own, so they push each other aside and never overlap.
+    let transitions = if crate::motion::is_motion_reduced() {
+        NavTransitions::fade(screen_fade())
+    } else {
+        NavTransitions::slide(screen_push())
+    };
+    let screen = move |route| match route {
         Route::List => DialogListPane(
             ctx.services,
             ctx.messages,
@@ -1153,31 +1177,12 @@ fn StackedShell(ctx: ShellContext) {
                 None => ctx.colors,
             };
             Box(
-                entering(Modifier::empty(), Entrance::Forward).fill_max_size(),
+                Modifier::empty().fill_max_size(),
                 BoxSpec::new(),
                 move || {
                     if let Some(ov) = chat_override.as_ref() {
                         crate::wallpaper::ChatWallpaperBackdrop(ov, chat_colors);
                     }
-                    let disc_open = ctx
-                        .services
-                        .get()
-                        .telegram
-                        .discussion()
-                        .collectAsStateWithLifecycle()
-                        .get()
-                        .is_some();
-                    BackHandler(disc_open, move || {
-                        if let Some(disc) = ctx.services.get().telegram.discussion().value() {
-                            ctx.services
-                                .get()
-                                .telegram
-                                .dispatch(ClientCommand::Discussion(
-                                    disc.target,
-                                    DiscussionAction::Close,
-                                ));
-                        }
-                    });
                     MessagePane(
                         chat_id,
                         MessagePaneDeps {
@@ -1197,74 +1202,68 @@ fn StackedShell(ctx: ShellContext) {
                         chat_colors,
                         Modifier::empty().fill_max_size(),
                     );
-                    DiscussionSlot(
-                        MessagePaneDeps {
-                            services: ctx.services,
-                            messages: ctx.messages,
-                            media_vm: ctx.media_vm,
-                        },
-                        MessagePaneDrop {
-                            gate: ctx.drop_gate,
-                            pending_text: ctx.pending_dropped_text,
-                        },
-                        msg_width,
-                        chat_colors,
-                    );
+                    SwipedDiscussion(ctx, msg_width, chat_colors);
                 },
             );
         }
+    };
+    SwipeBackArea(Modifier::empty().fill_max_size(), move || {
+        NavHostWithTransitions(ctx.nav, transitions.clone(), |_| None::<DialogSpec>, screen);
     });
 }
 
+/// The comments over a chat. They follow the back gesture.
 #[composable]
-fn StatusBannerSlot(services: Handle<AppServices>, colors: CrangramPalette) {
-    let banner = services
-        .get()
-        .telegram
-        .banner()
-        .collectAsStateWithLifecycle()
-        .get();
-    let last = rememberLatest(banner.clone());
-    Unfolding(banner.is_some(), move || {
-        if let Some(message) = last.clone() {
-            StatusBanner(message, services, colors);
+fn SwipedDiscussion(ctx: ShellContext, width: f32, colors: CrangramPalette) {
+    let discussion = move || ctx.services.get().telegram.discussion();
+    let is_open = discussion().collectAsStateWithLifecycle().get().is_some();
+    let close = move || {
+        if let Some(open) = discussion().value() {
+            ctx.services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::Discussion(
+                    open.target,
+                    DiscussionAction::Close,
+                ));
         }
-    });
-}
-
-#[composable]
-fn StatusBanner(message: String, services: Handle<AppServices>, colors: CrangramPalette) {
-    Row(
-        crate::glass::panel(
-            Modifier::empty()
-                .fill_max_width()
-                .padding_symmetric(12.0, 4.0),
-            22.0,
-            colors.accent_soft,
-        )
-        .padding_symmetric(12.0, 5.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+    };
+    let out = rememberSwipeOut(close);
+    let (followed, left) = (out.clone(), out.clone());
+    PredictiveBackHandler(
+        is_open,
+        move |gesture| {
+            followed.follow(match gesture {
+                BackGesture::Started(event) | BackGesture::Progressed(event) => {
+                    Some(event.progress)
+                }
+                BackGesture::Cancelled => None,
+            });
+        },
         move || {
-            Text(
-                message.clone(),
-                Modifier::empty().weight(1.0),
-                text_style(12.5, FontWeight::MEDIUM, colors.text_primary),
-            );
-            VectorIconButton(
-                IconKind::Close,
-                IconButtonSpec::compact(
-                    Color::from_rgba_u8(0, 0, 0, 0),
-                    colors.text_secondary,
-                    30.0,
-                ),
-                move || {
-                    services
-                        .get()
-                        .telegram
-                        .dispatch(ClientCommand::DismissBanner);
+            if left.has_moved() {
+                left.leave();
+            } else {
+                close();
+            }
+        },
+    );
+    Box(
+        out.carried(Modifier::empty().fill_max_size()),
+        BoxSpec::new(),
+        move || {
+            DiscussionSlot(
+                MessagePaneDeps {
+                    services: ctx.services,
+                    messages: ctx.messages,
+                    media_vm: ctx.media_vm,
                 },
+                MessagePaneDrop {
+                    gate: ctx.drop_gate,
+                    pending_text: ctx.pending_dropped_text,
+                },
+                width,
+                colors,
             );
         },
     );

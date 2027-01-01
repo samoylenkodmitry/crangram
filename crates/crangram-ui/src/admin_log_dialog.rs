@@ -18,6 +18,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::AdminLogViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButtonEnabled, StyledTextField, glass_modal_modifier,
@@ -177,59 +178,22 @@ fn LoadedAdminLogBody(
             if !state.is_broadcast {
                 let can_toggle = state.can_manage_antispam && !state.busy;
                 let enabled_now = state.antispam_enabled;
-                Row(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .background(palette.surface_elevated)
-                        .rounded_corners(12.0)
-                        .padding_symmetric(12.0, 10.0),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        Column(
-                            Modifier::empty().weight(1.0),
-                            ColumnSpec::new()
-                                .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-                            move || {
-                                Text(
-                                    "Aggressive Anti-Spam",
-                                    Modifier::empty(),
-                                    text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                                );
-                                Text(
-                                    if state.can_manage_antispam {
-                                        "Automatically remove spam messages using Telegram filters."
-                                    } else {
-                                        "Read-only: requires admin rights to change anti-spam."
-                                    },
-                                    Modifier::empty(),
-                                    text_style(11.5, FontWeight::NORMAL, palette.text_muted),
-                                );
-                            },
-                        );
-                        PillButtonEnabled(
-                            if enabled_now { "On" } else { "Off" }.to_owned(),
-                            if enabled_now {
-                                palette.accent
-                            } else {
-                                palette.surface
-                            },
-                            if enabled_now {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            can_toggle,
-                            Modifier::empty().test_tag("admin-log-antispam-toggle"),
-                            move || {
-                                if enabled_now {
-                                    vm.get().on_disable_antispam(chat);
-                                } else {
-                                    vm.get().on_enable_antispam(chat);
-                                }
-                            },
-                        );
+                SwitchRow(
+                    SwitchLabel::new("Aggressive anti-spam", "admin-log-antispam-toggle")
+                        .note(if state.can_manage_antispam {
+                            "Automatically remove spam messages using Telegram filters."
+                        } else {
+                            "Read-only: requires admin rights to change anti-spam."
+                        })
+                        .enabled(can_toggle),
+                    enabled_now,
+                    palette,
+                    move |enabled| {
+                        if enabled {
+                            vm.get().on_enable_antispam(chat);
+                        } else {
+                            vm.get().on_disable_antispam(chat);
+                        }
                     },
                 );
             }

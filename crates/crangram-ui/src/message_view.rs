@@ -811,7 +811,7 @@ pub(crate) fn MessagePane(
     let message_read_by = msgs_slice.message_read_by;
     let unread_alerts = msgs_slice.unread_alerts;
     // Keep the topic position while the message timeline occupies the pane.
-    let topic_list = rememberLazyListState();
+    let topic_lists = crate::topic_pages::rememberTopicLists();
     let forum_topics = msgs_slice.forum_topics;
     let forum_manage = msgs_slice.forum_manage;
     let forum_topic_layout = msgs_slice.forum_topic_layout;
@@ -1393,7 +1393,7 @@ pub(crate) fn MessagePane(
                             manage: forum_manage_page.clone(),
                             layout: forum_topic_layout,
                         },
-                        topic_list,
+                        topic_lists,
                         CoveredEdges {
                             top: top_chrome_h,
                             bottom: bottom_chrome_h,

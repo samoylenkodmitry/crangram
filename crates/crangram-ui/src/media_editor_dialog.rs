@@ -28,6 +28,8 @@ use crate::{
         MediaEditorSession, MediaEditorViewModel, MotionChoice, media_editor_summary_badge,
     },
     quiet_tap::QuietTap as _,
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -745,53 +747,30 @@ fn MotionTool(
                     Modifier::empty().test_tag("media-editor-live-photo-label"),
                     text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
                 );
-                let picker = choose_motion.clone();
-                FlowRow(
-                    Modifier::empty().fill_max_width(),
-                    FlowSpec::new()
-                        .main_axis_spacing(6.0)
-                        .cross_axis_spacing(6.0),
-                    move || {
-                        for mode in LivePhotoMode::ALL {
-                            let selected = mode == active_live;
-                            let tag = format!("media-editor-live-{}", mode.label().to_lowercase());
-                            let pick = picker.clone();
-                            PillButton(
-                                mode.label().to_owned(),
-                                if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                Modifier::empty().test_tag(&tag),
-                                move || {
-                                    if editor_vm.get().on_choose_motion(MotionChoice::Mode(mode)) {
-                                        pick.call();
-                                    }
-                                },
-                            );
-                        }
-                        if has_clip {
-                            let pick = picker.clone();
-                            PillButton(
-                                "Replace clip".to_owned(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty().test_tag("media-editor-motion-replace"),
-                                move || {
-                                    if editor_vm.get().on_choose_motion(MotionChoice::Replace) {
-                                        pick.call();
-                                    }
-                                },
-                            );
-                        }
-                    },
-                );
+                let pick = choose_motion.clone();
+                let modes = LivePhotoMode::ALL.map(|mode| {
+                    let tag = format!("media-editor-live-{}", mode.label().to_lowercase());
+                    (mode, Segment::tagged(mode.label(), tag))
+                });
+                ChoiceRow(modes.to_vec(), active_live, palette, move |mode| {
+                    if editor_vm.get().on_choose_motion(MotionChoice::Mode(mode)) {
+                        pick.call();
+                    }
+                });
+                if has_clip {
+                    let pick = choose_motion.clone();
+                    PillButton(
+                        "Replace clip".to_owned(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("media-editor-motion-replace"),
+                        move || {
+                            if editor_vm.get().on_choose_motion(MotionChoice::Replace) {
+                                pick.call();
+                            }
+                        },
+                    );
+                }
             }
         },
     );
@@ -815,50 +794,32 @@ fn OptionsTool(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
+            SwitchRow(
+                SwitchLabel::new("Spoiler", "media-editor-spoiler-toggle"),
+                spoiler_on,
+                palette,
+                move |_| editor_vm.get().on_toggle_spoiler(),
+            );
+            SwitchRow(
+                SwitchLabel::new("Caption above", "media-editor-caption-placement-toggle"),
+                caption_above,
+                palette,
+                move |_| editor_vm.get().on_toggle_caption_placement(),
+            );
+            if is_video && !gif {
+                SwitchRow(
+                    SwitchLabel::new("Mute as GIF", "media-editor-mute-gif-toggle"),
+                    muted_gif,
+                    palette,
+                    move |_| editor_vm.get().on_toggle_muted_gif(),
+                );
+            }
             FlowRow(
                 Modifier::empty().fill_max_width(),
                 FlowSpec::new()
                     .main_axis_spacing(6.0)
                     .cross_axis_spacing(6.0),
                 move || {
-                    PillButton(
-                        if spoiler_on {
-                            "Spoiler: On".to_owned()
-                        } else {
-                            "Spoiler: Off".to_owned()
-                        },
-                        if spoiler_on {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        if spoiler_on {
-                            palette.accent_text
-                        } else {
-                            palette.text_primary
-                        },
-                        Modifier::empty().test_tag("media-editor-spoiler-toggle"),
-                        move || editor_vm.get().on_toggle_spoiler(),
-                    );
-                    PillButton(
-                        if caption_above {
-                            "Caption: Above".to_owned()
-                        } else {
-                            "Caption: Below".to_owned()
-                        },
-                        if caption_above {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        if caption_above {
-                            palette.accent_text
-                        } else {
-                            palette.text_primary
-                        },
-                        Modifier::empty().test_tag("media-editor-caption-placement-toggle"),
-                        move || editor_vm.get().on_toggle_caption_placement(),
-                    );
                     if gif {
                         return;
                     }
@@ -885,58 +846,21 @@ fn OptionsTool(
                         Modifier::empty().test_tag("media-editor-delivery-toggle"),
                         move || editor_vm.get().on_toggle_delivery(),
                     );
-                    if is_video {
-                        PillButton(
-                            if muted_gif {
-                                "Mute as GIF: On".to_owned()
-                            } else {
-                                "Mute as GIF: Off".to_owned()
-                            },
-                            if muted_gif {
-                                palette.accent_soft
-                            } else {
-                                palette.surface
-                            },
-                            if muted_gif {
-                                palette.accent_text
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().test_tag("media-editor-mute-gif-toggle"),
-                            move || editor_vm.get().on_toggle_muted_gif(),
-                        );
-                    }
                 },
             );
             if gif {
                 return;
             }
-            FlowRow(
-                Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(6.0)
-                    .cross_axis_spacing(6.0),
-                move || {
-                    for quality in MediaQuality::ALL {
-                        let selected = quality == active_quality;
-                        let tag =
-                            format!("media-editor-quality-{}", quality.label().to_lowercase());
-                        PillButton(
-                            quality.label().to_owned(),
-                            if selected {
-                                palette.accent_soft
-                            } else {
-                                palette.surface
-                            },
-                            if selected {
-                                palette.accent_text
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().test_tag(&tag),
-                            move || editor_vm.get().on_set_quality(quality),
-                        );
-                    }
+            let qualities = MediaQuality::ALL.map(|quality| {
+                let tag = format!("media-editor-quality-{}", quality.label().to_lowercase());
+                (quality, Segment::tagged(quality.label(), tag))
+            });
+            ChoiceRow(
+                qualities.to_vec(),
+                active_quality,
+                palette,
+                move |quality| {
+                    editor_vm.get().on_set_quality(quality);
                 },
             );
         },

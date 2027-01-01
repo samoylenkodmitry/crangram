@@ -31,6 +31,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     quiet_tap::QuietTap as _,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     watch_companion_effects::refresh_watch_peers_async,
     widgets::{
@@ -235,30 +236,26 @@ fn WatchLinkStatusCard(
                     text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
                 );
             }
+            SwitchRow(
+                SwitchLabel::new("Sync by itself", "watch-sync-toggle"),
+                sync_mode == WatchSyncMode::Enabled,
+                palette,
+                move |is_on| {
+                    let mode = if is_on {
+                        WatchSyncMode::Enabled
+                    } else {
+                        WatchSyncMode::Disabled
+                    };
+                    services
+                        .get()
+                        .telegram
+                        .dispatch(ClientCommand::SetWatchSyncMode(mode));
+                },
+            );
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
-                    let next_mode = match sync_mode {
-                        WatchSyncMode::Enabled => WatchSyncMode::Disabled,
-                        WatchSyncMode::Disabled => WatchSyncMode::Enabled,
-                    };
-                    let toggle_label = match sync_mode {
-                        WatchSyncMode::Enabled => "Auto-Sync: On",
-                        WatchSyncMode::Disabled => "Auto-Sync: Off",
-                    };
-                    PillButton(
-                        toggle_label.to_owned(),
-                        palette.surface_elevated,
-                        palette.text_primary,
-                        Modifier::empty().weight(1.0).test_tag("watch-sync-toggle"),
-                        move || {
-                            services
-                                .get()
-                                .telegram
-                                .dispatch(ClientCommand::SetWatchSyncMode(next_mode));
-                        },
-                    );
                     PillButton(
                         "Sync Now".to_owned(),
                         palette.accent,

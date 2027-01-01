@@ -61,7 +61,7 @@ pub(crate) fn LookPicker(
             }
             Caption("Glass", palette);
             SegmentedChoice(
-                GlassStyle::ALL.map(GlassStyle::label).to_vec(),
+                GlassStyle::ALL.map(|style| style.label().into()).to_vec(),
                 GlassStyle::ALL.iter().position(|&known| known == style),
                 palette,
                 move |at| glass_vm.get().on_style(GlassStyle::ALL[at]),

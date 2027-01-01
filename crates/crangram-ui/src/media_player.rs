@@ -58,6 +58,7 @@ use crate::{
         ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel, VideoDisplayMode,
         VideoRotation,
     },
+    switch_row::{InlineSwitch, SwitchLabel},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, content_image_key, single_line_options},
 };
@@ -709,20 +710,11 @@ fn VideoControlsBar(
                 Modifier::empty().test_tag("video-rotate-btn"),
                 move || media_vm.get().on_rotate_video(),
             );
-            PillButton(
-                if captions_enabled {
-                    "CC: On".to_owned()
-                } else {
-                    "CC: Off".to_owned()
-                },
-                if captions_enabled {
-                    active_pill
-                } else {
-                    dark_pill
-                },
+            InlineSwitch(
+                SwitchLabel::new("Captions", "video-captions-btn"),
+                captions_enabled,
                 light_fg,
-                Modifier::empty().test_tag("video-captions-btn"),
-                move || media_vm.get().on_toggle_video_captions(),
+                move |_| media_vm.get().on_toggle_video_captions(),
             );
             quality();
             PillButton(
