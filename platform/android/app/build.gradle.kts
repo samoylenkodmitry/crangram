@@ -57,6 +57,8 @@ cranpose {
     environment.set(bundledEnv)
     label.set("CranGram")
     theme.set("@style/CranGramActivity")
+    // The link to CranGram on a paired Wear OS watch
+    services.add("wearable")
 }
 
 android {
