@@ -1,6 +1,7 @@
 //! One event-driven audio transport per joined room.
 pub(super) mod answer;
 mod microphone;
+pub(super) mod sources;
 use std::time::Duration;
 
 use coroflow::{Capacity, Receiver, Sender, channel, delay, select};
@@ -51,6 +52,7 @@ pub(super) struct Session {
     events: Receiver<()>,
     transport: GroupTransport,
     voice: GroupVoice,
+    sources: sources::Sources,
     device: CallAudioBridge,
     pending_unmute: bool,
     buffer: Vec<u8>,
@@ -165,6 +167,7 @@ impl TelegramClient {
                     state.ready = ready;
                     self.mark_dirty_slices(DirtySlices::CALL);
                 }
+                sources::request(self);
                 Some(wait)
             }
             Err(error) => {
@@ -218,6 +221,7 @@ impl Session {
             transport,
             voice,
             device,
+            sources: sources::Sources::default(),
             pending_unmute: false,
             buffer: vec![0; u16::MAX as usize],
         })
@@ -251,9 +255,13 @@ impl Session {
                 .transport
                 .receive(address, &self.buffer[..size], now)
                 .map_err(|e| e.to_string())?
-                && let Some(speaker) = speaker(room, packet.ssrc.cast_signed())
                 && let Some(privacy) = privacy(self.encrypted, keys.as_deref_mut())
             {
+                let source = packet.ssrc.cast_signed();
+                let Some(speaker) = speaker(room, source) else {
+                    self.sources.missing(room, source);
+                    continue;
+                };
                 self.voice
                     .receive(privacy, speaker, packet, ms)
                     .map_err(|e| e.to_string())?;
