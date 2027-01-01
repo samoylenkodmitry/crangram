@@ -870,7 +870,21 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 // Min hashes authorize photo lookups only, never history or posting.
                 access_hash: c.access_hash.filter(|_| !c.min).unwrap_or(0),
                 title: c.title.clone(),
-                username: c.username.clone(),
+                // A channel can expose an active collectible address without a primary one.
+                username: c
+                    .username
+                    .as_ref()
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| {
+                        c.usernames
+                            .as_deref()?
+                            .iter()
+                            .find(|entry| {
+                                entry.active && !entry.expired && !entry.username.trim().is_empty()
+                            })
+                            .map(|entry| &entry.username)
+                    })
+                    .cloned(),
                 is_channel: true,
                 is_broadcast: c.broadcast,
                 is_megagroup: c.megagroup,

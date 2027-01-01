@@ -2,7 +2,7 @@
 use crangram_client::{COUNTRIES, GiveawayChannel, GiveawayOptions, GiveawayTerms};
 use cranpose::{MutableState, prelude::*};
 
-use super::Note;
+use super::{Note, channels};
 use crate::{
     country_picker::CountryPicker,
     payment_receipt::InvoiceDialog,
@@ -43,7 +43,7 @@ pub(super) fn Fields(options: &GiveawayOptions, palette: CrangramPalette) -> Dra
             Callback::new(move || editing.set(false)),
             move || {
                 Countries(draft.countries, options.countries, palette);
-                Channels(draft.channels, &options.channels, palette);
+                channels::Required(draft.channels, &options, palette);
                 StyledTextField(
                     draft.description,
                     InputFieldSpec::single_line("Additional prize (optional)"),
@@ -130,109 +130,6 @@ fn Countries(selected: MutableState<Vec<String>>, limit: u32, palette: CrangramP
 }
 
 #[composable]
-fn Channels(
-    selected: MutableState<Vec<GiveawayChannel>>,
-    choices: &[GiveawayChannel],
-    palette: CrangramPalette,
-) {
-    let choosing = rememberMutableStateOf(|| false);
-    let current = selected.get();
-    for channel in &current {
-        let id = channel.id;
-        PillButton(
-            format!("Remove @{}", channel.username),
-            palette.surface,
-            palette.accent_text,
-            Modifier::empty()
-                .fill_max_width()
-                .test_tag(format!("giveaway-remove-{id}")),
-            move || {
-                let mut channels = selected.get();
-                channels.retain(|c| c.id != id);
-                selected.set(channels);
-            },
-        );
-    }
-    if choices.len() > current.len() {
-        PillButton(
-            "Require another channel or group".into(),
-            palette.surface,
-            palette.accent_text,
-            Modifier::empty()
-                .fill_max_width()
-                .test_tag("giveaway-add-channel"),
-            move || choosing.set(true),
-        );
-    }
-    if choosing.get() {
-        let remaining: Vec<_> = choices
-            .iter()
-            .filter(|entry| !current.contains(entry))
-            .cloned()
-            .collect();
-        InvoiceDialog(
-            "giveaway-channel-picker",
-            palette,
-            Callback::new(move || choosing.set(false)),
-            move || {
-                let field = remember(|| TextFieldState::new("")).with(|field| *field);
-                StyledTextField(
-                    field,
-                    InputFieldSpec::single_line("Search public chats"),
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag("giveaway-channel-search"),
-                    palette,
-                );
-                let query = field.with_text(|s| s.trim().trim_start_matches('@').to_lowercase());
-                let found: Vec<_> = remaining
-                    .iter()
-                    .filter(|entry| {
-                        entry.title.to_lowercase().contains(&query)
-                            || entry.username.to_lowercase().contains(&query)
-                    })
-                    .cloned()
-                    .collect();
-                if found.is_empty() {
-                    Note("No matching chats".into(), palette);
-                }
-                let list = rememberLazyListState();
-                LazyColumn(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .height(280.)
-                        .clip_to_bounds(),
-                    list,
-                    LazyColumnSpec::new(),
-                    move |scope| {
-                        let found = found.clone();
-                        scope.items(LazyItems::new(found.len()), move |index| {
-                            let channel = found[index].clone();
-                            PillButton(
-                                format!("{} · @{}", channel.title, channel.username),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag(format!("giveaway-require-{}", channel.id)),
-                                move || {
-                                    let mut channels = selected.get();
-                                    if !channels.contains(&channel) {
-                                        channels.push(channel.clone());
-                                        selected.set(channels);
-                                    }
-                                    choosing.set(false);
-                                },
-                            );
-                        });
-                    },
-                );
-            },
-        );
-    }
-}
-
-#[composable]
 pub(super) fn Summary(terms: &GiveawayTerms, palette: CrangramPalette) {
     if terms.countries.is_empty() {
         Note("All countries".into(), palette);
@@ -245,12 +142,7 @@ pub(super) fn Summary(terms: &GiveawayTerms, palette: CrangramPalette) {
             .join(", ");
         Note(format!("Eligible countries · {names}"), palette);
     }
-    for channel in &terms.channels {
-        Note(
-            format!("Must join {} · @{}", channel.title, channel.username),
-            palette,
-        );
-    }
+    channels::Summary(&terms.channels, palette);
     if let Some(text) = &terms.prize_description {
         Note(format!("Extra prize from you · {text}"), palette);
     }

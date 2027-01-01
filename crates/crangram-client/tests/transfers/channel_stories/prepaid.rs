@@ -124,10 +124,19 @@ fn post(req: LaunchPrepaidGiveaway, wrong: bool) -> Reply {
 }
 
 fn host(calls: Arc<Mutex<usize>>, changed: bool, wrong: bool) -> SignedIn {
+    host_with(calls, changed, wrong, folder)
+}
+
+fn host_with(
+    calls: Arc<Mutex<usize>>,
+    changed: bool,
+    wrong: bool,
+    dialogs: fn(GetDialogs) -> Reply,
+) -> SignedIn {
     let mut checks = 0;
     SignedIn::new(move |body| {
         if let Ok(req) = GetDialogs::from_bytes(body) {
-            return folder(req);
+            return dialogs(req);
         }
         if GetMyBoosts::from_bytes(body).is_ok() {
             return personal_boosts(None, i32::try_from(schedule_now() + 3600).expect("future"));
@@ -140,6 +149,7 @@ fn host(calls: Arc<Mutex<usize>>, changed: bool, wrong: bool) -> SignedIn {
             return super::super::account_limits::config(&[
                 ("giveaway_period_max", 7200.0),
                 ("giveaway_countries_max", 2.0),
+                ("giveaway_add_peers_max", 1.0),
             ]);
         }
         if let Ok(req) = LaunchPrepaidGiveaway::from_bytes(body) {
@@ -278,6 +288,7 @@ fn both_prepaid_prizes_require_the_reviewed_memberships_regions_and_description(
             panic!("options")
         };
         assert_eq!(options.countries, 2);
+        assert_eq!(options.channel_limit, 1);
         assert_eq!(options.channels.len(), 1);
         assert_eq!(options.channels[0].id, DENIED_CH_ID);
         let mut proposal = terms(3600);
@@ -307,6 +318,73 @@ fn both_prepaid_prizes_require_the_reviewed_memberships_regions_and_description(
         );
         assert_eq!(*lock(&calls), 1);
     }
+}
+
+fn private_chats(req: GetDialogs) -> Reply {
+    let Reply::Result(body) = folder(req) else {
+        panic!("dialogs")
+    };
+    let mut reply = enums::messages::Dialogs::from_bytes(&body).expect("dialogs");
+    if let enums::messages::Dialogs::Dialogs(page) = &mut reply
+        && !page.chats.is_empty()
+    {
+        for entry in &mut page.chats {
+            if let enums::Chat::Channel(chat) = entry
+                && chat.id == DENIED_CH_ID
+            {
+                chat.username = None;
+            }
+        }
+        let mut group = super::make_channel(803, 777, "Local club", false);
+        if let enums::Chat::Channel(chat) = &mut group {
+            chat.username = None;
+            chat.broadcast = false;
+            chat.megagroup = true;
+        }
+        page.chats.push(group);
+    }
+    Reply::Result(reply.to_bytes())
+}
+
+#[test]
+fn private_membership_requires_a_matching_review_within_the_server_limit() {
+    use crangram_client::GiveawayAccess;
+    let calls = Arc::new(Mutex::new(0));
+    let mut app = host_with(Arc::clone(&calls), false, false, private_chats);
+    let revision = setup(&mut app, 21);
+    let BoostStep::Giveaway(Step::Setup(_, options)) = &panel(&app).step else {
+        panic!("options")
+    };
+    let choices = options.channels.clone();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0].access, GiveawayAccess::PrivateGroup);
+    assert_eq!(choices[1].access, GiveawayAccess::PrivateChannel);
+    let mut proposal = terms(3600);
+    proposal.channels = choices;
+    send(&mut app, revision, Action::Review(proposal.clone()));
+    app.client.tick();
+    assert!(matches!(panel(&app).step, BoostStep::Failed(_)));
+
+    let revision = setup(&mut app, 24);
+    proposal.channels.retain(|chat| chat.id == DENIED_CH_ID);
+    proposal.countries = vec!["RS".into(), "IT".into()];
+    proposal.prize_description = Some("A signed print".into());
+    send(&mut app, revision, Action::Review(proposal));
+    app.client.tick();
+    assert!(matches!(
+        panel(&app).step,
+        BoostStep::Giveaway(Step::Review(_))
+    ));
+    let launch = panel(&app).revision;
+    send(&mut app, launch, Action::Launch);
+    assert!(app.tick_until(|client| {
+        client
+            .snapshot_ref()
+            .channel_boost
+            .as_ref()
+            .is_some_and(|panel| matches!(panel.step, BoostStep::Giveaway(Step::Published)))
+    }));
+    assert_eq!(*lock(&calls), 1);
 }
 
 #[test]

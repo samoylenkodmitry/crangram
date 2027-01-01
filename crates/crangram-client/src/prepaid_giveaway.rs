@@ -20,6 +20,17 @@ pub enum GiveawayPrize {
     Stars(i64),
 }
 
+/// How a prospective giveaway participant can reach a required chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GiveawayAccess {
+    /// A channel or supergroup with an active public username.
+    Public(String),
+    /// A channel without a public link.
+    PrivateChannel,
+    /// A supergroup without a public link.
+    PrivateGroup,
+}
+
 /// A channel or supergroup that the participant must join in addition to the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GiveawayChannel {
@@ -27,8 +38,8 @@ pub struct GiveawayChannel {
     pub id: i64,
     /// Name displayed at review time.
     pub title: String,
-    /// Public address that participants can open.
-    pub username: String,
+    /// Access shown to the host and rechecked at launch.
+    pub access: GiveawayAccess,
 }
 
 /// Telegram scheduling and audience options for this chat.
@@ -38,7 +49,9 @@ pub struct GiveawayOptions {
     pub period: u32,
     /// Maximum number of regional restrictions. Zero disables selection.
     pub countries: u32,
-    /// Public chats other than the current host.
+    /// Maximum additional memberships allowed by Telegram.
+    pub channel_limit: u32,
+    /// Eligible channels and supergroups other than the current host.
     pub channels: Vec<GiveawayChannel>,
 }
 
@@ -51,7 +64,7 @@ pub struct GiveawayTerms {
     pub new_members_only: bool,
     /// Show the winners publicly.
     pub show_winners: bool,
-    /// Required public memberships beyond the host.
+    /// Required memberships beyond the host.
     pub channels: Vec<GiveawayChannel>,
     /// Eligible countries as ISO 3166-1 alpha-2 codes. Empty permits all.
     pub countries: Vec<String>,
