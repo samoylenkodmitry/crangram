@@ -24,8 +24,8 @@ use crate::{
     switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
-        CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-        glass_modal_modifier, single_line_options,
+        CrangramVerticalScrollbar, FocusRef, InputFieldSpec, PillButton, PillButtonEnabled,
+        StyledTextField, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -56,7 +56,12 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
     let default_folder_id = dialogs_slice.default_folder_id;
     let editing = rememberMutableStateOf(|| None::<FolderRule>);
     let confirm_delete_id = rememberMutableStateOf(|| None::<i32>);
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let list_scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let scroll = if editing.read(Option::is_some) {
+        remember(|| ScrollState::new(0.0)).with(|s| *s)
+    } else {
+        list_scroll
+    };
 
     crate::list_actions::ActionDialog(
         crate::widgets::Callback::new(move || vm.get().on_close_folders()),
@@ -127,7 +132,9 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                             {
                                 Text(
                                     err,
-                                    Modifier::empty().test_tag("folder-manager-error"),
+                                    Modifier::empty()
+                                        .test_tag("folder-manager-error")
+                                        .live_region(cranpose::LiveRegionMode::Assertive),
                                     text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
                                 );
                             }
@@ -163,6 +170,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
                                     Arc::clone(&dialogs_col),
                                     FolderFormSettings {
                                         busy: editor_col.busy,
+                                        scroll,
                                         colors_enabled: premium && editor_col.tags_enabled,
                                         saved: editor_col.saved,
                                         error: editor_col.error.clone(),
@@ -311,11 +319,7 @@ fn FolderListSection(
                     Some(id) => format!("default-folder-{id}"),
                 };
                 PillButton(
-                    if selected {
-                        format!("{choice_label} ✓")
-                    } else {
-                        choice_label
-                    },
+                    choice_label.clone(),
                     if selected {
                         palette.accent
                     } else {
@@ -326,7 +330,14 @@ fn FolderListSection(
                     } else {
                         palette.text_primary
                     },
-                    Modifier::empty().fill_max_width().test_tag(tag),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(tag)
+                        .content_description(choice_label)
+                        .semantics(move |config| {
+                            config.role = Some(cranpose::SemanticsWidgetRole::RadioButton);
+                            config.selected = Some(selected);
+                        }),
                     move || vm.get().on_set_default_launch_folder(choice_id),
                 );
             }
@@ -573,9 +584,22 @@ fn TagColors(draft: cranpose::MutableState<FolderRule>, palette: CrangramPalette
     );
 }
 
+#[derive(Clone, PartialEq)]
+struct FolderSubmission {
+    before: Option<FolderReceipt>,
+    rule: FolderRule,
+}
+
+impl FolderSubmission {
+    fn confirmation(&self, saved: Option<FolderReceipt>) -> Option<FolderReceipt> {
+        saved.filter(|r| Some(*r) != self.before && (self.rule.id == 0 || self.rule.id == r.id))
+    }
+}
+
 #[derive(Clone)]
 struct FolderFormSettings {
     busy: bool,
+    scroll: ScrollState,
     saved: Option<FolderReceipt>,
     error: Option<String>,
     colors_enabled: bool,
@@ -594,6 +618,7 @@ fn FolderEditorForm(
 ) {
     let FolderFormSettings {
         busy,
+        scroll,
         saved,
         error,
         colors_enabled,
@@ -603,7 +628,8 @@ fn FolderEditorForm(
     let title_state = remember(|| TextFieldState::new(initial.title.clone())).with(|s| *s);
     let original = rememberMutableStateOf(|| (initial.id != 0).then(|| Arc::new(initial.clone())));
     let draft = rememberMutableStateOf(move || initial);
-    let submitted = rememberMutableStateOf(|| None::<(Option<FolderReceipt>, FolderRule)>);
+    let submitted = rememberMutableStateOf(|| None::<FolderSubmission>);
+    let title_focus = remember(FocusRef::new).with(Clone::clone);
     let active_bucket = rememberMutableStateOf(|| PeerBucket::Include);
     let attempted = rememberMutableStateOf(|| false);
     let save_cb = std::rc::Rc::new(on_save);
@@ -615,16 +641,14 @@ fn FolderEditorForm(
         if busy {
             return;
         }
-        let Some((before, sent)) = submitted.get_non_reactive() else {
+        let Some(sent) = submitted.get_non_reactive() else {
             return;
         };
         if failed {
             submitted.set(None);
             return;
         }
-        let Some(receipt) =
-            saved.filter(|r| Some(*r) != before && (sent.id == 0 || sent.id == r.id))
-        else {
+        let Some(receipt) = sent.confirmation(saved) else {
             return;
         };
         let Some(confirmed) = latest.iter().find(|r| r.id == receipt.id) else {
@@ -634,7 +658,7 @@ fn FolderEditorForm(
         let mut now = draft.get_non_reactive();
         now.title = title_state.text();
         now.normalize();
-        if now == sent {
+        if now == sent.rule {
             editing.set(None);
         } else {
             attempted.set(false);
@@ -649,20 +673,49 @@ fn FolderEditorForm(
     let trimmed_len = title_text.trim().chars().count();
     let title_valid = trimmed_len > 0 && trimmed_len <= MAX_FOLDER_TITLE_CHARS;
     let previous = rules.iter().find(|r| r.id == current.id);
-    let stale = original.read(|base| base.as_deref() != previous);
+    let confirming = submitted.read(|pending| {
+        pending
+            .as_ref()
+            .and_then(|p| p.confirmation(saved))
+            .is_some()
+    });
+    let stale = !confirming && original.read(|base| base.as_deref() != previous);
     let issue = if current.id == 0 && !limits.can_create(rules.len()) {
         Some("The account has reached its chat folder limit.".to_owned())
-    } else if current.id != 0 && previous.is_none() {
-        Some("This folder was deleted on another device.".to_owned())
-    } else if stale {
-        Some(
-            "Another device changed this folder. Review the latest version before saving."
-                .to_owned(),
-        )
     } else {
         limits.violation(&current, previous)
     };
-    let can_save = !busy && title_valid && current.has_inclusion() && issue.is_none();
+    let can_save =
+        !busy && !confirming && !stale && title_valid && current.has_inclusion() && issue.is_none();
+
+    if stale {
+        // Keep the draft and the title field mounted while the user compares versions.
+        let focus_after_reload = title_focus.clone();
+        let focus_after_copy = title_focus.clone();
+        FolderConflict(
+            previous.cloned().map(Arc::new),
+            !current.is_chatlist && limits.can_create(rules.len()),
+            busy,
+            scroll,
+            palette,
+            move |remote| {
+                submitted.set(None);
+                attempted.set(false);
+                title_state.set_text(&remote.title);
+                draft.set(remote.as_ref().clone());
+                original.set(Some(remote));
+                focus_after_reload.request_focus();
+            },
+            move || {
+                submitted.set(None);
+                original.set(None);
+                attempted.set(false);
+                draft.update(FolderRule::make_copy);
+                editing.set(Some(draft.get_non_reactive()));
+                focus_after_copy.request_focus();
+            },
+        );
+    }
 
     Text(
         format!("Folder name ({trimmed_len}/{MAX_FOLDER_TITLE_CHARS})"),
@@ -671,9 +724,11 @@ fn FolderEditorForm(
     );
     StyledTextField(
         title_state,
-        InputFieldSpec::single_line("e.g. Work"),
+        InputFieldSpec::single_line("e.g. Work").with_focus(title_focus),
         Modifier::empty()
             .fill_max_width()
+            .content_description("Folder name")
+            .hint_text(format!("Up to {MAX_FOLDER_TITLE_CHARS} characters"))
             .test_tag("folder-title-input"),
         palette,
     );
@@ -780,77 +835,16 @@ fn FolderEditorForm(
     if let Some(message) = issue {
         Text(
             message,
-            Modifier::empty().test_tag("folder-limit-error"),
+            Modifier::empty()
+                .test_tag("folder-limit-error")
+                .live_region(cranpose::LiveRegionMode::Polite),
             text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
         );
     }
-    let is_chatlist = current.is_chatlist;
-    Row(
-        Modifier::empty().fill_max_width(),
-        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-        move || {
-            PillButton(
-                format!("Pinned ({pinned_count})"),
-                if bucket == PeerBucket::Pinned {
-                    palette.accent
-                } else {
-                    palette.surface
-                },
-                if bucket == PeerBucket::Pinned {
-                    palette.text_on_accent
-                } else {
-                    palette.text_primary
-                },
-                Modifier::empty()
-                    .weight(1.0)
-                    .test_tag("folder-bucket-pinned"),
-                move || active_bucket.set(PeerBucket::Pinned),
-            );
-            PillButton(
-                format!("Include ({include_count})"),
-                if bucket == PeerBucket::Include {
-                    palette.accent
-                } else {
-                    palette.surface
-                },
-                if bucket == PeerBucket::Include {
-                    palette.text_on_accent
-                } else {
-                    palette.text_primary
-                },
-                Modifier::empty()
-                    .weight(1.0)
-                    .test_tag("folder-bucket-include"),
-                move || active_bucket.set(PeerBucket::Include),
-            );
-            if !is_chatlist {
-                PillButton(
-                    format!("Exclude ({exclude_count})"),
-                    if bucket == PeerBucket::Exclude {
-                        palette.accent
-                    } else {
-                        palette.surface
-                    },
-                    if bucket == PeerBucket::Exclude {
-                        palette.text_on_accent
-                    } else {
-                        palette.text_primary
-                    },
-                    Modifier::empty()
-                        .weight(1.0)
-                        .test_tag("folder-bucket-exclude"),
-                    move || active_bucket.set(PeerBucket::Exclude),
-                );
-            }
-        },
-    );
+    PeerTabs(&current, bucket, active_bucket, palette);
 
-    let cloud_dialogs: Vec<DialogSummary> = dialogs
-        .iter()
-        .filter(|d| !d.id.is_secret())
-        .cloned()
-        .collect();
-    if cloud_dialogs.is_empty() {
+    let mut cloud_dialogs = dialogs.iter().filter(|d| !d.id.is_secret()).peekable();
+    if cloud_dialogs.peek().is_none() {
         Text(
             "No cloud chats loaded yet.",
             Modifier::empty(),
@@ -859,7 +853,7 @@ fn FolderEditorForm(
     } else {
         for dialog in cloud_dialogs {
             let chat_id = dialog.id;
-            let label = dialog.title;
+            let label = dialog.title.clone();
             let selected = match bucket {
                 PeerBucket::Pinned => current.pinned_peers.contains(&chat_id),
                 PeerBucket::Include => current.include_peers.contains(&chat_id),
@@ -913,46 +907,12 @@ fn FolderEditorForm(
     if let Some(message) = error.filter(|_| !stale && attempted.get()) {
         Text(
             message,
-            Modifier::empty().test_tag("folder-save-error"),
+            Modifier::empty()
+                .test_tag("folder-save-error")
+                .live_region(cranpose::LiveRegionMode::Assertive),
             text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
         );
     }
-    if stale {
-        if let Some(remote) = previous {
-            let remote = Arc::new(remote.clone());
-            PillButtonEnabled(
-                "Load latest version".into(),
-                palette.surface,
-                palette.accent_text,
-                !busy,
-                Modifier::empty().test_tag("folder-reload"),
-                move || {
-                    submitted.set(None);
-                    attempted.set(false);
-                    title_state.set_text(&remote.title);
-                    draft.set(remote.as_ref().clone());
-                    original.set(Some(Arc::clone(&remote)));
-                },
-            );
-        }
-        if !current.is_chatlist && limits.can_create(rules.len()) {
-            PillButtonEnabled(
-                "Keep as new folder".into(),
-                palette.surface,
-                palette.accent_text,
-                !busy,
-                Modifier::empty().test_tag("folder-save-copy"),
-                move || {
-                    submitted.set(None);
-                    original.set(None);
-                    attempted.set(false);
-                    draft.update(FolderRule::make_copy);
-                    editing.set(Some(draft.get_non_reactive()));
-                },
-            );
-        }
-    }
-
     if !title_valid || !current.has_inclusion() {
         let hint = if !title_valid {
             format!("Enter a folder name (1–{MAX_FOLDER_TITLE_CHARS} characters).")
@@ -992,10 +952,144 @@ fn FolderEditorForm(
                     final_rule.title = title_save.text();
                     final_rule.normalize();
                     attempted.set(true);
-                    submitted.set(Some((saved, final_rule.clone())));
+                    submitted.set(Some(FolderSubmission {
+                        before: saved,
+                        rule: final_rule.clone(),
+                    }));
                     save_btn(original.get_non_reactive(), final_rule);
                 },
             );
+        },
+    );
+}
+
+#[composable]
+fn FolderConflict(
+    latest: Option<Arc<FolderRule>>,
+    can_copy: bool,
+    busy: bool,
+    scroll: ScrollState,
+    palette: CrangramPalette,
+    reload: impl Fn(Arc<FolderRule>) + 'static,
+    copy: impl Fn() + 'static,
+) {
+    let focus = remember(FocusRef::new).with(Clone::clone);
+    let heading = if latest.is_some() {
+        "Folder changed on another device"
+    } else {
+        "Folder deleted on another device"
+    };
+    Text(
+        heading,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("folder-conflict")
+            .heading()
+            .live_region(cranpose::LiveRegionMode::Assertive)
+            .focus_requester(focus.as_requester())
+            .focusable(),
+        text_style(15.0, FontWeight::SEMI_BOLD, palette.text_primary),
+    );
+    // Announce the conflict once. Avoid moving focus to a destructive action.
+    LaunchedEffect((), async move |_| {
+        scroll.scroll_to(0.0);
+        focus.request_focus();
+    });
+    if let Some(remote) = latest {
+        Text(
+            format!(
+                "{} · {}. Loading this version replaces your draft.",
+                remote.tab_title(),
+                rule_summary(&remote)
+            ),
+            Modifier::empty().test_tag("folder-remote-summary"),
+            text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+        );
+        PillButtonEnabled(
+            "Load latest version".into(),
+            palette.surface,
+            palette.accent_text,
+            !busy,
+            Modifier::empty()
+                .fill_max_width()
+                .content_description("Load latest version and discard local edits")
+                .test_tag("folder-reload"),
+            move || reload(Arc::clone(&remote)),
+        );
+    }
+    if can_copy {
+        PillButtonEnabled(
+            "Keep as new folder".into(),
+            palette.surface,
+            palette.accent_text,
+            !busy,
+            Modifier::empty()
+                .fill_max_width()
+                .content_description("Keep local edits in a new folder draft")
+                .test_tag("folder-save-copy"),
+            copy,
+        );
+    }
+}
+
+#[composable]
+fn PeerTabs(
+    current: &FolderRule,
+    bucket: PeerBucket,
+    active: cranpose::MutableState<PeerBucket>,
+    palette: CrangramPalette,
+) {
+    let tabs = [
+        (
+            PeerBucket::Pinned,
+            "Pinned",
+            "folder-bucket-pinned",
+            current.pinned_peers.len(),
+        ),
+        (
+            PeerBucket::Include,
+            "Include",
+            "folder-bucket-include",
+            current.include_peers.len(),
+        ),
+        (
+            PeerBucket::Exclude,
+            "Exclude",
+            "folder-bucket-exclude",
+            current.exclude_peers.len(),
+        ),
+    ];
+    let shared = current.is_chatlist;
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(6.0),
+        move || {
+            for (kind, name, tag, count) in tabs {
+                if shared && kind == PeerBucket::Exclude {
+                    continue;
+                }
+                let selected = kind == bucket;
+                let label = format!("{name} ({count})");
+                PillButton(
+                    label.clone(),
+                    if selected {
+                        palette.accent
+                    } else {
+                        palette.surface
+                    },
+                    if selected {
+                        palette.text_on_accent
+                    } else {
+                        palette.text_primary
+                    },
+                    crate::widgets::tab_modifier(selected)
+                        .content_description(label)
+                        .test_tag(tag),
+                    move || active.set(kind),
+                );
+            }
         },
     );
 }
@@ -1040,6 +1134,15 @@ fn rule_summary(rule: &FolderRule) -> String {
     }
     if rule.bots {
         parts.push("Bots".to_owned());
+    }
+    if rule.exclude_muted {
+        parts.push("Exclude muted".into());
+    }
+    if rule.exclude_read {
+        parts.push("Exclude read".into());
+    }
+    if rule.exclude_archived {
+        parts.push("Exclude archived".into());
     }
     if !rule.pinned_peers.is_empty() {
         parts.push(format!("{} pinned", rule.pinned_peers.len()));

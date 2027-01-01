@@ -10,6 +10,8 @@ mod scroll;
 mod support;
 #[path = "support/switch.rs"]
 mod switch;
+#[path = "support/tab.rs"]
+mod tab;
 use std::{cell::RefCell, rc::Rc};
 
 use choice::{Check, assert_checkbox};
@@ -133,8 +135,25 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
     assert!(robot.find_by_tag("folder-flag-exclude-muted").click());
     robot.wait_for_motion();
     assert_switch(&mut robot, "folder-flag-exclude-muted", ToggleableState::On);
+    tab::assert_tabs(
+        &mut robot,
+        &[
+            ("folder-bucket-pinned", false),
+            ("folder-bucket-include", true),
+            ("folder-bucket-exclude", false),
+        ],
+    );
+    scroll_to(&mut robot, "folder-bucket-pinned", 680.);
     assert!(robot.find_by_tag("folder-bucket-pinned").click());
     robot.wait_for_motion();
+    tab::assert_tabs(
+        &mut robot,
+        &[
+            ("folder-bucket-pinned", true),
+            ("folder-bucket-include", false),
+            ("folder-bucket-exclude", false),
+        ],
+    );
     assert!(
         robot
             .find_by_tag(&format!("folder-peer-{}", CHAT.stable_key()))
@@ -363,9 +382,37 @@ fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
         updates.set(next);
         time.advance_until_idle();
         robot.wait_for_motion();
-        scroll_to(&mut robot, "folder-reload", 680.);
-        assert!(robot.find_by_tag("folder-reload").click());
-        robot.wait_for_motion();
+        let tree =
+            cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+        let heading = tree.find_by_tag("folder-conflict").expect("warning");
+        assert!(heading.focusable && !heading.clickable);
+        let load = tree.find_by_tag("folder-reload").expect("reload action");
+        assert!(load.clickable && load.focusable);
+        assert!(
+            load.label
+                .as_deref()
+                .is_some_and(|label| label.contains("discard local edits"))
+        );
+        assert!(
+            load.layout_bounds.y
+                < tree
+                    .find_by_tag("folder-title-input")
+                    .expect("name")
+                    .layout_bounds
+                    .y
+        );
+        // Focus starts on the warning. Enter alone cannot discard anything.
+        use cranpose::prelude::{Key, KeyEvent};
+        for key in [Key::Enter, Key::Tab, Key::Enter] {
+            robot.shell_mut().on_key_event(&KeyEvent::key_down(key, ""));
+            robot.shell_mut().on_key_event(&KeyEvent::key_up(key));
+            time.run_current();
+            robot.wait_for_motion();
+            if key == Key::Tab {
+                robot.find_by_tag("folder-conflict").assert_exists();
+            }
+        }
+        assert!(!robot.find_by_tag("folder-conflict").exists());
         assert_checkbox(
             &mut robot,
             "folder-color-Red",
