@@ -82,7 +82,8 @@ mod audio_queue;
 mod track_metadata;
 pub use audio_queue::{
     AudioQueueState, AudioQueueTrack, AudioRepeatMode, AudioStepTrigger, MAX_AUDIO_QUEUE_TRACKS,
-    clear_audio_queue_storage, load_audio_queue, save_audio_queue,
+    clear_audio_queue_storage, load_audio_queue, persist_account_queue, restore_account_queue,
+    save_audio_queue,
 };
 mod bot_extensions;
 pub use bot_extensions::{

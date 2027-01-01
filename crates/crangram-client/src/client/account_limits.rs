@@ -25,6 +25,45 @@ pub(super) fn plan_changed(c: &mut TelegramClient, user: &crate::updates::UserRe
     }
 }
 
+// Remote purchases, renewals and account plan changes can complete in another app.
+// Refresh only data the owner has already opened. Never repeat a payment or a change.
+pub(super) fn resume(c: &mut TelegramClient) {
+    if matches!(
+        c.self_extended_profile.account_limits,
+        AccountLimits::Available { .. }
+    ) {
+        load(c);
+    }
+    if matches!(
+        c.self_extended_profile.stars_balance,
+        crate::StarsBalance::Available(_)
+    ) {
+        super::stars_balance::load(c);
+    }
+    if !c
+        .self_extended_profile
+        .stars_subscriptions
+        .entries
+        .is_empty()
+        && c.self_extended_profile
+            .subscription_review
+            .as_ref()
+            .is_none_or(|review| review.phase == crate::SubscriptionPhase::Review)
+    {
+        super::stars_history::subscriptions(c, crate::StarsPage::Latest);
+    }
+    if !c.self_extended_profile.stars_history.entries.is_empty() {
+        super::stars_history::load(c, crate::StarsPage::Latest);
+    }
+    if let Some((chat, collection)) = c.chat_info.as_ref().and_then(|info| {
+        let gifts = info.extended.gifts.as_ref()?;
+        gifts.page.as_ref().map(|_| (info.chat, gifts.collection))
+    }) {
+        super::profile_gifts::load(c, chat, collection, crate::StarsPage::Latest);
+    }
+    super::channel_revenue::resume(c);
+}
+
 pub(super) fn load(c: &mut TelegramClient) {
     if !matches!(c.auth_stage, AuthStage::Authorized)
         || c.self_extended_profile.account_limits == AccountLimits::Loading

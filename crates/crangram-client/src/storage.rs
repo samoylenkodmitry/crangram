@@ -680,6 +680,7 @@ pub fn clear_account_blobs(
     if removed {
         store.flush()?;
     }
+    crate::audio_queue::remove_account_queue(key);
     if audio_queue == AudioQueueCleanup::Remove {
         crate::audio_queue::clear_audio_queue_storage(key.user_id);
     }

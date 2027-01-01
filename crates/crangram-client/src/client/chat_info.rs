@@ -274,6 +274,12 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     info.blocked = resp.full_user.blocked;
     info.common_chats_count =
         (resp.full_user.common_chats_count > 0).then_some(resp.full_user.common_chats_count);
+    let refresh_zone = info.extended.business.hours.as_ref().is_some_and(|hours| {
+        matches!(
+            hours.zone,
+            crate::BusinessZone::Loading | crate::BusinessZone::Offset(_)
+        )
+    });
     if let Some(mut ext) = extended {
         if ext.gifts.is_some() && info.extended.gifts.is_some() {
             ext.gifts = info.extended.gifts.take();
@@ -287,6 +293,9 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         info.username.clone_from(&rec.username);
         info.phone.clone_from(&rec.phone);
         info.verified = rec.verified;
+    }
+    if refresh_zone {
+        super::business_zone::load(c, chat);
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }

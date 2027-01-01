@@ -58,6 +58,8 @@ pub(super) fn restore_foreground(c: &mut TelegramClient) {
         c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
     }
     super::peer_refresh::resume(c);
+    super::account_limits::resume(c);
+    super::broadcast::refresh(c);
     let discussion = c
         .discussion
         .as_ref()

@@ -7,9 +7,9 @@ use coroflow::{
     combine3,
 };
 use crangram_client::{
-    AudioQueueState, AudioQueueTrack, AudioStepTrigger, MediaStream, load_audio_queue,
+    AudioQueueState, AudioQueueTrack, AudioStepTrigger, MediaStream,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
-    save_audio_queue,
+    persist_account_queue, restore_account_queue,
     storage::{OGG_MIME, playable_mime},
 };
 
@@ -198,7 +198,8 @@ pub(crate) struct MediaPlayerViewModel {
     #[cfg(feature = "video")]
     pub(crate) sponsorship: super::video_sponsorship::VideoSponsorship,
     // Session-local metadata only. No stream or media bytes survive player dismissal.
-    positions: RefCell<HashMap<VideoKey, Duration>>,
+    positions: std::rc::Rc<RefCell<HashMap<VideoKey, Duration>>>,
+    queue_owner: MutableStateFlow<Option<crangram_client::AccountKey>>,
     telegram: TelegramRepository,
     state: MutableStateFlow<MediaPlaybackState>,
     save_actions: StateFlow<SaveActions>,
@@ -254,27 +255,33 @@ impl MediaPlayerViewModel {
             SaveActions::default(),
         );
 
+        let positions = std::rc::Rc::new(RefCell::new(HashMap::new()));
+        let reset_positions = std::rc::Rc::clone(&positions);
+        let queue_owner = MutableStateFlow::new(None);
+        let active = queue_owner.clone();
         let queue_state = state.clone();
         let profile_updates = telegram.clone();
         scope.launch(async move {
-            let mut loaded_account: Option<i64> = None;
+            let mut loaded_account = None;
             profile_updates
-                .profile()
-                .collect(move |profile| {
-                    let next_account = profile.as_ref().map(|p| p.user_id);
+                .accounts()
+                .collect(move |accounts| {
+                    let next_account = accounts.active_account;
                     if next_account == loaded_account {
                         return;
                     }
                     let switched_from_existing = loaded_account.is_some();
                     loaded_account = next_account;
+                    active.set(next_account);
+                    reset_positions.borrow_mut().clear();
                     if switched_from_existing {
-                        let restored = next_account.map_or_default(load_audio_queue);
+                        let restored = restore_account_queue(&accounts);
                         queue_state.set(MediaPlaybackState {
                             audio_queue: restored,
                             ..MediaPlaybackState::default()
                         });
-                    } else if let Some(account_id) = next_account {
-                        let restored = load_audio_queue(account_id);
+                    } else if next_account.is_some() {
+                        let restored = restore_account_queue(&accounts);
                         let mut next = queue_state.value();
                         if next.audio_queue.tracks.is_empty() && !restored.tracks.is_empty() {
                             next.audio_queue = restored;
@@ -334,7 +341,8 @@ impl MediaPlayerViewModel {
                 telegram.clone(),
                 messages,
             ),
-            positions: RefCell::default(),
+            positions,
+            queue_owner,
             save_actions,
             comment_jumps: MutableSharedFlow::new(0, 1),
             telegram,
@@ -856,8 +864,10 @@ impl MediaPlayerViewModel {
     }
 
     fn persist_audio_queue(&self, queue: &AudioQueueState) {
-        if let Some(profile) = self.telegram.profile().value() {
-            save_audio_queue(profile.user_id, queue);
+        if let Some(account) = self.queue_owner.value()
+            && self.telegram.accounts().value().active_account == Some(account)
+        {
+            persist_account_queue(account, queue);
         }
     }
 

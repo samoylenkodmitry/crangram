@@ -402,6 +402,7 @@ pub(crate) fn reload_account_stores(c: &mut TelegramClient) {
     c.recent_searches = search_history::RecentSearches::restore(&c.session);
     c.file_downloads.clear();
     downloads::restore::load(c);
+    data_usage::prune_expired_on_startup(c);
 }
 
 fn upsert_placeholder(accounts: &mut Vec<AccountSummary>, key: AccountKey, dc_id: i16) {
