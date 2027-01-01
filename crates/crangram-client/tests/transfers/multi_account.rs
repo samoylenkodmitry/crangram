@@ -370,10 +370,50 @@ fn add_switch_isolate_stores_route_notifications_and_sign_out_independently() {
         Some("Draft from Account A")
     );
 
+    let link_b = NotificationLink::for_accounts(
+        &format!(
+            "crangram://notification/production/{}/user/{FRIEND}/5",
+            ACCOUNT_B.user_id
+        ),
+        &app.client.snapshot_ref().accounts.accounts,
+    )
+    .expect("notification from the other signed-in account");
+    let confirmed = |from| ClientCommand::SwitchForNotificationAction {
+        from,
+        link: link_b,
+        action: NotificationQuickAction::InlineReply("From account B".into()),
+    };
+    // A stale review cannot move the user to another account.
+    app.client.dispatch(confirmed(ACCOUNT_C));
+    assert_eq!(
+        app.client.snapshot_ref().accounts.active_account,
+        Some(ACCOUNT_A)
+    );
+    assert_eq!(send_msg_hits.load(Ordering::Acquire), 0);
+    active_server_uid.store(ACCOUNT_B.user_id, Ordering::Release);
+    app.client.dispatch(confirmed(ACCOUNT_A));
+    assert_eq!(
+        app.client.snapshot_ref().accounts.active_account,
+        Some(ACCOUNT_B)
+    );
+    assert_eq!(send_msg_hits.load(Ordering::Acquire), 0);
+    assert!(app.tick_until(|_| send_msg_hits.load(Ordering::Acquire) == 1));
+    assert_eq!(
+        app.client.snapshot_ref().dialogs[0].draft.as_deref(),
+        Some("Draft from Account B")
+    );
+    app.client.dispatch(confirmed(ACCOUNT_A));
+    active_server_uid.store(ME, Ordering::Release);
+    app.client.dispatch(ClientCommand::SwitchAccount(ACCOUNT_A));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == FRIEND_CHAT)));
+    assert_eq!(send_msg_hits.load(Ordering::Acquire), 1);
+
     // Independent sign-out of inactive Account B keeps Account A untouched and wipes only B's blobs.
     app.client
         .dispatch(ClientCommand::SignOutAccount(ACCOUNT_B));
+    app.client.dispatch(confirmed(ACCOUNT_A));
     app.client.tick();
+    assert_eq!(send_msg_hits.load(Ordering::Acquire), 1);
     {
         let snap = app.client.snapshot_ref();
         assert_eq!(snap.accounts.accounts.len(), 1);

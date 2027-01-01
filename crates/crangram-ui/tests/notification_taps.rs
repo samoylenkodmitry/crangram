@@ -127,6 +127,74 @@ fn launch_waits_for_sign_in_and_live_taps_respect_the_account_and_call() {
     assert_eq!(*commands.borrow(), [MESSAGE, topic]);
 }
 
+#[test]
+fn a_native_reply_for_another_account_requires_a_named_switch_even_when_offline() {
+    use crangram_client::{AccountKey, AccountSummary, ConnectionStatus, NotificationQuickAction};
+    use cranpose_services::{
+        NotificationResponse, clear_notification_responses, publish_notification_response,
+    };
+
+    let _guard = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    clear_opened_links();
+    clear_notification_responses();
+    let mut snap = conversation();
+    snap.profile = Some(profile());
+    snap.connection = ConnectionStatus::Connecting;
+    let from = AccountKey::new(Environment::Production, 7);
+    let owner = AccountKey::new(Environment::Test, 7);
+    let mut current = AccountSummary::placeholder(from, 2);
+    current.active = true;
+    let mut other = AccountSummary::placeholder(owner, 2);
+    other.display_name = "Other account".into();
+    snap.accounts.accounts = vec![current, other];
+    snap.accounts.active_account = Some(from);
+
+    let response = || NotificationResponse {
+        notification_id: "crangram://notification/test/7/user/1/42".into(),
+        action_id: "reply".into(),
+        text: Some("Private native reply".into()),
+    };
+    publish_notification_response(response());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&commands);
+    let mut robot = support::render(snap, move |cmd| record.borrow_mut().push(cmd));
+    robot.wait_for_motion();
+    robot.find_by_text("Switch and send").assert_exists();
+    robot
+        .find_by_text("Account · Other account · Test")
+        .assert_exists();
+    assert!(!robot.find_by_text("Private native reply").exists());
+    assert!(robot.find_by_tag("opened-link-cancel").click());
+    robot.wait_for_motion();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SwitchForNotificationAction { .. }
+            | ClientCommand::HandleNotificationAction { .. }
+            | ClientCommand::SwitchAccount(_)
+    )));
+    publish_notification_response(response());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("opened-link-confirm").click());
+    robot.wait_for_motion();
+    let sent = commands.borrow();
+    let mut requests = sent.iter().filter_map(|cmd| match cmd {
+        ClientCommand::SwitchForNotificationAction { from, link, action } => {
+            Some((*from, link.account_key(), action))
+        }
+        ClientCommand::HandleNotificationAction { .. } => panic!("wrong current account"),
+        _ => None,
+    });
+    assert_eq!(
+        requests.next(),
+        Some((
+            from,
+            owner,
+            &NotificationQuickAction::InlineReply("Private native reply".into())
+        ))
+    );
+    assert!(requests.next().is_none());
+}
+
 #[derive(Default)]
 struct Alerts {
     requested: AtomicBool,
