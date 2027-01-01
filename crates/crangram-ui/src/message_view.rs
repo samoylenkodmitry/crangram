@@ -498,7 +498,10 @@ fn DraftEffects(target: DraftTarget, draft: TextFieldState, vm: Handle<ChatViewM
         },
     );
     CollectFlow(field, vm.get().scheduled_send(), move |status| {
-        if vm.get().on_schedule_result(target, status, &draft.text()) {
+        if vm
+            .get()
+            .on_schedule_result(target, status, (field, draft.text_revision()))
+        {
             draft.edit(|buf| buf.clear());
         }
     });
@@ -4967,7 +4970,11 @@ pub(crate) fn ComposerArea(
         .can_submit_message();
     let send_cb = send_override.unwrap_or_else(|| {
         Callback::new(move || {
-            if vm.get().on_submit_composer(chat_id, &composer_state.text()) {
+            if vm.get().on_submit_composer(
+                chat_id,
+                &composer_state.text(),
+                Some((composer_state.id(), composer_state.text_revision())),
+            ) {
                 composer_state.edit(|buf| buf.clear());
             }
         })

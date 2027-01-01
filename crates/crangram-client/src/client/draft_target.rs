@@ -265,6 +265,10 @@ impl DraftTarget {
         self.state(c)?.sync
     }
 
+    pub(super) fn revision(self, c: &TelegramClient) -> u64 {
+        c.draft_versions.get(&self).map_or(0, |v| v.revision)
+    }
+
     fn version(self, c: &mut TelegramClient) -> &mut Version {
         let stored = self.stored_sync(c);
         c.draft_versions.entry(self).or_insert_with(|| Version {
@@ -795,6 +799,8 @@ impl DraftTarget {
             }
             return;
         }
+        // A cloud edit can change only a quote, formatting or an effect.
+        version.revision += 1;
         self.store(c, text);
         self.store_reply(c, reply);
         self.store_preview(c, incoming_pref);

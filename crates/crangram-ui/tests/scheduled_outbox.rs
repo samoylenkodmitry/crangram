@@ -189,6 +189,44 @@ fn publish_status(
 }
 
 #[test]
+fn retyping_the_same_words_while_scheduling_keeps_the_new_draft() {
+    use crangram_client::ScheduledSend;
+    use cranpose::prelude::{Key, KeyEvent};
+    let mut snap = conversation();
+    snap.dialogs[0].draft = None;
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let server = updates.clone();
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SendText { .. } = cmd {
+            publish_status(&server, ScheduledSend::Pending);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-schedule-1h");
+    tap(&mut robot, "composer");
+    let text = "Keep me";
+    assert!(robot.shell_mut().on_paste(text));
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_ime_set_selection(0, text.len()));
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::Backspace, ""))
+    );
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste(text));
+    robot.wait_for_motion();
+    publish_status(&updates, ScheduledSend::Confirmed);
+    robot.wait_for_motion();
+    robot.find_by_text(text).assert_exists();
+    assert!(!robot.find_by_tag("composer-scheduled-banner").exists());
+}
+
+#[test]
 fn failed_submission_keeps_the_draft_and_pending_send_blocks_duplicate_submits() {
     use crangram_client::ScheduledSend;
     let mut snap = conversation();

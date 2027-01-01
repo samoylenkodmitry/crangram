@@ -267,7 +267,7 @@ pub(crate) enum PendingRpc {
     ScheduleText {
         delivery: crate::SendDeliveryMode,
         target: DraftTarget,
-        text: String,
+        revision: Option<u64>,
     },
     ForwardMessage(forwarding::Delivery),
     SendCode {
@@ -5425,10 +5425,10 @@ impl TelegramClient {
             }
             PendingRpc::ScheduleText {
                 target,
-                text,
+                revision,
                 delivery,
             } => {
-                scheduled_text::on_result(self, target, delivery, &text, body, now_ms);
+                scheduled_text::on_result(self, target, delivery, revision, body, now_ms);
             }
             PendingRpc::DiscussionSearch(request) => {
                 discussion::search::receive(self, request, body);

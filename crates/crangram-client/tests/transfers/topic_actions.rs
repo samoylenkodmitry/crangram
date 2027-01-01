@@ -442,10 +442,22 @@ fn schedule(app: &mut SignedIn) {
 #[test]
 fn a_late_scheduled_send_only_completes_its_own_composer() {
     use crangram_client::ScheduledSend;
-    for (switch, destination, expected) in [
-        (false, Some(GROUP), ScheduledSend::Confirmed),
-        (false, None, ScheduledSend::Failed),
-        (true, Some(GROUP), ScheduledSend::Idle),
+    for (switch, destination, replacement, expected) in [
+        (false, Some(GROUP), None, ScheduledSend::Confirmed),
+        (false, None, None, ScheduledSend::Failed),
+        (true, Some(GROUP), None, ScheduledSend::Idle),
+        (
+            false,
+            Some(GROUP),
+            Some("**Reminder**"),
+            ScheduledSend::ConfirmedWithNewDraft,
+        ),
+        (
+            false,
+            Some(GROUP),
+            Some("Reminder"),
+            ScheduledSend::ConfirmedWithNewDraft,
+        ),
     ] {
         let mut app = forum_with(move |query| {
             if let Ok(req) = functions::messages::SendMessage::from_bytes(query) {
@@ -472,7 +484,19 @@ fn a_late_scheduled_send_only_completes_its_own_composer() {
             topic_id: Some(GROUP),
         });
         app.client.tick();
+        let save = |app: &mut SignedIn, text: &str| {
+            app.client.dispatch(ClientCommand::SaveTopicDraft {
+                chat: CHAT,
+                topic_id: GROUP,
+                text: text.into(),
+            });
+        };
+        save(&mut app, "Reminder");
         schedule(&mut app);
+        if let Some(text) = replacement {
+            save(&mut app, "");
+            save(&mut app, text);
+        }
         if switch {
             app.client.dispatch(ClientCommand::SelectForumTopic {
                 chat: CHAT,
@@ -480,6 +504,18 @@ fn a_late_scheduled_send_only_completes_its_own_composer() {
             });
         }
         app.client.tick();
-        assert_eq!(app.client.snapshot_ref().scheduled_send, expected);
+        let snapshot = app.client.snapshot_ref();
+        assert_eq!(snapshot.scheduled_send, expected);
+        let topic = snapshot
+            .forum_topics
+            .iter()
+            .find(|t| t.id == GROUP)
+            .expect("topic");
+        let retained = if destination.is_none() {
+            Some("Reminder")
+        } else {
+            replacement
+        };
+        assert_eq!(topic.draft.as_deref(), retained);
     }
 }

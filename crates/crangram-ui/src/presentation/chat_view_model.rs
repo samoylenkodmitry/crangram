@@ -152,6 +152,13 @@ fn build_chat_state(
     }
 }
 
+#[derive(Clone, Copy)]
+struct PendingText {
+    target: DraftTarget,
+    editor: Option<(u64, u64)>,
+    delivery: SendDeliveryMode,
+}
+
 pub(crate) struct ChatViewModel {
     chat: ChatId,
     // The pane can enter composition again before the client publishes its next snapshot.
@@ -174,7 +181,7 @@ pub(crate) struct ChatViewModel {
     pinned_list_open: MutableStateFlow<bool>,
     search_open: MutableStateFlow<bool>,
     applied_search: MutableStateFlow<ChatQuery>,
-    pending_text: RefCell<Option<(DraftTarget, String)>>,
+    pending_text: Cell<Option<PendingText>>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
     has_pasted_rich: MutableStateFlow<bool>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
@@ -305,7 +312,7 @@ impl ChatViewModel {
             pinned_list_open: MutableStateFlow::new(false),
             search_open: MutableStateFlow::new(false),
             applied_search: MutableStateFlow::new(ChatQuery::default()),
-            pending_text: RefCell::new(None),
+            pending_text: Cell::new(None),
             highlighted_msg_id,
             has_pasted_rich: MutableStateFlow::new(false),
             last_typing_sent: RefCell::new(None),
@@ -698,19 +705,26 @@ impl ChatViewModel {
         &self,
         target: DraftTarget,
         result: ScheduledSend,
-        text: &str,
+        editor: (u64, u64),
     ) -> bool {
         if result == ScheduledSend::Pending {
             return false;
         }
-        let Some((original, pending)) = self.pending_text.take() else {
+        let Some(pending) = self.pending_text.take() else {
             return false;
         };
-        if result != ScheduledSend::Confirmed || target != original {
+        if target != pending.target
+            || !matches!(
+                result,
+                ScheduledSend::Confirmed | ScheduledSend::ConfirmedWithNewDraft
+            )
+        {
             return false;
         }
-        self.delivery_mode.set(SendDeliveryMode::Normal);
-        if text != pending {
+        if self.delivery_mode.value() == pending.delivery {
+            self.delivery_mode.set(SendDeliveryMode::Normal);
+        }
+        if result != ScheduledSend::Confirmed || pending.editor != Some(editor) {
             return false;
         }
         self.links.clear(ComposerTarget {
@@ -875,11 +889,16 @@ impl ChatViewModel {
             .dispatch(ClientCommand::RefreshContactPolicy(self.chat));
     }
 
-    pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
+    pub(crate) fn on_submit_composer(
+        &self,
+        chat: ChatId,
+        raw_text: &str,
+        editor: Option<(u64, u64)>,
+    ) -> bool {
         if !self.connection().value().can_submit_message()
             || !self.ui_state.value().contact_policy(chat).can_send()
             || self.scheduled_send().value() == ScheduledSend::Pending
-            || self.pending_text.borrow().is_some()
+            || self.pending_text.get().is_some()
         {
             return false;
         }
@@ -939,6 +958,10 @@ impl ChatViewModel {
                         .dispatch(ClientCommand::Discussion(target, action));
                     return false;
                 }
+                if delivery_mode.schedule_date().is_some() && editor.is_some() {
+                    // Persist the submitted text before a pause can interrupt the debounce.
+                    self.on_save_draft(target.draft, raw_text.to_owned());
+                }
                 let command = match external {
                     Some(selection) => ClientCommand::SendDraftQuote {
                         target: self.ui_state.value().draft_target(chat),
@@ -966,13 +989,18 @@ impl ChatViewModel {
                 if delivery_mode.schedule_date().is_some() {
                     match self.scheduled_send().value() {
                         ScheduledSend::Pending => {
-                            self.pending_text.replace(Some((
-                                self.ui_state.value().draft_target(chat),
-                                raw_text.to_owned(),
-                            )));
+                            self.pending_text.set(Some(PendingText {
+                                target: target.draft,
+                                editor,
+                                delivery: delivery_mode,
+                            }));
                             return false;
                         }
                         ScheduledSend::Failed | ScheduledSend::Idle => return false,
+                        ScheduledSend::ConfirmedWithNewDraft => {
+                            self.delivery_mode.set(SendDeliveryMode::Normal);
+                            return false;
+                        }
                         ScheduledSend::Confirmed => {}
                     }
                 }
