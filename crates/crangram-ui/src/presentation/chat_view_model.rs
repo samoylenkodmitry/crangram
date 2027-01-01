@@ -2207,6 +2207,17 @@ impl ChatViewModel {
         crangram_client::TelegramDeepLink::forum_topic_url(chat, name, topic_id)
     }
 
+    pub(crate) fn topic_alerts(&self) -> StateFlow<crangram_client::NotifySettingsState> {
+        self.telegram.notify_settings()
+    }
+
+    pub(crate) fn on_open_topic_alerts(&self) {
+        let state = self.telegram.notify_settings().value();
+        if !state.ringtones_loaded && !state.ringtones_loading {
+            self.telegram.dispatch(ClientCommand::LoadSavedRingtones);
+        }
+    }
+
     pub(crate) fn on_topic_action(
         &self,
         chat: ChatId,

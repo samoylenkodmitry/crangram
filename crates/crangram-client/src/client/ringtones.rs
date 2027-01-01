@@ -7,13 +7,55 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::{PendingRpc, TelegramClient, format_rpc_error, tracked_rpc, transfers};
+use super::{PendingRpc, TelegramClient, format_rpc_error, ringtone_files, tracked_rpc, transfers};
 use crate::{
     DirtySlices, RingtoneSaveAction, SavedRingtone,
     media::{NewUpload, UploadPayload},
 };
 
-const MAX_RINGTONE_BYTES: usize = 512 * 1024;
+pub(super) fn limits(c: &mut TelegramClient) {
+    if !c.link.is_ready()
+        || c.notify_settings.ringtone_limits.is_some()
+        || c.pending_rpcs
+            .values()
+            .any(|rpc| matches!(rpc, PendingRpc::RingtoneLimits))
+    {
+        return;
+    }
+    // The host can still offer playback and let Telegram validate an upload
+    // when a server omits the optional client configuration.
+    let _ = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &functions::help::GetAppConfig { hash: 0 },
+        PendingRpc::RingtoneLimits,
+    );
+}
+
+pub(super) fn on_limits(c: &mut TelegramClient, body: &[u8]) {
+    use crate::account_limits::quota;
+    let Ok(types::help::AppConfig {
+        config: enums::JsonValue::JsonObject(object),
+        ..
+    }) = types::help::AppConfig::from_bytes(body)
+    else {
+        return;
+    };
+    c.notify_settings.ringtone_limits = Some(crate::notify_settings::RingtoneLimits {
+        bytes: quota(&object.value, "ringtone_size_max"),
+        seconds: quota(&object.value, "ringtone_duration_max"),
+        count: quota(&object.value, "ringtone_saved_count_max"),
+    });
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+}
+
+pub(super) fn invalidate(c: &mut TelegramClient) {
+    // A response from an older catalog could restore a deleted sound.
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::GetSavedRingtones));
+    c.ringtones_hash = 0;
+    c.notify_settings.ringtones_loading = false;
+}
 
 pub(crate) fn handle_load_ringtones(c: &mut TelegramClient) {
     if c.notify_settings.ringtones_loading {
@@ -57,10 +99,12 @@ pub(crate) fn on_load_ringtones_result(c: &mut TelegramClient, body: &[u8]) {
             let mut decoded = Vec::with_capacity(list.ringtones.len());
             for doc in &list.ringtones {
                 if let Some(tone) = decode_ringtone_document(doc) {
+                    ringtone_files::observe(c, doc);
                     decoded.push(tone);
                 }
             }
             c.notify_settings.ringtones = decoded;
+            ringtone_files::reconcile(c);
             c.notify_settings.ringtones_loaded = true;
             c.notify_settings.error = None;
         }
@@ -80,16 +124,12 @@ pub(crate) fn handle_upload_ringtone(
     mime_type: String,
     bytes: Vec<u8>,
 ) {
-    if c.notify_settings.ringtones_uploading {
-        set_error(c, "Wait for the current sound upload to finish");
+    if c.notify_settings.ringtones_uploading || c.notify_settings.ringtone_busy_id.is_some() {
+        set_error(c, "Wait for the current sound change to finish");
         return;
     }
     if bytes.is_empty() {
         set_error(c, "Notification sound file is empty");
-        return;
-    }
-    if bytes.len() > MAX_RINGTONE_BYTES {
-        set_error(c, "Notification sound must be 512 KB or smaller");
         return;
     }
     let clean_name = sanitize_file_name(&file_name);
@@ -163,12 +203,15 @@ pub(crate) fn on_upload_ringtone_result(c: &mut TelegramClient, body: &[u8]) {
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     };
-    upsert_ringtone(&mut c.notify_settings.ringtones, tone);
-    c.ringtones_hash = 0;
-    c.notify_settings.ringtones_loaded = true;
-    c.notify_settings.error = None;
-    c.notify_settings.status_message = Some("Custom notification sound uploaded".into());
-    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+    // account.uploadRingtone returns a document. Only account.saveRingtone
+    // confirms it belongs to the account's saved notification sounds.
+    handle_save_ringtone(
+        c,
+        tone.id,
+        tone.access_hash,
+        tone.file_reference,
+        RingtoneSaveAction::Save,
+    );
 }
 
 pub(crate) fn on_upload_ringtone_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
@@ -184,7 +227,7 @@ pub(crate) fn handle_save_ringtone(
     file_reference: Vec<u8>,
     action: RingtoneSaveAction,
 ) {
-    if c.notify_settings.ringtone_busy_id.is_some() {
+    if c.notify_settings.ringtone_busy_id.is_some() || c.notify_settings.ringtones_uploading {
         set_error(c, "Wait for the current sound change to finish");
         return;
     }
@@ -227,23 +270,26 @@ pub(crate) fn on_save_ringtone_result(
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     };
-    c.ringtones_hash = 0;
+    invalidate(c);
+    c.notify_settings.error = None;
     match action {
         RingtoneSaveAction::Remove => {
             c.notify_settings.ringtones.retain(|tone| tone.id != id);
+            ringtone_files::reconcile(c);
             c.notify_settings.status_message = Some("Custom notification sound removed".into());
         }
         RingtoneSaveAction::Save => {
             if let enums::account::SavedRingtone::Converted(conv) = reply
                 && let Some(tone) = decode_ringtone_document(&conv.document)
             {
+                ringtone_files::observe(c, &conv.document);
                 upsert_ringtone(&mut c.notify_settings.ringtones, tone);
             }
             c.notify_settings.ringtones_loaded = true;
             c.notify_settings.status_message = Some("Custom notification sound saved".into());
+            handle_load_ringtones(c);
         }
     }
-    c.notify_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
@@ -254,10 +300,8 @@ pub(crate) fn on_save_ringtone_error(c: &mut TelegramClient, err: &RpcErrorInfo)
 }
 
 pub(crate) fn on_live_saved_ringtones(c: &mut TelegramClient) {
-    c.ringtones_hash = 0;
-    if c.notify_settings.ringtones_loaded && !c.notify_settings.ringtones_loading {
-        handle_load_ringtones(c);
-    }
+    invalidate(c);
+    handle_load_ringtones(c);
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) -> bool {

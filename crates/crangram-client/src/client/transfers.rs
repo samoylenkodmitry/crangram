@@ -1233,6 +1233,10 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
 fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> DirtySlices {
     super::data_usage::record_completed_download(c, &done.target, done.bytes.len());
     match done.target {
+        DownloadTarget::Ringtone { clip, doc_id, .. } => {
+            super::ringtone_files::received(c, doc_id, clip, Some(done.bytes));
+            DirtySlices::ACCOUNT_SETTINGS
+        }
         DownloadTarget::EffectSticker {
             file: crate::media::EffectFile::Preview,
             doc_id,
@@ -1578,6 +1582,10 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
         DownloadTarget::PeerAvatar { chat, photo_id, .. } => {
             c.queued_avatars
                 .remove(&crate::updates::avatar_cache_key(chat, photo_id));
+        }
+        DownloadTarget::Ringtone { clip, doc_id, .. } => {
+            super::ringtone_files::received(c, doc_id, clip, None);
+            dirty.insert(DirtySlices::ACCOUNT_SETTINGS);
         }
         target @ DownloadTarget::EffectSticker { .. } => {
             dirty.insert(super::effect_playback::complete(c, &target, None));

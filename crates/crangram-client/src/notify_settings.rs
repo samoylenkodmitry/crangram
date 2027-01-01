@@ -48,6 +48,60 @@ pub enum NotifyTarget {
     Peer(ChatId),
 }
 
+/// Device state for one account's saved alert sound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RingtoneDevice {
+    /// Looking up a previously installed clip.
+    Checking,
+    /// Available from Telegram.
+    Available,
+    /// Receiving the original audio.
+    Downloading,
+    /// Converting and publishing the received audio.
+    Installing,
+    /// The host can play the clip across restarts.
+    Ready(cranpose_services::NotificationClip),
+    /// The transfer or conversion failed. The user can retry.
+    Failed,
+    /// This notification host lacks custom sound storage.
+    Unsupported,
+}
+
+/// Disk operation executed off the Telegram and composition threads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RingtoneOperation {
+    /// Find an existing file.
+    Check,
+    /// Decode a downloaded recording.
+    Install(crate::SharedBytes),
+    /// Remove the local copy of an unsaved recording.
+    Remove,
+}
+
+/// The client publishes one job at a time and checks the returned job identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RingtoneJob {
+    pub(crate) id: i64,
+    pub(crate) serial: u64,
+    /// Persistent account-specific handle.
+    pub clip: cranpose_services::NotificationClip,
+    /// Device operation for this version of the saved sounds.
+    pub operation: RingtoneOperation,
+}
+
+/// Result of a host operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingtoneResult {
+    /// The sound exists on this device.
+    Ready,
+    /// No local file exists.
+    Absent,
+    /// The notification host lacks custom sounds.
+    Unsupported,
+    /// A filesystem or decoder error occurred.
+    Failed,
+}
+
 /// Uploaded Telegram custom notification sound / ringtone (`C10`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedRingtone {
@@ -309,9 +363,35 @@ impl Default for ReactionsNotifyConfig {
     }
 }
 
+/// Telegram's optional ringtone limits for the current session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RingtoneLimits {
+    /// File size after Telegram converts an uploaded sound.
+    pub bytes: Option<u32>,
+    /// Maximum clip duration in seconds.
+    pub seconds: Option<u32>,
+    /// Number of saved sounds allowed.
+    pub count: Option<u32>,
+}
+
+/// Explicit topic preferences. An absent field inherits the group preference.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopicAlerts {
+    /// Preview text on this topic's notifications.
+    pub show_previews: Option<bool>,
+    /// The topic sound, including an explicit silent selection.
+    pub sound: Option<NotifySound>,
+    pub(crate) silent: Option<bool>,
+    pub(crate) stories_muted: Option<bool>,
+    pub(crate) stories_hide_sender: Option<bool>,
+    pub(crate) stories_sound: Option<NotifySound>,
+}
+
 /// Complete notification defaults, per-chat override, and exception state (`C09`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotifySettingsState {
+    /// Non-default forum preferences, separate from timed mute deadlines.
+    pub topic_alerts: std::sync::Arc<std::collections::HashMap<(ChatId, i32), TopicAlerts>>,
     /// Default settings for private chats (`InputNotifyUsers`).
     pub users: NotifySettingsSlot,
     /// Default settings for groups (`InputNotifyChats`).
@@ -342,6 +422,12 @@ pub struct NotifySettingsState {
     pub ringtone_busy_id: Option<i64>,
     /// Saved custom notification sounds returned by Telegram (`C10`).
     pub ringtones: Vec<SavedRingtone>,
+    /// Server-provided limits for saved sounds.
+    pub ringtone_limits: Option<RingtoneLimits>,
+    /// Local availability by Telegram document ID.
+    pub device_ringtones: std::collections::BTreeMap<i64, RingtoneDevice>,
+    /// The next operation for the repository IO dispatcher.
+    pub ringtone_job: Option<RingtoneJob>,
     /// Whether `account.getReactionsNotifySettings` has completed at least once (`L966`, `L462`).
     pub reactions_loaded: bool,
     /// Whether `account.getReactionsNotifySettings` is currently in flight.
