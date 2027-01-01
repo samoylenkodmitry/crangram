@@ -18,11 +18,10 @@ use cranpose::{
     },
     text::FontWeight,
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 use cranpose_services::{
-    CameraFrame, CameraState, LensFacing, camera, camera_state, latest_camera_frame,
-    rememberCameraFrames, rememberCameraLenses, rememberCameraState, start_camera, stop_camera,
-    unix_time_ms,
+    CameraFrame, CameraState, LensFacing, camera, camera_state, rememberCameraFrames,
+    rememberCameraLenses, rememberCameraState, start_camera, stop_camera, unix_time_ms,
 };
 
 use crate::{
@@ -65,15 +64,9 @@ fn cycle_camera_lens() -> Option<String> {
     cam.use_lens(&next.id).then(|| next.id.clone())
 }
 
-fn capture_frame(frame: &CameraFrame, started_ms: u64, now_ms: u64) -> Option<CapturedRgbaFrame> {
+fn capture_frame(frame: &CameraFrame, elapsed_ms: u64) -> Option<CapturedRgbaFrame> {
     let upright = frame.upright_rgba8();
-    CapturedRgbaFrame::new(
-        upright.width,
-        upright.height,
-        upright.rgba,
-        now_ms.saturating_sub(started_ms),
-    )
-    .ok()
+    CapturedRgbaFrame::new(upright.width, upright.height, upright.rgba, elapsed_ms).ok()
 }
 
 #[composable]
@@ -91,15 +84,16 @@ pub(crate) fn RoundVideoRecorderBar(
     let error_msg = rememberMutableStateOf(|| None::<String>);
     let frame_count = rememberMutableStateOf(|| 0usize);
     let elapsed_secs = rememberMutableStateOf(|| 0u32);
-    let started_ms = remember(unix_time_ms).with(|t| *t);
+    let visits = vm.get().foreground_visits();
+    let (generation, foreground) = visits
+        .as_ref()
+        .map_or((0, true), |flow| flow.collectAsState().get());
+    let opened = remember(|| generation).with(|v| *v);
+    let current_visit = rememberMutableStateOf(|| opened);
     let last_capture_ms = rememberMutableStateOf(|| 0u64);
     let captured =
         remember(|| Rc::new(RefCell::new(Vec::<CapturedRgbaFrame>::new()))).with(Rc::clone);
-    let preview = rememberMutableStateOf(|| {
-        latest_camera_frame().and_then(|frame| {
-            downscale_camera_frame(&frame, PreviewMirror::Mirror).map(|bmp| (frame.sequence, bmp))
-        })
-    });
+    let preview = rememberMutableStateOf(|| None::<(u64, ImageBitmap)>);
 
     let active_facing = lenses_state
         .active
@@ -112,10 +106,17 @@ pub(crate) fn RoundVideoRecorderBar(
         PreviewMirror::Normal
     };
 
-    DisposableEffect((), move |_| {
-        select_default_front_lens();
-        let started_here = !camera_state().is_active() && start_camera().is_ok();
+    let interrupted = generation != current_visit.get() || !foreground;
+    let capturing = !interrupted && !paused.get() && !encoding.get();
+    let owns_camera = rememberMutableStateOf(|| false);
+    DisposableEffect(capturing, move |_| {
+        let started_here = capturing && !camera_state().is_active() && {
+            select_default_front_lens();
+            start_camera().is_ok()
+        };
+        owns_camera.set(started_here);
         DisposableEffectResult::new(move || {
+            owns_camera.set(false);
             if started_here {
                 stop_camera();
             }
@@ -123,37 +124,55 @@ pub(crate) fn RoundVideoRecorderBar(
     });
 
     let captured_on_frame = Rc::clone(&captured);
-    CollectEvents(rememberCameraFrames(), (), move |frame| {
-        if encoding.get_non_reactive() {
-            return;
-        }
-        if preview.get_non_reactive().map(|(seq, _)| seq) != Some(frame.sequence)
-            && let Some(bmp) = downscale_camera_frame(&frame, mirror)
-        {
-            preview.set(Some((frame.sequence, bmp)));
-        }
-        if paused.get_non_reactive() {
-            return;
-        }
-        let now_ms = unix_time_ms();
-        let elapsed = u32::try_from(now_ms.saturating_sub(started_ms) / 1_000).unwrap_or(0);
-        if elapsed != elapsed_secs.get_non_reactive() {
-            elapsed_secs.set(elapsed.min(MAX_ROUND_SECS));
-        }
-        let mut buf = captured_on_frame.borrow_mut();
-        if buf.len() >= MAX_CAPTURED_VIDEO_FRAMES {
-            return;
-        }
-        if buf.is_empty()
-            || now_ms.saturating_sub(last_capture_ms.get_non_reactive()) >= MIN_CAPTURE_STEP_MS
-        {
-            if let Some(rgba_frame) = capture_frame(&frame, started_ms, now_ms) {
-                buf.push(rgba_frame);
-                last_capture_ms.set(now_ms);
-                frame_count.set(buf.len());
+    CollectEvents(
+        rememberCameraFrames(),
+        (capturing, generation),
+        move |frame| {
+            if !capturing
+                || !owns_camera.get_non_reactive()
+                || encoding.get_non_reactive()
+                || paused.get_non_reactive()
+                || visits
+                    .as_ref()
+                    .is_some_and(|v| v.value() != (generation, true))
+            {
+                return;
             }
-        }
-    });
+            if preview.get_non_reactive().map(|(seq, _)| seq) != Some(frame.sequence)
+                && let Some(bmp) = downscale_camera_frame(&frame, mirror)
+            {
+                preview.set(Some((frame.sequence, bmp)));
+            }
+            let now_ms = unix_time_ms();
+            let mut buf = captured_on_frame.borrow_mut();
+            if buf.len() >= MAX_CAPTURED_VIDEO_FRAMES {
+                return;
+            }
+            if buf.is_empty()
+                || now_ms.saturating_sub(last_capture_ms.get_non_reactive()) >= MIN_CAPTURE_STEP_MS
+            {
+                let elapsed = buf.last().map_or(0, |last| {
+                    last.timestamp_ms
+                        .saturating_add(now_ms.saturating_sub(last_capture_ms.get_non_reactive()))
+                });
+                let seconds = u32::try_from(elapsed / 1000).unwrap_or(u32::MAX);
+                if seconds >= MAX_ROUND_SECS {
+                    elapsed_secs.set(MAX_ROUND_SECS);
+                    paused.set(true);
+                    return;
+                }
+                if let Some(rgba_frame) = capture_frame(&frame, elapsed) {
+                    elapsed_secs.set(seconds);
+                    buf.push(rgba_frame);
+                    last_capture_ms.set(now_ms);
+                    frame_count.set(buf.len());
+                    if buf.len() >= MAX_CAPTURED_VIDEO_FRAMES {
+                        paused.set(true);
+                    }
+                }
+            }
+        },
+    );
 
     let seq = encode_trigger.get();
     let captured_for_encode = Rc::clone(&captured);
@@ -164,12 +183,8 @@ pub(crate) fn RoundVideoRecorderBar(
         }
         let frames = {
             let mut buf = captured_for_encode.borrow_mut();
-            if buf.is_empty()
-                && let Some(latest) = latest_camera_frame()
-                && let Some(rgba) = capture_frame(&latest, started_ms, unix_time_ms())
-            {
-                buf.push(rgba);
-            }
+            frame_count.set(0);
+            elapsed_secs.set(0);
             std::mem::take(&mut *buf)
         };
         if frames.is_empty() {
@@ -180,7 +195,6 @@ pub(crate) fn RoundVideoRecorderBar(
             ));
             return;
         }
-        stop_camera();
         let outcome = with_context(&Dispatchers::default_pool(), async move {
             encode_round_video_mp4(&frames, ROUND_VIDEO_EDGE_PX)
         })
@@ -204,7 +218,7 @@ pub(crate) fn RoundVideoRecorderBar(
     };
     let preview_bmp = preview.get().map(|(_, bmp)| bmp);
     let progress = (elapsed_secs.get() as f32 / MAX_ROUND_SECS as f32).clamp(0.0, 1.0);
-    let is_paused = paused.get();
+    let is_paused = paused.get() || interrupted;
     let is_encoding = encoding.get();
     let frames_now = frame_count.get();
     let cam_unavailable = matches!(cam_state, CameraState::Failed(_));
@@ -296,7 +310,7 @@ pub(crate) fn RoundVideoRecorderBar(
                         format!("Flip ({lens_label})"),
                         palette.surface,
                         palette.text_primary,
-                        has_multiple_lenses && !is_encoding,
+                        has_multiple_lenses && capturing,
                         Modifier::empty().test_tag("round-video-flip-camera-btn"),
                         move || {
                             let _ = cycle_camera_lens();
@@ -306,9 +320,18 @@ pub(crate) fn RoundVideoRecorderBar(
                         if is_paused { "Resume" } else { "Pause" }.to_owned(),
                         palette.surface,
                         palette.text_primary,
-                        !is_encoding,
+                        !is_encoding
+                            && foreground
+                            && frames_now < MAX_CAPTURED_VIDEO_FRAMES
+                            && elapsed_secs.get() < MAX_ROUND_SECS,
                         Modifier::empty().test_tag("round-video-pause-btn"),
-                        move || paused.set(!paused.get_non_reactive()),
+                        move || {
+                            if is_paused {
+                                current_visit.set(generation);
+                                last_capture_ms.set(unix_time_ms());
+                            }
+                            paused.set(!is_paused);
+                        },
                     );
                     PillButtonEnabled(
                         if is_encoding {
@@ -319,7 +342,7 @@ pub(crate) fn RoundVideoRecorderBar(
                         .to_owned(),
                         palette.accent,
                         palette.text_on_accent,
-                        !is_encoding,
+                        !is_encoding && foreground && frames_now > 0,
                         Modifier::empty()
                             .weight(1.0)
                             .test_tag("round-video-send-btn"),

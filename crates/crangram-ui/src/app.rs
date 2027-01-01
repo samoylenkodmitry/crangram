@@ -365,6 +365,15 @@ fn AuthorizedShell(
     crate::platform_effects::AppPrivacyAndBadgeEffects(services);
     crate::live_location_effects::LiveLocationEffects(services);
     crate::contacts_sync_effects::ContactsSyncEffects(services);
+    let notifications_allowed = cranpose_services::rememberNotificationsAllowed().get();
+    cranpose::LaunchedEffect(notifications_allowed, async move |_| {
+        if notifications_allowed {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::NotificationPermissionGranted);
+        }
+    });
     CollectEvents(
         cranpose_services::rememberCallUiEvents(),
         (),

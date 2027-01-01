@@ -28,6 +28,15 @@ pub(crate) struct NotifyUpdatePending {
     pub(crate) next_raw: types::PeerNotifySettings,
 }
 
+pub(super) fn resume(c: &mut TelegramClient) {
+    for category in NotifyCategory::ALL {
+        let slot = c.notify_settings.category(category);
+        if slot.loaded && !slot.busy && !slot.loading {
+            handle_load_category(c, category);
+        }
+    }
+}
+
 pub(crate) fn handle_load_all_categories(c: &mut TelegramClient) {
     for category in NotifyCategory::ALL {
         handle_load_category(c, category);
@@ -706,6 +715,10 @@ pub(crate) fn on_live_notify_update(
         enums::NotifyPeer::NotifyPeer(p) => NotifyTarget::Peer(peer_to_chat_id(&p.peer)),
         _ => return,
     };
+    // A late settings read cannot replace a newer change from another device.
+    c.pending_rpcs.retain(
+        |_, rpc| !matches!(rpc,PendingRpc::GetNotifySettings(pending) if pending.target==target),
+    );
     let raw = update.notify_settings.clone();
     c.raw_notify_settings.insert(target, raw.clone());
     if let Some(slot) = slot_mut(&mut c.notify_settings, target) {

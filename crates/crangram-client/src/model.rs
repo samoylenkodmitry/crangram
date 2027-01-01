@@ -2708,6 +2708,12 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Cranpose reported a change to granted OS notification access.
+    NotificationPermissionGranted,
+    /// The app lost foreground access. Interrupt private work without sending anything.
+    Interrupted,
+    /// The app returned to an unlocked foreground after a suspension.
+    RestoreForeground,
     /// Recheck a Premium prize and open its review without redeeming it.
     ReviewGiveawayGift {
         /// Original channel or supergroup.

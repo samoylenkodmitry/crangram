@@ -2324,6 +2324,10 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::CancelVoiceRecording);
     }
 
+    pub(crate) fn foreground_visits(&self) -> Option<StateFlow<(u64, bool)>> {
+        self.telegram.app_lock().map(|gate| gate.visits())
+    }
+
     pub(crate) fn on_lock_voice_recording(&self) {
         self.telegram.dispatch(ClientCommand::LockVoiceRecording);
     }

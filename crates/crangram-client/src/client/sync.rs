@@ -44,10 +44,65 @@ impl DialogPageMode {
     }
 }
 
+/// Resume at the existing cursors without resetting scroll positions or discarding pages.
+pub(super) fn restore_foreground(c: &mut TelegramClient) {
+    if !c.app_lock.visible() || !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized)
+    {
+        return;
+    }
+    if !c
+        .pending_rpcs
+        .values()
+        .any(|request| matches!(request, PendingRpc::GetState | PendingRpc::GetDifference))
+    {
+        c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
+    }
+    let discussion = c
+        .discussion
+        .as_ref()
+        .and_then(|thread| thread.view.group_chat);
+    let active = c.active_chat;
+    for chat in [active, discussion.filter(|chat| Some(*chat) != active)] {
+        if let Some(ChatId::Channel(channel_id))=chat &&
+            let Some(&pts)=c.channel_pts.get(&channel_id) && pts>0 &&
+            !c.pending_rpcs.values().any(|request|matches!(request,PendingRpc::GetChannelDifference{channel_id:id} if *id==channel_id)){
+            request_channel_difference(c,channel_id,pts);
+        }
+    }
+    if let Some(chat) = active
+        && c.outbox.is_some()
+    {
+        super::scheduled::dispatch(c, chat, crate::ScheduledAction::Refresh);
+    }
+    if !c.pending_rpcs.values().any(|request| {
+        matches!(
+            request,
+            PendingRpc::GetDialogFilters
+                | PendingRpc::UpdateDialogFilter { .. }
+                | PendingRpc::UpdateDialogFiltersOrder { .. }
+                | PendingRpc::ToggleDialogFilterTags(_)
+        )
+    }) {
+        super::folders::on_update_dialog_filters(c);
+    }
+    if !c
+        .pending_rpcs
+        .values()
+        .any(|rpc| matches!(rpc, PendingRpc::RegisterDevice { .. }))
+    {
+        c.push_request = None;
+    }
+    maybe_register_push(c);
+    super::privacy::resume(c);
+    super::notify_settings::resume(c);
+    super::notifications::resume(c);
+}
+
 pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
     if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
         return;
     }
+    maybe_register_push(c);
     super::star_reaction::load_privacy(c);
     c.dialogs_loading = true;
     c.dialogs_offset_date = 0;
@@ -297,6 +352,7 @@ pub(crate) fn on_updates_state(c: &mut TelegramClient, body: &[u8]) {
     let Ok(state) = types::updates::State::from_bytes(body) else {
         return;
     };
+    maybe_register_push(c);
     let has_cursor = c.sync.pts > 0 || c.sync.qts > 0 || c.sync.seq > 0;
     let behind = (c.sync.pts > 0 && state.pts > c.sync.pts)
         || (c.sync.qts > 0 && state.qts > c.sync.qts)
@@ -2265,7 +2321,13 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
     let Some(tok) = push_token() else {
         return;
     };
-    if c.registered_push_token.as_deref() == Some(tok.token.as_str()) {
+    if tok.token.trim().is_empty()
+        || c.registered_push_token.as_ref() == Some(&tok)
+        || c.push_request.as_ref() == Some(&tok)
+        || c.pending_rpcs
+            .values()
+            .any(|rpc| matches!(rpc, PendingRpc::RegisterDevice { .. }))
+    {
         return;
     }
     let token_type = match tok.platform {
@@ -2283,7 +2345,25 @@ pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
         secret: Vec::new(),
         other_uids: Vec::new(),
     };
-    c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok.token });
+    c.push_request = Some(tok.clone());
+    c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok });
+    c.mark_dirty_slices(DirtySlices::PROFILE);
+}
+
+pub(super) fn push_result(
+    c: &mut TelegramClient,
+    token: cranpose_services::PushToken,
+    response: Option<&[u8]>,
+) {
+    if c.push_request.as_ref() != Some(&token) {
+        return;
+    }
+    if response.is_some_and(|body| bool::from_bytes(body).unwrap_or(false)) {
+        c.registered_push_token = Some(token);
+    }
+    // A rotation may have arrived while the previous request was outstanding.
+    maybe_register_push(c);
+    c.mark_dirty_slices(DirtySlices::PROFILE);
 }
 
 pub(super) fn display_name_for_peer(c: &TelegramClient, peer: ChatId) -> String {

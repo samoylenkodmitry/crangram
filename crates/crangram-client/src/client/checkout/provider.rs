@@ -79,7 +79,7 @@ fn active(c: &TelegramClient, session: u64) -> Option<(&Form, &Arc<InvoiceReview
             .contains_key(&(view.chat, view.source))
         && matches!(c.auth_stage, AuthStage::Authorized)
         && c.session.user_id == Some(form.account)
-        && c.app_lock.admits_content()
+        && c.app_lock.visible()
         && super::unchanged(c, view, order)
         && order.saved_total().is_some()
         && (order.fields.is_empty() || form.info_id.is_some()))

@@ -79,7 +79,9 @@ pub(super) fn message(
 }
 
 pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
-    if c.app_lock.hides_alerts() || !c.app_lock.admits_content() {
+    // Preview redaction survives unlock. A tap may navigate once the owner unlocks.
+    // The stricter guard for notification actions remains independent.
+    if !c.app_lock.admits_content() {
         return;
     }
     let target_account = link.account_key();
@@ -225,7 +227,6 @@ fn apply_cloud_action(
     match action {
         NotificationQuickAction::MarkRead => {
             if let Some(topic_id) = topic {
-                let updated = expressions::apply_topic_read(c, chat, topic_id, msg_id);
                 if let Some(peer) = c.input_peer_for(chat) {
                     let req = functions::messages::ReadDiscussion {
                         peer,
@@ -239,7 +240,7 @@ fn apply_cloud_action(
                 } else {
                     return false;
                 }
-                if !updated {
+                if !expressions::apply_topic_read(c, chat, topic_id, msg_id) {
                     sync::recompute_folder_unreads(c);
                     c.mark_dirty_slices(DirtySlices::DIALOGS);
                 }

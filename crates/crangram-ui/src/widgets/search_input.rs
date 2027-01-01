@@ -120,6 +120,14 @@ impl SearchInput {
     }
 
     fn permission_changed(self, access: MicrophonePermission, prompt: &str) {
+        if matches!(
+            access,
+            MicrophonePermission::Denied | MicrophonePermission::Blocked
+        ) && matches!(self.current(),Some(active) if active.phase != Phase::RequestingAccess)
+        {
+            self.cancel();
+            return;
+        }
         if !matches!(self.current(), Some(active) if active.phase == Phase::RequestingAccess) {
             return;
         }

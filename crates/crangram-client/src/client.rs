@@ -1367,7 +1367,7 @@ pub(crate) enum PendingRpc {
         action: crate::RtmpUrlAction,
     },
     RegisterDevice {
-        token: String,
+        token: cranpose_services::PushToken,
     },
     TranscribeAudio {
         seq: u64,
@@ -1744,7 +1744,8 @@ pub struct TelegramClient {
     pub(crate) pending_export: Option<MediaExport>,
     pub(crate) media_cache: Option<MediaCache>,
     pub(crate) file_downloads: Vec<FileDownload>,
-    pub(crate) registered_push_token: Option<String>,
+    pub(crate) registered_push_token: Option<cranpose_services::PushToken>,
+    push_request: Option<cranpose_services::PushToken>,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
     pub(crate) status_banner: Option<String>,
@@ -1899,7 +1900,7 @@ impl TelegramClient {
     }
 
     fn viewing(&self, chat: ChatId) -> bool {
-        self.active_chat == Some(chat) && self.app_lock.admits_content()
+        self.active_chat == Some(chat) && self.app_lock.visible()
     }
 
     fn viewing_message(&self, chat: ChatId, topic: Option<i32>, id: i64) -> bool {
@@ -1907,7 +1908,7 @@ impl TelegramClient {
             // The linked group can contain several threads. Only the open history window
             // receives the live rows that are visible in place of the source channel.
             let view = &session.view;
-            return self.app_lock.admits_content()
+            return self.app_lock.visible()
                 && view.group_chat == Some(chat)
                 && view
                     .messages
@@ -2019,8 +2020,6 @@ impl TelegramClient {
         let push_observer = observe_push_payloads(move |_payload| {
             flag_clone.store(true, Ordering::Release);
         });
-        request_push_registration();
-
         let connection = if link.is_connecting() {
             ConnectionStatus::Connecting
         } else {
@@ -2231,6 +2230,7 @@ impl TelegramClient {
             media_cache: downloads::cache(),
             file_downloads: Vec::new(),
             registered_push_token: None,
+            push_request: None,
             incoming_push_flag,
             _push_observer: push_observer,
             status_banner: None,
@@ -2468,7 +2468,19 @@ impl TelegramClient {
                 sync::handle_open_chat(self, chat);
                 group_calls::refresh_active_chat_call(self);
             }
+            ClientCommand::NotificationPermissionGranted => {
+                request_push_registration();
+                sync::maybe_register_push(self);
+            }
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
+            ClientCommand::Interrupted => {
+                voice_recorder::handle_pause(self);
+                ephemeral_media::handle_close(self);
+                if self.bot_store.saved_form.is_some() {
+                    checkout::dismiss(self);
+                }
+            }
+            ClientCommand::RestoreForeground => sync::restore_foreground(self),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
             ClientCommand::LoadMoreDialogs => sync::handle_load_more_dialogs(self),
             ClientCommand::RetryHistory => {
@@ -4852,6 +4864,7 @@ impl TelegramClient {
             && matches!(self.auth_stage, AuthStage::Authorized)
             && self.link.is_ready()
         {
+            sync::maybe_register_push(self);
             self.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
         }
 
@@ -4865,7 +4878,6 @@ impl TelegramClient {
 
         if self.link.is_ready() {
             transfers::pump_media_transfers(self);
-            sync::maybe_register_push(self);
         }
 
         transfers::drain_completed_downloads(self, now_ms);
@@ -5062,6 +5074,7 @@ impl TelegramClient {
                 location_contact::on_disconnect(self);
                 invoice_photos::cancel_all(self);
                 self.pending_rpcs.clear();
+                self.push_request = None;
                 self.history_loading = None;
                 self.peek_loading = false;
                 self.dialogs_loading = false;
@@ -6304,9 +6317,7 @@ impl TelegramClient {
                 group_call_stream::on_load_rtmp_url_result(self, call_id, action, body);
             }
             PendingRpc::RegisterDevice { token } => {
-                if bool::from_bytes(body).unwrap_or(false) {
-                    self.registered_push_token = Some(token);
-                }
+                sync::push_result(self, token, Some(body));
             }
             PendingRpc::CheckChatInvite { seq, hash } => {
                 deep_link_preview::on_check_chat_invite_result(self, seq, hash, body);
@@ -7181,6 +7192,10 @@ impl TelegramClient {
             }
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_error(self, &error);
+                return;
+            }
+            PendingRpc::RegisterDevice { token } => {
+                sync::push_result(self, token, None);
                 return;
             }
             PendingRpc::GetReactionsNotifySettings => {
@@ -8531,7 +8546,20 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::PROFILE) {
             self.cached_snapshot.profile = self.session.user_id.map(|uid| {
                 let push_status = match push_token() {
-                    Some(tok) => format!("{:?} registered", tok.platform),
+                    Some(tok) if tok.platform == cranpose_services::PushPlatform::LocalOnly => {
+                        "Local only".to_owned()
+                    }
+                    Some(tok) if self.registered_push_token.as_ref() == Some(&tok) => {
+                        format!("{:?} registered", tok.platform)
+                    }
+                    Some(tok)
+                        if self.pending_rpcs.values().any(
+                            |rpc| matches!(rpc,PendingRpc::RegisterDevice{token} if token==&tok),
+                        ) =>
+                    {
+                        format!("{:?} registering", tok.platform)
+                    }
+                    Some(tok) => format!("{:?} not registered", tok.platform),
                     None => "Local only".to_owned(),
                 };
                 let self_avatar = self

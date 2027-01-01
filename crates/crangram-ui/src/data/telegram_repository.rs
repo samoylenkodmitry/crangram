@@ -627,6 +627,30 @@ impl TelegramRepository {
             }
             return;
         }
+        if let Some(lock) = self.app_lock() {
+            use coroflow::FlowExt;
+            let visits = lock.visits();
+            let mut handled = visits.value().0;
+            let mut restored = handled;
+            let visibility = visits.combine(lock.state(), |&(generation, active), access| {
+                (generation, active && access.admits_content())
+            });
+            let repo = self.clone();
+            scope.launch(async move {
+                visibility
+                    .collect(move |(generation, visible)| {
+                        if generation != handled {
+                            handled = generation;
+                            repo.dispatch(ClientCommand::Interrupted);
+                        }
+                        if visible && restored != generation {
+                            restored = generation;
+                            repo.dispatch(ClientCommand::RestoreForeground);
+                        }
+                    })
+                    .await;
+            });
+        }
         let repo = self.clone();
         scope.launch(async move {
             loop {
