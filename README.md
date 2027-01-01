@@ -250,7 +250,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
 | Create and remove a folder | Tested | Settings creates, reorders and deletes filters. | [UI](crates/crangram-ui/tests/folders.rs) · [Client](crates/crangram-client/tests/transfers/folders.rs) |
-| Edit included and excluded chats | Tested | Client tests exercise filter rules and saved order. | [Client](crates/crangram-client/tests/transfers/folders.rs) |
+| Edit included and excluded chats | Tested | The editor shows [Telegram’s configured limits](https://core.telegram.org/api/config#dialog_filters_chats_limit_default) for the signed-in plan. Pinned chats count once toward the included list. An over-limit folder can lose peers after a downgrade. Unknown limits defer to Telegram. These changes have source checks only. | [Client](crates/crangram-client/tests/transfers/folders.rs) |
 | Read folder checkbox state | In v0.1.20 | The accessible checkbox change replaces a missing glyph. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Preview a shared folder | Tested | The preview lets a user join selected chats. | [UI](crates/crangram-ui/tests/shared_folders.rs) |
 | Manage folder invitation links | Tested | The shared folder panel handles sharing and revocation. | [UI](crates/crangram-ui/tests/shared_folders.rs) · [Client](crates/crangram-client/tests/transfers/shared_folders.rs) |

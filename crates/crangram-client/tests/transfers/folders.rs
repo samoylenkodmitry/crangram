@@ -407,6 +407,67 @@ fn all_chats_keeps_its_server_position_across_a_recount_and_a_rejected_move() {
 }
 
 #[test]
+fn folder_capacity_uses_the_signed_in_plan_before_submitting_a_change() {
+    for premium in [false, true] {
+        let mut app = SignedIn::new(move |data| {
+            if functions::messages::GetDialogs::from_bytes(data).is_ok() {
+                return super::support::user::account(premium);
+            }
+            if functions::help::GetAppConfig::from_bytes(data).is_ok() {
+                return super::account_limits::config(&[
+                    ("dialog_filters_limit_default", 1.0),
+                    ("dialog_filters_limit_premium", 2.0),
+                    ("dialogs_folder_pinned_limit_default", 1.0),
+                    ("dialogs_folder_pinned_limit_premium", 3.0),
+                ]);
+            }
+            if functions::messages::GetDialogFilters::from_bytes(data).is_ok() {
+                return Reply::Result(
+                    types::messages::DialogFilters {
+                        tags_enabled: false,
+                        filters: vec![dialog_filter_tl(2, "Work", true, vec![])],
+                    }
+                    .to_bytes(),
+                );
+            }
+            if functions::messages::UpdateDialogFilter::from_bytes(data).is_ok() {
+                assert!(premium, "a full folder list must not send a create request");
+                return Reply::Result(true.to_bytes());
+            }
+            Reply::Silence
+        });
+        assert!(app.tick_until(|c| {
+            let snap = c.snapshot_ref();
+            snap.folder_rules.len() == 1
+                && snap
+                    .profile
+                    .as_ref()
+                    .is_some_and(|p| p.username.is_some() || p.premium)
+        }));
+        app.client.dispatch(ClientCommand::LoadAccountLimits);
+        assert!(app.tick_until(
+            |c| c.snapshot_ref().folder_editor.limits.pins == Some(if premium { 3 } else { 1 })
+        ));
+        app.client.dispatch(ClientCommand::SaveFolder(FolderRule {
+            title: "Team".to_owned(),
+            groups: true,
+            ..Default::default()
+        }));
+        assert!(app.tick_until(|c| {
+            let snap = c.snapshot_ref();
+            if premium {
+                snap.folder_rules.len() == 2
+            } else {
+                snap.folder_editor
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("folder limit"))
+            }
+        }));
+    }
+}
+
+#[test]
 fn folder_tag_edits_require_premium_and_server_confirmation() {
     use crangram_client::FolderTagColor;
     use functions::messages::{

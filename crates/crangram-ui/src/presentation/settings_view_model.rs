@@ -308,6 +308,7 @@ impl SettingsViewModel {
 
     pub(crate) fn on_open_folders(&self) {
         self.showing_folders.set(true);
+        self.on_load_account_limits();
     }
 
     pub(crate) fn on_close_folders(&self) {
