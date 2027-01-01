@@ -5614,12 +5614,13 @@ fn DeliveryBanner(
             format!(
                 "{} · {}",
                 crate::presentation::period_label(every),
-                crate::schedule_picker::delivery_label(at)
+                crate::schedule_picker::active_delivery_label(at)
             ),
         ),
-        SendDeliveryMode::Scheduled(at) => {
-            (IconKind::Clock, crate::schedule_picker::delivery_label(at))
-        }
+        SendDeliveryMode::Scheduled(at) => (
+            IconKind::Clock,
+            crate::schedule_picker::active_delivery_label(at),
+        ),
         _ => (
             IconKind::Muted,
             "Sending silently (no notification sound)".to_owned(),

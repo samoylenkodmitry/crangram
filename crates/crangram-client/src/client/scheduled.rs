@@ -119,14 +119,14 @@ pub(super) fn on_attachment_result(
 
 // The write can outlive its sheet. Verify the next delivery against fresh history.
 #[derive(Clone, Copy)]
-pub(crate) struct RepeatCheck {
+pub(crate) struct DeliveryCheck {
     id: crate::ScheduledId,
     topic_id: Option<i32>,
     date: crate::ScheduleDate,
     seconds: Option<i32>,
 }
 
-impl RepeatCheck {
+impl DeliveryCheck {
     fn confirmed(self, view: &ScheduledOutbox) -> bool {
         view.messages.iter().any(|row| {
             row.id == self.id && row.date == self.date && row.repeat_period == self.seconds
@@ -135,7 +135,7 @@ impl RepeatCheck {
 }
 
 pub(super) struct Session {
-    repeat_check: Option<RepeatCheck>,
+    delivery_check: Option<DeliveryCheck>,
     pub(super) view: Arc<ScheduledOutbox>,
     pending: Option<i64>,
     changed_during_load: bool,
@@ -196,7 +196,7 @@ pub(super) fn fail(c: &mut TelegramClient, id: i64, reason: String) {
         && session.pending == Some(id)
     {
         session.pending = None;
-        session.repeat_check = None;
+        session.delivery_check = None;
         Arc::make_mut(&mut session.view).status = OutboxStatus::Failed(reason);
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     } else {
@@ -209,7 +209,7 @@ fn request(c: &mut TelegramClient, rpc: &impl TlFunction, status: OutboxStatus) 
     let Some(session) = &mut c.outbox else { return };
     let pending = match status {
         OutboxStatus::Updating(id) => {
-            PendingRpc::ScheduledChange(session.view.chat, id, session.repeat_check)
+            PendingRpc::ScheduledChange(session.view.chat, id, session.delivery_check)
         }
         OutboxStatus::Loading => PendingRpc::ScheduledHistory,
         _ => return,
@@ -222,7 +222,7 @@ fn request(c: &mut TelegramClient, rpc: &impl TlFunction, status: OutboxStatus) 
             status
         }
         Err(reason) => {
-            session.repeat_check = None;
+            session.delivery_check = None;
             OutboxStatus::Failed(reason)
         }
     };
@@ -261,7 +261,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         c.outbox = Some(Session {
             view: Arc::new(view),
             pending: outstanding.map(|(request, ..)| request),
-            repeat_check: outstanding.and_then(|(_, _, check)| check),
+            delivery_check: outstanding.and_then(|(_, _, check)| check),
             changed_during_load: false,
         });
         if outstanding.is_none() {
@@ -329,7 +329,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         | ScheduledAction::Reschedule(_, _) => {
             let mut copy = None;
             let mut edit = messages::EditMessage {
-                no_webpage: false,
+                no_webpage: row.body.as_ref().is_some_and(|body| body.no_webpage),
                 invert_media: row.invert_media,
                 peer,
                 id: id.0,
@@ -342,7 +342,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                 quick_reply_shortcut_id: None,
                 rich_message: None,
             };
-            match action {
+            let delivery = match action {
                 ScheduledAction::Reschedule(_, at) => {
                     if scheduled_timestamp(i64::from(at), schedule_now()).is_none() {
                         c.status_banner = Some("Choose a later delivery time.".into());
@@ -350,6 +350,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                         return;
                     }
                     edit.schedule_date = Some(at);
+                    Some(crate::ScheduleDate::At(at))
                 }
                 ScheduledAction::SetRepeat { original, every } if &original == row => {
                     if !row.can_edit_repeat() || row.repeat() == every {
@@ -366,16 +367,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                         return;
                     }
                     edit.schedule_repeat_period = every.map(crate::ScheduleRepeat::seconds);
-                    edit.no_webpage = row.body.as_ref().is_some_and(|b| b.no_webpage);
-                    let check = RepeatCheck {
-                        id,
-                        topic_id: session.view.topic_id,
-                        date: row.date,
-                        seconds: edit.schedule_repeat_period,
-                    };
-                    if let Some(session) = &mut c.outbox {
-                        session.repeat_check = Some(check);
-                    }
+                    Some(row.date)
                 }
                 ScheduledAction::Edit { original, text } if &original == row => {
                     if let crate::ScheduleDate::At(at) = row.date
@@ -393,10 +385,21 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                         copy = scheduled_edits::prepare(row, &text, &spans);
                     }
                     edit.entities = Some(crate::rich_text::encode_entities(&text, &spans));
-                    edit.no_webpage = body.no_webpage;
                     edit.message = Some(text);
+                    None
                 }
                 _ => return,
+            };
+            if let Some(date) = delivery {
+                let check = DeliveryCheck {
+                    id,
+                    topic_id: session.view.topic_id,
+                    date,
+                    seconds: edit.schedule_repeat_period,
+                };
+                if let Some(session) = &mut c.outbox {
+                    session.delivery_check = Some(check);
+                }
             }
             request(c, &edit, updating);
             if let Some(copy) = copy
@@ -428,7 +431,7 @@ pub(super) fn on_history(c: &mut TelegramClient, id: i64, body: &[u8]) {
     };
     if history.is_ok_and(|h| Arc::make_mut(&mut session.view).replace_history(h)) {
         session.pending = None;
-        if let Some(check) = session.repeat_check.take()
+        if let Some(check) = session.delivery_check.take()
             && !check.confirmed(&session.view)
         {
             Arc::make_mut(&mut session.view).status = OutboxStatus::Failed(
