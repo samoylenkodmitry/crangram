@@ -19,7 +19,7 @@ def main():
     env["CARGO_INCREMENTAL"] = "1"
     env["CARGO_NET_OFFLINE"] = "true"
     if platform == "android":
-        # Cargo's lib default also emits a static archive for iOS and a desktop rlib.
+        # Android needs only the shared library for the selected ABI.
         command = ["cargo", "rustc", "--locked", "-p", "crangram-app", "--lib",
                    "--crate-type", "cdylib", "--target", "aarch64-linux-android",
                    "--no-default-features", "--features", "android"]

@@ -1395,7 +1395,7 @@ just precommit
 python3 scripts/telegram_methods.py --details
 ```
 
-The development build command targets one app artifact and stops after one minute. It uses Cargo's existing cache. A cold build can exceed that limit. Agents should use the installed app when possible. `just build` targets the desktop binary. `just build android` targets the ARM64 shared library with a configured Android toolchain.
+The development build command targets one app artifact and stops after one minute. It uses Cargo's existing cache. Desktop and iOS link the Rust library. Android packages the shared library. The app skips the unused static archive. A cold build can exceed that limit. Agents should use the installed app when possible. `just build` targets the desktop binary. `just build android` targets the ARM64 shared library with a configured Android toolchain.
 
 The [iOS launch test](platform/ios/tests/CranGramLaunchTests.swift) opens a simulator build on a new device. It checks the sign-in screen after a cold start and after a return from the Home Screen. It uses the XCTest runner from the pinned Cranpose checkout. It requires Xcode with an installed iOS simulator runtime.
 
