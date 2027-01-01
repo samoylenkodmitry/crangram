@@ -25,6 +25,42 @@ fn dialog_row(id: ChatId, title: &str, pinned: bool, unread_count: u32) -> Dialo
 }
 
 #[test]
+fn pin_menu_in_a_custom_folder_targets_the_filter() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let alice = ChatId::User(10);
+    let bob = ChatId::User(20);
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.active_folder_id = 3;
+    snap.folders = vec![FolderTab {
+        id: 3,
+        title: "Work".into(),
+        unread_count: 0,
+    }];
+    snap.dialogs = vec![
+        dialog_row(alice, "Alice", true, 0),
+        dialog_row(bob, "Bob", true, 0),
+    ];
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.shell_mut().set_pointer_source(PointerSource::Touch);
+    assert!(robot.find_by_text("Alice").long_press());
+    robot.wait_for_motion();
+    robot.find_by_tag("dialog-action-pin-down").assert_exists();
+    assert!(robot.find_by_text("Unpin from folder").click());
+    robot.wait_for_idle();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SetFolderPin {folder_id: 3, chat, pinned: false} if *chat == alice
+    )));
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::PinDialog { .. }))
+    );
+}
+
+#[test]
 fn pinned_dialog_reorder_and_batch_multi_select_flow() {
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&commands);

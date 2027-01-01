@@ -559,11 +559,24 @@ impl DialogListViewModel {
     }
 
     pub(crate) fn on_toggle_pin(&self, chat: ChatId) {
-        let currently_pinned = self.find_dialog(chat).is_some_and(|d| d.pinned);
-        self.telegram.dispatch(ClientCommand::PinDialog {
-            chat,
-            pinned: !currently_pinned,
-        });
+        let dialogs = self.telegram.dialogs().value();
+        let folder_id = dialogs.active_folder_id;
+        if folder_id >= 2 {
+            if let Some(dialog) = dialogs.dialogs.iter().find(|dialog| dialog.id == chat)
+                && !chat.is_secret()
+            {
+                self.telegram.dispatch(ClientCommand::SetFolderPin {
+                    folder_id,
+                    chat,
+                    pinned: !dialog.pinned,
+                });
+            }
+        } else if let Some(dialog) = dialogs.find_dialog(chat) {
+            self.telegram.dispatch(ClientCommand::PinDialog {
+                chat,
+                pinned: !dialog.pinned,
+            });
+        }
     }
 
     pub(crate) fn on_reorder_pinned(&self, folder_id: i32, order: Vec<ChatId>) {

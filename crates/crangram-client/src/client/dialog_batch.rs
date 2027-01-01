@@ -227,9 +227,11 @@ pub(crate) fn handle_reorder_pinned_dialogs(
     folder_id: i32,
     requested_order: Vec<ChatId>,
 ) {
-    if folder_id != 0 && folder_id != 1 {
-        c.status_banner = Some("Reorder pins inside All Chats or Archived Chats".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
+    if folder_id >= 2 {
+        super::folders::reorder_pins(c, folder_id, requested_order);
+        return;
+    }
+    if folder_id < 0 {
         return;
     }
     if !c.link.is_ready() {

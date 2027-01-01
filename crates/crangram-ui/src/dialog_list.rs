@@ -599,16 +599,14 @@ fn DialogQuickActionsModal(
 ) {
     let chat_id = dialog.id;
     let is_archived = dialog.folder_id == 1;
-    let pinned_order: Vec<ChatId> = if active_folder_id == ALL_CHATS || active_folder_id == ARCHIVE
-    {
-        visible_dialogs
-            .iter()
-            .filter(|d| d.pinned && !d.id.is_secret() && d.folder_id == active_folder_id)
-            .map(|d| d.id)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let custom_folder = active_folder_id >= 2;
+    let pinned_order: Vec<ChatId> = visible_dialogs
+        .iter()
+        .filter(|d| {
+            d.pinned && !d.id.is_secret() && (custom_folder || d.folder_id == active_folder_id)
+        })
+        .map(|d| d.id)
+        .collect();
     let pin_pos = if dialog.pinned && !chat_id.is_secret() {
         pinned_order.iter().position(|&id| id == chat_id)
     } else {
@@ -705,16 +703,23 @@ fn DialogQuickActionsModal(
                 c_dec.call();
             });
         }
-        let c1 = close.clone();
-        QuickMenuItem(
-            IconKind::Pin,
-            if dlg.pinned { "Unpin chat" } else { "Pin chat" },
-            palette,
-            move || {
-                vm.get().on_toggle_pin(chat_id);
-                c1.call();
-            },
-        );
+        if !custom_folder || !chat_id.is_secret() {
+            let c1 = close.clone();
+            QuickMenuItem(
+                IconKind::Pin,
+                match (custom_folder, dlg.pinned) {
+                    (true, true) => "Unpin from folder",
+                    (true, false) => "Pin in folder",
+                    (false, true) => "Unpin chat",
+                    (false, false) => "Pin chat",
+                },
+                palette,
+                move || {
+                    vm.get().on_toggle_pin(chat_id);
+                    c1.call();
+                },
+            );
+        }
         let c2 = close.clone();
         QuickMenuItem(
             IconKind::Muted,

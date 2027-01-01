@@ -61,7 +61,73 @@ pub(super) fn on_tags_toggled(
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
+fn pin_target(c: &TelegramClient, id: i32) -> Option<FolderRule> {
+    if id < MIN_CUSTOM_FOLDER_ID || c.folder_editor.busy {
+        return None;
+    }
+    c.dialog_filters
+        .iter()
+        .find(|filter| filter.id() == id)
+        .map(FolderRule::from_dialog_filter_rule)
+}
+
+pub(super) fn set_pin(c: &mut TelegramClient, id: i32, chat: ChatId, state: sync::PinState) {
+    let pinned = state == sync::PinState::Pinned;
+    let Some(mut rule) = pin_target(c, id) else {
+        return;
+    };
+    if chat.is_secret()
+        || !c
+            .dialogs
+            .get(&chat.stable_key())
+            .is_some_and(|dialog| dialog.id == chat && sync::dialog_in_folder(c, dialog, id))
+        || rule.pinned_peers.contains(&chat) == pinned
+    {
+        return;
+    }
+    if pinned {
+        rule.pinned_peers.insert(0, chat);
+    } else {
+        // A pin also includes its peer. Keep that membership when the pin goes away.
+        rule.pinned_peers.retain(|&peer| peer != chat);
+        if !rule.include_peers.contains(&chat) {
+            rule.include_peers.push(chat);
+        }
+    }
+    handle_save_folder(c, rule);
+}
+
+pub(super) fn reorder_pins(c: &mut TelegramClient, id: i32, order: Vec<ChatId>) {
+    let Some(mut rule) = pin_target(c, id) else {
+        return;
+    };
+    let requested: std::collections::HashSet<_> = order.iter().copied().collect();
+    if order.len() < 2
+        || requested.len() != order.len()
+        || order.iter().any(|chat| !rule.pinned_peers.contains(chat))
+    {
+        return;
+    }
+    // Only the rows in the menu's snapshot move. Leave every unseen peer in its slot.
+    let mut changed = false;
+    for (slot, chat) in rule
+        .pinned_peers
+        .iter_mut()
+        .filter(|peer| requested.contains(*peer))
+        .zip(order)
+    {
+        changed |= *slot != chat;
+        *slot = chat;
+    }
+    if changed {
+        handle_save_folder(c, rule);
+    }
+}
+
 pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
+    if c.folder_editor.busy {
+        return;
+    }
     rule.normalize();
     if rule.title.is_empty() {
         set_error(c, "Folder name cannot be empty");
@@ -143,6 +209,9 @@ pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
 }
 
 pub(crate) fn handle_delete_folder(c: &mut TelegramClient, id: i32) {
+    if c.folder_editor.busy {
+        return;
+    }
     if id < MIN_CUSTOM_FOLDER_ID {
         set_error(c, "Built-in folders cannot be deleted");
         return;
@@ -201,8 +270,7 @@ pub(crate) fn on_folder_updated(
 ) {
     c.folder_editor.busy = false;
     if !matches!(bool::from_bytes(body), Ok(true)) {
-        c.folder_editor.error = Some("Telegram rejected the folder update".into());
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        set_error(c, "Telegram rejected the folder update");
         return;
     }
     c.folder_editor.error = None;
@@ -264,6 +332,14 @@ pub(crate) fn on_update_dialog_filter(
     id: i32,
     filter: Option<&enums::DialogFilter>,
 ) {
+    // A late pin or edit confirmation must not restore a deleted or replaced filter.
+    let previous = c.pending_rpcs.len();
+    c.pending_rpcs.retain(
+        |_, rpc| !matches!(rpc, PendingRpc::UpdateDialogFilter {id: pending, ..} if *pending == id),
+    );
+    if c.pending_rpcs.len() != previous {
+        c.folder_editor.busy = false;
+    }
     match filter {
         Some(f) => {
             remember_filter_peers(c, f);
@@ -417,5 +493,6 @@ fn apply_order(c: &mut TelegramClient, order: &[i32]) {
 fn set_error(c: &mut TelegramClient, message: impl Into<String>) {
     c.folder_editor.busy = false;
     c.folder_editor.error = Some(message.into());
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
+    c.status_banner.clone_from(&c.folder_editor.error);
+    c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));
 }
