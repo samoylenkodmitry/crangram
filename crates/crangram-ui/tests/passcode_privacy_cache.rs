@@ -217,6 +217,7 @@ fn data_usage_dialog_selects_cache_retention_and_triggers_prune() {
     snap.active_chat = None;
     snap.data_usage = DataUsageSettingsState {
         cache_retention: CacheRetention::OneMonth,
+        pending_retention_chats: 2,
         ..DataUsageSettingsState::default()
     };
 
@@ -228,6 +229,10 @@ fn data_usage_dialog_selects_cache_retention_and_triggers_prune() {
 
     scroll_to(&mut robot, "data-cache-retention-1d", 560.0);
     tap(&mut robot, "data-cache-retention-1d");
+    scroll_to(&mut robot, "data-cache-pending", 560.0);
+    robot
+        .find_by_text("Cleanup will resume for 2 chats when Telegram confirms the chat type.")
+        .assert_exists();
     scroll_to(&mut robot, "data-cache-prune-now", 560.0);
     tap(&mut robot, "data-cache-prune-now");
 

@@ -13,7 +13,7 @@ use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 use crate::{
     presentation::DataUsageViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, SearchInput, StyledSearchField, single_line_options},
+    widgets::{Callback, RadioRow, SearchInput, StyledSearchField, single_line_options},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,6 +70,7 @@ pub(super) fn RetentionChats(
             Modifier::empty()
                 .fill_max_width()
                 .weight(1.0)
+                .selectable_group()
                 .vertical_scroll(
                     remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s),
                     false,
@@ -96,22 +97,11 @@ pub(super) fn RetentionChats(
                         ),
                     };
                     let active = selected == choice;
-                    PillButton(
+                    RadioRow(
                         label,
-                        if active {
-                            palette.accent
-                        } else {
-                            palette.surface
-                        },
-                        if active {
-                            palette.text_on_accent
-                        } else {
-                            palette.text_primary
-                        },
-                        Modifier::empty()
-                            .fill_max_width()
-                            .test_tag(format!("data-exception-{tag}"))
-                            .semantics(move |config| config.selected = Some(active)),
+                        format!("data-exception-{tag}"),
+                        active,
+                        palette,
                         move || {
                             if !active {
                                 vm.get().on_exception(scope, choice);
