@@ -4,8 +4,12 @@ use crate::ChatId;
 
 /// Minimum Telegram live-location duration in seconds (1 minute).
 pub const MIN_LIVE_LOCATION_SECS: i32 = 60;
-/// Maximum Telegram live-location duration in seconds (24 hours).
+/// Maximum initial finite period and largest single extension in seconds.
 pub const MAX_LIVE_LOCATION_SECS: i32 = 86_400;
+/// Telegram wire value for a share that the sender must explicitly stop.
+pub const LIVE_LOCATION_UNTIL_STOPPED: i32 = i32::MAX;
+/// Telegram limits the new expiry to ninety days from the time of the edit.
+const MAX_EXTENSION_HORIZON_SECS: i64 = 90 * MAX_LIVE_LOCATION_SECS as i64;
 /// Minimum Telegram live-location proximity alert radius in meters.
 pub const MIN_PROXIMITY_RADIUS_METERS: i32 = 1;
 /// Maximum Telegram live-location proximity alert radius in meters (100 km).
@@ -98,7 +102,7 @@ pub enum LocationShareMode {
     Static,
     /// Live location sharing with server expiration (`InputMediaGeoLive`).
     Live {
-        /// Sharing period in seconds (`60..=86400`, e.g. `900`, `3600`, `28800`).
+        /// Initial period in seconds (`60..=86400`) or [`LIVE_LOCATION_UNTIL_STOPPED`].
         period_secs: i32,
         /// Optional compass heading in degrees (`1..=360`).
         heading: Option<i32>,
@@ -138,6 +142,11 @@ pub enum LiveLocationAction {
         /// Optional proximity alert update in meters (`Some(0)` cancels an active alert,
         /// `Some(1..=100_000)` sets or updates the alert radius, `None` keeps existing state).
         proximity_radius: Option<i32>,
+    },
+    /// Extends the original share while retaining its last confirmed position.
+    Extend {
+        /// New total from the original send time, or [`LIVE_LOCATION_UNTIL_STOPPED`].
+        period_secs: i32,
     },
     /// Stops live location sharing immediately (`stopped = true`).
     Stop,
@@ -198,10 +207,10 @@ pub fn format_proximity_radius(meters: i32) -> String {
     }
 }
 
-/// Unix seconds when Telegram ends a share. A stopped share has no deadline.
+/// Unix expiry for a finite live share. Stopped and indefinite shares have no timer.
 #[must_use]
 pub const fn live_location_deadline(sent_date: i64, period_secs: i32) -> Option<i64> {
-    if period_secs <= 0 {
+    if period_secs <= 0 || period_secs == LIVE_LOCATION_UNTIL_STOPPED {
         return None;
     }
     Some(sent_date.saturating_add(period_secs as i64))
@@ -211,5 +220,18 @@ pub const fn live_location_deadline(sent_date: i64, period_secs: i32) -> Option<
 /// `period_secs` is still active at `now_secs` (neither stopped nor expired).
 #[must_use]
 pub const fn is_live_location_active(sent_date: i64, period_secs: i32, now_secs: i64) -> bool {
-    matches!(live_location_deadline(sent_date, period_secs), Some(deadline) if deadline > now_secs)
+    period_secs == LIVE_LOCATION_UNTIL_STOPPED
+        || matches!(live_location_deadline(sent_date, period_secs), Some(deadline) if deadline > now_secs)
+}
+
+/// Checks an edit against the original send time and the current server period.
+#[must_use]
+pub fn can_extend_live_location(sent_date: i64, current: i32, requested: i32, now: i64) -> bool {
+    if requested <= current || !is_live_location_active(sent_date, current, now) {
+        return false;
+    }
+    requested == LIVE_LOCATION_UNTIL_STOPPED
+        || (requested - current <= MAX_LIVE_LOCATION_SECS
+            && sent_date.saturating_add(i64::from(requested))
+                <= now.saturating_add(MAX_EXTENSION_HORIZON_SECS))
 }

@@ -26,6 +26,7 @@ use crate::{
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
+pub(crate) const DEVICE_LOCATIONS: &str = "device_locations_v1";
 pub(crate) const CONTACT_RECEIPTS: &str = "contacts_imported_v1";
 
 pub(crate) fn account_blob_key(key: AccountKey, prefix: &str) -> String {
@@ -196,7 +197,7 @@ pub(crate) fn media_owner(media: &str) -> Option<ChatId> {
     cloud_chat(key)
 }
 
-fn cloud_chat(key: i64) -> Option<ChatId> {
+pub(crate) fn cloud_chat(key: i64) -> Option<ChatId> {
     if key > 0 {
         Some(ChatId::User(key))
     } else if key < -ChatId::CHANNEL_OFFSET {
@@ -650,6 +651,7 @@ pub fn clear_account_blobs(
         MEDIA_TIMES_KEY,
         "contacts_sync_opt_in",
         CONTACT_RECEIPTS,
+        DEVICE_LOCATIONS,
     ];
     let secret_ids: Vec<i32> = load_secrets_at_key(&account_blob_key(key, SECRETS_KEY))
         .unwrap_or_default()
@@ -1934,14 +1936,14 @@ fn secret_msgs_key_for(account: Option<AccountKey>, chat_id: i32) -> String {
     )
 }
 
-fn write_and_flush(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
+pub(crate) fn write_and_flush(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
     let store = blob_store();
     store.write(STORE_NAMESPACE, key, bytes)?;
     store.flush()?;
     Ok(())
 }
 
-fn remove_and_flush(key: &str) -> Result<(), ClientError> {
+pub(crate) fn remove_and_flush(key: &str) -> Result<(), ClientError> {
     let store = blob_store();
     store.remove(STORE_NAMESPACE, key)?;
     store.flush()?;

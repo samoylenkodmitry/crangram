@@ -579,6 +579,7 @@ pub(super) fn apply_local_prune(
     });
     c.posted_alerts
         .forget(|owner, id, date| owner == chat && matches(id, date));
+    super::device_locations::forget(c, |owner, id, date| owner == key && matches(id, date));
     super::interrupted_edits::forget(c, |owner, id, date| owner == chat && matches(id, date));
     let cloud_empty = if let Some(list) = c.messages.get_mut(&key) {
         list.retain(|m| {

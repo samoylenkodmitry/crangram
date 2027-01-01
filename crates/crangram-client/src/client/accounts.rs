@@ -410,6 +410,7 @@ pub(crate) fn reload_account_stores(c: &mut TelegramClient) {
     c.contacts_sync.sync_enabled =
         contacts_manage::load_persisted_sync_opt_in_for_session(&c.session);
     data_usage::reload_for_session(c);
+    c.device_locations = super::DeviceLocations::restore(&c.session);
     c.recent_searches = search_history::RecentSearches::restore(&c.session);
     c.file_downloads.clear();
     downloads::restore::load(c);

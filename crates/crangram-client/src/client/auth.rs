@@ -436,6 +436,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.draft_versions.clear();
     c.contacts.clear();
     c.contact_search_results.clear();
+    c.device_locations = Default::default();
     super::contacts_manage::clear_state(c);
     c.dialog_filters.clear();
     super::top_peers::clear_state(c);

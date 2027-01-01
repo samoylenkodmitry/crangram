@@ -332,7 +332,7 @@ pub(super) fn finish(c: &mut TelegramClient, req: Request, body: Option<&[u8]>) 
             if !covered(c, chat, id) {
                 return cancel(c);
             }
-            if super::downloads::restore::send(
+            if super::message_lookup::send(
                 c,
                 chat,
                 id,

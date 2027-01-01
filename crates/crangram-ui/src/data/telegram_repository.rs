@@ -67,6 +67,7 @@ impl DialogsSlice {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessagesSlice {
+    pub(crate) device_locations: crangram_client::client::DeviceLocations,
     pub(crate) source: Option<ChatId>,
     pub(crate) has_discussion: bool,
     pub(crate) active_messages: Arc<[ChatMessage]>,
@@ -194,6 +195,9 @@ impl MessagesSlice {
 
 fn messages_slice_from(snap: &AppSnapshot, client: Option<&TelegramClient>) -> MessagesSlice {
     MessagesSlice {
+        device_locations: client
+            .map(|c| c.device_locations().clone())
+            .unwrap_or_default(),
         source: snap.active_chat,
         has_discussion: snap.has_discussion,
         stale_paid_previews: Arc::from(snap.stale_paid_previews.as_slice()),

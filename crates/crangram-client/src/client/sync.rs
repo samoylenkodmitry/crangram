@@ -582,6 +582,7 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
     }
     if mode == DialogPageMode::Initial {
         secret::seed_secret_dialogs(c);
+        super::device_locations::resume(c);
     }
     recompute_folder_unreads(c);
     c.connection = ConnectionStatus::Connected;
@@ -2253,6 +2254,7 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = visible_message(c, msg, now_secs) else {
         return;
     };
+    super::device_locations::observe(c, extracted.chat, &extracted.message);
     c.covered_messages
         .remove(&(extracted.chat, extracted.message.id));
     if matches!(

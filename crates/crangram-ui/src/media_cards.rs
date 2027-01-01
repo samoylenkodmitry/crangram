@@ -1866,21 +1866,27 @@ pub(crate) fn GeoLiveAttachment(
     let uri = local_uri_handler().current();
     let maps_url = format!("https://maps.google.com/?q={:.5},{:.5}", data.lat, data.lon);
     let deadline = crangram_client::live_location_deadline(data.sent_date, data.period_secs);
-    let active = crate::deadline::rememberBeforeDeadline(deadline);
+    let indefinite = data.period_secs == crangram_client::LIVE_LOCATION_UNTIL_STOPPED;
+    let active = crate::deadline::rememberBeforeDeadline(deadline) || indefinite;
     let editable = active && data.outgoing && data.message_id > 0;
     let editing = key((data.chat, data.message_id, editable), || {
         rememberMutableStateOf(|| false)
     });
-    let manual = if data.outgoing { " · Manual" } else { "" };
+    let extending = key(
+        (data.chat, data.message_id, data.period_secs, editable),
+        || rememberMutableStateOf(|| false),
+    );
     let mins = (data.period_secs.max(0) / 60).max(1);
-    let header_label = if deadline.is_none() {
+    let header_label = if indefinite {
+        "Live Location · Until stopped".to_owned()
+    } else if deadline.is_none() {
         "Live Location · Stopped".to_owned()
     } else if !active {
         "Live Location · Expired".to_owned()
     } else if mins >= 60 && mins % 60 == 0 {
-        format!("Live Location ({}h{manual})", mins / 60)
+        format!("Live Location ({}h)", mins / 60)
     } else {
-        format!("Live Location ({mins}m{manual})")
+        format!("Live Location ({mins}m)")
     };
     let icon_color = if active {
         palette.secret_green
@@ -1957,6 +1963,20 @@ pub(crate) fn GeoLiveAttachment(
                                 .test_tag(format!("geo-live-edit-{}", data.message_id)),
                             move || editing.set(true),
                         );
+                        if !indefinite {
+                            PillButton(
+                                if extending.get() {
+                                    "Cancel".into()
+                                } else {
+                                    "Extend".into()
+                                },
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .test_tag(format!("geo-live-extend-{}", data.message_id)),
+                                move || extending.set(!extending.get_non_reactive()),
+                            );
+                        }
                         if data.proximity_radius.is_some_and(|r| r > 0) {
                             PillButton(
                                 "Cancel Alert".into(),
@@ -1997,6 +2017,9 @@ pub(crate) fn GeoLiveAttachment(
                     }
                 },
             );
+            if editable && !indefinite && extending.get() {
+                LiveLocationExtensions(data, palette, vm, extending);
+            }
         },
     );
     if editable && editing.get() {
@@ -2015,6 +2038,81 @@ pub(crate) fn GeoLiveAttachment(
             );
         });
     }
+}
+
+#[composable]
+fn LiveLocationExtensions(
+    data: GeoLiveViewData,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+    extending: cranpose::prelude::MutableState<bool>,
+) {
+    let confirm = rememberMutableStateOf(|| false);
+    let apply = move |period_secs| {
+        vm.get().on_update_live_location(
+            data.chat,
+            data.message_id,
+            crangram_client::LiveLocationAction::Extend { period_secs },
+        );
+        extending.set(false);
+    };
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(6.0),
+        move || {
+            let now = cranpose_services::unix_time_secs() as i64;
+            for (label, delta, tag) in crate::location_contact_dialog::LIVE_DURATION_PRESETS {
+                let forever = delta == crangram_client::LIVE_LOCATION_UNTIL_STOPPED;
+                let total = if forever {
+                    delta
+                } else {
+                    let Some(total) = data.period_secs.checked_add(delta) else {
+                        continue;
+                    };
+                    if total == crangram_client::LIVE_LOCATION_UNTIL_STOPPED {
+                        continue;
+                    }
+                    total
+                };
+                if !crangram_client::can_extend_live_location(
+                    data.sent_date,
+                    data.period_secs,
+                    total,
+                    now,
+                ) {
+                    continue;
+                }
+                PillButton(
+                    if forever {
+                        label.into()
+                    } else {
+                        format!("+{label}")
+                    },
+                    palette.accent_soft,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .test_tag(format!("geo-live-extend-{}-{tag}", data.message_id)),
+                    move || {
+                        if forever {
+                            confirm.set(true);
+                        } else {
+                            apply(total);
+                        }
+                    },
+                );
+            }
+        },
+    );
+    crate::widgets::ConfirmActionDialog(
+        confirm,
+        "geo-live-indefinite",
+        "Keep sharing your live location in this chat until you stop it?",
+        "Share Until Stopped",
+        palette,
+        move || apply(crangram_client::LIVE_LOCATION_UNTIL_STOPPED),
+    );
 }
 
 const OFFICIAL_UPDATE_RELEASES_URL: &str =

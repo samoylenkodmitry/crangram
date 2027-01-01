@@ -35,10 +35,20 @@ enum ShareModeTab {
     Live,
 }
 
-const LIVE_DURATION_PRESETS: [(&str, i32, &str); 3] = [
+pub(crate) const LIVE_DURATION_PRESETS: [(&str, i32, &str); 5] = [
     ("15 min", 900, "location-period-900"),
     ("1 hour", 3_600, "location-period-3600"),
     ("8 hours", 28_800, "location-period-28800"),
+    (
+        "24 hours",
+        crangram_client::MAX_LIVE_LOCATION_SECS,
+        "location-period-day",
+    ),
+    (
+        "Until stopped",
+        crangram_client::LIVE_LOCATION_UNTIL_STOPPED,
+        "location-period-until-stopped",
+    ),
 ];
 
 const PROXIMITY_RADIUS_PRESETS: [(&str, Option<i32>, &str); 6] = [
@@ -342,6 +352,10 @@ pub(crate) fn LocationPickerDialog(
 
                     let submit_label = if updating {
                         "Update Location"
+                    } else if mode == ShareModeTab::Live
+                        && chosen_period == crangram_client::LIVE_LOCATION_UNTIL_STOPPED
+                    {
+                        "Share Until Stopped"
                     } else if mode == ShareModeTab::Live {
                         "Share Live Location"
                     } else {

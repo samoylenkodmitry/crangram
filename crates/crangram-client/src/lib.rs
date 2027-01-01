@@ -529,11 +529,11 @@ pub use invite_links::{
     JoinRequestDecision, PendingJoinRequestView,
 };
 pub use location_contact::{
-    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
-    MAX_LIVE_LOCATION_SECS, MAX_PROXIMITY_RADIUS_METERS, MIN_LIVE_LOCATION_SECS,
+    ContactShareDraft, LIVE_LOCATION_UNTIL_STOPPED, LiveLocationAction, LocationShareDraft,
+    LocationShareMode, MAX_LIVE_LOCATION_SECS, MAX_PROXIMITY_RADIUS_METERS, MIN_LIVE_LOCATION_SECS,
     MIN_PROXIMITY_RADIUS_METERS, ProximityValidationMode, VenueSearchResult, VenueSearchState,
-    VenueShareDraft, format_proximity_radius, is_live_location_active, live_location_deadline,
-    validate_coordinates, validate_proximity_radius,
+    VenueShareDraft, can_extend_live_location, format_proximity_radius, is_live_location_active,
+    live_location_deadline, validate_coordinates, validate_proximity_radius,
 };
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,

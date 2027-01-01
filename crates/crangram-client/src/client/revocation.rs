@@ -37,6 +37,7 @@ fn withdraw(c: &mut TelegramClient, channel: Option<i64>, removed: impl Fn(i64) 
     c.posted_alerts
         .forget_actions(|chat, id, _| deleted(chat, id));
     c.posted_alerts.forget(|chat, id, _| deleted(chat, id));
+    super::device_locations::forget(c, |key, id, _| matches(key, id));
     super::checkout::deleted(c, channel, &removed);
     super::draft_reply::forget_matching(c, |key, reply| matches(key, reply.id()));
     super::interrupted_edits::forget(c, |chat, id, _| deleted(chat, id));

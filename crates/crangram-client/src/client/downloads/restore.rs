@@ -3,10 +3,7 @@
 
 use std::sync::Arc;
 
-use crangram_tl::{
-    TlDeserialize,
-    api::{enums, functions, types},
-};
+use crangram_tl::{TlDeserialize, api::enums};
 use cranpose_services::unix_time_secs;
 
 use super::{
@@ -14,7 +11,7 @@ use super::{
     mark, open_target, percent,
 };
 use crate::{
-    client::{PendingRpc, TelegramClient, tracked_rpc},
+    client::{PendingRpc, TelegramClient, message_lookup::send},
     media::DownloadTarget,
     model::{ChatId, DirtySlices},
     storage::downloads::{self, Entry},
@@ -100,26 +97,6 @@ pub(in crate::client) fn forget(c: &mut TelegramClient, deleted: impl Fn(ChatId,
     if changed {
         save(c);
         c.mark_dirty_slices(DirtySlices::DOWNLOADS);
-    }
-}
-
-pub(in crate::client) fn send(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    pending: PendingRpc,
-) -> Result<i64, String> {
-    let id = i32::try_from(message_id).map_err(|_| "The message is unavailable")?;
-    let id = vec![enums::InputMessage::Id(types::InputMessageId { id })];
-    if let ChatId::Channel(channel_id) = chat {
-        let channel = c
-            .input_channel_for(channel_id)
-            .ok_or("Open this channel to refresh access to the file")?;
-        let rpc = functions::channels::GetMessages { channel, id };
-        tracked_rpc(&mut c.link, &mut c.pending_rpcs, &rpc, pending)
-    } else {
-        let rpc = functions::messages::GetMessages { id };
-        tracked_rpc(&mut c.link, &mut c.pending_rpcs, &rpc, pending)
     }
 }
 

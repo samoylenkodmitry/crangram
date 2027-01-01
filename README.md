@@ -70,9 +70,9 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 625 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 623 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 38 | CranGram implements part of the workflow. The row names the remaining check. |
-| Device | 40 | Verification requires a platform service, a device or live delivery. |
+| Device | 42 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 48 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
@@ -796,10 +796,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Send a manually entered contact | Tested | The client accepts card details without importing contacts. | [UI](crates/crangram-ui/tests/location_contact.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
 | Send a fixed location | Tested | The form validates coordinates. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Update a live location | Tested | New coordinates update the original message. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) |
-| Stop or extend a live share | Tested | The card reflects expiry without waiting for a network event. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
+| Stop or extend a live share | Device | The share card offers timed extensions and an explicit switch to sharing until stopped. The initial picker offers both modes. The client checks the current period and waits for Telegram’s confirmation. Verify the changed deadline, manual stop and changes from a second device. | [Card](crates/crangram-ui/src/media_cards.rs) · [Client](crates/crangram-client/src/client/location_contact.rs) · [Expiry coverage](crates/crangram-ui/tests/live_location_expiry.rs) |
 | Pick a location on a map | Tested | The picker renders Web Mercator geographic raster tiles through Cranpose’s shared image loader and HTTP client with attribution, offline graticule fallback, zoom controls, tap/drag pin placement, and venue pins synced with coordinate inputs. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Search nearby places | Tested | The location picker searches nearby places via Telegram's configured venue bot (`messages.getInlineBotResults` with `geo_point`) and sends `InputMediaVenue` cards. | [UI](crates/crangram-ui/tests/location_contact.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
-| Keep live position current in the background | Tested | Uses Cranpose's `rememberLocation` (`Use::location`) and `acquire_background_work` to fill device GPS fixes in the picker and automatically dispatch throttled `UpdateLiveLocation` updates while outgoing live shares remain active. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
+| Keep live position current in the background | Device | CranGram limits automatic GPS updates to confirmed sends on this device. It rechecks the original message after reconnect. Verify permission loss, offline stops and expiry on phones. | [Tracker](crates/crangram-ui/src/live_location_effects.rs) · [Device receipts](crates/crangram-client/src/client/device_locations.rs) |
 | Ignore stale live locations | Tested | Each share rejects earlier GPS fixes and out-of-order updates. Permission recovery skips positions from before access was denied. | [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Set an arrival or proximity alert | Tested | Live location picker and active location cards support proximity alert radius presets (`100 m`–`5 km`), radius updates, one-tap alert cancellation (`radius = 0`), and automatic hiding on expiry or stop. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |
 
