@@ -6,6 +6,9 @@ use cranpose::prelude::{
     AppBadgeCount, CollectEvents, ProtectScreenCapture, composable, rememberScreenshotEvents,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_services::{
+    ScreenCaptureEvent, ScreenCaptureKind, ScreenCaptureState, rememberScreenCaptureEvents,
+};
 
 use crate::data::AppServices;
 
@@ -57,6 +60,22 @@ pub(crate) fn AppPrivacyAndBadgeEffects(services: Handle<AppServices>) {
             acc.saturating_add(count)
         });
     AppBadgeCount(total_unread);
+
+    // A permission denial or a system stop may never emit a final frame.
+    CollectEvents(rememberScreenCaptureEvents(), (), move |event| {
+        let reason = match event {
+            ScreenCaptureEvent::StateChanged(ScreenCaptureState::Idle) => None,
+            ScreenCaptureEvent::Failed {
+                kind: ScreenCaptureKind::Stream,
+                reason,
+            } => Some(reason),
+            _ => return,
+        };
+        services
+            .get()
+            .telegram
+            .dispatch(ClientCommand::ScreenCaptureEnded { reason });
+    });
 
     CollectEvents(rememberScreenshotEvents(), (), move |_| {
         if let Some(chat) = services.get().telegram.active_chat().value() {

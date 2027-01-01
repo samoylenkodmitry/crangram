@@ -88,7 +88,6 @@ fn broadcast() -> crangram_client::AppSnapshot {
             self_source: 77,
             self_muted: true,
             self_hand_raised: false,
-            screen_sharing_active: false,
             join_muted: true,
             can_manage: true,
             messages_enabled: true,
@@ -167,7 +166,7 @@ fn replay_moves_from_the_selected_position_and_shows_distance_from_live() {
 }
 
 #[test]
-fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_share_and_replay() {
+fn rtmp_room_allows_moderation_recording_and_replay_without_screen_sharing() {
     let snap = broadcast();
 
     let commands = Rc::new(RefCell::new(Vec::new()));
@@ -184,8 +183,7 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
     robot.wait_for_motion();
     assert!(robot.find_by_tag("group-call-raise-hand").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("group-call-screen-share").click());
-    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("group-call-screen-share").exists());
     assert!(robot.find_by_tag("group-call-record-toggle").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("group-call-record-confirm").click());
@@ -208,10 +206,6 @@ fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_shar
             peer: ChatId::User(5),
             action: GroupCallParticipantAction::RaiseHand,
         }
-    )));
-    assert!(recorded.iter().any(|c| matches!(
-        c,
-        ClientCommand::ToggleGroupCallScreenShare(GroupCallScreenShareAction::Start)
     )));
     assert!(recorded.iter().any(|c| matches!(
         c,
@@ -336,7 +330,6 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
             self_source: 0,
             self_muted: false,
             self_hand_raised: false,
-            screen_sharing_active: false,
             join_muted: false,
             can_manage: true,
             messages_enabled: true,
@@ -638,4 +631,78 @@ fn compact_room_wraps_refresh_below_the_recording_label_with_large_type() {
     assert!(commands.borrow().iter().any(
         |cmd| matches!(cmd, ClientCommand::LoadGroupCall { call_ref, .. } if call_ref.id == 808_001)
     ));
+}
+
+fn screen_session(screen: crangram_client::GroupScreenShare) -> crangram_client::AppSnapshot {
+    let mut snap = broadcast();
+    let room = snap.group_call.room.as_mut().expect("joined room");
+    room.rtmp_stream = false;
+    room.schedule_date = None;
+    room.media_mode = Some(crangram_client::GroupCallMediaMode::WebRtc);
+    snap.group_call.audio = Some(crangram_client::GroupAudioState {
+        visit: 73,
+        ready: true,
+        changing: false,
+        microphone: false,
+        camera: None,
+        screen: Some(screen),
+        can_watch: false,
+    });
+    snap
+}
+
+#[test]
+fn a_screen_share_needs_confirmation_for_this_visit() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(
+        screen_session(crangram_client::GroupScreenShare::Off),
+        move |cmd| {
+            sink.borrow_mut().push(cmd);
+        },
+    );
+    for tag in [
+        "group-call-screen-share",
+        "group-call-screen-cancel",
+        "group-call-screen-share",
+    ] {
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    }
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ToggleGroupCallScreenShare { .. }))
+    );
+    assert!(robot.find_by_tag("group-call-screen-confirm").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::ToggleGroupCallScreenShare {
+            visit: 73,
+            action: GroupCallScreenShareAction::Start
+        }
+    )));
+}
+
+#[test]
+fn a_busy_room_can_still_cancel_or_stop_screen_capture() {
+    use crangram_client::GroupScreenShare;
+    for state in [GroupScreenShare::Starting, GroupScreenShare::Sharing] {
+        let mut snap = screen_session(state);
+        snap.group_call.busy = true;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+        assert!(robot.find_by_tag("group-call-screen-stop").click());
+        robot.wait_for_motion();
+        assert!(commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::ToggleGroupCallScreenShare {
+                visit: 73,
+                action: GroupCallScreenShareAction::Stop
+            }
+        )));
+    }
 }

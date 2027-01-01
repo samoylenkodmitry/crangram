@@ -413,7 +413,6 @@ fn live_stream_comments_and_masked_rtmp_controls_dispatch_expected_commands() {
             self_source: 1,
             self_muted: false,
             self_hand_raised: false,
-            screen_sharing_active: false,
             join_muted: true,
             can_manage: true,
             messages_enabled: true,

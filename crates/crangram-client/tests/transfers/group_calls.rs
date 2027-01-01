@@ -1051,7 +1051,7 @@ fn partial_room_updates_keep_host_rights_and_the_live_stream_route() {
 }
 
 #[test]
-fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
+fn live_broadcast_rejects_screen_sharing_but_allows_recording_and_replay() {
     let screen_events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let record_events = Arc::new(Mutex::new(Vec::<(bool, bool)>::new()));
     let scr_dc = Arc::clone(&screen_events);
@@ -1174,33 +1174,17 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
         Some(90_000)
     );
 
-    // 3. Start and stop screen sharing presentation.
-    app.client
-        .dispatch(ClientCommand::ToggleGroupCallScreenShare(
-            GroupCallScreenShareAction::Start,
-        ));
+    // A stale WebRTC control cannot turn an RTMP viewer into a presenter.
+    for action in [
+        GroupCallScreenShareAction::Start,
+        GroupCallScreenShareAction::Stop,
+    ] {
+        app.client
+            .dispatch(ClientCommand::ToggleGroupCallScreenShare { visit: 77, action });
+    }
     app.client.tick();
-    assert!(app.tick_until(|c| {
-        c.snapshot_ref()
-            .group_call
-            .room
-            .as_ref()
-            .is_some_and(|r| r.screen_sharing_active)
-    }));
-
-    app.client
-        .dispatch(ClientCommand::ToggleGroupCallScreenShare(
-            GroupCallScreenShareAction::Stop,
-        ));
-    app.client.tick();
-    assert!(app.tick_until(|c| {
-        c.snapshot_ref()
-            .group_call
-            .room
-            .as_ref()
-            .is_some_and(|r| !r.screen_sharing_active)
-    }));
-    assert_eq!(*lock(&screen_events), vec!["start", "stop"]);
+    assert!(app.client.snapshot_ref().group_call.audio.is_none());
+    assert!(lock(&screen_events).is_empty());
 
     // 4. Start and stop video recording -> updates recording indicator.
     let call = GroupCallRef {

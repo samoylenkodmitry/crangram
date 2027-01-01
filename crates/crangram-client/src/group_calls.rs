@@ -323,8 +323,6 @@ pub struct ActiveGroupCall {
     pub self_muted: bool,
     /// Whether local hand is raised.
     pub self_hand_raised: bool,
-    /// Whether local screen-sharing presentation is active.
-    pub screen_sharing_active: bool,
     /// Whether new joiners enter muted.
     pub join_muted: bool,
     /// Whether this account can moderate/manage the room.
@@ -638,6 +636,19 @@ pub enum ConferenceCamera {
     Stopping,
 }
 
+/// Screen publication state for one local WebRTC visit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupScreenShare {
+    /// The platform supports capture. The user has not requested it.
+    Off,
+    /// The connection, OS approval or first outgoing frame is pending.
+    Starting,
+    /// The media socket accepted a complete screen frame.
+    Sharing,
+    /// Local capture has ended. Telegram has not acknowledged the stop yet.
+    Stopping,
+}
+
 /// Live state for one request to join room audio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupAudioState {
@@ -651,6 +662,8 @@ pub struct GroupAudioState {
     pub microphone: bool,
     /// Present only for an encrypted visit with a negotiated camera format.
     pub camera: Option<ConferenceCamera>,
+    /// None for unsupported devices and RTMP broadcasts.
+    pub screen: Option<GroupScreenShare>,
     /// The conference negotiated an incoming video format.
     pub can_watch: bool,
 }

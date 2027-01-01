@@ -199,9 +199,9 @@ impl GroupCallViewModel {
         }
     }
 
-    pub(crate) fn on_toggle_screen_share(&self, action: GroupCallScreenShareAction) {
+    pub(crate) fn on_toggle_screen_share(&self, visit: u64, action: GroupCallScreenShareAction) {
         self.telegram
-            .dispatch(ClientCommand::ToggleGroupCallScreenShare(action));
+            .dispatch(ClientCommand::ToggleGroupCallScreenShare { visit, action });
     }
 
     pub(crate) fn on_export_invite(&self, scope: GroupCallInviteScope) {
