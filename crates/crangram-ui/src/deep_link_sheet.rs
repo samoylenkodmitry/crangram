@@ -3,7 +3,9 @@
 use crangram_client::{
     BotStartScope, ChatId, DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer,
     StickerPackKind,
-    deep_link_preview::{GiftDecision, GiftStage},
+    deep_link_preview::{
+        GiftDecision, GiftStage, InviteAccess, SubscriptionDecision, SubscriptionOffer,
+    },
 };
 use cranpose::{
     prelude::{
@@ -265,7 +267,7 @@ fn PreviewContent(
             scam_or_fake,
             request_needed,
             already_joined_chat,
-            paid_subscription_required,
+            access,
             ..
         } => {
             PrivateInviteBody(
@@ -281,7 +283,7 @@ fn PreviewContent(
                     scam_or_fake,
                     request_needed,
                     already_joined_chat,
-                    paid_subscription_required,
+                    access,
                     busy,
                 },
                 palette,
@@ -661,7 +663,7 @@ struct PrivateInviteProps {
     scam_or_fake: bool,
     request_needed: bool,
     already_joined_chat: Option<ChatId>,
-    paid_subscription_required: bool,
+    access: InviteAccess,
     busy: bool,
 }
 
@@ -723,13 +725,35 @@ fn PrivateInviteBody(
                     text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
                 );
             }
-            if props.paid_subscription_required {
-                Text(
-                    "Paid Telegram Stars subscription required — not authorized in CranGram.",
-                    Modifier::empty().test_tag("deep-link-invite-paid-blocked"),
-                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
-                );
-                return;
+            match props.access {
+                InviteAccess::Unavailable => {
+                    Text(
+                        "This invite has no valid subscription offer.",
+                        Modifier::empty().test_tag("deep-link-invite-paid-blocked"),
+                        text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                    );
+                    return;
+                }
+                InviteAccess::Submitting => {
+                    Text(
+                        "Confirming subscription…",
+                        Modifier::empty().test_tag("subscription-pending"),
+                        text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                    );
+                    return;
+                }
+                InviteAccess::Subscription(offer) => {
+                    SubscriptionBody(offer, palette, vm);
+                    return;
+                }
+                InviteAccess::Rejoin => {
+                    Text(
+                        "Your subscription is active. You can rejoin at no extra cost.",
+                        Modifier::empty(),
+                        text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                    );
+                }
+                InviteAccess::Free => {}
             }
             if let Some(chat) = props.already_joined_chat {
                 PillButton(
@@ -745,6 +769,8 @@ fn PrivateInviteBody(
                 let hash = props.hash.clone();
                 let label = if props.busy {
                     "Joining…"
+                } else if props.access == InviteAccess::Rejoin {
+                    "Rejoin channel"
                 } else if props.request_needed {
                     "Request to Join"
                 } else {
@@ -761,6 +787,67 @@ fn PrivateInviteBody(
                     move || vm.get().on_confirm_invite(hash.clone()),
                 );
             }
+        },
+    );
+}
+
+#[composable]
+fn SubscriptionBody(
+    offer: SubscriptionOffer,
+    palette: CrangramPalette,
+    vm: Handle<DeepLinkViewModel>,
+) {
+    let period = crate::presentation::billing_interval(offer.period);
+    Text(
+        format!("{} {period}", offer.price()),
+        Modifier::empty().test_tag("subscription-price"),
+        text_style(15.0, FontWeight::BOLD, palette.text_primary),
+    );
+    if !offer.reviewing {
+        PillButton(
+            "Review subscription".into(),
+            palette.accent,
+            palette.text_on_accent,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("subscription-review"),
+            move || {
+                vm.get()
+                    .on_subscription(offer, SubscriptionDecision::Review);
+            },
+        );
+        return;
+    }
+    Text(
+        format!(
+            "Telegram charges {} now and renews {period} until you cancel. Leaving the channel does not cancel renewal.",
+            offer.price()
+        ),
+        Modifier::empty().test_tag("subscription-terms"),
+        text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
+    );
+    PillButton(
+        format!("Subscribe for {}", offer.price()),
+        palette.accent,
+        palette.text_on_accent,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("subscription-confirm"),
+        move || {
+            vm.get()
+                .on_subscription(offer, SubscriptionDecision::Subscribe);
+        },
+    );
+    PillButton(
+        "Cancel".into(),
+        palette.surface,
+        palette.accent_text,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("subscription-cancel"),
+        move || {
+            vm.get()
+                .on_subscription(offer, SubscriptionDecision::Cancel);
         },
     );
 }

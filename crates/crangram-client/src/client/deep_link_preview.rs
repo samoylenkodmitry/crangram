@@ -10,6 +10,7 @@ use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, social, sy
 use crate::{
     BotStartScope, ChatId, DeepLinkPreview, DeepLinkPreviewState, DirtySlices, FolderInvitePeer,
     ProxyKind, StickerPackKind, TelegramDeepLink,
+    deep_link_preview::InviteAccess,
     updates::{extract_chat_record, extract_user_record, inline_photo_preview, peer_to_chat_id},
 };
 
@@ -273,7 +274,7 @@ pub(crate) fn on_check_chat_invite_result(
                 scam_or_fake: false,
                 request_needed: false,
                 already_joined_chat: chat_id,
-                paid_subscription_required: false,
+                access: InviteAccess::Free,
                 photo_bytes: None,
             }
         }
@@ -301,11 +302,12 @@ pub(crate) fn on_check_chat_invite_result(
                 scam_or_fake: false,
                 request_needed: false,
                 already_joined_chat: chat_id,
-                paid_subscription_required: false,
+                access: InviteAccess::Free,
                 photo_bytes: None,
             }
         }
         enums::ChatInvite::ChatInvite(inv) => {
+            let access = super::invite_payment::check(c, &inv);
             let sample_participants = inv
                 .participants
                 .as_deref()
@@ -330,7 +332,7 @@ pub(crate) fn on_check_chat_invite_result(
                 scam_or_fake: inv.scam || inv.fake,
                 request_needed: inv.request_needed,
                 already_joined_chat: None,
-                paid_subscription_required: inv.subscription_pricing.is_some(),
+                access,
                 photo_bytes,
             }
         }
@@ -565,13 +567,21 @@ pub(crate) fn handle_confirm_private_invite(c: &mut TelegramClient, hash: String
     if c.deep_link_preview.busy {
         return;
     }
-    if let Some(DeepLinkPreview::PrivateInvite {
-        paid_subscription_required: true,
+    let Some(DeepLinkPreview::PrivateInvite {
+        hash: current,
+        access,
+        already_joined_chat: None,
         ..
     }) = c.deep_link_preview.preview.as_ref()
-    {
+    else {
+        return;
+    };
+    if hash != *current || hash.is_empty() {
+        return;
+    }
+    if !matches!(access, InviteAccess::Free | InviteAccess::Rejoin) {
         c.deep_link_preview.error =
-            Some("Paid subscription invitations are not authorized in CranGram.".into());
+            Some("Paid invites need a separate subscription review.".into());
         c.mark_dirty_slices(DirtySlices::DEEP_LINK);
         return;
     }
@@ -886,6 +896,7 @@ pub(crate) fn on_action_error(c: &mut TelegramClient, seq: u64, err: &RpcErrorIn
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    super::invite_payment::disconnect(c);
     if c.checked_gift.is_some()
         || matches!(
             c.deep_link_preview.preview,
@@ -907,6 +918,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.checked_invite_form = None;
     c.checked_gift = None;
     c.deep_link_seq = c.deep_link_seq.wrapping_add(1);
     c.deep_link_preview = DeepLinkPreviewState::default();

@@ -3,7 +3,7 @@
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
     ChatId, ClientCommand, DeepLinkPreviewState,
-    deep_link_preview::{GiftDecision, GiftOffer},
+    deep_link_preview::{GiftDecision, GiftOffer, SubscriptionDecision, SubscriptionOffer},
 };
 
 use crate::data::{AppServices, DialogsSlice, TelegramRepository};
@@ -36,6 +36,11 @@ impl DeepLinkViewModel {
     pub(crate) fn on_gift_decision(&self, offer: GiftOffer, decision: GiftDecision) {
         self.telegram
             .dispatch(ClientCommand::DecideGift { offer, decision });
+    }
+
+    pub(crate) fn on_subscription(&self, offer: SubscriptionOffer, decision: SubscriptionDecision) {
+        self.telegram
+            .dispatch(ClientCommand::DecideSubscription { offer, decision });
     }
 
     pub(crate) fn on_confirm_invite(&self, hash: String) {

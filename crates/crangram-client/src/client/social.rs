@@ -282,18 +282,29 @@ pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination
 }
 
 pub(crate) fn on_invite_imported(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64) {
-    let still_current = seq == c.deep_link_seq;
-    if still_current {
-        super::deep_link_preview::handle_close(c);
-    }
     let Ok(updates) = enums::Updates::from_bytes(body) else {
-        if still_current {
-            c.status_banner = Some("Joined invite — refreshing chats".into());
+        if seq == c.deep_link_seq {
+            super::deep_link_preview::handle_close(c);
+            c.status_banner =
+                Some("Telegram did not confirm the invitation. Refreshing chats.".into());
             c.mark_dirty_slices(DirtySlices::BANNER);
         }
         sync::request_initial_sync(c);
         return;
     };
+    invite_joined(c, seq, updates, now_ms);
+}
+
+pub(super) fn invite_joined(
+    c: &mut TelegramClient,
+    seq: u64,
+    updates: enums::Updates,
+    now_ms: u64,
+) {
+    let still_current = seq == c.deep_link_seq;
+    if still_current {
+        super::deep_link_preview::handle_close(c);
+    }
     let joined = first_chat_in_updates(&updates);
     sync::process_updates(c, updates, now_ms);
     if let Some(chat_id) = joined {

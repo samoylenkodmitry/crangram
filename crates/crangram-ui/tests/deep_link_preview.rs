@@ -9,12 +9,12 @@ mod support;
 use crangram_client::{
     BotStartScope, ChatId, ClientCommand, DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer,
     StickerPackKind,
-    deep_link_preview::{GiftDecision, GiftOffer, GiftRecipient, GiftStage},
+    deep_link_preview::{GiftDecision, GiftOffer, GiftRecipient, GiftStage, InviteAccess},
 };
 use support::{CHAT, conversation, render};
 
 #[test]
-fn private_invite_modal_confirms_join_and_blocks_paid_subscriptions() {
+fn private_invite_modal_confirms_join_and_blocks_incomplete_offers() {
     // 1. Free invite preview with request_needed dispatches ConfirmPrivateInviteJoin on click.
     {
         let mut snap = conversation();
@@ -34,7 +34,7 @@ fn private_invite_modal_confirms_join_and_blocks_paid_subscriptions() {
                 scam_or_fake: false,
                 request_needed: true,
                 already_joined_chat: None,
-                paid_subscription_required: false,
+                access: InviteAccess::Free,
                 photo_bytes: None,
             }),
             status_message: None,
@@ -56,7 +56,14 @@ fn private_invite_modal_confirms_join_and_blocks_paid_subscriptions() {
         )));
     }
 
-    // 2. Paid subscription invite shows refusal notice and renders no join button.
+    let mut robot = render(invitation(InviteAccess::Unavailable), |_| {});
+    robot
+        .find_by_tag("deep-link-invite-paid-blocked")
+        .assert_exists();
+    assert!(!robot.find_by_tag("deep-link-invite-join").exists());
+}
+
+fn invitation(access: InviteAccess) -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.deep_link_preview = DeepLinkPreviewState {
         loading: false,
@@ -74,17 +81,13 @@ fn private_invite_modal_confirms_join_and_blocks_paid_subscriptions() {
             scam_or_fake: false,
             request_needed: false,
             already_joined_chat: None,
-            paid_subscription_required: true,
+            access,
             photo_bytes: None,
         }),
         status_message: None,
         error: None,
     };
-    let mut robot = render(snap, |_| {});
-    robot
-        .find_by_tag("deep-link-invite-paid-blocked")
-        .assert_exists();
-    assert!(!robot.find_by_tag("deep-link-invite-join").exists());
+    snap
 }
 
 #[test]
@@ -338,4 +341,82 @@ fn business_link_shows_the_recipient_and_opens_only_the_reviewed_draft() {
     assert!(robot.find_by_tag("business-open-draft").click());
     robot.wait_for_motion();
     assert_eq!(*actions.borrow(), [134]);
+}
+
+#[test]
+fn channel_invite_review_discloses_the_recurring_price_before_confirmation() {
+    use crangram_client::deep_link_preview::{SubscriptionDecision, SubscriptionOffer};
+    for (button, decision) in [
+        ("subscription-review", SubscriptionDecision::Review),
+        ("subscription-cancel", SubscriptionDecision::Cancel),
+        ("subscription-confirm", SubscriptionDecision::Subscribe),
+    ] {
+        let offer = SubscriptionOffer {
+            account: 1,
+            sequence: 12,
+            amount: std::num::NonZeroU64::new(500).expect("price"),
+            period: std::time::Duration::from_secs(2_592_000),
+            reviewing: decision != SubscriptionDecision::Review,
+        };
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = render(invitation(InviteAccess::Subscription(offer)), move |cmd| {
+            sink.borrow_mut().push(cmd);
+        });
+        robot.set_viewport(320, 568);
+        robot.wait_for_motion();
+        robot
+            .find_by_text("500 Stars every 30 days")
+            .assert_exists();
+        assert!(!robot.find_by_tag("deep-link-invite-join").exists());
+        assert_eq!(
+            robot.find_by_tag("subscription-terms").exists(),
+            offer.reviewing
+        );
+        assert_eq!(
+            robot.find_by_tag("subscription-confirm").exists(),
+            offer.reviewing
+        );
+        assert!(
+            !commands
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::DecideSubscription { .. }))
+        );
+        assert!(robot.find_by_tag(button).click());
+        robot.wait_for_motion();
+        assert_eq!(
+            commands
+                .borrow()
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    ClientCommand::DecideSubscription { offer, decision } =>
+                        Some((*offer, *decision)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [(offer, decision)]
+        );
+    }
+}
+
+#[test]
+fn active_memberships_offer_rejoin_without_a_subscription_button() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(invitation(InviteAccess::Rejoin), move |cmd| {
+        sink.borrow_mut().push(cmd);
+    });
+    robot.find_by_text("Rejoin channel").assert_exists();
+    assert!(!robot.find_by_tag("subscription-review").exists());
+    assert!(robot.find_by_tag("deep-link-invite-join").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(
+        |cmd| matches!(cmd,ClientCommand::ConfirmPrivateInviteJoin{hash} if hash=="PaidHash")
+    ));
+    drop(robot);
+    let mut busy = render(invitation(InviteAccess::Submitting), |_| {});
+    busy.find_by_tag("subscription-pending").assert_exists();
+    assert!(!busy.find_by_tag("subscription-confirm").exists());
+    assert!(!busy.find_by_tag("deep-link-invite-join").exists());
 }

@@ -153,20 +153,6 @@ fn TransactionRow(entry: &StarTransaction, palette: CrangramPalette) {
     );
 }
 
-fn interval(period: std::time::Duration) -> String {
-    let seconds = period.as_secs();
-    let (size, unit) = [(86_400_u64, "day"), (3_600, "hour"), (60, "minute")]
-        .into_iter()
-        .find(|(size, _)| seconds.is_multiple_of(*size))
-        .unwrap_or((1, "second"));
-    let count = seconds / size;
-    if count == 1 {
-        format!("every {unit}")
-    } else {
-        format!("every {count} {unit}s")
-    }
-}
-
 #[composable]
 fn SubscriptionRow(entry: &StarSubscription, palette: CrangramPalette) {
     let status = match entry.status {
@@ -176,7 +162,11 @@ fn SubscriptionRow(entry: &StarSubscription, palette: CrangramPalette) {
         SubscriptionStatus::CanRejoin => "Can rejoin",
         SubscriptionStatus::Renewing => "Period ends",
     };
-    let amount = format!("{} {}", entry.amount, interval(entry.period));
+    let amount = format!(
+        "{} {}",
+        entry.amount,
+        crate::presentation::billing_interval(entry.period)
+    );
     let date = format!(
         "{status} · {}",
         crate::schedule_picker::delivery_label(entry.until_date)
