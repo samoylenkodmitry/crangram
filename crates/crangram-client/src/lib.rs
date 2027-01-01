@@ -186,6 +186,8 @@ pub use channel_feed::{
 pub use payment_receipt::{PaymentReceipt, ReceiptDetails, ReceiptSeller, ReceiptStatus};
 mod channel_revenue;
 pub use channel_revenue::{ChannelBalances, ChannelRevenue, RevenueAmount, RevenueUnit};
+mod channel_boost;
+pub use channel_boost::{BoostAction, BoostSlot, BoostStep, ChannelBoost};
 mod chat_stats;
 pub use chat_stats::{
     BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,

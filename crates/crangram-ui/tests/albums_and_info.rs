@@ -619,3 +619,84 @@ fn a_recovered_album_caption_is_attached_to_the_edited_tile() {
     robot.wait_for_motion();
     assert_eq!(sent.borrow().as_slice(), [(11, "New caption".to_owned())]);
 }
+
+#[test]
+fn channel_profile_reviews_the_source_and_target_before_moving_a_boost() {
+    use crangram_client::{BoostAction, BoostSlot, BoostStep, ChannelBoost, schedule_now};
+    let channel = ChatId::Channel(505);
+    let mut snap = profile();
+    let info = snap.chat_info.as_mut().expect("profile");
+    info.chat = channel;
+    info.title = "Local news".into();
+    info.is_channel = true;
+    let expires = i32::try_from(schedule_now() + 3600).expect("future");
+    let boost = BoostSlot {
+        slot: 7,
+        assigned: Some(ChatId::Channel(541)),
+        name: Some("Daily digest".into()),
+        expires,
+        cooldown_until: None,
+    };
+    let mut locked = boost.clone();
+    locked.slot = 10;
+    locked.cooldown_until = Some(expires - 1);
+    let steps = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::ChannelBoost(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(steps.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("chat-info-boost").click());
+    robot.wait_for_motion();
+    assert_eq!(*commands.borrow(), [BoostAction::Open(channel)]);
+    snap.channel_boost = Some(ChannelBoost {
+        channel,
+        revision: 11,
+        step: BoostStep::Choose(vec![boost.clone(), locked]),
+    });
+    steps.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("boost-select-10").exists());
+    assert!(!robot.find_by_tag("boost-confirm").exists());
+    assert!(robot.find_by_tag("boost-select-7").click());
+    robot.wait_for_motion();
+    assert_eq!(commands.borrow().last(), Some(&BoostAction::Select(11, 7)));
+    robot.set_viewport(320, 568);
+    for revision in [12, 13] {
+        snap.channel_boost = Some(ChannelBoost {
+            channel,
+            revision,
+            step: BoostStep::Review(boost.clone()),
+        });
+        steps.set(snap.clone());
+        robot.wait_for_motion();
+        robot
+            .find_by_text("Move one boost from Daily digest to Local news?")
+            .assert_exists();
+        assert!(
+            robot
+                .find_by_tag(if revision == 12 {
+                    "boost-close"
+                } else {
+                    "boost-confirm"
+                })
+                .click()
+        );
+        robot.wait_for_motion();
+    }
+    assert_eq!(
+        *commands.borrow(),
+        [
+            BoostAction::Open(channel),
+            BoostAction::Select(11, 7),
+            BoostAction::Close(12),
+            BoostAction::Confirm(13)
+        ]
+    );
+}

@@ -2462,6 +2462,8 @@ pub struct AppSnapshot {
     pub jump_media_time: Option<std::time::Duration>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Boost allocation for the visible channel or supergroup profile.
+    pub channel_boost: Option<crate::ChannelBoost>,
     /// Active interactive spam, message, or peer report flow, if open.
     pub report_flow: Option<ReportFlow>,
     /// Sponsored content for the current conversation, outside chat history.
@@ -3427,6 +3429,8 @@ pub enum ClientCommand {
     },
     /// Opens the profile/group/channel info drawer for `chat` and loads full metadata.
     OpenChatInfo(ChatId),
+    /// Review and assign one boost to the visible channel or supergroup.
+    ChannelBoost(crate::BoostAction),
     /// Closes the chat info drawer.
     CloseChatInfo,
     /// Switches and loads a shared content tab inside the chat info drawer.

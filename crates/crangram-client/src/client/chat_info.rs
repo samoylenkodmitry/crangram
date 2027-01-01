@@ -20,6 +20,7 @@ use crate::{
 const SHARED_MEDIA_LIMIT: i32 = 36;
 
 pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
+    c.channel_boost = None;
     super::calendar::close_profile(c);
     super::community_discovery::sync_linked_community_for_chat(c, Some(chat));
     let key = chat.stable_key();
@@ -204,6 +205,7 @@ pub(super) fn resume_preview(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_close_chat_info(c: &mut TelegramClient) {
+    c.channel_boost = None;
     super::calendar::close_profile(c);
     super::community_discovery::sync_linked_community_for_chat(c, None);
     if c.chat_info.take().is_some() {
