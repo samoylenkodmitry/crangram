@@ -70,7 +70,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 622 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 622 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 40 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 44 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -297,7 +297,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Saved Messages and history
 
 <details>
-<summary>20 checks · S07 S08 M05 M15</summary>
+<summary>21 checks · S07 S08 M05 M15</summary>
 
 [Saved messages](https://core.telegram.org/api/saved-messages) · [Read state](https://core.telegram.org/api/views) · [Pinned messages](https://core.telegram.org/api/pin) · [Updates](https://core.telegram.org/api/updates)
 
