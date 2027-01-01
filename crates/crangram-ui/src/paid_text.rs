@@ -161,3 +161,43 @@ pub(crate) fn PrivateTextBar(
         },
     );
 }
+
+#[composable]
+pub(crate) fn ForwardReview(services: Handle<crate::data::AppServices>, palette: CrangramPalette) {
+    use cranpose_coroflow::{StateFlowCollect, viewModel};
+    let vm = viewModel((), move |scope| {
+        crate::presentation::ForwardPaymentViewModel::new(scope, &services.get())
+    });
+    let Some(view) = vm.get().state().collectAsStateWithLifecycle().get() else {
+        return;
+    };
+    let id = view.id;
+    let recipients = view
+        .recipients
+        .iter()
+        .map(crangram_client::ForwardDestination::label)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let count = view.message_count;
+    let noun = if count == 1 { "message" } else { "messages" };
+    let comment = if view.comment.is_empty() {
+        String::new()
+    } else {
+        format!("\nPlus one comment per chat\n{}", view.comment)
+    };
+    let title = match view.recipients.as_slice() {
+        [one] => one.name.clone(),
+        many => format!("{} chats", many.len()),
+    };
+    PaidMessageReview(
+        title,
+        view.amount(),
+        format!(
+            "{count} {noun} from {}{comment}\n\n{recipients}",
+            view.source
+        ),
+        palette,
+        Callback::new(move || vm.get().on_cancel(id)),
+        Callback::new(move || vm.get().on_confirm(id)),
+    );
+}

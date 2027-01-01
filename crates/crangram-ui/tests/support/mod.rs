@@ -34,6 +34,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_private_no_forwards: None,
         active_contact_policy: crangram_client::ContactPolicy::Free,
         private_text: Default::default(),
+        forward_payment: None,
         interactive_emoji: None,
         dialogs: vec![DialogSummary {
             id: CHAT,

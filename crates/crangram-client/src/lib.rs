@@ -285,7 +285,8 @@ pub use saved::{
 };
 pub mod forwarding;
 pub use forwarding::{
-    ForwardBatch, ForwardOptions, can_hide_author, expand_album_ids, message_has_media_caption,
+    ForwardBatch, ForwardDestination, ForwardOptions, ForwardPayment, can_hide_author,
+    expand_album_ids, message_has_media_caption,
 };
 mod global_search;
 pub use global_search::{

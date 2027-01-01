@@ -1,5 +1,5 @@
 //! Resolve the recipient's public hint with Telegram's account-specific full user.
-use crangram_tl::api::{functions, types};
+use crangram_tl::api::{enums, functions, types};
 
 use super::{PendingRpc, TelegramClient, tracked_rpc};
 use crate::{ChatId, ContactPolicy, DirtySlices};
@@ -86,6 +86,7 @@ fn set(c: &mut TelegramClient, chat: ChatId, policy: ContactPolicy) {
         && let Some(user) = c.users.get_mut(&uid)
     {
         user.contact_policy = Some(policy);
+        super::forward_payment::resolved(c, chat);
         if c.active_chat == Some(chat) {
             super::private_text::update(c);
             c.mark_dirty_slices(DirtySlices::MESSAGES);
@@ -179,4 +180,38 @@ pub(super) fn send_error(error: &crangram_mtproto::RpcErrorInfo) -> (bool, Strin
         crate::updates::format_rpc_error(error)
     };
     (changed, reason)
+}
+
+pub(super) fn confirmed(sent: &[i64], response: &enums::Updates) -> bool {
+    match response {
+        enums::Updates::Updates(v) => paid_receipts(sent, &v.updates),
+        enums::Updates::Combined(v) => paid_receipts(sent, &v.updates),
+        enums::Updates::UpdateShortSentMessage(v) => sent.len() == 1 && v.out && v.id > 0,
+        _ => false,
+    }
+}
+
+fn paid_receipts(sent: &[i64], updates: &[enums::Update]) -> bool {
+    let mut ids = Vec::with_capacity(sent.len());
+    !sent.is_empty()
+        && sent.iter().all(|random_id| {
+            let Some(id) = updates.iter().find_map(|update| match update {
+                enums::Update::MessageId(v) if v.random_id == *random_id && v.id > 0 => Some(v.id),
+                _ => None,
+            }) else {
+                return false;
+            };
+            if ids.contains(&id) {
+                return false;
+            }
+            ids.push(id);
+            true
+        })
+}
+
+pub(super) fn recheck_price(c: &mut TelegramClient, chat: ChatId) {
+    if matches!(policy(c, chat), ContactPolicy::Stars(_)) {
+        set(c, chat, ContactPolicy::Checking);
+        request(c, chat);
+    }
 }

@@ -40,6 +40,7 @@ mod quick_replies_view_model;
 pub(crate) use quick_replies_view_model::QuickRepliesViewModel;
 mod effect_picker_view_model;
 mod extended_profile_view_model;
+mod forward_payment_view_model;
 mod forward_view_model;
 mod glass_view_model;
 mod group_call_view_model;
@@ -112,6 +113,7 @@ pub(crate) use dialog_list_view_model::{
 pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use effect_picker_view_model::{EffectPickerViewModel, EffectTarget};
 pub(crate) use extended_profile_view_model::ExtendedProfileViewModel;
+pub(crate) use forward_payment_view_model::ForwardPaymentViewModel;
 pub(crate) use forward_view_model::{ForwardViewModel, Recipient};
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
 pub(crate) use group_call_view_model::GroupCallViewModel;

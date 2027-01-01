@@ -954,24 +954,6 @@ fn album_receipt(batch: &InFlightAlbum, updates: &enums::Updates) -> Option<Sche
         .map(|(_, receipt)| receipt)
 }
 
-fn paid_receipts(sent: &[i64], updates: &[enums::Update]) -> bool {
-    let mut ids = Vec::with_capacity(sent.len());
-    !sent.is_empty()
-        && sent.iter().all(|random_id| {
-            let Some(id) = updates.iter().find_map(|update| match update {
-                enums::Update::MessageId(v) if v.random_id == *random_id && v.id > 0 => Some(v.id),
-                _ => None,
-            }) else {
-                return false;
-            };
-            if ids.contains(&id) {
-                return false;
-            }
-            ids.push(id);
-            true
-        })
-}
-
 pub(super) fn on_send_album_result(
     c: &mut TelegramClient,
     batch_id: u64,
@@ -989,12 +971,9 @@ pub(super) fn on_send_album_result(
     let count = batch.ordered_item_ids.len();
     let status = if batch.payment.is_some() {
         let result = enums::Updates::from_bytes(body).ok();
-        let confirmed = match &result {
-            Some(enums::Updates::Updates(v)) => paid_receipts(&batch.sent_ids, &v.updates),
-            Some(enums::Updates::Combined(v)) => paid_receipts(&batch.sent_ids, &v.updates),
-            Some(enums::Updates::UpdateShortSentMessage(v)) => count == 1 && v.out && v.id > 0,
-            _ => false,
-        };
+        let confirmed = result
+            .as_ref()
+            .is_some_and(|updates| super::contact_policy::confirmed(&batch.sent_ids, updates));
         let chat = batch.route.chat();
         if let Some(updates) = result {
             sync::process_updates(c, updates, now_ms);

@@ -243,3 +243,61 @@ fn secret_messages_and_local_ids_cannot_be_forwarded() {
         assert_eq!(msg.forward_id(CHAT), None);
     }
 }
+
+#[test]
+fn forwarding_cost_names_paid_and_free_recipients_before_confirmation() {
+    use crangram_client::{ForwardDestination, ForwardPayment};
+    let mut snap = chats();
+    snap.forward_payment = Some(std::sync::Arc::new(ForwardPayment {
+        source: "Family".into(),
+        message_count: 3,
+        comment: String::new(),
+        id: 57,
+        total: std::num::NonZeroU64::new(33).expect("fee"),
+        recipients: vec![
+            ForwardDestination {
+                chat: ChatId::User(88),
+                name: "Alice".into(),
+                unit: std::num::NonZeroU64::new(11),
+            },
+            ForwardDestination {
+                chat: ChatId::User(89),
+                name: "Bob".into(),
+                unit: None,
+            },
+        ],
+    }));
+    for (button, approved) in [("paid-text-cancel", false), ("paid-text-confirm", true)] {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sent);
+        let mut robot = render(snap.clone(), move |cmd| sink.borrow_mut().push(cmd));
+        robot.set_viewport(320, 568);
+        robot.wait_for_motion();
+        robot
+            .find_by_text("Send to 2 chats for 33 Stars?")
+            .assert_exists();
+        robot
+            .find_by_text("3 messages from Family\n\nAlice · 11 Stars per message\nBob · Free")
+            .assert_exists();
+        assert!(
+            !sent
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::ConfirmForwardPayment(_)))
+        );
+        assert!(robot.find_by_tag(button).click());
+        robot.wait_for_motion();
+        assert_eq!(
+            sent.borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::ConfirmForwardPayment(57))),
+            approved
+        );
+        assert_ne!(
+            sent.borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::CancelForwardPayment(57))),
+            approved
+        );
+    }
+}
