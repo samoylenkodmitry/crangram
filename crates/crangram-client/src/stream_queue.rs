@@ -1,10 +1,13 @@
 //! The requests for the parts of files that play or load to the disk.
 
+mod playback_rate;
+
 use std::collections::BTreeMap;
 
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::api::{enums, functions};
 use cranpose_services::{MediaDemand, ProgressiveMedia};
+use playback_rate::PlaybackRate;
 
 use crate::{
     cdn::{CdnRoute, Proof},
@@ -68,6 +71,7 @@ struct StreamJob {
     dc_id: i16,
     cdn: Option<CdnFile>,
     requests: Vec<Request>,
+    rate: Option<PlaybackRate>,
     retries: u8,
     wait_until_ms: Option<u64>,
     reference: Reference,
@@ -102,6 +106,16 @@ enum Question {
 }
 
 impl StreamQueue {
+    pub(crate) fn observe_video(&mut self, target: &DownloadTarget, reader: &crate::MediaStream) {
+        if let Some(job) = self
+            .jobs
+            .iter_mut()
+            .find(|job| job.target.is_same_document(target))
+        {
+            job.rate = Some(PlaybackRate::new(reader.pending_reader()));
+        }
+    }
+
     pub(crate) fn retry_ms(&self) -> Option<u64> {
         self.jobs.iter().filter_map(|job| job.wait_until_ms).min()
     }
@@ -152,6 +166,7 @@ impl StreamQueue {
             target,
             cdn: None,
             requests: Vec::new(),
+            rate: None,
             retries: 0,
             wait_until_ms: None,
             reference: Reference::Valid,
@@ -327,6 +342,7 @@ impl StreamQueue {
         match file {
             enums::upload::File::File(chunk) => job.deliver(part, chunk.bytes),
             enums::upload::File::CdnRedirect(redirect) => {
+                job.reset_rate();
                 // The other requests that wait for this data center get the same redirect.
                 job.requests.clear();
                 match CdnRoute::from_redirect(*redirect) {
@@ -431,6 +447,7 @@ impl StreamQueue {
         now_ms: u64,
     ) -> Option<i16> {
         let (job, _) = self.answered(request)?;
+        job.reset_rate();
         if let Some(dc) = error.migrate_dc() {
             job.requests.clear();
             job.dc_id = dc.bare_id();
@@ -455,6 +472,7 @@ impl StreamQueue {
     pub(crate) fn reset_dc(&mut self, dc_id: i16) {
         for job in &mut self.jobs {
             if job.dc_id == dc_id {
+                job.reset_rate();
                 job.requests.clear();
             }
         }
@@ -506,15 +524,30 @@ impl StreamJob {
         })
     }
 
+    fn reset_rate(&mut self) {
+        if let Some(rate) = &mut self.rate {
+            rate.reset();
+        }
+    }
+
     fn request(&mut self, part: u64, ids: &mut Ids) -> u64 {
         let id = ids.next();
         self.requests.push(Request { id, part });
+        if let Some(rate) = &mut self.rate {
+            rate.requested(self.requests.len());
+        }
         id
     }
 
     fn deliver(&mut self, part: u64, bytes: Vec<u8>) {
+        let size = bytes.len();
         match self.demand.deliver(part, bytes) {
-            Ok(()) => self.retries = 0,
+            Ok(()) => {
+                self.retries = 0;
+                if let Some(rate) = &mut self.rate {
+                    rate.delivered(size, self.requests.len());
+                }
+            }
             Err(error) => self.demand.fail(error.to_string()),
         }
     }

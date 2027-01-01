@@ -51,6 +51,8 @@ use cranpose_services::{
 };
 pub(crate) use round_video::{InlineRoundVideoSurface, NOTE_SIZE, RoundVideoHost};
 
+#[cfg(feature = "video")]
+use crate::presentation::{VideoCursor, VideoQualityChoice};
 #[cfg(not(feature = "video"))]
 use crate::{icons::VectorIcon, widgets::format_duration};
 use crate::{
@@ -400,11 +402,82 @@ fn rememberVideoPlayback(
             })
         });
     }
+    if video.automatic_quality && !video.is_gif {
+        AutomaticVideoQuality(video, &player, media_vm);
+    }
     let track_player = player.clone();
     LaunchedEffect((player.id(), captions_enabled), async move |_| {
         apply_video_track_preferences(&track_player, captions_enabled);
     });
     VideoPlayback { player }
+}
+
+#[cfg(feature = "video")]
+fn video_cursor(player: &cranpose_services::Player) -> VideoCursor {
+    VideoCursor {
+        position: player.current_position(),
+        playing: player.play_when_ready(),
+    }
+}
+
+#[cfg(feature = "video")]
+#[composable]
+fn AutomaticVideoQuality(
+    video: &ActiveVideo,
+    player: &cranpose_services::Player,
+    media_vm: Handle<MediaPlayerViewModel>,
+) {
+    let stream = &video.stream;
+    let choices = stream.video_qualities().collectAsStateWithLifecycle().get();
+    if choices.len() < 2 {
+        return;
+    }
+    let rate = stream.video_bandwidth().collectAsStateWithLifecycle().get();
+    let Some(rate) = rate else { return };
+    let state = rememberPlayerState(player).value();
+    let speed = rememberPlaybackSpeedState(player).playback_speed();
+    let paused = rememberPlayPauseButtonState(player).show_play();
+    if paused || !matches!(state, PlayerState::Ready | PlayerState::Buffering) {
+        return;
+    }
+    let Some(duration) = player.duration().or_else(|| seconds(video.duration_secs)) else {
+        return;
+    };
+    if duration.is_zero() || player.buffered_position() >= duration {
+        return;
+    }
+    let Ok(play_time) = Duration::try_from_secs_f64(duration.as_secs_f64() / f64::from(speed))
+    else {
+        return;
+    };
+    let Some(choice) = crangram_client::VideoQuality::for_bandwidth(
+        &choices,
+        play_time,
+        rate,
+        &player.track_selection_parameters(),
+    ) else {
+        return;
+    };
+    if stream.video_quality().unwrap_or(choices[0]) == choice {
+        return;
+    }
+    let source = stream.clone();
+    let handle = player.clone();
+    LaunchedEffect((source.clone(), choice, rate), async move |_| {
+        let cursor = video_cursor(&handle);
+        if cursor.playing
+            && matches!(
+                handle.playback_state(),
+                PlayerState::Ready | PlayerState::Buffering
+            )
+            && handle.buffered_position() < duration
+            && source.video_bandwidth().value() == Some(rate)
+        {
+            media_vm
+                .get()
+                .on_video_quality(&source, VideoQualityChoice::Measured(choice), cursor);
+        }
+    });
 }
 
 #[composable]
@@ -529,6 +602,7 @@ fn VideoPlayerModalBody(
         let thumb = video.thumb_bytes.clone();
         let title = video.title.clone();
         let quality_stream = video.stream.clone();
+        let automatic = video.automatic_quality;
         let spec_inner = spec.clone();
         Column(
             Modifier::empty().fill_max_size(),
@@ -583,7 +657,13 @@ fn VideoPlayerModalBody(
                 let stream = quality_stream.clone();
                 VideoControlsBar(
                     move || {
-                        VideoQualityMenu(stream.clone(), quality_player.clone(), media_vm, palette);
+                        VideoQualityMenu(
+                            stream.clone(),
+                            automatic,
+                            quality_player.clone(),
+                            media_vm,
+                            palette,
+                        );
                         VideoTimeLink(chat, message_id, quality_player.clone(), media_vm);
                     },
                     rotation,
@@ -636,6 +716,7 @@ fn VideoTimeLink(
 #[composable]
 fn VideoQualityMenu(
     stream: crangram_client::MediaStream,
+    automatic: bool,
     player: cranpose_services::Player,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
@@ -648,7 +729,11 @@ fn VideoQualityMenu(
     let fg = Color::from_rgb_u8(245, 248, 252);
     if !expanded.get() {
         PillButton(
-            format!("Quality: {}p", active.pixels),
+            if automatic {
+                format!("Auto · {}p", active.pixels)
+            } else {
+                format!("Quality: {}p", active.pixels)
+            },
             pill,
             fg,
             Modifier::empty().test_tag("video-quality-btn"),
@@ -656,10 +741,28 @@ fn VideoQualityMenu(
         );
         return;
     }
+    let source = stream.clone();
+    let handle = player.clone();
+    PillButton(
+        "Auto".into(),
+        if automatic { palette.accent } else { pill },
+        fg,
+        Modifier::empty()
+            .test_tag("video-quality-auto")
+            .semantics(move |s| s.selected = Some(automatic)),
+        move || {
+            expanded.set(false);
+            media_vm.get().on_video_quality(
+                &source,
+                VideoQualityChoice::Automatic,
+                video_cursor(&handle),
+            );
+        },
+    );
     for (index, choice) in choices.iter().copied().enumerate() {
         let source = stream.clone();
         let handle = player.clone();
-        let selected = active == choice;
+        let selected = !automatic && active == choice;
         let label = if index == 0 {
             format!("Original · {}p", choice.pixels)
         } else {
@@ -675,11 +778,11 @@ fn VideoQualityMenu(
             move || {
                 expanded.set(false);
                 if !selected {
-                    let cursor = crate::presentation::VideoCursor {
-                        position: handle.current_position(),
-                        playing: handle.play_when_ready(),
-                    };
-                    media_vm.get().on_video_quality(&source, choice, cursor);
+                    media_vm.get().on_video_quality(
+                        &source,
+                        VideoQualityChoice::Fixed(choice),
+                        video_cursor(&handle),
+                    );
                 }
             },
         );

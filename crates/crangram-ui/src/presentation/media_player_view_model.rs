@@ -45,6 +45,7 @@ pub(crate) struct AudioPlayRequest {
 #[derive(Clone, PartialEq)]
 pub(crate) struct ActiveVideo {
     pub(crate) cursor: VideoCursor,
+    pub(crate) automatic_quality: bool,
     pub(crate) stream: MediaStream,
     pub(crate) title: String,
     pub(crate) mime_type: String,
@@ -126,6 +127,14 @@ impl VideoRotation {
             Self::Deg270 => "270°",
         }
     }
+}
+
+#[cfg(feature = "video")]
+#[derive(Clone, Copy)]
+pub(crate) enum VideoQualityChoice {
+    Automatic,
+    Fixed(crangram_client::VideoQuality),
+    Measured(crangram_client::VideoQuality),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -562,6 +571,7 @@ impl MediaPlayerViewModel {
             .or_else(|| self.positions.borrow_mut().remove(&key))
             .unwrap_or_default();
         let video = ActiveVideo {
+            automatic_quality: true,
             cursor: VideoCursor {
                 position: start,
                 playing: true,
@@ -600,14 +610,36 @@ impl MediaPlayerViewModel {
     pub(crate) fn on_video_quality(
         &self,
         source: &MediaStream,
-        choice: crangram_client::VideoQuality,
+        choice: VideoQualityChoice,
         cursor: VideoCursor,
     ) {
         let mut next = self.state.value();
         let Some(video) = next.active_video.as_mut().filter(|v| &v.stream == source) else {
             return;
         };
-        let Some(stream) = source.with_video_quality(choice) else {
+        let quality = match choice {
+            VideoQualityChoice::Automatic => {
+                video.automatic_quality = true;
+                self.state.set(next);
+                return;
+            }
+            VideoQualityChoice::Measured(quality) if video.automatic_quality && cursor.playing => {
+                quality
+            }
+            VideoQualityChoice::Measured(_) => return,
+            VideoQualityChoice::Fixed(quality) => {
+                if !source.video_qualities().value().contains(&quality) {
+                    return;
+                }
+                video.automatic_quality = false;
+                quality
+            }
+        };
+        let Some(stream) = source.with_video_quality(quality) else {
+            // Pinning the resolution that is already playing needs no new reader.
+            if matches!(choice, VideoQualityChoice::Fixed(_)) {
+                self.state.set(next);
+            }
             return;
         };
         video.cursor = cursor;

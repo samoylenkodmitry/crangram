@@ -1005,7 +1005,25 @@ mod players {
             .set_progress(Duration::from_secs(37), Duration::from_secs(80));
         main.screen.sink.notify_rendered_first_frame();
         robot.wait_for_motion();
+        robot.find_by_text("Auto · 1080p").assert_exists();
+        assert!(robot.find_by_tag("video-quality-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("video-quality-1080").click());
+        robot.wait_for_motion();
         robot.find_by_text("Quality: 1080p").assert_exists();
+        assert!(
+            take_stream(original).is_none(),
+            "pinning reopened the reader"
+        );
+        assert!(robot.find_by_tag("video-quality-btn").click());
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("video-quality-auto").click());
+        robot.wait_for_motion();
+        robot.find_by_text("Auto · 1080p").assert_exists();
+        assert!(
+            take_stream(original).is_none(),
+            "auto reopened the reader without a rate"
+        );
         assert!(robot.find_by_tag("video-quality-btn").click());
         robot.wait_for_motion();
         assert!(!robot.find_by_tag("video-quality-720").exists());

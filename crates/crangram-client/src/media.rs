@@ -1160,6 +1160,10 @@ impl MediaQueue {
         self.streams.open(self.ids.next(), media, target, reader);
     }
 
+    pub(crate) fn observe_video(&mut self, target: &DownloadTarget, reader: &crate::MediaStream) {
+        self.streams.observe_video(target, reader);
+    }
+
     /// Moves a queued background download ahead of other downloads while keeping active playback first.
     pub(crate) fn prioritize_parts(&mut self, target: &DownloadTarget) {
         self.streams.prioritize(target);
