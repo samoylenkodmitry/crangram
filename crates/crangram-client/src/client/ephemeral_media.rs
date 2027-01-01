@@ -10,11 +10,12 @@ use crate::{
     ChatId, ChatMessage, DeliveryState, DirtySlices, EphemeralMediaKind, EphemeralMediaLifecycle,
     EphemeralMediaMode, EphemeralMediaSend, EphemeralMediaSummary, EphemeralMediaViewer,
     EphemeralVideoShape, MessageAttachment, SharedBytes,
-    media::{CacheLookup, DownloadTarget, NewUpload, UploadPayload},
+    media::{CacheLookup, NewUpload, UploadPayload},
     updates::format_time_label,
 };
 
 pub(crate) struct ActiveEphemeralSession {
+    visit: u64,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) cache_key: String,
@@ -278,13 +279,18 @@ fn mark_optimistic_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) 
 }
 
 pub(crate) fn handle_open(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    if c.active_ephemeral
-        .as_ref()
-        .is_some_and(|active| active.chat == chat && active.message_id == message_id)
-    {
+    if !c.viewing(chat) {
         return;
     }
-    if c.active_ephemeral.is_some() {
+    if let Some(active) = c.active_ephemeral.as_ref() {
+        // Only an explicit retry of this viewer may replace its failed request.
+        if active.chat != chat
+            || active.message_id != message_id
+            || active.read_sent
+            || active.viewer.error.is_none()
+        {
+            return;
+        }
         handle_close(c);
     }
 
@@ -308,7 +314,9 @@ pub(crate) fn handle_open(c: &mut TelegramClient, chat: ChatId, message_id: i64)
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    if summary.lifecycle == EphemeralMediaLifecycle::Expired {
+    if summary.lifecycle == EphemeralMediaLifecycle::Expired
+        || c.consumed_ephemeral.contains(&(key, message_id))
+    {
         c.status_banner = Some("This one-time media has expired".to_owned());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
@@ -328,6 +336,7 @@ pub(crate) fn handle_open(c: &mut TelegramClient, chat: ChatId, message_id: i64)
         EphemeralMediaMode::Standard | EphemeralMediaMode::ViewOnce => None,
     };
     c.active_ephemeral = Some(ActiveEphemeralSession {
+        visit: c.app_lock.visits().value().0,
         chat,
         message_id,
         cache_key: dl_key.clone(),
@@ -363,13 +372,20 @@ pub(crate) fn on_media_loaded(
     mut bytes: Vec<u8>,
     now_ms: u64,
 ) -> DirtySlices {
-    let matches_active = c
-        .active_ephemeral
-        .as_ref()
-        .is_some_and(|active| active.chat == chat && active.message_id == message_id);
-    if !matches_active {
+    let Some(loading) = c.active_ephemeral.as_ref().filter(|active| {
+        active.chat == chat && active.message_id == message_id && active.viewer.loading
+    }) else {
         bytes.zeroize();
         return DirtySlices::NONE;
+    };
+    // A pause and a fast unlock can both precede the interruption collector.
+    if !c.viewing(chat) || c.app_lock.visits().value().0 != loading.visit {
+        bytes.zeroize();
+        handle_close(c);
+        return DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA);
+    }
+    if bytes.is_empty() {
+        return on_media_failed(c, chat, message_id);
     }
 
     let send_read_id = if let Some(session) = &mut c.active_ephemeral {
@@ -392,6 +408,8 @@ pub(crate) fn on_media_loaded(
         None
     };
 
+    c.ephemeral_downloads
+        .remove(&(chat.stable_key(), message_id));
     set_lifecycle(c, chat, message_id, EphemeralMediaLifecycle::Active);
     if let Some(msg_id) = send_read_id {
         let req = functions::messages::ReadMessageContents { id: vec![msg_id] };
@@ -411,7 +429,7 @@ pub(crate) fn on_media_failed(
     let Some(session) = &mut c.active_ephemeral else {
         return DirtySlices::NONE;
     };
-    if session.chat != chat || session.message_id != message_id {
+    if session.chat != chat || session.message_id != message_id || !session.viewer.loading {
         return DirtySlices::NONE;
     }
     session.viewer.loading = false;
@@ -446,19 +464,12 @@ pub(crate) fn handle_close(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_finish_playback(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let matches_active = c
-        .active_ephemeral
-        .as_ref()
-        .is_some_and(|active| active.chat == chat && active.message_id == message_id);
-    if !matches_active {
-        return;
+    let matches_active = c.active_ephemeral.as_ref().is_some_and(|active| {
+        active.chat == chat && active.message_id == message_id && active.read_sent
+    });
+    if matches_active {
+        handle_close(c);
     }
-    if let Some(mut session) = c.active_ephemeral.take() {
-        session.viewer.media_bytes = None;
-        c.media.cancel_download(&session.cache_key);
-    }
-    expire_message(c, chat, message_id);
-    c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA));
 }
 
 pub(crate) fn handle_update_playback_progress(
@@ -470,7 +481,7 @@ pub(crate) fn handle_update_playback_progress(
     let Some(session) = &mut c.active_ephemeral else {
         return;
     };
-    if session.chat != chat || session.message_id != message_id {
+    if session.chat != chat || session.message_id != message_id || !session.read_sent {
         return;
     }
     let clamped = if progress.is_finite() {
@@ -493,12 +504,7 @@ pub(crate) fn tick_expiry(c: &mut TelegramClient, now_ms: u64) {
         return;
     };
     if now_ms >= deadline {
-        if let Some(mut session) = c.active_ephemeral.take() {
-            session.viewer.media_bytes = None;
-            c.media.cancel_download(&session.cache_key);
-            expire_message(c, session.chat, session.message_id);
-            c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA));
-        }
+        handle_close(c);
         return;
     }
     let remaining_ms = deadline.saturating_sub(now_ms);
@@ -529,6 +535,7 @@ pub(crate) fn on_read_messages_contents(c: &mut TelegramClient, message_ids: &[i
             let Some(MessageAttachment::EphemeralMedia(summary)) = &mut msg.attachment else {
                 continue;
             };
+            c.consumed_ephemeral.insert((chat_key, msg.id));
             if msg.outgoing {
                 if !summary.opened_by_recipient
                     || summary.lifecycle != EphemeralMediaLifecycle::Expired
@@ -593,12 +600,20 @@ pub(crate) fn on_chat_left(c: &mut TelegramClient, next_chat: Option<ChatId>) {
 }
 
 pub(super) fn withdraw(c: &mut TelegramClient, removed: impl Fn(i64) -> bool) {
-    c.ephemeral_downloads.retain(|(_, id), _| !removed(*id));
+    c.ephemeral_downloads.retain(|&key, _| {
+        if removed(key.1) {
+            c.consumed_ephemeral.insert(key);
+            return false;
+        }
+        true
+    });
     if c.active_ephemeral
         .as_ref()
         .is_some_and(|s| removed(s.message_id))
         && let Some(mut session) = c.active_ephemeral.take()
     {
+        c.consumed_ephemeral
+            .insert((session.chat.stable_key(), session.message_id));
         session.viewer.media_bytes = None;
         c.media.cancel_download(&session.cache_key);
         c.mark_dirty_slices(DirtySlices::EPHEMERAL_MEDIA);
@@ -611,21 +626,50 @@ pub(crate) fn clear_all(c: &mut TelegramClient) {
         c.media.cancel_download(&session.cache_key);
     }
     c.ephemeral_downloads.clear();
+    c.consumed_ephemeral.clear();
 }
 
-pub(crate) fn register_download(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    target: DownloadTarget,
-) {
-    c.ephemeral_downloads
-        .insert((chat.stable_key(), message_id), target);
+// A history response may predate a local close or a read on another device.
+// Keep only the consumed identifiers for this account session, never the file.
+pub(super) fn reconcile(c: &mut TelegramClient, row: &mut crate::updates::ExtractedMessage) {
+    let Some(MessageAttachment::EphemeralMedia(summary)) = &mut row.message.attachment else {
+        return;
+    };
+    let key = (row.chat.stable_key(), row.message.id);
+    let session = c
+        .active_ephemeral
+        .as_ref()
+        .filter(|s| s.chat == row.chat && s.message_id == row.message.id);
+    // A read echo does not stop a playback already in progress.
+    if session.is_some_and(|s| s.read_sent) {
+        summary.lifecycle = EphemeralMediaLifecycle::Active;
+        row.ephemeral_download = None;
+        return;
+    }
+    if summary.lifecycle == EphemeralMediaLifecycle::Expired || c.consumed_ephemeral.contains(&key)
+    {
+        summary.lifecycle = EphemeralMediaLifecycle::Expired;
+        summary.opened_by_recipient |= row.message.outgoing;
+        row.ephemeral_download = None;
+        if session.is_some() {
+            handle_close(c);
+        }
+        c.consumed_ephemeral.insert(key);
+        c.ephemeral_downloads.remove(&key);
+        return;
+    }
+    if session.is_some_and(|s| s.viewer.loading) {
+        summary.lifecycle = EphemeralMediaLifecycle::Loading;
+    }
+    if let Some(target) = row.ephemeral_download.take() {
+        c.ephemeral_downloads.insert(key, target);
+    }
 }
 
 fn expire_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
     let key = chat.stable_key();
     c.ephemeral_downloads.remove(&(key, message_id));
+    c.consumed_ephemeral.insert((key, message_id));
     set_lifecycle(c, chat, message_id, EphemeralMediaLifecycle::Expired);
 }
 

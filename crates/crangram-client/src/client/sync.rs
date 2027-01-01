@@ -2121,9 +2121,7 @@ pub(crate) fn register_extracted_media(
             chat == extracted.chat && id == extracted.message.id
         });
     }
-    if let Some(target) = extracted.ephemeral_download.take() {
-        super::ephemeral_media::register_download(c, extracted.chat, extracted.message.id, target);
-    }
+    super::ephemeral_media::reconcile(c, extracted);
     if let Some(target) = extracted.deferred_download.take() {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
         if downloads::uses_parts(c, extracted.chat, &extracted.message) {

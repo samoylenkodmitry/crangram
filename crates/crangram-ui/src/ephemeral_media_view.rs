@@ -337,11 +337,12 @@ pub(crate) fn EphemeralMediaViewerModal(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    key((viewer.chat, viewer.message_id), move || {
+    let (chat, message_id) = (viewer.chat, viewer.message_id);
+    key((chat, message_id), move || {
         let current = viewer.clone();
         crate::glass::GlassDialog(
             DialogSpec::default().with_alignment(Alignment::CENTER),
-            move |_| vm.get().on_close_ephemeral_media(),
+            move |_| vm.get().on_close_ephemeral_media(chat, message_id),
             move || ViewerBody(current.clone(), palette, vm),
         );
     });
@@ -351,6 +352,7 @@ pub(crate) fn EphemeralMediaViewerModal(
 fn ViewerBody(viewer: EphemeralMediaViewer, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let kind = viewer.kind;
+    let (chat, message_id) = (viewer.chat, viewer.message_id);
     let mode = viewer.mode;
     let badge_label = match viewer.remaining_secs {
         Some(secs) => format!("{secs}s remaining"),
@@ -422,7 +424,7 @@ fn ViewerBody(viewer: EphemeralMediaViewer, palette: CrangramPalette, vm: Handle
                                             palette.text_primary,
                                             34.0,
                                         ),
-                                        move || vm.get().on_close_ephemeral_media(),
+                                        move || vm.get().on_close_ephemeral_media(chat, message_id),
                                     );
                                 },
                             );
@@ -467,11 +469,11 @@ fn ViewerBody(viewer: EphemeralMediaViewer, palette: CrangramPalette, vm: Handle
                                     text_style(13.5, FontWeight::MEDIUM, palette.danger_red),
                                 );
                                 PillButton(
-                                    "Close".to_owned(),
-                                    palette.surface_elevated,
-                                    palette.text_primary,
-                                    Modifier::empty(),
-                                    move || vm.get().on_close_ephemeral_media(),
+                                    "Retry".to_owned(),
+                                    palette.accent,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag("ephemeral-viewer-retry"),
+                                    move || vm.get().on_open_ephemeral_media(chat, message_id),
                                 );
                             },
                         );
