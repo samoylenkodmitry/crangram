@@ -299,23 +299,128 @@ fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fix
     );
 }
 
+struct LocationClock;
+
+impl Drop for LocationClock {
+    fn drop(&mut self) {
+        cranpose_services::clear_platform_clock();
+    }
+}
+
+fn location_clock() -> (LocationClock, Rc<coroflow::TestScheduler>) {
+    let time = Rc::new(coroflow::TestScheduler::new());
+    cranpose_services::set_platform_clock(Arc::new(virtual_clock::VirtualClock(Arc::clone(
+        time.dispatcher().clock(),
+    ))));
+    (LocationClock, time)
+}
+
+#[test]
+fn live_location_uses_only_new_fixes_captured_during_each_share() {
+    let _serial = LOCATION_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set_platform_location(Arc::new(StubLocationProvider::new()));
+    let _guard = LocationGuard;
+
+    let (_clock, time) = location_clock();
+    time.advance_time_by(std::time::Duration::from_secs(120));
+    let now_ms = unix_time_ms();
+    let now_secs = i32::try_from(now_ms / 1_000).expect("fixture date");
+    let mut snap = conversation();
+    snap.active_chat = Some(CHAT);
+    snap.active_messages = vec![
+        live_location_msg(701, now_secs - 60),
+        live_location_msg(702, now_secs),
+    ];
+    let updates = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&updates);
+    let mut robot = render_with_scheduler(
+        snap,
+        move |cmd| {
+            if let ClientCommand::UpdateLiveLocation {
+                message_id,
+                action: LiveLocationAction::Update { .. },
+                ..
+            } = cmd
+            {
+                sink.borrow_mut().push(message_id);
+            }
+        },
+        Some(Rc::clone(&time)),
+    );
+    time.run_current();
+    robot.wait_for_motion();
+    let publish = |timestamp_ms, latitude| {
+        publish_location(LocationReading {
+            status: LocationStatus::Live,
+            fix: Some(LocationFix {
+                latitude,
+                longitude: 19.8340,
+                horizontal_accuracy_m: Some(5.0),
+                altitude_m: None,
+                heading_deg: None,
+                speed_mps: None,
+                timestamp_ms,
+            }),
+        });
+    };
+
+    publish(now_ms - 1_000, 45.268);
+    robot.wait_for_motion();
+    assert_eq!(
+        &*updates.borrow(),
+        &[701],
+        "the cached fix predates the second share"
+    );
+
+    publish(now_ms, 45.269);
+    robot.wait_for_motion();
+    assert_eq!(updates.borrow().len(), 3);
+    updates.borrow_mut().clear();
+
+    // Even a throttled fix establishes the order of provider samples.
+    time.advance_time_by(std::time::Duration::from_secs(2));
+    publish(now_ms + 2_000, 45.26901);
+    robot.wait_for_motion();
+    publish(now_ms + 1_000, 45.271);
+    robot.wait_for_motion();
+    assert!(
+        updates.borrow().is_empty(),
+        "a late reading overwrote a newer sample"
+    );
+    time.advance_time_by(std::time::Duration::from_secs(1));
+    publish_location(LocationReading {
+        status: LocationStatus::Denied,
+        fix: None,
+    });
+    robot.wait_for_motion();
+    publish(now_ms + 2_500, 45.272);
+    robot.wait_for_motion();
+    assert!(
+        updates.borrow().is_empty(),
+        "permission recovery replayed stale coordinates"
+    );
+
+    // A bad device timestamp cannot retire valid shares.
+    publish(now_ms + 3_600_000, 45.272);
+    robot.wait_for_motion();
+    assert!(updates.borrow().is_empty());
+
+    time.advance_time_by(std::time::Duration::from_secs(1));
+    publish(now_ms + 4_000, 45.273);
+    robot.wait_for_motion();
+    updates.borrow_mut().sort_unstable();
+    assert_eq!(&*updates.borrow(), &[701, 702]);
+}
+
 #[test]
 fn the_last_live_share_releases_the_provider_at_expiry_without_another_fix() {
     use std::time::Duration;
     let _serial = LOCATION_TEST
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    struct ClockGuard;
-    impl Drop for ClockGuard {
-        fn drop(&mut self) {
-            cranpose_services::clear_platform_clock();
-        }
-    }
-    let _clock = ClockGuard;
-    let time = Rc::new(coroflow::TestScheduler::new());
-    cranpose_services::set_platform_clock(Arc::new(virtual_clock::VirtualClock(Arc::clone(
-        time.dispatcher().clock(),
-    ))));
+    let (_clock, time) = location_clock();
     let provider = Arc::new(StubLocationProvider::new());
     set_platform_location(Arc::clone(&provider) as _);
     let _guard = LocationGuard;

@@ -25,7 +25,8 @@ struct TrackedLiveShare {
     expires_at_secs: i64,
     last_lat: f64,
     last_lon: f64,
-    last_sent_ms: u64,
+    earliest_fix_ms: u64,
+    last_sent_ms: Option<u64>,
 }
 
 #[composable]
@@ -86,7 +87,9 @@ fn AccountShares(services: Handle<AppServices>) {
                                     expires_at_secs: expires_at,
                                     last_lat: lat,
                                     last_lon: lon,
-                                    last_sent_ms: 0,
+                                    earliest_fix_ms: u64::try_from(msg.date).unwrap_or_default()
+                                        * 1_000,
+                                    last_sent_ms: None,
                                 },
                             );
                             changed = true;
@@ -154,21 +157,24 @@ fn ActiveLiveLocationTracker(
         .fix
         .map(|f| (f.latitude.to_bits(), f.longitude.to_bits(), f.timestamp_ms));
     LaunchedEffect((reading.status, fix_key), async move |_| {
-        if reading.status != LocationStatus::Live {
+        let now_ms = unix_time_ms();
+        if matches!(
+            reading.status,
+            LocationStatus::Denied | LocationStatus::NeedsPermission
+        ) {
+            // Providers can replay a cached position when access returns.
+            tracked.update(|shares| {
+                for entry in shares.values_mut() {
+                    entry.earliest_fix_ms = entry.earliest_fix_ms.max(now_ms.saturating_add(1));
+                }
+            });
             return;
         }
-        let Some(fix) = reading.fix else {
+        let Some(fix) = reading.live_fix() else {
             return;
         };
-        if !fix.is_valid() {
-            return;
-        }
-        let now_ms = if fix.timestamp_ms > 0 {
-            fix.timestamp_ms
-        } else {
-            unix_time_ms()
-        };
-        let now_secs = (now_ms / 1_000) as i64;
+        let now_secs = i64::try_from(now_ms / 1_000).unwrap_or(i64::MAX);
+        let captured_secs = i64::try_from(fix.timestamp_ms / 1_000).unwrap_or(i64::MAX);
         let heading = fix.heading_deg.and_then(|deg| {
             if deg.is_finite() {
                 let rounded = deg.round() as i32;
@@ -187,18 +193,21 @@ fn ActiveLiveLocationTracker(
                 mutated = true;
                 return false;
             }
-            let moved_m =
-                haversine_meters(entry.last_lat, entry.last_lon, fix.latitude, fix.longitude);
-            let elapsed_ms = now_ms.saturating_sub(entry.last_sent_ms);
-            let should_send = entry.last_sent_ms == 0
-                || moved_m >= MIN_DISPATCH_DISTANCE_METERS
-                || elapsed_ms >= MIN_DISPATCH_INTERVAL_MS;
-            if should_send {
+            if fix.timestamp_ms < entry.earliest_fix_ms || captured_secs >= entry.expires_at_secs {
+                return true;
+            }
+            // A newer sample supersedes older readings even when movement is too small to send.
+            entry.earliest_fix_ms = fix.timestamp_ms.saturating_add(1);
+            mutated = true;
+            if entry.last_sent_ms.is_none_or(|sent| {
+                fix.timestamp_ms.saturating_sub(sent) >= MIN_DISPATCH_INTERVAL_MS
+                    || haversine_meters(entry.last_lat, entry.last_lon, fix.latitude, fix.longitude)
+                        >= MIN_DISPATCH_DISTANCE_METERS
+            }) {
                 entry.last_lat = fix.latitude;
                 entry.last_lon = fix.longitude;
-                entry.last_sent_ms = now_ms;
+                entry.last_sent_ms = Some(fix.timestamp_ms);
                 updates.push((entry.chat, entry.message_id));
-                mutated = true;
             }
             true
         });
