@@ -192,6 +192,10 @@ pub(crate) fn media_owner(media: &str) -> Option<ChatId> {
         .into_iter()
         .find_map(|prefix| media.strip_prefix(prefix))?;
     let key: i64 = rest.split_once('_')?.0.parse().ok()?;
+    cloud_chat(key)
+}
+
+fn cloud_chat(key: i64) -> Option<ChatId> {
     if key > 0 {
         Some(ChatId::User(key))
     } else if key < -ChatId::CHANNEL_OFFSET {
@@ -912,7 +916,17 @@ fn load_drafts_at_key(key: &str) -> Result<DraftCache<i64>, ClientError> {
         clippy::redundant_closure_for_method_calls,
         reason = "SliceReader::i64 alone fixes the buffer lifetime before the blob is read"
     )]
-    load_draft_map(key, DRAFTS_MAGIC, |r| r.i64())
+    load_draft_map(
+        key,
+        DRAFTS_MAGIC,
+        |r| r.i64(),
+        |&key| {
+            Some(crate::client::DraftTarget {
+                chat: cloud_chat(key)?,
+                topic_id: None,
+            })
+        },
+    )
 }
 
 /// Persists chat drafts without touching forum topics.
@@ -956,7 +970,17 @@ pub(crate) fn load_topic_drafts_for_session(
 }
 
 fn load_topic_drafts_at_key(key: &str) -> Result<DraftCache<(i64, i32)>, ClientError> {
-    load_draft_map(key, TOPIC_DRAFTS_MAGIC, |r| Ok((r.i64()?, r.i32()?)))
+    load_draft_map(
+        key,
+        TOPIC_DRAFTS_MAGIC,
+        |r| Ok((r.i64()?, r.i32()?)),
+        |&(key, topic)| {
+            Some(crate::client::DraftTarget {
+                chat: cloud_chat(key)?,
+                topic_id: Some(topic),
+            })
+        },
+    )
 }
 
 /// Persists the exact text of unsent forum messages.
@@ -1956,6 +1980,7 @@ fn load_draft_map<K: Eq + core::hash::Hash>(
     key: &str,
     magic: [u8; 4],
     read_key: impl Fn(&mut SliceReader<'_>) -> Result<K, ClientError>,
+    target: impl Fn(&K) -> Option<crate::client::DraftTarget>,
 ) -> Result<DraftCache<K>, ClientError> {
     let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
         return Ok(DraftCache {
@@ -1982,7 +2007,7 @@ fn load_draft_map<K: Eq + core::hash::Hash>(
     }
     Ok(DraftCache {
         texts: map,
-        states: draft_cache::read_sync(&mut r, read_key).unwrap_or_else(|error| {
+        states: draft_cache::read_sync(&mut r, read_key, target).unwrap_or_else(|error| {
             log::warn!("invalid draft metadata, preserving local text: {error}");
             HashMap::new()
         }),
