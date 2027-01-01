@@ -273,6 +273,8 @@ fn RingtonesSubsection(
     let loaded = state.ringtones_loaded;
     let uploading = state.ringtones_uploading;
     let busy_id = state.ringtone_busy_id;
+    let local = state.device_ringtones.clone();
+    let limits = state.ringtone_limits;
     let resetting = state.resetting;
 
     Column(
@@ -318,7 +320,7 @@ fn RingtonesSubsection(
                                 if uploading { "Uploading…" } else { "Upload" }.to_owned(),
                                 palette.accent,
                                 palette.text_on_accent,
-                                !uploading && !resetting,
+                                !uploading && !resetting && busy_id.is_none(),
                                 Modifier::empty().test_tag("settings-ringtones-upload"),
                                 move || messages.get().send(AppEvent::PickRingtone),
                             );
@@ -327,6 +329,25 @@ fn RingtonesSubsection(
                 },
             );
 
+            if let Some(limits) = limits {
+                let mut notes = Vec::new();
+                if let Some(count) = limits.count {
+                    notes.push(format!("{} of {count} saved", ringtones.len()));
+                }
+                if let Some(seconds) = limits.seconds {
+                    notes.push(format!("Up to {seconds} s"));
+                }
+                if let Some(bytes) = limits.bytes {
+                    notes.push(format!("{} KB after conversion", bytes.div_ceil(1024)));
+                }
+                if !notes.is_empty() {
+                    Text(
+                        notes.join(" · "),
+                        Modifier::empty().test_tag("settings-ringtone-limits"),
+                        text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
+                    );
+                }
+            }
             if ringtones.is_empty() {
                 Text(
                     if loaded {
@@ -339,8 +360,21 @@ fn RingtonesSubsection(
                 );
             } else {
                 for tone in ringtones.iter().cloned() {
-                    let meta = format_ringtone_meta(&tone);
-                    let row_busy = busy_id == Some(tone.id) || resetting;
+                    use crangram_client::notify_settings::RingtoneDevice;
+                    let (status, action) = match local.get(&tone.id) {
+                        Some(RingtoneDevice::Ready(_)) => ("On this device", None),
+                        Some(RingtoneDevice::Available) => ("Saved on Telegram", Some("Install")),
+                        Some(RingtoneDevice::Checking) => ("Checking this device…", None),
+                        Some(RingtoneDevice::Downloading) => ("Downloading…", None),
+                        Some(RingtoneDevice::Installing) => ("Installing…", None),
+                        Some(RingtoneDevice::Failed) => ("Installation failed", Some("Retry")),
+                        Some(RingtoneDevice::Unsupported) => {
+                            ("Custom sounds unavailable on this device", None)
+                        }
+                        None => ("Saved on Telegram", None),
+                    };
+                    let meta = format!("{} · {status}", format_ringtone_meta(&tone));
+                    let row_busy = busy_id.is_some() || resetting || uploading;
                     let id = tone.id;
                     let access_hash = tone.access_hash;
                     let file_reference = tone.file_reference.clone();
@@ -373,6 +407,17 @@ fn RingtonesSubsection(
                                     );
                                 },
                             );
+                            if let Some(label) = action {
+                                PillButtonEnabled(
+                                    label.into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    !row_busy,
+                                    Modifier::empty()
+                                        .test_tag(format!("settings-ringtone-install-{id}")),
+                                    move || vm.get().on_install_ringtone(id),
+                                );
+                            }
                             PillButtonEnabled(
                                 if busy_id == Some(id) {
                                     "Removing…"

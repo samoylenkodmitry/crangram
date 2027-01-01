@@ -501,6 +501,9 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    if let Some(account) = c.session.account_key() {
+        super::ringtone_files::sign_out(c, account);
+    }
     super::interrupted_edits::forget(c, |_, _, _| true);
     super::scheduled_edits::forget(c, |_, _| true);
     super::outgoing::forget(c, |_, _| true);

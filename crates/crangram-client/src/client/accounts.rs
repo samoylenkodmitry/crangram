@@ -312,6 +312,7 @@ pub(crate) fn handle_sign_out_account(c: &mut TelegramClient, target: AccountKey
         c.send_rpc_tracked(&functions::auth::LogOut, PendingRpc::LogOut);
     }
 
+    super::ringtone_files::sign_out(c, target);
     c.accounts.accounts.retain(|entry| entry.key != target);
     let shares_user_id = c
         .accounts

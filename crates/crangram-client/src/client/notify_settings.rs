@@ -39,6 +39,9 @@ pub(super) fn resume(c: &mut TelegramClient) {
 }
 
 pub(super) fn load_missing(c: &mut TelegramClient) {
+    if !c.notify_settings.ringtones_loaded {
+        super::ringtones::handle_load_ringtones(c);
+    }
     for category in NotifyCategory::ALL {
         if !c.notify_settings.category(category).loaded {
             handle_load_category(c, category);
@@ -50,6 +53,7 @@ pub(super) fn load_missing(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_load_all_categories(c: &mut TelegramClient) {
+    super::ringtones::limits(c);
     for category in NotifyCategory::ALL {
         handle_load_category(c, category);
     }
@@ -113,6 +117,7 @@ fn apply_reactions(c: &mut TelegramClient, next: ReactionsNotifyConfig) {
         c.posted_alerts.reactions.forget(|_, _, _| true);
         c.stories.clear_reaction_alerts();
     }
+    super::ringtone_files::selected(c, &next.sound);
     c.notify_settings.reactions = next;
     c.notify_settings.reactions_loaded = true;
 }
@@ -402,6 +407,7 @@ pub(crate) fn on_update_result(c: &mut TelegramClient, pending: NotifyUpdatePend
         return;
     }
 
+    super::ringtone_files::observe_settings(c, &pending.next_raw);
     let config = decode_config(&pending.next_raw);
     c.raw_notify_settings
         .insert(pending.target, pending.next_raw.clone());
@@ -514,6 +520,7 @@ pub(crate) fn on_exceptions_result(
             && let enums::NotifyPeer::NotifyPeer(np) = u.peer
         {
             let chat = peer_to_chat_id(&np.peer);
+            super::ringtone_files::observe_settings(c, &u.notify_settings);
             c.raw_notify_settings
                 .insert(NotifyTarget::Peer(chat), u.notify_settings.clone());
             c.mutes.set(chat, None, u.notify_settings.mute_until);
@@ -712,16 +719,24 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
         c.notify_settings.peer.config = PeerNotifyConfig::default();
     }
     c.mutes = super::mutes::Mutes::default();
+    c.notify_settings.topic_alerts = Default::default();
     for dialog in c.dialogs.values_mut() {
         dialog.muted = false;
     }
     sync::recompute_folder_unreads(c);
     c.notify_settings.error = None;
-    c.pending_rpcs
-        .retain(|_, request| !matches!(request, PendingRpc::GetNotifySettings(_)));
+    c.pending_rpcs.retain(|_, request| match request {
+        PendingRpc::GetNotifySettings(_) => false,
+        PendingRpc::TopicAction(action) => !action.changes_alerts(None),
+        _ => true,
+    });
     super::notifications::settings_ready(c);
     c.notify_settings.status_message = Some("All notification settings reset to defaults".into());
-    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::DIALOGS));
+    c.mark_dirty_slices(
+        DirtySlices::ACCOUNT_SETTINGS
+            .union(DirtySlices::DIALOGS)
+            .union(DirtySlices::MESSAGES),
+    );
 }
 
 pub(crate) fn on_reset_all_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
@@ -749,6 +764,7 @@ pub(crate) fn on_live_notify_update(
         |_, rpc| !matches!(rpc,PendingRpc::GetNotifySettings(pending) if pending.target==target),
     );
     let raw = update.notify_settings.clone();
+    super::ringtone_files::observe_settings(c, &raw);
     c.raw_notify_settings.insert(target, raw.clone());
     if let Some(slot) = slot_mut(&mut c.notify_settings, target) {
         slot.loaded = true;
@@ -766,6 +782,7 @@ pub(crate) fn observe_dialog_settings(
     raw: types::PeerNotifySettings,
 ) {
     c.mutes.set(chat, None, raw.mute_until);
+    super::ringtone_files::observe_settings(c, &raw);
     c.raw_notify_settings.insert(NotifyTarget::Peer(chat), raw);
 }
 
@@ -850,7 +867,17 @@ pub(super) fn story_sender(c: &TelegramClient, peer: ChatId) -> Option<String> {
     })
 }
 
-pub(crate) fn effective_show_previews(c: &TelegramClient, chat: ChatId) -> bool {
+pub(crate) fn effective_show_previews(
+    c: &TelegramClient,
+    chat: ChatId,
+    topic: Option<i32>,
+) -> bool {
+    if let Some(show) = topic
+        .and_then(|id| c.notify_settings.topic_alerts.get(&(chat, id)))
+        .and_then(|alerts| alerts.show_previews)
+    {
+        return show;
+    }
     if let Some(show) = c
         .raw_notify_settings
         .get(&NotifyTarget::Peer(chat))
@@ -928,7 +955,11 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.notify_peer_seq = c.notify_peer_seq.wrapping_add(1);
     c.notify_exceptions_seq = c.notify_exceptions_seq.wrapping_add(1);
-    c.notify_settings = NotifySettingsState::default();
+    super::ringtone_files::reset(c);
+    c.notify_settings = NotifySettingsState {
+        ringtone_job: c.notify_settings.ringtone_job.take(),
+        ..NotifySettingsState::default()
+    };
     c.raw_notify_settings.clear();
     super::ringtones::clear_state(c);
 }
@@ -942,6 +973,7 @@ fn apply_loaded_settings(
     if let NotifyTarget::Peer(chat) = target {
         c.mutes.set(chat, None, raw.mute_until);
     }
+    super::ringtone_files::observe_settings(c, &raw);
     c.raw_notify_settings.insert(target, raw);
     if let Some(slot) = slot_mut(&mut c.notify_settings, target) {
         slot.loaded = true;
@@ -1040,7 +1072,10 @@ pub(super) fn configured_sound(
     }
 }
 
-pub(super) fn system_sound(sound: &NotifySound) -> cranpose_services::NotificationSound {
+pub(super) fn system_sound(
+    c: &TelegramClient,
+    sound: &NotifySound,
+) -> cranpose_services::NotificationSound {
     use cranpose_services::NotificationSound;
     match sound {
         NotifySound::None => NotificationSound::Silent,
@@ -1049,10 +1084,13 @@ pub(super) fn system_sound(sound: &NotifySound) -> cranpose_services::Notificati
         {
             NotificationSound::Named(data.clone())
         }
-        // Telegram document IDs are not local sound files.
-        NotifySound::Ringtone(_) | NotifySound::Default | NotifySound::Local { .. } => {
-            NotificationSound::Default
-        }
+        NotifySound::Ringtone(id) => match c.notify_settings.device_ringtones.get(id) {
+            Some(crate::notify_settings::RingtoneDevice::Ready(clip)) => {
+                NotificationSound::Installed(clip.clone())
+            }
+            _ => NotificationSound::Default,
+        },
+        NotifySound::Default | NotifySound::Local { .. } => NotificationSound::Default,
     }
 }
 
@@ -1067,12 +1105,16 @@ pub(super) fn alert_sound(
             .get(&target)
             .and_then(|raw| configured_sound(raw, kind))
     };
-    let sound = topic
-        .and_then(|id| c.mutes.topic_sound(chat, id))
-        .or_else(|| setting(NotifyTarget::Peer(chat)))
+    if let Some(sound) = topic
+        .and_then(|id| c.notify_settings.topic_alerts.get(&(chat, id)))
+        .and_then(|alerts| alerts.sound.as_ref())
+    {
+        return system_sound(c, sound);
+    }
+    let sound = setting(NotifyTarget::Peer(chat))
         .or_else(|| setting(NotifyTarget::Category(category_for_chat(c, chat))));
     sound
-        .map(|value| system_sound(&decode_sound(value)))
+        .map(|value| system_sound(c, &decode_sound(value)))
         .unwrap_or_default()
 }
 
@@ -1090,7 +1132,7 @@ fn decode_config(raw: &types::PeerNotifySettings) -> PeerNotifyConfig {
     }
 }
 
-fn decode_sound(sound: &enums::NotificationSound) -> NotifySound {
+pub(super) fn decode_sound(sound: &enums::NotificationSound) -> NotifySound {
     match sound {
         enums::NotificationSound::Default(_) => NotifySound::Default,
         enums::NotificationSound::None(_) => NotifySound::None,
@@ -1102,7 +1144,7 @@ fn decode_sound(sound: &enums::NotificationSound) -> NotifySound {
     }
 }
 
-fn encode_sound(sound: &NotifySound) -> enums::NotificationSound {
+pub(super) fn encode_sound(sound: &NotifySound) -> enums::NotificationSound {
     match sound {
         NotifySound::Default => enums::NotificationSound::Default(types::NotificationSoundDefault),
         NotifySound::None => enums::NotificationSound::None(types::NotificationSoundNone),

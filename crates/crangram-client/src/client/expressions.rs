@@ -455,7 +455,7 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
     let Some(list) = c.forum_topics.get_mut(&key) else {
         return;
     };
-    c.mutes.observe_topics(&response.topics);
+    super::mutes::observe_topics(c, &response.topics);
     list.apply_page(
         response,
         &c.users,

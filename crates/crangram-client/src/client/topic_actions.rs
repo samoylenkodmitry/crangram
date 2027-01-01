@@ -1,13 +1,48 @@
 //! Actions on one topic in a forum. Only Telegram's acknowledgement changes the list.
 use crangram_tl::{TlDeserialize, api::functions};
 
-use super::{PendingRpc, TelegramClient, expressions, tracked_rpc};
-use crate::{ChatId, DirtySlices, model::TopicAction};
+use super::{PendingRpc, TelegramClient, expressions, mutes, ringtone_files, tracked_rpc};
+use crate::{
+    ChatId, DirtySlices, NotifySound, TopicSound, model::TopicAction, notify_settings::TopicAlerts,
+};
 
 #[derive(Clone, Copy)]
 enum Change {
     ReadThrough(i32),
     MuteUntil(Option<i32>),
+    Previews(Option<bool>),
+    Sound(TopicSound),
+    Reset,
+}
+
+impl Change {
+    fn preferences(self, c: &TelegramClient, chat: ChatId, id: i32) -> Option<TopicAlerts> {
+        if matches!(self, Self::Reset) {
+            return Some(TopicAlerts::default());
+        }
+        if matches!(self, Self::ReadThrough(_) | Self::MuteUntil(_)) {
+            return None;
+        }
+        let mut next = c
+            .notify_settings
+            .topic_alerts
+            .get(&(chat, id))
+            .cloned()
+            .unwrap_or_default();
+        match self {
+            Self::Previews(value) => next.show_previews = value,
+            Self::Sound(choice) => {
+                next.sound = match choice {
+                    TopicSound::Silent => Some(NotifySound::None),
+                    TopicSound::System => Some(NotifySound::Default),
+                    TopicSound::Ringtone(id) => Some(NotifySound::Ringtone(id)),
+                    TopicSound::Inherit => None,
+                }
+            }
+            _ => return None,
+        }
+        Some(next)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,8 +84,21 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
             let now = cranpose_services::unix_time_secs() as i32;
             Change::MuteUntil(Some(duration.mute_until(now)))
         }
-        TopicAction::UseGroupSettings if c.mutes.has_override(chat, topic_id) => {
-            Change::MuteUntil(None)
+        TopicAction::Previews(value) => Change::Previews(value),
+        TopicAction::Sound(TopicSound::Ringtone(id))
+            if !c.notify_settings.ringtones.iter().any(|tone| tone.id == id) =>
+        {
+            failed(c);
+            return;
+        }
+        TopicAction::Sound(sound) => Change::Sound(sound),
+        TopicAction::UseGroupSettings
+            if c.mutes.has_override(chat, topic_id)
+                || c.notify_settings
+                    .topic_alerts
+                    .contains_key(&(chat, topic_id)) =>
+        {
+            Change::Reset
         }
         TopicAction::UseGroupSettings => return,
     };
@@ -70,12 +118,16 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
             },
             pending,
         ),
-        Change::MuteUntil(until) => tracked_rpc(
-            &mut c.link,
-            &mut c.pending_rpcs,
-            &c.mutes.topic_request(chat, topic_id, peer, until),
-            pending,
-        ),
+        _ => {
+            let until = match change {
+                Change::MuteUntil(value) => value,
+                Change::Reset => None,
+                _ => c.mutes.topic_deadline(chat, topic_id),
+            };
+            let alerts = change.preferences(c, chat, topic_id);
+            let req = mutes::topic_request(c, chat, topic_id, peer, until, alerts.as_ref());
+            tracked_rpc(&mut c.link, &mut c.pending_rpcs, &req, pending)
+        }
     };
     if result.is_err() {
         failed(c);
@@ -83,6 +135,11 @@ pub(super) fn perform(c: &mut TelegramClient, chat: ChatId, topic_id: i32, actio
 }
 
 impl Request {
+    pub(super) fn changes_alerts(&self, topic: Option<(ChatId, i32)>) -> bool {
+        !matches!(self.change, Change::ReadThrough(_))
+            && topic.is_none_or(|key| key == (self.chat, self.topic_id))
+    }
+
     pub(super) fn on_result(self, c: &mut TelegramClient, body: &[u8]) {
         if !matches!(bool::from_bytes(body), Ok(true)) {
             failed(c);
@@ -92,8 +149,18 @@ impl Request {
             Change::ReadThrough(max_id) => {
                 expressions::apply_topic_read(c, self.chat, self.topic_id, max_id);
             }
-            Change::MuteUntil(until) => {
-                c.mutes.set(self.chat, Some(self.topic_id), until);
+            _ => {
+                match self.change {
+                    Change::MuteUntil(until) => c.mutes.set(self.chat, Some(self.topic_id), until),
+                    Change::Reset => c.mutes.set(self.chat, Some(self.topic_id), None),
+                    _ => {}
+                }
+                if let Some(alerts) = self.change.preferences(c, self.chat, self.topic_id) {
+                    if let Some(sound) = &alerts.sound {
+                        ringtone_files::selected(c, sound);
+                    }
+                    mutes::record_alerts(c, self.chat, self.topic_id, alerts);
+                }
                 c.mark_dirty_slices(DirtySlices::MESSAGES);
             }
         }

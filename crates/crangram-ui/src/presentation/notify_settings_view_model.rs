@@ -80,6 +80,10 @@ impl NotifySettingsViewModel {
             .dispatch(ClientCommand::UpdateReactionsNotifySettings(config));
     }
 
+    pub(crate) fn on_install_ringtone(&self, id: i64) {
+        self.telegram.dispatch(ClientCommand::InstallRingtone(id));
+    }
+
     pub(crate) fn on_load_ringtones(&self) {
         self.telegram.dispatch(ClientCommand::LoadSavedRingtones);
     }

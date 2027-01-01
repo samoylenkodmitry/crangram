@@ -133,7 +133,7 @@ pub(crate) fn action_backdrop() -> Modifier {
 #[composable]
 pub(crate) fn QuickMenuItem(
     icon: IconKind,
-    label: &'static str,
+    label: impl Into<String> + Clone + 'static,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
 ) {
@@ -144,7 +144,7 @@ pub(crate) fn QuickMenuItem(
 #[composable]
 pub(crate) fn ActionChip(
     icon: IconKind,
-    label: &'static str,
+    label: impl Into<String> + Clone + 'static,
     fg: Color,
     on_click: impl Fn() + 'static,
 ) {
@@ -162,8 +162,9 @@ pub(crate) fn ActionChip(
             .padding_symmetric(10.0, 6.0),
         RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
+            let title: String = label.clone().into();
             Text(
-                label,
+                title,
                 Modifier::empty().weight(1.0),
                 text_style(15.0, FontWeight::MEDIUM, fg),
             );

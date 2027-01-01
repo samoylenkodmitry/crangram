@@ -390,6 +390,7 @@ pub(crate) fn record_completed_download(
         | DownloadTarget::CustomEmojiAsset { .. }
         | DownloadTarget::CloudPhoto { .. }
         | DownloadTarget::CloudDocumentThumb { .. } => MediaUsageKind::Photos,
+        DownloadTarget::Ringtone { .. } => MediaUsageKind::AudioVoice,
         DownloadTarget::CloudDocument { kind, .. } => match kind {
             CloudDocKind::Video | CloudDocKind::Motion { .. } => MediaUsageKind::Videos,
             CloudDocKind::Voice | CloudDocKind::Audio => MediaUsageKind::AudioVoice,
