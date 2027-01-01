@@ -13,6 +13,8 @@ pub(super) fn queue(status: OutboxStatus) -> AppSnapshot {
         chat: CHAT,
         topic_id: None,
         status,
+        uploads: Vec::new(),
+        upload_error: None,
         messages: vec![ScheduledMessage {
             id: ScheduledId(42),
             date: ScheduleDate::At(1_893_456_000),

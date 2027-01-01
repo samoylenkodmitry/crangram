@@ -81,7 +81,11 @@ pub(super) fn save(
             stage: document::Stage::Submitted,
             file_id,
             kind,
-            silent: request.silent,
+            delivery: if request.silent {
+                crate::SendDeliveryMode::Silent
+            } else {
+                crate::SendDeliveryMode::Normal
+            },
             digest,
         },
         original,
@@ -200,7 +204,10 @@ pub(in crate::client) fn pending_document(
     else {
         return Ok(None);
     };
-    let Some((_, _, size_bytes)) = downloads::media_message(c, chat, id)
+    let Some((_, _, size_bytes)) = pending
+        .schedule_row
+        .as_deref()
+        .or_else(|| downloads::media_message(c, chat, id))
         .and_then(|row| row.attachment.as_ref())
         .and_then(MessageAttachment::local_upload)
     else {
@@ -245,6 +252,6 @@ pub(super) fn rebuild(
     if request.send_as.is_some() {
         return Err("Select the original sender to retry this document.".into());
     }
-    request.silent = file.silent;
+    request.silent = file.delivery == crate::SendDeliveryMode::Silent;
     Ok(request)
 }

@@ -97,6 +97,97 @@ fn an_explicit_resume_skips_saved_parts_and_keeps_the_original_receipt_id() {
 }
 
 #[test]
+fn an_interrupted_schedule_stays_out_of_history_and_can_only_resume_for_a_future_delivery() {
+    use crangram_client::{ScheduleDate, ScheduledAction, SendDeliveryMode, schedule_now};
+    use crangram_tl::api::functions::messages::GetDialogs;
+
+    let initial = i32::try_from(schedule_now() + 3600).expect("future");
+    let changed = initial + 3600;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&calls);
+    let mut parts = 0;
+    let mut app = SignedIn::new(move |query| {
+        if GetDialogs::from_bytes(query).is_ok() {
+            return Reply::Result(crate::forwarding::dialogs_reply());
+        }
+        if let Ok(part) = SaveFilePart::from_bytes(query) {
+            parts += 1;
+            assert_eq!(part.file_part, if parts == 1 { 0 } else { 1 });
+            return if parts == 2 {
+                Reply::Disconnect
+            } else {
+                Reply::Result(true.to_bytes())
+            };
+        }
+        if let Ok(req) = SendMedia::from_bytes(query) {
+            assert_eq!(req.schedule_date, Some(changed));
+            assert_eq!(req.message, "Reading notes");
+            sent.fetch_add(1, Ordering::SeqCst);
+            return Reply::Disconnect;
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 3));
+    let mut command = send_document();
+    if let ClientCommand::SendAttachment { options, .. } = &mut command {
+        options.delivery = SendDeliveryMode::Scheduled(initial);
+    }
+    app.client.dispatch(command);
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    restart(&mut app);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 3));
+    let queue = |action| ClientCommand::Scheduled(CHAT, action);
+    app.client.dispatch(queue(ScheduledAction::Open));
+    app.client.tick();
+    let state = app.client.snapshot_ref();
+    let original = state.outbox.as_ref().expect("queue").uploads[0].clone();
+    assert_eq!(original.date, ScheduleDate::At(initial));
+    assert!(
+        !state
+            .active_messages
+            .iter()
+            .any(|row| row.id == original.random_id)
+    );
+    let resume = |at| {
+        queue(ScheduledAction::ResumeUpload {
+            original: original.clone(),
+            at: Some(at),
+        })
+    };
+    app.client
+        .dispatch(resume(i32::try_from(schedule_now() - 1).expect("expired")));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .outbox
+            .as_ref()
+            .expect("queue")
+            .upload_error
+            .is_some()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    app.client.dispatch(resume(changed));
+    app.client.dispatch(resume(changed));
+    assert!(app.tick_until(|c| matches!(c.snapshot_ref().connection, ConnectionStatus::Error(_))));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    restart(&mut app);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 3));
+    app.client.dispatch(queue(ScheduledAction::Open));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .outbox
+            .as_ref()
+            .expect("queue")
+            .uploads
+            .is_empty()
+    );
+    assert!(load_cached_message_media(CHAT, original.random_id).is_none());
+}
+
+#[test]
 fn dismissing_a_paused_upload_releases_the_bytes_without_publishing_it() {
     let mut app = SignedIn::new(|query| {
         assert!(SendMedia::from_bytes(query).is_err());

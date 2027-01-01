@@ -60,12 +60,19 @@ pub(in crate::client) fn load(c: &mut TelegramClient) {
                 Submission::RestoredDocument(file)
             }
         };
-        c.messages.entry(chat.stable_key()).or_default().push(row);
+        let schedule_row = if matches!(&submission, Submission::RestoredDocument(file) if file.delivery.schedule_date().is_some())
+        {
+            Some(Box::new(row))
+        } else {
+            c.messages.entry(chat.stable_key()).or_default().push(row);
+            None
+        };
         c.pending_random_ids.insert(
             random_id,
             PendingOutgoing {
                 chat,
                 topic_id: target.topic_id,
+                schedule_row,
                 state: OutgoingState::Submitted(Box::new(submission)),
             },
         );
@@ -137,6 +144,9 @@ fn forget_saved(session: &storage::SessionRecord, id: i64, pending: &PendingOutg
 pub(in crate::client) fn discard(c: &mut TelegramClient, id: i64) -> Option<PendingOutgoing> {
     let pending = c.pending_random_ids.remove(&id)?;
     forget_saved(&c.session, id, &pending);
+    if pending.schedule_row.is_some() {
+        storage::discard_upload(&mut c.cached_media_keys, pending.chat, id);
+    }
     Some(pending)
 }
 
@@ -147,6 +157,9 @@ pub(in crate::client) fn forget(
     c.pending_random_ids.retain(|&id, pending| {
         if deleted(id, pending) {
             forget_saved(&c.session, id, pending);
+            if pending.schedule_row.is_some() {
+                storage::discard_upload(&mut c.cached_media_keys, pending.chat, id);
+            }
             false
         } else {
             true

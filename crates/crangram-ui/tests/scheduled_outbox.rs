@@ -24,6 +24,30 @@ fn composer_opens_the_active_cloud_queue() {
 }
 
 #[test]
+fn a_local_upload_is_separate_from_a_server_message_with_the_same_number() {
+    let mut snap = queue(OutboxStatus::Ready);
+    let upload = crangram_client::ScheduledUpload {
+        random_id: 42,
+        topic_id: None,
+        file_name: "Slides.pdf".into(),
+        date: ScheduleDate::WhenOnline,
+        repeat: None,
+    };
+    Arc::make_mut(snap.outbox.as_mut().expect("queue"))
+        .uploads
+        .push(upload.clone());
+    let (mut robot, actions) = record(snap);
+    robot.find_by_text("Slides.pdf").assert_exists();
+    tap(&mut robot, "scheduled-upload-remove");
+    assert!(actions.borrow().is_empty());
+    tap(&mut robot, "scheduled-upload-confirm-remove");
+    assert_eq!(
+        actions.borrow().as_slice(),
+        [ScheduledAction::DiscardUpload(upload)]
+    );
+}
+
+#[test]
 fn secret_chats_do_not_offer_scheduling() {
     let mut secret = conversation();
     let chat = ChatId::Secret(5);

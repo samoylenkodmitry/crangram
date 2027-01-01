@@ -5,7 +5,9 @@ mod document;
 pub(super) use document::pending_document;
 mod parts;
 mod paused;
+mod scheduled_upload;
 pub(super) use paused::checkpoint;
+pub(super) use scheduled_upload::{interrupted_uploads, recover_upload};
 mod quote;
 pub(super) use quote::refresh_quotes;
 mod restore;
@@ -36,7 +38,7 @@ enum OutgoingState {
     Uploading {
         delivery: SendDeliveryMode,
         digest: Option<[u8; 32]>,
-        checkpoint: Option<quote::Checkpoint>,
+        checkpoint: Option<storage::outbox::document::Document>,
         original: Option<Box<storage::outbox::document::Original>>,
     },
     Submitted(Box<Submission>),
@@ -46,6 +48,8 @@ pub(super) struct PendingOutgoing {
     pub(super) chat: ChatId,
     pub(super) topic_id: Option<i32>,
     state: OutgoingState,
+    // A scheduled attachment never appears in the conversation timeline.
+    schedule_row: Option<Box<crate::ChatMessage>>,
 }
 
 impl PendingOutgoing {
@@ -75,6 +79,7 @@ impl PendingOutgoing {
         Self {
             chat: target.chat,
             topic_id: target.topic_id,
+            schedule_row: None,
             state: OutgoingState::Uploading {
                 delivery,
                 digest: cached.map(crangram_crypto::sha256),
@@ -82,6 +87,11 @@ impl PendingOutgoing {
                 original: None,
             },
         }
+    }
+
+    pub(super) fn with_schedule_row(mut self, row: crate::ChatMessage) -> Self {
+        self.schedule_row = Some(Box::new(row));
+        self
     }
 
     pub(super) fn remember_source(&mut self, name: &str, mime: &str, size: i64) {
@@ -130,6 +140,7 @@ impl PendingOutgoing {
         Self {
             chat: target.chat,
             topic_id: target.topic_id,
+            schedule_row: None,
             state: OutgoingState::Submitted(Box::new(Submission::Text(
                 request, preview, selection,
             ))),
@@ -178,7 +189,9 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
     request.clear_draft = false;
     request.silent = delivery == SendDeliveryMode::Silent;
     if delivery.schedule_date().is_some() {
-        c.pending_random_ids.remove(&random_id);
+        if !scheduled_upload::finish(c, chat, random_id, delivery, checkpoint) {
+            return;
+        }
         super::scheduled::send_attachment(c, DraftTarget { chat, topic_id }, request, delivery);
         return;
     }
@@ -313,6 +326,9 @@ pub(super) fn recover(
     else {
         return;
     };
+    if pending.schedule_row.is_some() {
+        return;
+    }
     let Some(request) = pending.retry() else {
         return;
     };
@@ -390,37 +406,19 @@ pub(super) fn recover(
         }
     };
     if let Submission::RestoredDocument(file) = request
-        && let storage::outbox::document::Stage::Uploading { acknowledged } = file.stage
+        && matches!(
+            file.stage,
+            storage::outbox::document::Stage::Uploading { .. }
+        )
     {
         let Some(bytes) = source else { return };
-        let position = crate::media::UploadPosition {
-            file_id: file.file_id,
-            acknowledged,
-        };
-        let restored = paused::resume(c, target, &rows[index], file, bytes, reply)
+        let result = paused::resume(c, target, &rows[index], file, bytes, reply)
             .map_err(str::to_owned)
-            .and_then(|spec| {
-                c.media
-                    .enqueue_upload_from(spec, Some(position))
-                    .map_err(|err| err.to_string())
-            });
-        if let Err(reason) = restored {
+            .and_then(|upload| upload.start(c, random_id));
+        if let Err(reason) = result {
             c.status_banner = Some(reason);
             c.mark_dirty_slices(DirtySlices::BANNER);
             return;
-        }
-        let state = OutgoingState::Uploading {
-            delivery: if file.silent {
-                SendDeliveryMode::Silent
-            } else {
-                SendDeliveryMode::Normal
-            },
-            digest: Some(file.digest),
-            checkpoint: Some(quote::Checkpoint { quote: file.quote }),
-            original: None,
-        };
-        if let Some(pending) = c.pending_random_ids.get_mut(&random_id) {
-            pending.state = state;
         }
         if let Some(rows) = c.messages.get_mut(&key) {
             rows[index].delivery = DeliveryState::Pending;

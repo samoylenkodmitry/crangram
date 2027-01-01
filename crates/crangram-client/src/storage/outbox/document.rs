@@ -8,7 +8,7 @@ use super::{
     SessionRecord, SliceReader, header, prefix, remove_and_flush, write_and_flush, write_string,
 };
 use crate::{
-    AttachmentKind, ChatMessage, MessageAttachment,
+    AttachmentKind, ChatMessage, MessageAttachment, ScheduleDate, ScheduleRepeat, SendDeliveryMode,
     storage::{media_blob_key, message_media_cache_key},
 };
 
@@ -39,12 +39,13 @@ pub(crate) fn metadata<'a>(
 
 pub(crate) use crate::media::UploadKind as Kind;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Document {
     pub(crate) quote: Option<super::QuoteAnchor>,
     pub(crate) stage: Stage,
     pub(crate) file_id: i64,
     pub(crate) kind: Kind,
-    pub(crate) silent: bool,
+    pub(crate) delivery: SendDeliveryMode,
     pub(crate) digest: [u8; 32],
 }
 
@@ -91,7 +92,14 @@ pub(crate) fn save(
     let mut bytes = header(target, row)?;
     // Values 0 and 1 are the original submitted records. A truncated
     // partial upload must never be mistaken for a ready file.
-    let mut flags = u8::from(file.silent);
+    let schedule = file.delivery.schedule_date();
+    let mut flags = u8::from(file.delivery == SendDeliveryMode::Silent);
+    if schedule.is_some() {
+        if matches!(file.stage, Stage::Submitted) {
+            return Err(ClientError::InvalidState("invalid schedule checkpoint"));
+        }
+        flags |= HAS_SCHEDULE;
+    }
     if file.quote.is_some() {
         flags |= HAS_QUOTE;
     }
@@ -101,6 +109,15 @@ pub(crate) fn save(
             bytes.push(2 | flags);
             bytes.extend_from_slice(&acknowledged.to_le_bytes());
         }
+    }
+    if let Some(date) = schedule {
+        bytes.extend_from_slice(&date.wire_date().to_le_bytes());
+        super::write_opt_i64(
+            &mut bytes,
+            file.delivery
+                .repeat()
+                .map(|period| i64::from(period.seconds())),
+        );
     }
     if let Some(quote) = file.quote {
         quote.write(&mut bytes, row.reply_to_id)?;
@@ -128,6 +145,29 @@ pub(crate) fn save(
 
 // Old readers reject these flags instead of sending a plain reply.
 const HAS_QUOTE: u8 = 4;
+const HAS_SCHEDULE: u8 = 8;
+
+fn read_schedule(input: &mut SliceReader<'_>) -> Result<SendDeliveryMode, ClientError> {
+    let invalid = || ClientError::InvalidState("invalid upload schedule");
+    let at = input.i32()?;
+    let repeat = input
+        .opt_i64()?
+        .map(|secs| {
+            i32::try_from(secs)
+                .ok()
+                .and_then(ScheduleRepeat::from_seconds)
+                .ok_or_else(invalid)
+        })
+        .transpose()?;
+    if at == ScheduleDate::WhenOnline.wire_date() && repeat.is_none() {
+        return Ok(SendDeliveryMode::WhenOnline);
+    }
+    if !(1..ScheduleDate::WhenOnline.wire_date()).contains(&at) {
+        return Err(invalid());
+    }
+    Ok(SendDeliveryMode::scheduled(at, repeat))
+}
+
 const VIDEO: u8 = 2;
 const PHOTO: u8 = 3;
 
@@ -142,12 +182,22 @@ pub(super) fn decode(
 ) -> Result<(RichText, Content), ClientError> {
     let flags = input.u8()?;
     let silent = flags & 1 != 0;
-    let stage = match flags & !HAS_QUOTE {
+    let stage = match flags & !(HAS_QUOTE | HAS_SCHEDULE) {
         0 | 1 => Stage::Submitted,
         2 | 3 => Stage::Uploading {
             acknowledged: input.i32()?,
         },
         _ => return Err(ClientError::InvalidState("invalid document upload flags")),
+    };
+    let delivery = if flags & HAS_SCHEDULE != 0 {
+        if silent || matches!(stage, Stage::Submitted) {
+            return Err(ClientError::InvalidState("invalid scheduled upload"));
+        }
+        read_schedule(input)?
+    } else if silent {
+        SendDeliveryMode::Silent
+    } else {
+        SendDeliveryMode::Normal
     };
     let quote = if flags & HAS_QUOTE != 0 {
         let tag = input.u8()?;
@@ -210,7 +260,7 @@ pub(super) fn decode(
                 stage,
                 file_id,
                 kind,
-                silent,
+                delivery,
                 digest,
             },
             attachment,

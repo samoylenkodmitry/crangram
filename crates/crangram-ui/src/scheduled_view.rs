@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crangram_client::{
     OutboxStatus, ScheduleDate, ScheduleRepeat, ScheduledField, ScheduledMessage, ScheduledOutbox,
-    ScheduledRecovery, TopicHistory, client::DraftTarget,
+    ScheduledRecovery, ScheduledUpload, TopicHistory, client::DraftTarget,
 };
 use cranpose::{
     prelude::{
@@ -75,7 +75,28 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                 .collectAsStateWithLifecycle()
                 .get()
                 .filter(|s| view.messages.contains(s.message()));
-            if let Some(Selection::Repeat(row)) = &selection {
+            let retiming = vm
+                .get()
+                .retiming()
+                .collectAsStateWithLifecycle()
+                .get()
+                .filter(|row| view.uploads.contains(row));
+            if let Some(upload) = retiming {
+                let initial = match upload.date {
+                    ScheduleDate::At(at) if i64::from(at) > crangram_client::schedule_now() => {
+                        Some(at)
+                    }
+                    _ => None,
+                };
+                key(upload.random_id, || {
+                    SchedulePicker(
+                        initial,
+                        palette,
+                        move || vm.get().on_retime_upload(None),
+                        move |at| vm.get().on_pick_upload_time(at),
+                    );
+                });
+            } else if let Some(Selection::Repeat(row)) = &selection {
                 let premium = vm
                     .get()
                     .account()
@@ -206,14 +227,16 @@ fn Queue(
                 OutboxStatus::Updating(_) => {
                     Some(("Waiting for Telegram…", palette.text_secondary))
                 }
-                OutboxStatus::Ready if view.messages.is_empty() => Some((
-                    if reminders {
-                        "No reminders"
-                    } else {
-                        "No scheduled messages"
-                    },
-                    palette.text_secondary,
-                )),
+                OutboxStatus::Ready if view.messages.is_empty() && view.uploads.is_empty() => {
+                    Some((
+                        if reminders {
+                            "No reminders"
+                        } else {
+                            "No scheduled messages"
+                        },
+                        palette.text_secondary,
+                    ))
+                }
                 OutboxStatus::Ready => None,
             };
             if let Some((line, color)) = status {
@@ -221,6 +244,13 @@ fn Queue(
                     line.to_owned(),
                     Modifier::empty().test_tag("scheduled-status"),
                     text_style(14.0, FontWeight::MEDIUM, color),
+                );
+            }
+            if let Some(message) = &view.upload_error {
+                Text(
+                    message.clone(),
+                    Modifier::empty().test_tag("scheduled-upload-error"),
+                    text_style(14.0, FontWeight::MEDIUM, palette.danger_red),
                 );
             }
             let rows = Arc::clone(&view);
@@ -240,6 +270,21 @@ fn Queue(
                         list,
                         LazyColumnSpec::new(),
                         move |scope| {
+                            if !items.uploads.is_empty() {
+                                let uploads = Arc::clone(&items);
+                                let upload_keys = Arc::clone(&keys);
+                                scope.items(
+                                    LazyItems::new(uploads.uploads.len())
+                                        .key(move |idx| {
+                                            (upload_keys.uploads[idx].random_id as u64)
+                                                | (1_u64 << 63)
+                                        })
+                                        .content_type(|_| 1),
+                                    move |idx| {
+                                        InterruptedUpload(uploads.uploads[idx].clone(), palette, vm)
+                                    },
+                                );
+                            }
                             let keys = Arc::clone(&keys);
                             let items = Arc::clone(&items);
                             let choice = choice.clone();
@@ -271,6 +316,92 @@ fn Queue(
                         palette,
                         Modifier::empty().align(Alignment::CENTER_END),
                     );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn InterruptedUpload(row: ScheduledUpload, palette: CrangramPalette, vm: Handle<OutboxViewModel>) {
+    let remove = rememberMutableStateOf(|| false);
+    let date = schedule_label(row.date, row.repeat.map(ScheduleRepeat::seconds));
+    Column(
+        crate::glass::row(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(0.0, 4.0),
+            12.0,
+            palette.surface,
+        )
+        .padding(12.0)
+        .test_tag("scheduled-upload"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                "Upload paused · Not scheduled",
+                Modifier::empty(),
+                text_style(14.0, FontWeight::SEMI_BOLD, palette.accent_text),
+            );
+            TextWithOptions(
+                row.file_name.clone(),
+                Modifier::empty().fill_max_width(),
+                text_style(15.0, FontWeight::NORMAL, palette.text_primary),
+                single_line_options(),
+            );
+            Text(
+                date.clone(),
+                Modifier::empty(),
+                text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+            let upload = row.clone();
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(6.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    if remove.get() {
+                        PillButton(
+                            "Cancel".into(),
+                            palette.sidebar_bg,
+                            palette.text_primary,
+                            Modifier::empty(),
+                            move || remove.set(false),
+                        );
+                        let original = upload.clone();
+                        PillButton(
+                            "Discard upload".into(),
+                            palette.danger_soft,
+                            palette.danger_red,
+                            Modifier::empty().test_tag("scheduled-upload-confirm-remove"),
+                            move || vm.get().on_discard_upload(original.clone()),
+                        );
+                    } else {
+                        let original = upload.clone();
+                        PillButton(
+                            "Resume upload".into(),
+                            palette.accent_soft,
+                            palette.accent_text,
+                            Modifier::empty().test_tag("scheduled-upload-resume"),
+                            move || vm.get().on_resume_upload(original.clone()),
+                        );
+                        let original = upload.clone();
+                        PillButton(
+                            "Change time".into(),
+                            palette.sidebar_bg,
+                            palette.text_primary,
+                            Modifier::empty().test_tag("scheduled-upload-change"),
+                            move || vm.get().on_retime_upload(Some(original.clone())),
+                        );
+                        PillButton(
+                            "Remove".into(),
+                            palette.danger_soft,
+                            palette.danger_red,
+                            Modifier::empty().test_tag("scheduled-upload-remove"),
+                            move || remove.set(true),
+                        );
+                    }
                 },
             );
         },
