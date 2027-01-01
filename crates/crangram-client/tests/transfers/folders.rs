@@ -357,6 +357,56 @@ fn saving_regular_and_shared_folders_keeps_their_server_appearance() {
 }
 
 #[test]
+fn all_chats_keeps_its_server_position_across_a_recount_and_a_rejected_move() {
+    let mut decline = true;
+    let mut app = SignedIn::new(move |data| {
+        if functions::messages::GetDialogs::from_bytes(data).is_ok() {
+            return super::support::user::account(true);
+        }
+        if functions::messages::GetDialogFilters::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::messages::DialogFilters {
+                    tags_enabled: false,
+                    filters: vec![
+                        dialog_filter_tl(2, "Work", true, vec![]),
+                        enums::DialogFilter::Default(types::DialogFilterDefault),
+                    ],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::UpdateDialogFiltersOrder::from_bytes(data) {
+            assert_eq!(
+                req.order,
+                vec![0, 2],
+                "the local Archive must stay out of the request"
+            );
+            return Reply::Result((!std::mem::take(&mut decline)).to_bytes());
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        snap.folders.iter().map(|tab| tab.id).eq([2, 0])
+            && snap.profile.as_ref().is_some_and(|p| p.premium)
+    }));
+    assert_eq!(app.client.snapshot_ref().active_folder_id, 2);
+    app.client.dispatch(ClientCommand::SelectFolder(2));
+    for rejected in [true, false] {
+        app.client
+            .dispatch(ClientCommand::ReorderFolders(vec![0, 1, 2, 0]));
+        let expected = if rejected { [2, 0] } else { [0, 2] };
+        assert!(app.tick_until(|c| {
+            let snap = c.snapshot_ref();
+            !snap.folder_editor.busy
+                && snap.folder_editor.error.is_some() == rejected
+                && snap.folders.iter().map(|tab| tab.id).eq(expected)
+        }));
+        assert_eq!(app.client.snapshot_ref().active_folder_id, 2);
+    }
+}
+
+#[test]
 fn folder_tag_edits_require_premium_and_server_confirmation() {
     use crangram_client::FolderTagColor;
     use functions::messages::{

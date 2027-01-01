@@ -2471,7 +2471,7 @@ pub struct AppSnapshot {
     pub shared_folders: crate::SharedFoldersState,
     /// Active folder ID.
     pub active_folder_id: i32,
-    /// Persisted default folder selected automatically at launch (`None` = All Chats, `L232`).
+    /// Local launch override. None follows Telegram’s first folder and Some(0) selects All Chats.
     pub default_folder_id: Option<i32>,
     /// Selected forum topic navigation layout (`L775`).
     pub forum_topic_layout: ForumTopicLayout,
@@ -5960,7 +5960,7 @@ pub enum ClientCommand {
         /// Raw wire payload bytes.
         data: Vec<u8>,
     },
-    /// Sets or clears the persisted default chat folder restored on app launch (`L232`).
+    /// Sets the local launch tab or clears the override to follow Telegram’s order.
     SetDefaultLaunchFolder(Option<i32>),
     /// Switches the forum topic navigation layout (`L775`).
     SetForumTopicLayout(ForumTopicLayout),

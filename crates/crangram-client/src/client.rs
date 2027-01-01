@@ -2457,7 +2457,7 @@ impl TelegramClient {
                 self.mark_dirty_slices(DirtySlices::DIALOGS);
             }
             ClientCommand::SetDefaultLaunchFolder(folder_id) => {
-                let normalized = folder_id.filter(|&id| id > 0);
+                let normalized = folder_id.filter(|&id| id >= 0);
                 self.default_folder_id = normalized;
                 if let Err(err) = crate::storage::save_default_launch_folder_for_session(
                     &self.session,
@@ -2474,7 +2474,7 @@ impl TelegramClient {
                             .map_or_else(|| format!("Folder #{id}"), |tab| tab.title.clone());
                         format!("Default folder at launch set to {name}")
                     }
-                    None => "Default folder at launch reset to All Chats".to_owned(),
+                    None => "Launch folder follows Telegram’s order".to_owned(),
                 });
                 self.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));
             }

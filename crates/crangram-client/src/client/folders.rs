@@ -158,12 +158,14 @@ pub(crate) fn handle_delete_folder(c: &mut TelegramClient, id: i32) {
 }
 
 pub(crate) fn handle_reorder_folders(c: &mut TelegramClient, requested: Vec<i32>) {
-    let mut order = Vec::with_capacity(requested.len());
+    if c.folder_editor.busy {
+        return;
+    }
+    let premium = c.is_premium();
+    let mut order = Vec::with_capacity(c.dialog_filters.len() + 1);
     for id in requested {
-        if id >= MIN_CUSTOM_FOLDER_ID
-            && c.dialog_filters.iter().any(|f| f.id() == id)
-            && !order.contains(&id)
-        {
+        let custom = id >= MIN_CUSTOM_FOLDER_ID && c.dialog_filters.iter().any(|f| f.id() == id);
+        if (custom || (premium && id == 0)) && !order.contains(&id) {
             order.push(id);
         }
     }
@@ -172,6 +174,9 @@ pub(crate) fn handle_reorder_folders(c: &mut TelegramClient, requested: Vec<i32>
         if id >= MIN_CUSTOM_FOLDER_ID && !order.contains(&id) {
             order.push(id);
         }
+    }
+    if premium && !order.contains(&0) {
+        order.insert(c.folder_editor.all_chats_position.min(order.len()), 0);
     }
     if order.len() < 2 {
         return;
@@ -275,6 +280,16 @@ pub(crate) fn on_update_dialog_filter(
 }
 
 pub(crate) fn on_update_dialog_filter_order(c: &mut TelegramClient, order: &[i32]) {
+    // A server push can overtake the acknowledgement of a local drag.
+    let mut superseded = false;
+    c.pending_rpcs.retain(|_, rpc| {
+        let pending = matches!(rpc, PendingRpc::UpdateDialogFiltersOrder { .. });
+        superseded |= pending;
+        !pending
+    });
+    if superseded {
+        c.folder_editor.busy = false;
+    }
     apply_order(c, order);
     sync::recompute_folder_unreads(c);
     c.mark_dirty_slices(DirtySlices::DIALOGS);
@@ -298,6 +313,10 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.folders.clear();
+    c.default_folder_id = None;
+    c.active_folder_id = 0;
+    c.folder_manually_selected = false;
     c.folder_editor = crate::FolderEditorState::default();
     c.folder_peer_cache.clear();
 }
@@ -366,7 +385,12 @@ fn upsert_dialog_filter(c: &mut TelegramClient, rule: crate::updates::DialogFilt
 }
 
 fn remove_dialog_filter(c: &mut TelegramClient, id: i32) {
-    c.dialog_filters.retain(|f| f.id() != id);
+    if let Some(index) = c.dialog_filters.iter().position(|f| f.id() == id) {
+        if index < c.folder_editor.all_chats_position {
+            c.folder_editor.all_chats_position -= 1;
+        }
+        c.dialog_filters.remove(index);
+    }
     if c.active_folder_id == id {
         c.active_folder_id = 0;
     }
@@ -378,32 +402,16 @@ fn remove_dialog_filter(c: &mut TelegramClient, id: i32) {
 
 fn apply_order(c: &mut TelegramClient, order: &[i32]) {
     let mut ordered = Vec::with_capacity(c.dialog_filters.len());
+    c.folder_editor.all_chats_position = 0;
     for &id in order {
-        if let Some(pos) = c.dialog_filters.iter().position(|f| f.id() == id) {
+        if id == 0 {
+            c.folder_editor.all_chats_position = ordered.len();
+        } else if let Some(pos) = c.dialog_filters.iter().position(|f| f.id() == id) {
             ordered.push(c.dialog_filters.remove(pos));
         }
     }
     ordered.append(&mut c.dialog_filters);
     c.dialog_filters = ordered;
-    rebuild_folder_tabs(c);
-}
-
-fn rebuild_folder_tabs(c: &mut TelegramClient) {
-    let mut tabs = vec![crate::FolderTab {
-        id: 0,
-        title: "All Chats".to_owned(),
-        unread_count: 0,
-    }];
-    for rule in &c.dialog_filters {
-        if rule.id() != 0 {
-            tabs.push(crate::FolderTab {
-                id: rule.id(),
-                title: rule.tab_title(),
-                unread_count: 0,
-            });
-        }
-    }
-    c.folders = tabs;
 }
 
 fn set_error(c: &mut TelegramClient, message: impl Into<String>) {

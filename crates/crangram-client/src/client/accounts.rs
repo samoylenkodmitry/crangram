@@ -370,6 +370,13 @@ pub(crate) fn handle_sign_out_account(c: &mut TelegramClient, target: AccountKey
 }
 
 pub(crate) fn reload_account_stores(c: &mut TelegramClient) {
+    c.default_folder_id = crate::storage::load_default_launch_folder_for_session(&c.session)
+        .unwrap_or_else(|err| {
+            log::warn!("failed to load launch folder for account: {err}");
+            None
+        });
+    c.active_folder_id = c.default_folder_id.unwrap_or_default();
+    c.folder_manually_selected = false;
     super::outgoing::restore(c);
     c.secret_chats = load_secrets_for_session(&c.session).unwrap_or_else(|err| {
         log::warn!("failed to load secret chats for account: {err}");

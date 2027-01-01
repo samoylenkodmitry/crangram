@@ -271,6 +271,18 @@ fn folder_editor_saves_explicit_color_only_on_eligible_accounts() {
                 ClientCommand::SetFolderTags(crangram_client::FolderTagVisibility::Show)
             )));
         }
+        if premium {
+            scroll_to(&mut robot, "folder-down-0", 640.);
+            assert!(!robot.find_by_tag("folder-delete-0").exists());
+            assert!(!robot.find_by_tag("folder-edit-0").exists());
+            assert!(robot.find_by_tag("folder-down-0").click());
+            robot.wait_for_motion();
+            assert!(commands.borrow().iter().any(|cmd| matches!(
+                cmd, ClientCommand::ReorderFolders(order) if order.as_slice() == [2, 0, 3, 4]
+            )));
+        } else {
+            assert!(!robot.find_by_tag("folder-down-0").exists());
+        }
         scroll_to(&mut robot, "folder-edit-2", 640.);
         assert!(robot.find_by_tag("folder-edit-2").click());
         robot.wait_for_motion();
