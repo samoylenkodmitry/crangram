@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use coroflow::{MainScope, StateFlow};
-use crangram_client::model::{AccountProfile, ChatId, ClientCommand};
+use crangram_client::model::{AccountProfile, ClientCommand};
 
 use super::{AppEvent, AppMessages, NewChatStart};
 use crate::data::TelegramRepository;
@@ -34,10 +34,8 @@ impl MainMenuViewModel {
     }
 
     pub(crate) fn on_open_saved_messages(&self) {
-        if let Some(profile) = self.telegram.profile().value() {
-            self.telegram
-                .dispatch(ClientCommand::OpenChat(Some(ChatId::User(profile.user_id))));
-        }
+        self.messages
+            .open_settings(&self.telegram, crangram_client::SettingsLink::SavedMessages);
     }
 
     pub(crate) fn on_open_contacts(&self) {
@@ -55,6 +53,7 @@ impl MainMenuViewModel {
     }
 
     pub(crate) fn on_open_settings(&self) {
-        self.messages.send(AppEvent::OpenSettings);
+        self.messages
+            .send(AppEvent::OpenSettings(Default::default()));
     }
 }

@@ -55,11 +55,12 @@ pub(crate) fn IncomingLinkSlot(
             let Some(link) = vm.get().pending().collectAsStateWithLifecycle().get() else {
                 return;
             };
-            let ready = vm
-                .get()
-                .connection()
-                .collectAsStateWithLifecycle()
-                .read(|s| s.can_submit_message());
+            let ready = !link.target.requires_connection
+                || vm
+                    .get()
+                    .connection()
+                    .collectAsStateWithLifecycle()
+                    .read(|s| s.can_submit_message());
             let name = profile.read(|p| {
                 p.as_ref()
                     .map(|p| {
@@ -116,9 +117,7 @@ pub(crate) fn IncomingLinkSlot(
                                 .fill_max_width()
                                 .test_tag("opened-link-confirm"),
                             move || {
-                                if vm.get().on_confirm(&shown, &messages.get()) {
-                                    on_navigate();
-                                }
+                                vm.get().on_confirm(&shown, &messages.get(), on_navigate);
                             },
                         );
                         PillButton(

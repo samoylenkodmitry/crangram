@@ -291,7 +291,11 @@ fn AuthorizedShell(
         CallViewModel::new(scope, services.get().telegram.clone(), initial_call)
     });
 
-    let show_settings = rememberMutableStateOf(|| initial_overlays.show_settings);
+    let show_settings = rememberMutableStateOf(|| {
+        initial_overlays
+            .show_settings
+            .then_some(crangram_client::SettingsLink::Overview)
+    });
     let keyboard_nav = rememberMutableStateOf(crate::keyboard_nav::KeyboardNavState::default);
     crate::watch_companion_effects::WatchCompanionEffects(services);
     let show_new_chat = rememberMutableStateOf(|| None::<crate::presentation::NewChatStart>);
@@ -627,7 +631,7 @@ fn AuthorizedShell(
                     )),
             );
         }
-        AppEvent::OpenSettings => show_settings.set(true),
+        AppEvent::OpenSettings(page) => show_settings.set(Some(page)),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),
         AppEvent::CloseActiveChat => {
@@ -761,8 +765,8 @@ fn AuthorizedShell(
             crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
-        if show_settings.get_non_reactive() {
-            show_settings.set(false);
+        if show_settings.get_non_reactive().is_some() {
+            show_settings.set(None);
             crate::keyboard_nav::restore_focus_after_dismiss(keyboard_nav);
             return true;
         }
@@ -890,7 +894,7 @@ fn AuthorizedShell(
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);
-            DeepLinkSlot(services, colors);
+            DeepLinkSlot(services, messages, colors);
             InstantViewSlot(services, messages, colors);
             crate::passport_dialog::PassportSlot(services, colors);
             crate::mini_apps_ui::MiniAppsSlot(services, messages, colors);
@@ -930,7 +934,7 @@ fn AuthorizedShell(
                 call_vm,
                 colors,
                 move || {
-                    show_settings.set(false);
+                    show_settings.set(None);
                     show_new_chat.set(None);
                     show_secret_sheet.set(false);
                     pending_search.set(None);
@@ -938,19 +942,22 @@ fn AuthorizedShell(
                 },
             );
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
-            if show_settings.get() {
-                ViewModelStoreOwner(move || {
-                    SettingsDialog(
-                        services,
-                        messages,
-                        glass_vm,
-                        colors,
-                        Callback::new(move || show_settings.set(false)),
-                        Callback::new(move || {
-                            show_settings.set(false);
-                            glass_vm.get().on_show(GlassPanel::Open);
-                        }),
-                    );
+            if let Some(start) = show_settings.get() {
+                key(start, move || {
+                    ViewModelStoreOwner(move || {
+                        SettingsDialog(
+                            services,
+                            messages,
+                            glass_vm,
+                            colors,
+                            start,
+                            Callback::new(move || show_settings.set(None)),
+                            Callback::new(move || {
+                                show_settings.set(None);
+                                glass_vm.get().on_show(GlassPanel::Open);
+                            }),
+                        );
+                    });
                 });
             }
             if let Some(start) = show_new_chat.get() {

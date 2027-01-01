@@ -89,6 +89,26 @@ enum SubPage {
     Watch,
 }
 
+impl SubPage {
+    fn initial(link: crangram_client::SettingsLink) -> Option<Self> {
+        use crangram_client::SettingsLink as Link;
+        Some(match link {
+            Link::Language => Self::AppLanguage,
+            Link::Appearance => Self::Appearance,
+            Link::Calls => Self::Calls,
+            Link::Usage => Self::DataUsage,
+            Link::Translation => Self::Translation,
+            Link::Proxy => Self::Proxy,
+            Link::Password => Self::TwoStep,
+            Link::Passkeys => Self::Passkeys,
+            Link::Profile => Self::ExtendedProfile,
+            Link::ProfileMedia => Self::ProfileMedia,
+            Link::Accounts => Self::Accounts,
+            _ => return None,
+        })
+    }
+}
+
 /// What the parts of Settings share.
 #[derive(Clone, Copy, PartialEq)]
 struct SettingsContext {
@@ -112,13 +132,16 @@ pub(crate) fn SettingsDialog(
     messages: Handle<AppMessages>,
     glass_vm: Handle<GlassViewModel>,
     palette: CrangramPalette,
+    start: crangram_client::SettingsLink,
     on_dismiss: Callback,
     on_tune_glass: Callback,
 ) {
     let vm = viewModel((), move |scope| {
-        SettingsViewModel::new(scope, services.get().as_ref())
+        let vm = SettingsViewModel::new(scope, services.get().as_ref());
+        vm.on_open_link(start);
+        vm
     });
-    let page = rememberMutableStateOf(|| None::<SubPage>);
+    let page = rememberMutableStateOf(move || SubPage::initial(start));
     let ctx = SettingsContext {
         services,
         messages,
@@ -130,6 +153,20 @@ pub(crate) fn SettingsDialog(
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     match vm.get().page().collectAsStateWithLifecycle().get() {
+        crate::presentation::SettingsPage::Section(section) => {
+            if let Some(open) = page.get() {
+                return SubPageDialog(open, ctx, on_dismiss);
+            }
+            return AccountPage(
+                section.title(),
+                "settings-section-back",
+                vm,
+                palette,
+                move || {
+                    overview::LinkedSection(ctx, section);
+                },
+            );
+        }
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
             let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
@@ -707,8 +744,8 @@ fn ActiveSessionsSection(
     loading: bool,
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
+    expanded: MutableState<bool>,
 ) {
-    let expanded = rememberMutableStateOf(|| false);
     let confirm_others = rememberMutableStateOf(|| false);
     let is_open = expanded.get();
     let selected = rememberMutableStateOf(|| None::<i64>);

@@ -7,6 +7,7 @@ pub(crate) struct SearchLink {
     pub(crate) title: &'static str,
     pub(crate) detail: String,
     pub(crate) can_open: bool,
+    pub(crate) requires_connection: bool,
 }
 
 impl SearchLink {
@@ -20,9 +21,12 @@ impl SearchLink {
                 title: "Cannot open link",
                 detail: "Check the Telegram link or enter a chat name.".into(),
                 can_open: false,
+                requires_connection: false,
             });
         };
+        let requires_connection = !matches!(&target, TelegramDeepLink::Settings(_));
         let (title, detail) = match target {
+            TelegramDeepLink::Settings(page) => ("Open settings", page.title().to_owned()),
             TelegramDeepLink::Username {
                 username,
                 message_id: None,
@@ -130,6 +134,7 @@ impl SearchLink {
             title,
             detail,
             can_open: true,
+            requires_connection,
         })
     }
 }

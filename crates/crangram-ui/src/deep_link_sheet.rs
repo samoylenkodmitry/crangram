@@ -21,13 +21,17 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    presentation::DeepLinkViewModel,
+    presentation::{AppMessages, DeepLinkViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{CrangramVerticalScrollbar, PillButton, PillButtonEnabled, glass_modal_modifier},
 };
 
 #[composable]
-pub(crate) fn DeepLinkSlot(services: Handle<AppServices>, palette: CrangramPalette) {
+pub(crate) fn DeepLinkSlot(
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    palette: CrangramPalette,
+) {
     let state = services
         .get()
         .telegram
@@ -38,12 +42,16 @@ pub(crate) fn DeepLinkSlot(services: Handle<AppServices>, palette: CrangramPalet
         return;
     }
     ViewModelStoreOwner(move || {
-        DeepLinkDialog(services, palette);
+        DeepLinkDialog(services, messages, palette);
     });
 }
 
 #[composable]
-fn DeepLinkDialog(services: Handle<AppServices>, palette: CrangramPalette) {
+fn DeepLinkDialog(
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    palette: CrangramPalette,
+) {
     let vm = viewModel((), move |scope| {
         DeepLinkViewModel::new(scope, services.get().as_ref())
     });
@@ -127,7 +135,14 @@ fn DeepLinkDialog(services: Handle<AppServices>, palette: CrangramPalette) {
                             }
 
                             if let Some(preview) = st_col.preview.clone() {
-                                PreviewContent(preview, st_col.busy, dlgs_col.clone(), palette, vm);
+                                PreviewContent(
+                                    preview,
+                                    st_col.busy,
+                                    dlgs_col.clone(),
+                                    palette,
+                                    vm,
+                                    messages,
+                                );
                             }
                         },
                     );
@@ -144,6 +159,7 @@ fn DeepLinkDialog(services: Handle<AppServices>, palette: CrangramPalette) {
 
 fn header_title(state: &DeepLinkPreviewState) -> &'static str {
     match state.preview.as_ref() {
+        Some(DeepLinkPreview::Settings(_)) => "Open settings",
         Some(DeepLinkPreview::PrivateInvite { .. }) => "Invitation Preview",
         Some(DeepLinkPreview::BotStart { .. }) => "Start Bot",
         Some(DeepLinkPreview::BusinessChat { .. }) => "Business chat",
@@ -254,8 +270,20 @@ fn PreviewContent(
     dialogs: crate::data::DialogsSlice,
     palette: CrangramPalette,
     vm: Handle<DeepLinkViewModel>,
+    messages: Handle<AppMessages>,
 ) {
     match preview {
+        DeepLinkPreview::Settings(page) => {
+            PillButton(
+                page.title().to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("link-open-settings"),
+                move || vm.get().on_open_settings(page, &messages.get()),
+            );
+        }
         DeepLinkPreview::PrivateInvite {
             hash,
             title,

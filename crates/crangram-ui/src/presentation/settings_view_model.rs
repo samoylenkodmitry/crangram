@@ -149,6 +149,25 @@ impl SettingsViewModel {
         });
     }
 
+    pub(crate) fn on_open_link(&self, page: crangram_client::SettingsLink) {
+        use crangram_client::SettingsLink as Link;
+        match page {
+            Link::Section(section) => {
+                self.page.set(super::SettingsPage::Section(section));
+                if section == crangram_client::SettingsSection::Devices {
+                    self.on_load_sessions();
+                }
+            }
+            Link::Storage => self.on_open_storage(),
+            Link::Folders => self.on_open_folders(),
+            Link::Blocked => self.on_open_blocked(),
+            Link::Privacy => self.on_open_privacy(),
+            Link::Websites => self.on_open_websites(),
+            Link::Stars => self.on_open_stars_history(),
+            _ => {}
+        }
+    }
+
     pub(crate) fn on_open_saved_messages(&self, user_id: i64) {
         self.telegram
             .dispatch(ClientCommand::OpenChat(Some(ChatId::User(user_id))));

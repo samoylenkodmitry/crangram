@@ -54,23 +54,28 @@ impl IncomingLinkViewModel {
         self.pending.set(None);
     }
 
-    pub(crate) fn on_confirm(&self, shown: &Arc<IncomingLink>, messages: &AppMessages) -> bool {
+    pub(crate) fn on_confirm(
+        &self,
+        shown: &Arc<IncomingLink>,
+        messages: &AppMessages,
+        on_navigate: impl FnOnce(),
+    ) {
         // A newer intent may arrive between drawing the button and dispatching the tap.
         if !self
             .pending
             .value()
             .is_some_and(|current| Arc::ptr_eq(&current, shown))
-            || !self.connection().value().can_submit_message()
+            || (shown.target.requires_connection && !self.connection().value().can_submit_message())
         {
-            return false;
+            return;
         }
         self.on_cancel();
         if !self.telegram.profile().value().is_some_and(|profile| {
             profile.user_id == self.user_id && profile.environment == self.environment
         }) {
-            return false;
+            return;
         }
+        on_navigate();
         messages.open_link(&self.telegram, shown.url.clone());
-        true
     }
 }
