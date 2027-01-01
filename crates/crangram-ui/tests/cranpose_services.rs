@@ -1602,6 +1602,44 @@ fn composer_requests_the_microphone_before_recording_and_requires_a_new_tap_afte
 }
 
 #[test]
+fn dismissing_the_microphone_prompt_keeps_retry_and_settings_separate() {
+    use cranpose_services::MicrophonePermission;
+    with_voice_search(|robot, time, backend, requests| {
+        let mic = microphone_prompt(robot);
+        start_voice_search_from_keyboard(robot, time);
+        mic.answer(MicrophonePermission::NotAsked);
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("Voice search cancelled").assert_exists();
+        robot
+            .find_by_tag("search-microphone-settings")
+            .assert_exists();
+        assert_eq!(mic.settings.load(Ordering::Acquire), 0);
+
+        // The next activation retries the prompt without launching Settings.
+        activate_speech_action(robot, "Voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(mic.requests.load(Ordering::Acquire), 2);
+        assert!(!robot.find_by_tag("search-microphone-settings").exists());
+        mic.answer(MicrophonePermission::NotAsked);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("search-microphone-settings").click());
+        robot.wait_for_motion();
+        assert_eq!(mic.settings.load(Ordering::Acquire), 1);
+        mic.answer(MicrophonePermission::Granted);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(requests.borrow().iter().all(String::is_empty));
+        assert!(backend.starts.lock().expect("starts").is_empty());
+        assert!(!robot.find_by_tag("search-speech-status").exists());
+        activate_speech_action(robot, "Voice search");
+        assert_eq!(backend.starts.lock().expect("starts").len(), 1);
+    });
+}
+
+#[test]
 fn repeated_microphone_denials_release_the_voice_button_and_restore_typing() {
     use cranpose_services::MicrophonePermission;
     with_voice_search(|robot, time, backend, _| {
