@@ -25,10 +25,14 @@ fn a_giveaway_shows_the_private_result_and_supports_retry_on_a_phone() {
     let updates = coroflow::MutableStateFlow::new(snap.clone());
     let calls = Rc::new(RefCell::new(vec![]));
     let sink = Rc::clone(&calls);
-    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
-        if let ClientCommand::CheckGiveaway { chat, source } = cmd {
-            sink.borrow_mut().push((chat, source));
+    let reviews = Rc::new(RefCell::new(vec![]));
+    let review = Rc::clone(&reviews);
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::CheckGiveaway { chat, source } => sink.borrow_mut().push((chat, source)),
+        ClientCommand::ReviewGiveawayGift { chat, source } => {
+            review.borrow_mut().push((chat, source))
         }
+        _ => {}
     })
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), commands, None);
@@ -52,9 +56,19 @@ fn a_giveaway_shows_the_private_result_and_supports_retry_on_a_phone() {
     updates.set(snap.clone());
     robot.wait_for_motion();
     robot.find_by_text("You won 40 Stars.").assert_exists();
+    assert!(!robot.find_by_tag("giveaway-gift-1").exists());
+    snap.active_messages[0].attachment = card(GiveawayStatus::PremiumWon);
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(reviews.borrow().is_empty());
+    assert!(robot.find_by_tag("giveaway-gift-1").click());
+    robot.wait_for_motion();
+    assert_eq!(*reviews.borrow(), [(chat, 1)]);
+    assert_eq!(calls.borrow().len(), 2);
     snap.active_messages[0].forwarded_from = Some("Other source".into());
     updates.set(snap);
     robot.wait_for_motion();
+    assert!(!robot.find_by_tag("giveaway-gift-1").exists());
     assert!(!robot.find_by_tag("giveaway-check-1").exists());
     assert!(!robot.find_by_tag("giveaway-status-1").exists());
 }

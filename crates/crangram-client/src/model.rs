@@ -844,6 +844,8 @@ pub enum GiveawayStatus {
     Idle,
     /// Telegram is checking this account.
     Checking,
+    /// A Premium winner can request a separate gift review. The message stores no code.
+    PremiumWon,
     /// A private result for this account.
     Answer(String),
     /// The check failed. The user can retry it.
@@ -2706,6 +2708,13 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Recheck a Premium prize and open its review without redeeming it.
+    ReviewGiveawayGift {
+        /// Original channel or supergroup.
+        chat: ChatId,
+        /// ID of the giveaway or winners message.
+        source: i64,
+    },
     /// Check eligibility or the result of a giveaway in the open channel.
     CheckGiveaway {
         /// Channel that published the giveaway.

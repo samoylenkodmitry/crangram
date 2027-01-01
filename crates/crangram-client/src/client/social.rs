@@ -190,7 +190,7 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
         | TelegramDeepLink::GiftCode(_)
         | TelegramDeepLink::FolderInvite { .. }
         | TelegramDeepLink::Call { .. } => {
-            super::deep_link_preview::open_extended_link(c, raw, link);
+            super::deep_link_preview::open_extended_link(c, Some(raw), link);
         }
     }
 }

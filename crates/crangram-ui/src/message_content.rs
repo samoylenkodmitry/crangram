@@ -1594,6 +1594,9 @@ pub(crate) fn AttachmentView(
                     let (detail, label) = match &status {
                         GiveawayStatus::Idle => (None, Some("Check status")),
                         GiveawayStatus::Checking => (Some("Checking giveaway…"), None),
+                        GiveawayStatus::PremiumWon => {
+                            (Some("You won Telegram Premium."), Some("Refresh status"))
+                        }
                         GiveawayStatus::Answer(answer) => {
                             (Some(answer.as_str()), Some("Refresh status"))
                         }
@@ -1606,6 +1609,15 @@ pub(crate) fn AttachmentView(
                             text.to_owned(),
                             Modifier::empty().test_tag(format!("giveaway-status-{source}")),
                             text_style(13., FontWeight::MEDIUM, palette.text_primary),
+                        );
+                    }
+                    if matches!(&status, GiveawayStatus::PremiumWon) {
+                        crate::widgets::PillButton(
+                            "Review Premium gift".into(),
+                            palette.accent,
+                            palette.text_on_accent,
+                            Modifier::empty().test_tag(format!("giveaway-gift-{source}")),
+                            move || vm.get().on_review_giveaway_gift(source),
                         );
                     }
                     if let Some(label) = label {

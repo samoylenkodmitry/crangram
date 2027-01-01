@@ -31,13 +31,17 @@ pub(crate) enum DeepLinkResolveTarget {
     },
 }
 
-pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: TelegramDeepLink) {
+pub(crate) fn open_extended_link(
+    c: &mut TelegramClient,
+    raw: Option<String>,
+    link: TelegramDeepLink,
+) {
     clear_state(c);
     let seq = c.deep_link_seq;
     let safe_raw = match &link {
         TelegramDeepLink::Proxy { server, port, .. } => Some(format!("proxy://{server}:{port}")),
         TelegramDeepLink::GiftCode(_) | TelegramDeepLink::Settings(_) => None,
-        _ => Some(raw),
+        _ => raw,
     };
     c.deep_link_preview.raw_link = safe_raw;
 
