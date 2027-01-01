@@ -5333,6 +5333,19 @@ pub enum ClientCommand {
         /// Spoiler cover setting for this item.
         spoiler: crate::AlbumSpoilerMode,
     },
+    /// Keep an original document in the album editor until explicit approval.
+    AddAlbumFile {
+        /// Original picker destination.
+        chat: ChatId,
+        /// Original filename.
+        file_name: String,
+        /// File content type.
+        mime_type: String,
+        /// Unmodified content.
+        bytes: Vec<u8>,
+        /// Optional per-document caption.
+        caption: String,
+    },
     /// Reorders an item up or down inside the album preview.
     MoveAlbumItem {
         /// Composer item ID.

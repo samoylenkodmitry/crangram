@@ -151,6 +151,11 @@ pub(super) fn close_composer(c: &mut TelegramClient) {
     }
 }
 
+pub(super) enum Presentation {
+    Media(AlbumSpoilerMode),
+    File,
+}
+
 pub(super) fn add_item(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -158,7 +163,7 @@ pub(super) fn add_item(
     mime_type: String,
     bytes: Vec<u8>,
     caption: String,
-    spoiler: AlbumSpoilerMode,
+    presentation: Presentation,
 ) {
     if chat.is_secret() {
         c.album_store.state.error =
@@ -177,14 +182,32 @@ pub(super) fn add_item(
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
-    let Some(kind) = AlbumMediaKind::from_mime_and_name(&mime_type, &file_name) else {
-        c.album_store.state.error =
-            Some("Albums only support photo and video attachments.".to_owned());
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
-        return;
+    let (kind, spoiler) = match presentation {
+        Presentation::File => (AlbumMediaKind::Document, AlbumSpoilerMode::Visible),
+        Presentation::Media(spoiler) => {
+            let Some(kind) = AlbumMediaKind::from_mime_and_name(&mime_type, &file_name) else {
+                c.album_store.state.error =
+                    Some("Choose a photo or video, or add the original file instead.".into());
+                c.mark_dirty_slices(DirtySlices::MESSAGES);
+                return;
+            };
+            (kind, spoiler)
+        }
     };
     // A late picker result cannot reopen a dismissed album or replace its destination.
     if c.album_store.state.chat != Some(chat) {
+        return;
+    }
+    let document = kind == AlbumMediaKind::Document;
+    if c.album_store
+        .state
+        .items
+        .first()
+        .is_some_and(|first| (first.kind == AlbumMediaKind::Document) != document)
+    {
+        c.album_store.state.error =
+            Some("Send original files separately from photos and videos.".into());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
     if c.album_store.state.items.len() >= MAX_ALBUM_ITEMS {
@@ -197,6 +220,9 @@ pub(super) fn add_item(
     let id = c.album_store.next_item_id;
     let size_bytes = bytes.len();
     let preview_bytes = (kind == AlbumMediaKind::Photo).then(|| SharedBytes::from(bytes.clone()));
+    if document {
+        c.album_store.state.caption_position = AlbumCaptionPosition::Below;
+    }
     c.album_store.raw_bytes.insert(id, bytes);
     c.album_store.state.payment = None;
     c.album_store.state.items.push(AlbumComposerItem {
@@ -284,13 +310,23 @@ pub(super) fn set_item_spoiler(c: &mut TelegramClient, item_id: u64, spoiler: Al
         .find(|it| it.id == item_id)
     {
         c.album_store.state.payment = None;
-        item.spoiler = spoiler;
+        if item.kind != AlbumMediaKind::Document {
+            item.spoiler = spoiler;
+        }
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
 
 pub(super) fn set_caption_position(c: &mut TelegramClient, position: AlbumCaptionPosition) {
-    if c.album_store.state.caption_position != position {
+    if !c.album_store.state.sending
+        && c.album_store.state.caption_position != position
+        && !c
+            .album_store
+            .state
+            .items
+            .first()
+            .is_some_and(|item| item.kind == AlbumMediaKind::Document)
+    {
         c.album_store.state.payment = None;
         c.album_store.state.caption_position = position;
         c.mark_dirty_slices(DirtySlices::MESSAGES);
@@ -298,7 +334,7 @@ pub(super) fn set_caption_position(c: &mut TelegramClient, position: AlbumCaptio
 }
 
 pub(super) fn set_silence(c: &mut TelegramClient, silence: AlbumSendSilence) {
-    if c.album_store.state.silence != silence {
+    if !c.album_store.state.sending && c.album_store.state.silence != silence {
         c.album_store.state.payment = None;
         c.album_store.state.silence = silence;
         c.mark_dirty_slices(DirtySlices::MESSAGES);
@@ -421,8 +457,7 @@ fn prepare(c: &mut TelegramClient, payment: Option<AlbumPayment>) {
         return;
     }
     if c.album_store.state.items.is_empty() {
-        c.album_store.state.error =
-            Some("Add at least one photo or video to send an album.".to_owned());
+        c.album_store.state.error = Some("Add at least one attachment before sending.".to_owned());
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
@@ -552,6 +587,12 @@ pub(crate) fn on_file_uploaded(
     };
     let spoiler = spec.spoiler == AlbumSpoilerMode::Spoiler;
     let media = match spec.kind {
+        AlbumMediaKind::Document => super::transfers::plain_document_media(
+            input_file,
+            crate::AttachmentKind::File,
+            spec.file_name,
+            spec.mime_type,
+        ),
         AlbumMediaKind::Photo => {
             enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
                 spoiler,
@@ -624,8 +665,18 @@ pub(super) fn on_upload_media_result(
         return;
     }
     let spoiler = spoiler_mode == AlbumSpoilerMode::Spoiler;
+    let Some(item) = c
+        .album_store
+        .state
+        .items
+        .iter()
+        .find(|item| item.id == item_id)
+    else {
+        return;
+    };
+    let document = item.kind != AlbumMediaKind::Photo;
     let resolved_media = match enums::MessageMedia::from_bytes(body) {
-        Ok(enums::MessageMedia::Photo(p)) => match p.photo {
+        Ok(enums::MessageMedia::Photo(p)) if !document => match p.photo {
             Some(enums::Photo::Photo(photo)) => enums::InputMedia::Photo(types::InputMediaPhoto {
                 spoiler,
                 live_photo: false,
@@ -646,7 +697,7 @@ pub(super) fn on_upload_media_result(
                 return;
             }
         },
-        Ok(enums::MessageMedia::Document(d)) => match d.document {
+        Ok(enums::MessageMedia::Document(d)) if document => match d.document {
             Some(enums::Document::Document(doc)) => {
                 enums::InputMedia::Document(Box::new(types::InputMediaDocument {
                     spoiler,
@@ -665,7 +716,7 @@ pub(super) fn on_upload_media_result(
                 fail_batch(
                     c,
                     batch_id,
-                    "Telegram returned an empty video reference for an album item.".to_owned(),
+                    "Telegram returned an empty document reference for an album item.".to_owned(),
                 );
                 return;
             }
@@ -755,7 +806,13 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         );
         return;
     };
-    if allow_paid_stars.is_some() && in_flight.ordered_item_ids.len() == 1 {
+    let documents = c
+        .album_store
+        .state
+        .items
+        .first()
+        .is_some_and(|item| item.kind == AlbumMediaKind::Document);
+    if (allow_paid_stars.is_some() || documents) && in_flight.ordered_item_ids.len() == 1 {
         send_single(c, batch_id, allow_paid_stars);
         return;
     }
@@ -836,6 +893,7 @@ fn send_single(c: &mut TelegramClient, batch_id: u64, stars: Option<i64>) {
     req.invert_media = batch.caption_position == AlbumCaptionPosition::Above;
     req.silent = batch.silence == AlbumSendSilence::Silent;
     req.effect = batch.effect_id;
+    req.schedule_date = batch.schedule.map(crate::ScheduleDate::wire_date);
     req.allow_paid_stars = stars;
     submit(c, batch_id, &req, [random_id]);
 }

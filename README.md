@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **718 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **722 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 556 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 560 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -563,7 +563,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Photos and the media editor
 
 <details>
-<summary>20 checks · M01 M02 A13</summary>
+<summary>22 checks · M01 M02 A13</summary>
 
 [Files](https://core.telegram.org/api/files) · [HD photos](https://telegram.org/blog/direct-to-channel-trim-voice-and-more) · [Live photos](https://telegram.org/blog/ai-editor-mighty-polls-and-more)
 
@@ -572,6 +572,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Send an album to a forum topic | In v0.1.20 | A named topic keeps its root through uploads. General and All messages use the main history. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Attach an album to a reply or a comment | In v0.1.20 | The album keeps the selected excerpt and offset. A comment uses the linked group and the forwarded post. | [UI](crates/crangram-ui/tests/composer/file_picker.rs) · [Comments](crates/crangram-client/tests/transfers/comments.rs) |
 | Reach Remove and Send Album on a narrow phone | In v0.1.20 | Item controls wrap. Send stays visible while the list scrolls. | [UI](crates/crangram-ui/tests/album_composer.rs) |
+| Choose an original file for a [media group](https://core.telegram.org/api/files) | Tested | The system picker adds an image as a document with the original filename and bytes. The sender can review the selection before upload. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) |
+| Group original documents | Tested | The editor supports per-file captions and reordering. It keeps documents separate from photo and video groups. The client rejects a mixed selection. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |
 | Reorder a mixed album | Tested | The composer preserves per-item captions and order. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Reject an unsupported album | Tested | The client validates media types and item limits. It rejects secret chat albums. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Display grouped photos together | Tested | Consecutive photos with a group ID share a bubble. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
@@ -648,7 +650,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Video and round notes
 
 <details>
-<summary>18 checks · C05 M14 M16</summary>
+<summary>19 checks · C05 M14 M16</summary>
 
 [Files](https://core.telegram.org/api/files) · [Video controls](https://telegram.org/blog/AI-sticker-search-video-improvements) · [Streaming](https://telegram.org/blog/downloads-attachments-streaming)
 
@@ -659,6 +661,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Open a [timed message link](https://core.telegram.org/api/links#message-links) | Partial | The [launch prompt](crates/crangram-ui/tests/notification_taps.rs) preserves the time. The player waits for the linked post. It accepts seconds, a clock such as `1:23` or a duration such as `1h23m10s`. Device handoff and website previews need checks. | [Navigation](crates/crangram-client/tests/transfers/topic_links.rs) · [Player](crates/crangram-ui/tests/media_playback.rs) |
 | Start at a timestamp from a caption | Tested | The first video frame starts at the selected second. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Recover a stale file reference | Tested | The stream resumes after reference renewal and stops on replacement. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| Close a stream during a cache write | Tested | The last reader stops new network requests. An explicit download keeps the stream open until it finishes or closes. A late failure cannot affect a reopened player. | [Client](crates/crangram-client/tests/transfers/streams.rs) · [Cranpose regression](https://github.com/samoylenkodmitry/Cranpose/blob/5d974df51f1de658f418e2ac066a315bbd680e34/crates/cranpose-services/tests/progressive_media.rs) |
 | Replay after clearing cache | Tested | Reopening a cleared stream starts a fresh request. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Rotate or toggle captions | Tested | The player dispatches rotation and caption controls. | [UI](crates/crangram-ui/tests/video_controls.rs) |
 | Choose [video quality](https://core.telegram.org/api/files) | Partial | The player offers the original and available MP4 resolutions. It hides the selector for single-file videos or when Telegram disables alternatives. Automatic bandwidth adjustment and device decoding need verification. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
@@ -1102,7 +1105,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>67 checks · E01–E03</summary>
+<summary>68 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1171,7 +1174,8 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Approve a [single attachment](https://core.telegram.org/method/messages.sendMedia) | Tested | A single photo keeps its caption and silent delivery setting. A price change during upload stops delivery. A server price rejection requires a new review. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |
 | Limit the cost of an [album](https://core.telegram.org/method/messages.sendMultiMedia) | Tested | A two-item album at 7 Stars per item allows 14 Stars. The client rejects an overflowing total. A caption change cancels the previous approval. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |
 | Check paid album delivery | Tested | A repeated confirmation cannot start a second batch. Missing receipts leave the items in the editor. The client asks the sender to check the chat before another payment. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |
-| Send a paid message | Partial | Private chats support text and immediate photos and videos. The channel inbox supports text. Paid files, forwards and scheduled media remain unavailable. Live billing needs an eligible account. | [Private text](crates/crangram-client/tests/transfers/contact_policy.rs) · [Inbox](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
+| Review original files in a private chat | Tested | A single file uses one payment limit. A document group uses the total for all items. The request preserves the selected order and captions. | [Client](crates/crangram-client/tests/transfers/contact_policy.rs) |
+| Send a paid message | Partial | Private chats support text and immediate attachments from the album editor. The channel inbox supports text. Paid forwards and scheduled media remain unavailable. Live billing needs an eligible account. | [Private text](crates/crangram-client/tests/transfers/contact_policy.rs) · [Inbox](crates/crangram-client/tests/transfers/channel_direct_messages.rs) |
 | Send a paid reaction | Eligibility | Check identity visibility, amount and undo. | — |
 | Join a paid channel | Eligibility | The current invitation preview refuses a paid subscription. | [UI](crates/crangram-ui/tests/deep_link_preview.rs) |
 | Identify a paid message refund | Tested | The receipt shows the number of refunded messages and the amount in Stars. | [Client](crates/crangram-client/tests/media_playback.rs) |

@@ -3,7 +3,7 @@
 
 use crate::model::{ChatId, SharedBytes};
 
-/// Maximum number of photos/videos Telegram accepts in a single media album.
+/// Maximum number of items Telegram accepts in a single album.
 pub const MAX_ALBUM_ITEMS: usize = 10;
 
 /// Supported media kind for an item in an outgoing Telegram album.
@@ -13,6 +13,8 @@ pub enum AlbumMediaKind {
     Photo,
     /// Video clip (`inputMediaUploadedDocument` -> `inputMediaDocument`).
     Video,
+    /// An original file sent without media conversion. Telegram groups these separately.
+    Document,
 }
 
 impl AlbumMediaKind {
@@ -82,12 +84,12 @@ pub enum AlbumSendSilence {
     Silent,
 }
 
-/// One queued photo or video in the active album composer.
+/// One queued item in a photo and video album or a document group.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlbumComposerItem {
     /// Stable composer-assigned item ID.
     pub id: u64,
-    /// Whether this item uploads as a photo or video.
+    /// Presentation selected for this upload.
     pub kind: AlbumMediaKind,
     /// Display filename.
     pub file_name: String,
@@ -112,7 +114,7 @@ pub struct AlbumUploadSpec {
     pub item_id: u64,
     /// Destination cloud chat.
     pub chat: ChatId,
-    /// Photo or video classification.
+    /// Presentation selected for this upload.
     pub kind: AlbumMediaKind,
     /// Original filename.
     pub file_name: String,
@@ -122,7 +124,7 @@ pub struct AlbumUploadSpec {
     pub spoiler: AlbumSpoilerMode,
 }
 
-/// A single review of the price for all photos and videos in a private chat.
+/// A single review of the price for every item in a private chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlbumPayment {
     /// Unique to this review. Changing an item or cancelling invalidates it.

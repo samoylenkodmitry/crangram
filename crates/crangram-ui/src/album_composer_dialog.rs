@@ -198,7 +198,7 @@ pub(crate) fn AlbumComposerSlot(
 
                                     if st.items.is_empty() {
                                         Text(
-                                            "Add up to 10 photos or videos to send together as one grouped album.",
+                                            "Group photos and videos together or send original files together.",
                                             Modifier::empty().test_tag("album-composer-empty"),
                                             text_style(
                                                 12.5,
@@ -226,18 +226,47 @@ pub(crate) fn AlbumComposerSlot(
                                         }
                                     }
 
+                                    let documents = st
+                                        .items
+                                        .first()
+                                        .is_some_and(|item| item.kind == AlbumMediaKind::Document);
                                     let can_add = !st.sending && count < MAX_ALBUM_ITEMS;
-                                    PillButtonEnabled(
-                                        "+ Add Photo / Video".into(),
-                                        palette.surface_elevated,
-                                        palette.accent_text,
-                                        can_add,
-                                        Modifier::empty()
-                                            .fill_max_width()
-                                            .test_tag("album-composer-add"),
-                                        move || messages.get().send(AppEvent::PickAlbumMedia(chat)),
-                                    );
-
+                                    if !documents {
+                                        PillButtonEnabled(
+                                            "+ Add Photo / Video".into(),
+                                            palette.surface_elevated,
+                                            palette.accent_text,
+                                            can_add,
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .test_tag("album-composer-add"),
+                                            move || {
+                                                messages.get().send(AppEvent::PickAlbumMedia(chat));
+                                            },
+                                        );
+                                    }
+                                    if documents || st.items.is_empty() {
+                                        PillButtonEnabled(
+                                            "+ Add Original File".into(),
+                                            palette.surface_elevated,
+                                            palette.accent_text,
+                                            can_add,
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .test_tag("album-add-file"),
+                                            move || {
+                                                messages.get().send(AppEvent::PickAttachment(
+                                                    crate::presentation::AttachmentTarget::Album(
+                                                        chat,
+                                                    ),
+                                                    crangram_client::AttachmentOptions {
+                                                        kind: crangram_client::AttachmentKind::File,
+                                                        ..Default::default()
+                                                    },
+                                                ));
+                                            },
+                                        );
+                                    }
                                     let cap_pos = st.caption_position;
                                     let silence = st.silence;
                                     Row(
@@ -246,29 +275,35 @@ pub(crate) fn AlbumComposerSlot(
                                             LinearArrangement::SpacedBy(8.0),
                                         ),
                                         move || {
-                                            PillButton(
-                                                match cap_pos {
-                                                    AlbumCaptionPosition::Below => "Caption: Below",
-                                                    AlbumCaptionPosition::Above => "Caption: Above",
-                                                }
-                                                .into(),
-                                                palette.surface,
-                                                palette.accent_text,
-                                                Modifier::empty()
-                                                    .weight(1.0)
-                                                    .test_tag("album-caption-position"),
-                                                move || {
-                                                    let next = match cap_pos {
+                                            if !documents {
+                                                PillButton(
+                                                    match cap_pos {
                                                         AlbumCaptionPosition::Below => {
-                                                            AlbumCaptionPosition::Above
+                                                            "Caption: Below"
                                                         }
                                                         AlbumCaptionPosition::Above => {
-                                                            AlbumCaptionPosition::Below
+                                                            "Caption: Above"
                                                         }
-                                                    };
-                                                    vm.get().on_set_caption_position(next);
-                                                },
-                                            );
+                                                    }
+                                                    .into(),
+                                                    palette.surface,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .weight(1.0)
+                                                        .test_tag("album-caption-position"),
+                                                    move || {
+                                                        let next = match cap_pos {
+                                                            AlbumCaptionPosition::Below => {
+                                                                AlbumCaptionPosition::Above
+                                                            }
+                                                            AlbumCaptionPosition::Above => {
+                                                                AlbumCaptionPosition::Below
+                                                            }
+                                                        };
+                                                        vm.get().on_set_caption_position(next);
+                                                    },
+                                                );
+                                            }
                                             PillButton(
                                                 match silence {
                                                     AlbumSendSilence::Normal => "Notify: Normal",
@@ -347,6 +382,7 @@ fn AlbumItemCard(
     let kind_label = match props.item.kind {
         AlbumMediaKind::Photo => "Photo",
         AlbumMediaKind::Video => "Video",
+        AlbumMediaKind::Document => "Original file",
     };
     let size_label = format_byte_size(props.item.size_bytes as u64);
     let title = format!(
@@ -396,24 +432,26 @@ fn AlbumItemCard(
                         Modifier::empty().test_tag(format!("album-item-down-{item_id}")),
                         move || vm.get().on_move_item(item_id, AlbumMoveDirection::Down),
                     );
-                    PillButtonEnabled(
-                        match spoiler {
-                            AlbumSpoilerMode::Visible => "Spoiler: Off",
-                            AlbumSpoilerMode::Spoiler => "Spoiler: On",
-                        }
-                        .into(),
-                        palette.surface_elevated,
-                        palette.accent_text,
-                        !props.sending,
-                        Modifier::empty().test_tag(format!("album-item-spoiler-{item_id}")),
-                        move || {
-                            let next = match spoiler {
-                                AlbumSpoilerMode::Visible => AlbumSpoilerMode::Spoiler,
-                                AlbumSpoilerMode::Spoiler => AlbumSpoilerMode::Visible,
-                            };
-                            vm.get().on_set_spoiler(item_id, next);
-                        },
-                    );
+                    if props.item.kind != AlbumMediaKind::Document {
+                        PillButtonEnabled(
+                            match spoiler {
+                                AlbumSpoilerMode::Visible => "Spoiler: Off",
+                                AlbumSpoilerMode::Spoiler => "Spoiler: On",
+                            }
+                            .into(),
+                            palette.surface_elevated,
+                            palette.accent_text,
+                            !props.sending,
+                            Modifier::empty().test_tag(format!("album-item-spoiler-{item_id}")),
+                            move || {
+                                let next = match spoiler {
+                                    AlbumSpoilerMode::Visible => AlbumSpoilerMode::Spoiler,
+                                    AlbumSpoilerMode::Spoiler => AlbumSpoilerMode::Visible,
+                                };
+                                vm.get().on_set_spoiler(item_id, next);
+                            },
+                        );
+                    }
                     PillButtonEnabled(
                         "Remove".into(),
                         palette.danger_soft,

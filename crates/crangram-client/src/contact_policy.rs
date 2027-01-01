@@ -7,7 +7,7 @@ pub struct PrivateTextQuote {
     pub sender: crate::ChatId,
     /// The private chat that will receive this message.
     pub recipient: crate::ChatId,
-    /// Maximum charge for one text, photo or video.
+    /// Maximum charge for one message or attachment.
     pub stars: std::num::NonZeroU64,
     /// Replaced when a chat opens, a price changes or an approval is consumed.
     pub revision: i64,
