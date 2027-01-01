@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **762 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **765 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 600 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 603 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 443 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 444 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1108,7 +1108,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Premium and payment flows
 
 <details>
-<summary>86 checks · E01–E03</summary>
+<summary>89 checks · E01–E03</summary>
 
 [Premium](https://core.telegram.org/api/premium) · [Payments](https://core.telegram.org/api/payments) · [Stars](https://core.telegram.org/api/stars) · [Paid media](https://core.telegram.org/api/paid-media) · [Paid messages](https://core.telegram.org/api/paid-messages) · [Subscriptions](https://core.telegram.org/api/subscriptions) · [Paid posts](https://telegram.org/blog/checklists-suggested-posts)
 
@@ -1128,7 +1128,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Choose a [collectible status](https://core.telegram.org/method/account.getCollectibleEmojiStatuses) | Tested | The picker lists eligible gifts by name and edition. Two gifts can share an image. A tap selects one edition. The account changes only after Save. | [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Wear a [gift](https://core.telegram.org/constructor/inputEmojiStatusCollectible) until a chosen time | Tested | CranGram sends the gift ID with an optional expiry. The client rejects a stale list, a preview document ID and an elapsed expiry. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Set an animated emoji status | Eligibility | Verify Premium access, collectible artwork and cross-device expiration on a real account. | — |
-| Preview an invoice | Partial | [Invoice cards](https://core.telegram.org/constructor/messageMediaInvoice) show the total in currency units or Stars. They identify test invoices and shipping address requests. Unpaid cards open an order review. Invoice attachments and provider payments remain incomplete. | [Prices](crates/crangram-client/tests/media_playback.rs) · [Checkout guard](crates/crangram-ui/tests/bot_interactions.rs) |
+| Preview an invoice | Partial | [Invoice cards](https://core.telegram.org/constructor/messageMediaInvoice) show the total in currency units or Stars. They identify test invoices and shipping address requests. Unpaid cards open an order review. Provider payments and live delivery checks remain open. | [Prices](crates/crangram-client/tests/media_playback.rs) · [Checkout guard](crates/crangram-ui/tests/bot_interactions.rs) |
+| View an invoice product photo | Tested | View product photo requests [Telegram web file](https://core.telegram.org/method/upload.getWebFile) parts from the configured data center. A separate tap allows an [HTTPS seller photo](https://core.telegram.org/constructor/webDocumentNoProxy). Neither action opens checkout. | [Client](crates/crangram-client/tests/transfers/invoice_photos.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
+| Retry a product photo | Tested | The client rejects incomplete parts and changed sizes. Retry starts from the first byte. A late response cannot replace the picture on an edited invoice. | [Photo transfers](crates/crangram-client/tests/transfers/invoice_photos.rs) |
+| Receive protected media on an older invoice | Tested | A [delivery update](https://core.telegram.org/constructor/updateMessageExtendedMedia) replaces the locked preview on the matching invoice. The protected viewer opens the original. The purchase button disappears. | [Delivery](crates/crangram-client/tests/transfers/invoice_photos.rs) |
 | Review an unpaid invoice | Tested | Review order requests the [payment form](https://core.telegram.org/method/payments.getPaymentForm) for the selected message. The dialog identifies test orders and recurring payments. | [Client](crates/crangram-client/tests/transfers/checkout.rs) · [UI](crates/crangram-ui/tests/bot_interactions.rs) |
 | Check item prices and discounts | Tested | The client checks the sum of signed line items against the original currency and amount. A changed price requires a new review. | [Invoice checks](crates/crangram-client/tests/transfers/checkout.rs) |
 | Review details before sharing | Tested | The form names the merchant. The buyer can edit the fields before sending. The [validation request](https://core.telegram.org/method/payments.validateRequestedInfo) includes only requested fields and disables saving. | [Consent](crates/crangram-ui/tests/bot_interactions.rs) · [Request](crates/crangram-client/tests/transfers/checkout.rs) |

@@ -90,6 +90,7 @@ mod incoming_share_sheet;
 mod inline_button_confirm;
 mod instant_view_sheet;
 mod invite_links_dialog;
+mod invoice_photo;
 mod keyboard_nav;
 mod large_button;
 mod line_icons;

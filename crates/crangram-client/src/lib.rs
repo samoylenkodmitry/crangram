@@ -166,6 +166,9 @@ pub use checkout::{
     PriceLine, ShippingChoice, StarPayment,
 };
 mod invoice;
+pub use invoice::InvoiceDelivery;
+mod invoice_photo;
+pub use invoice_photo::{InvoicePhoto, InvoicePhotoState};
 mod paid_album;
 pub use paid_album::{
     PaidAlbum, PaidAlbumItem, PaidFile, PaidItem, PaidPhoto, PaidPhotoState, PaidVideo,

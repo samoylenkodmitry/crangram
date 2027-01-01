@@ -383,7 +383,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
     assert_eq!(lock(&edit_calls).len(), 3);
 }
 
-fn config_with_venue_bot(username: Option<&str>) -> Vec<u8> {
+pub(super) fn config_with_venue_bot(username: Option<&str>) -> Vec<u8> {
     types::Config {
         default_p2p_contacts: false,
         preload_featured_stickers: false,

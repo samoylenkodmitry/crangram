@@ -16,7 +16,7 @@ use super::{
     support::{CHAT, Reply, SignedIn, history},
 };
 
-fn offer(currency: &str) -> Vec<u8> {
+pub(super) fn offer(currency: &str) -> Vec<u8> {
     let invoice = enums::MessageMedia::Invoice(Box::new(types::MessageMediaInvoice {
         title: "Guide".into(),
         description: String::new(),

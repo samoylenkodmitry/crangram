@@ -182,6 +182,48 @@ fn bot_start_commands_reply_keyboard_and_inline_results_dispatch_commands() {
 }
 
 #[test]
+fn a_product_photo_and_a_locked_preview_never_open_checkout() {
+    use crangram_client::{InvoicePhoto, MessageAttachment, PaidPreviewItem};
+    use crangram_tl::api::{enums, types};
+    let mut snap = conversation();
+    let doc = enums::WebDocument::WebDocument(Box::new(types::WebDocument {
+        url: "https://seller.invalid/picture".into(),
+        access_hash: 3,
+        size: 90,
+        mime_type: "image/jpeg".into(),
+        attributes: vec![],
+    }));
+    snap.active_messages[0].attachment = Some(MessageAttachment::IllustratedInvoice {
+        badge: "INVOICE".into(),
+        title: "Photo guide".into(),
+        subtitle: "3.45 USD".into(),
+        photo: InvoicePhoto::from_document(&doc),
+        delivery: Some(crangram_client::InvoiceDelivery::Locked(PaidPreviewItem {
+            description: "Video · 1:05".into(),
+            thumbnail: None,
+        })),
+    });
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("3.45 USD").assert_exists();
+    robot.find_by_text("LOCKED").assert_exists();
+    robot.find_by_text("Video · 1:05").assert_exists();
+    robot.find_by_text("View product photo").assert_exists();
+    sent.borrow_mut().clear();
+    assert!(robot.find_by_tag("invoice-photo-load-1").click());
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [ClientCommand::LoadInvoicePhoto {
+            chat: CHAT,
+            source: 1
+        }]
+    ));
+}
+
+#[test]
 fn a_paid_invoice_requests_only_its_existing_receipt_without_dispatching_a_purchase() {
     let mut snap = conversation();
     snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::InfoCard {

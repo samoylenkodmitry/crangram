@@ -1602,6 +1602,55 @@ pub(crate) fn AttachmentView(
                 },
             );
         }
+        MessageAttachment::IllustratedInvoice {
+            badge,
+            title,
+            subtitle,
+            photo,
+            delivery,
+        } => {
+            let chat = ctx.chat;
+            let source = ctx.message_id;
+            let info = InfoCardViewData {
+                badge,
+                title,
+                subtitle,
+                outgoing: ctx.outgoing,
+            };
+            Column(
+                Modifier::empty()
+                    .width_in(190.0, 300.0)
+                    .test_tag(format!("invoice-{source}")),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+                move || {
+                    if let Some(picture) = photo.clone() {
+                        crate::invoice_photo::InvoicePicture(
+                            picture,
+                            info.title.clone(),
+                            chat,
+                            source,
+                            palette,
+                            vm,
+                        );
+                    }
+                    InfoCardAttachment(info.clone(), palette);
+                    match delivery.as_ref() {
+                        Some(crangram_client::InvoiceDelivery::Locked(preview)) => {
+                            LockedItems(vec![preview.clone()], None, palette);
+                        }
+                        Some(crangram_client::InvoiceDelivery::Received(album)) => {
+                            crate::media_gallery::PaidAlbumCard(
+                                album.clone(),
+                                ctx.max_width,
+                                palette,
+                                vm,
+                            );
+                        }
+                        None => {}
+                    }
+                },
+            );
+        }
         MessageAttachment::InfoCard {
             badge,
             title,
@@ -1657,6 +1706,73 @@ struct PhotoViewData {
 }
 
 #[composable]
+fn LockedItems(
+    items: Vec<crangram_client::PaidPreviewItem>,
+    price: Option<String>,
+    palette: CrangramPalette,
+) {
+    Row(
+        Modifier::empty(),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            VectorIcon(IconKind::Lock, palette.accent_text, 16.0);
+            Text(
+                "LOCKED",
+                Modifier::empty(),
+                text_style(11.0, FontWeight::BOLD, palette.accent_text),
+            );
+        },
+    );
+
+    if let Some(price) = price {
+        Text(
+            price,
+            Modifier::empty(),
+            text_style(15.0, FontWeight::SEMI_BOLD, palette.text_primary),
+        );
+    }
+    for (index, item) in items.iter().enumerate() {
+        let detail = item.description.clone();
+        let request = item.thumbnail.as_ref().map(|bytes| {
+            ImageRequest::bytes(
+                crate::widgets::content_image_key("paid-preview", bytes),
+                bytes.to_arc(),
+            )
+        });
+        Row(
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag(format!("paid-preview-item-{index}")),
+            RowSpec::new()
+                .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                .vertical_alignment(VerticalAlignment::CenterVertically),
+            move || {
+                if let Some(image) = request.clone() {
+                    AsyncImage(
+                        image,
+                        Some(detail.clone()),
+                        Modifier::empty()
+                            .size_points(64.0, 48.0)
+                            .rounded_corners(8.0)
+                            .clip_to_bounds()
+                            .test_tag(format!("paid-preview-thumb-{index}")),
+                        ContentScale::Crop,
+                        || {},
+                        |_| {},
+                    );
+                }
+                Text(
+                    detail.clone(),
+                    Modifier::empty().weight(1.0),
+                    text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                );
+            },
+        );
+    }
+}
+#[composable]
 fn PaidPreviewCard(
     price: String,
     items: Vec<crangram_client::PaidPreviewItem>,
@@ -1673,63 +1789,7 @@ fn PaidPreviewCard(
         .test_tag("paid-preview"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    VectorIcon(IconKind::Lock, palette.accent_text, 16.0);
-                    Text(
-                        "LOCKED",
-                        Modifier::empty(),
-                        text_style(11.0, FontWeight::BOLD, palette.accent_text),
-                    );
-                },
-            );
-            Text(
-                price.clone(),
-                Modifier::empty(),
-                text_style(15.0, FontWeight::SEMI_BOLD, palette.text_primary),
-            );
-            for (index, item) in items.iter().enumerate() {
-                let detail = item.description.clone();
-                let request = item.thumbnail.as_ref().map(|bytes| {
-                    ImageRequest::bytes(
-                        crate::widgets::content_image_key("paid-preview", bytes),
-                        bytes.to_arc(),
-                    )
-                });
-                Row(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag(format!("paid-preview-item-{index}")),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        if let Some(image) = request.clone() {
-                            AsyncImage(
-                                image,
-                                Some(detail.clone()),
-                                Modifier::empty()
-                                    .size_points(64.0, 48.0)
-                                    .rounded_corners(8.0)
-                                    .clip_to_bounds()
-                                    .test_tag(format!("paid-preview-thumb-{index}")),
-                                ContentScale::Crop,
-                                || {},
-                                |_| {},
-                            );
-                        }
-                        Text(
-                            detail.clone(),
-                            Modifier::empty().weight(1.0),
-                            text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
-                        );
-                    },
-                );
-            }
+            LockedItems(items.clone(), Some(price.clone()), palette);
             if let Some(action) = review.clone() {
                 crate::widgets::PillButton(
                     "Review purchase".into(),

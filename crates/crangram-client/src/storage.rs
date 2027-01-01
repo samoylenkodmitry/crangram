@@ -816,6 +816,7 @@ fn load_secret_messages_at_key(
                 | MessageAttachment::PaidAlbum(_)
                 | MessageAttachment::PaidPreview { .. }
                 | MessageAttachment::Giveaway { .. }
+                | MessageAttachment::IllustratedInvoice { .. }
                 | MessageAttachment::InfoCard { .. }
                 | MessageAttachment::EphemeralMedia(_)
                 | MessageAttachment::Dice { .. } => {}
@@ -2400,6 +2401,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::PaidAlbum(_)
             | MessageAttachment::PaidPreview { .. }
             | MessageAttachment::Giveaway { .. }
+            | MessageAttachment::IllustratedInvoice { .. }
             | MessageAttachment::InfoCard { .. },
         ) => out.push(0),
     }

@@ -11,7 +11,7 @@ use super::support::{
     file, file_part, history, photo,
 };
 
-fn full_item(user_id: i64, id: i32) -> enums::Update {
+pub(super) fn full_item(user_id: i64, id: i32) -> enums::Update {
     enums::Update::MessageExtendedMedia(types::UpdateMessageExtendedMedia {
         peer: enums::Peer::User(types::PeerUser { user_id }),
         msg_id: id,
@@ -86,7 +86,7 @@ fn full_item_only_replaces_the_matching_paid_preview() {
     }
 }
 
-fn preview(duration: Option<i32>, bytes: &[u8]) -> enums::MessageExtendedMedia {
+pub(super) fn preview(duration: Option<i32>, bytes: &[u8]) -> enums::MessageExtendedMedia {
     enums::MessageExtendedMedia::Preview(Box::new(types::MessageExtendedMediaPreview {
         w: Some(800),
         h: Some(600),

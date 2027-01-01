@@ -37,6 +37,7 @@ mod emoji_status;
 mod emoji_suggestions;
 mod ephemeral_media;
 mod gift;
+mod invoice_photos;
 mod member_directory;
 mod payment_receipt;
 mod saved;
@@ -269,6 +270,7 @@ pub(crate) enum PendingRpc {
         dc_id: i16,
     },
     GetConfig,
+    InvoicePhoto(u64),
     VideoQualities {
         stream: crate::media_stream::PendingVideo,
         original: i64,
@@ -1558,6 +1560,7 @@ pub struct TelegramClient {
     pub(crate) media_links: HashMap<i16, MediaDcLink>,
     pub(crate) cdn_dc_endpoints: HashMap<i16, Vec<SocketAddr>>,
     pub(crate) config_rpc_in_flight: bool,
+    invoice_photos: invoice_photos::Downloads,
     pub(crate) config_loaded: bool,
     pub(crate) config_failed: bool,
     pub(crate) media: MediaQueue,
@@ -2034,6 +2037,7 @@ impl TelegramClient {
             media_links: HashMap::new(),
             cdn_dc_endpoints: HashMap::new(),
             config_rpc_in_flight: false,
+            invoice_photos: invoice_photos::Downloads::default(),
             config_loaded: false,
             config_failed: false,
             media: MediaQueue::new(),
@@ -4418,6 +4422,9 @@ impl TelegramClient {
             ClientCommand::LoadMessageEffects => {
                 effects_dice_emoji::handle_load_effects(self);
             }
+            ClientCommand::LoadInvoicePhoto { chat, source } => {
+                invoice_photos::request(self, chat, source);
+            }
             ClientCommand::LoadEffectPreview(id) => effect_previews::request(self, id),
             ClientCommand::LoadEffectAnimation(id) => effect_playback::request(self, id),
             ClientCommand::FinishMessageEffect(id) => effect_playback::finish(self, id),
@@ -5028,6 +5035,7 @@ impl TelegramClient {
                 channel_direct_messages::on_disconnect(self);
                 group_ephemeral::on_disconnect(self);
                 location_contact::on_disconnect(self);
+                invoice_photos::cancel_all(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.peek_loading = false;
@@ -5087,6 +5095,7 @@ impl TelegramClient {
             PendingRpc::ExportAuthorization { dc_id } => {
                 transfers::on_exported_authorization(self, dc_id, body);
             }
+            PendingRpc::InvoicePhoto(id) => invoice_photos::receive(self, id, body),
             PendingRpc::GetConfig => transfers::on_config(self, body),
             PendingRpc::VideoQualities { stream, original } => {
                 if let Some(reader) = stream.reader() {
@@ -6612,6 +6621,10 @@ impl TelegramClient {
             }
             // A failed optional capability query leaves the primary file playing.
             PendingRpc::VideoQualities { .. } => return,
+            PendingRpc::InvoicePhoto(id) => {
+                invoice_photos::fail(self, id);
+                return;
+            }
             PendingRpc::GetConfig => {
                 transfers::on_config_error(self, &error);
                 return;

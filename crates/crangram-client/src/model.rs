@@ -1104,6 +1104,19 @@ pub enum MessageAttachment {
         /// Public previews in Telegram order.
         items: Vec<crate::PaidPreviewItem>,
     },
+    /// Product image or locked content supplied by an invoice.
+    IllustratedInvoice {
+        /// Indicates invoice or receipt and test mode.
+        badge: String,
+        /// Product name.
+        title: String,
+        /// Price, shipping notice and description.
+        subtitle: String,
+        /// Optional seller image, independent of any paid content.
+        photo: Option<crate::InvoicePhoto>,
+        /// Legacy protected item, distinct from the public seller image.
+        delivery: Option<crate::InvoiceDelivery>,
+    },
     /// Structured summary card for specialized Telegram media (ToDo, Story, Giveaway, Game, Invoice, PaidMedia).
     InfoCard {
         /// Short category badge label (e.g. `"TODO"`, `"STORY"`, `"GIVEAWAY"`).
@@ -4906,6 +4919,13 @@ pub enum ClientCommand {
         quote: crate::PrivateTextQuote,
         /// Text shown in the payment review.
         text: String,
+    },
+    /// Request a product photo from Telegram without opening an order.
+    LoadInvoicePhoto {
+        /// Current conversation.
+        chat: ChatId,
+        /// Message with the invoice or receipt.
+        source: i64,
     },
     /// Fetch a form for an unpaid invoice after an explicit tap.
     ReviewInvoice {

@@ -5,14 +5,23 @@ use crate::{
     media::{CacheLookup, DownloadTarget, PartsFor},
 };
 
-fn target(c: &TelegramClient, key: PaidItem) -> Option<(&DownloadTarget, &crate::PaidAlbumItem)> {
-    let row = downloads::cloud_message(c, key.chat, key.message_id)?;
-    let MessageAttachment::PaidAlbum(album) = row.attachment.as_ref()? else {
-        return None;
-    };
-    if !row.protected {
+fn protected_files(message: &crate::ChatMessage) -> Option<&crate::PaidAlbum> {
+    if !message.protected {
         return None;
     }
+    match message.attachment.as_ref()? {
+        MessageAttachment::PaidAlbum(album)
+        | MessageAttachment::IllustratedInvoice {
+            delivery: Some(crate::InvoiceDelivery::Received(album)),
+            ..
+        } => Some(album),
+        _ => None,
+    }
+}
+
+fn target(c: &TelegramClient, key: PaidItem) -> Option<(&DownloadTarget, &crate::PaidAlbumItem)> {
+    let row = downloads::cloud_message(c, key.chat, key.message_id)?;
+    let album = protected_files(row)?;
     Some((album.target(key)?, album.pages().get(key.index)?))
 }
 
@@ -23,9 +32,7 @@ pub(super) fn video_key(
     doc_id: i64,
 ) -> Option<PaidItem> {
     let row = downloads::cloud_message(c, chat, message_id)?;
-    let MessageAttachment::PaidAlbum(album) = row.attachment.as_ref()? else {
-        return None;
-    };
+    let album = protected_files(row)?;
     album
         .pages()
         .iter()
@@ -40,10 +47,8 @@ pub(super) fn renewed(
     post: &crate::ChatMessage,
 ) -> Option<DownloadTarget> {
     let (_, current) = target(c, key)?;
-    let MessageAttachment::PaidAlbum(album) = post.attachment.as_ref()? else {
-        return None;
-    };
-    if !post.protected || current.video != album.pages().get(key.index)?.video {
+    let album = protected_files(post)?;
+    if current.video != album.pages().get(key.index)?.video {
         return None;
     }
     album.target(key).cloned()

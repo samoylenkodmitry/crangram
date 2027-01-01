@@ -101,6 +101,29 @@ impl BotRuntimeStore {
     }
 }
 
+fn remove_purchase(rows: &mut Vec<Vec<InlineKeyboardButton>>) {
+    for row in rows.iter_mut() {
+        row.retain(|b| {
+            !matches!(
+                b.action,
+                InlineButtonAction::Buy | InlineButtonAction::ReviewInvoice(_)
+            )
+        });
+    }
+    rows.retain(|row| !row.is_empty());
+}
+
+pub(super) fn delivered(c: &mut TelegramClient, chat: ChatId, source: i64) {
+    let key = chat.stable_key();
+    if let Some(kb) = c.bot_store.inline_keyboards.get_mut(&(key, source)) {
+        remove_purchase(&mut kb.rows);
+        if kb.rows.is_empty() {
+            c.bot_store.remove_inline_keyboard(key, source);
+        }
+    }
+    super::checkout::revealed(c, chat, source);
+}
+
 pub(crate) fn ingest_message_markup(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -133,6 +156,11 @@ pub(crate) fn ingest_message_markup(
                 if let Some(receipt) = crate::invoice::receipt(invoice) {
                     button.text = "Receipt".into();
                     button.action = InlineButtonAction::Receipt(receipt);
+                } else if matches!(
+                    invoice.extended_media.as_deref(),
+                    Some(enums::MessageExtendedMedia::MessageExtendedMedia(_))
+                ) {
+                    remove_purchase(&mut rows);
                 } else if invoice.receipt_msg_id.is_none() && invoice.total_amount > 0 {
                     button.text = "Review order".into();
                     button.action = InlineButtonAction::ReviewInvoice(crate::InvoiceOffer {
