@@ -1,6 +1,7 @@
 //! Group calls, invitation links, scheduled rooms, participants, raise hand, host moderation (`C01`),
 //! and live broadcasts with viewer mode, screen sharing, recording indicators, and replay (`C02`).
 
+mod conference;
 mod connection;
 
 use std::sync::{Arc, Mutex};

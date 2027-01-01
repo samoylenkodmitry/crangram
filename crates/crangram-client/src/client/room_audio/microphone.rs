@@ -159,5 +159,7 @@ fn failed(c: &mut TelegramClient, visit: u64, reason: String) {
 }
 
 pub(in crate::client) fn rejected(c: &mut TelegramClient, visit: u64, error: &RpcErrorInfo) {
-    failed(c, visit, format_rpc_error(error));
+    if !super::super::conference::media_membership_lost(c, visit, error) {
+        failed(c, visit, format_rpc_error(error));
+    }
 }

@@ -7551,7 +7551,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::ConferenceCamera(request) => {
-                room_audio::camera::response(self, request, Err(format_rpc_error(&error)));
+                room_audio::camera::rejected(self, request, &error);
                 return;
             }
             PendingRpc::ConferenceVideo(request) => {
