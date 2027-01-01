@@ -401,6 +401,24 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     let mut joined = support::render_commands(conf_snap.clone(), commands, None);
     joined.set_viewport(480, 960);
     joined.wait_for_motion();
+    scroll_to(&mut joined, "conference-fingerprint", 920.0);
+    assert!(joined.find_by_tag("conference-fingerprint").click());
+    joined.wait_for_motion();
+    joined.find_by_tag("call-symbols-large").assert_exists();
+
+    let mut pending = conf_snap.clone();
+    let connecting = pending.group_call.conference.as_mut().expect("conference");
+    connecting.emojis = None;
+    connecting.verifying = true;
+    updates.set(pending);
+    joined.wait_for_motion();
+    assert!(!joined.find_by_tag("conference-fingerprint").exists());
+    joined
+        .find_by_tag("conference-verification-pending")
+        .assert_exists();
+    updates.set(conf_snap.clone());
+    joined.wait_for_motion();
+    joined.find_by_tag("call-symbols-compact").assert_exists();
     assert!(!joined.find_by_tag("fmt-code").exists());
     for tag in [
         "fmt-bold",
@@ -475,12 +493,19 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     assert!(joined.shell_mut().on_paste(retry));
     joined.wait_for_motion();
     let before = conf_cmds.borrow().len();
-    let mut replacement = conf_snap.group_call.conference.take().expect("first visit");
+    // Keep the old chat in the snapshot during recovery. A disconnected
+    // room must still hide the previous comparison and disable sending.
+    let mut replacement = conf_snap
+        .group_call
+        .conference
+        .clone()
+        .expect("first visit");
     conf_snap.group_call.busy = true;
     conf_snap.group_call.room.as_mut().expect("room").joined = false;
     updates.set(conf_snap.clone());
     joined.wait_for_motion();
     assert!(!joined.find_by_tag("conference-message-input").exists());
+    assert!(!joined.find_by_tag("conference-fingerprint").exists());
     replacement.visit = 43;
     replacement.sent = None;
     conf_snap.group_call.busy = false;
