@@ -488,6 +488,9 @@ pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
     }
     match error.message.as_str() {
         "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => CHANNEL_UNAVAILABLE.to_owned(),
+        "SCHEDULE_TOO_MUCH" => "The scheduled message queue is full.".into(),
+        "SCHEDULE_DATE_TOO_LATE" => "Choose an earlier delivery time.".into(),
+        "SCHEDULE_STATUS_PRIVATE" => "Online delivery is unavailable for this contact.".into(),
         "PHONE_NUMBER_INVALID" => "Invalid phone number".to_owned(),
         "FIRSTNAME_INVALID" => "Enter a valid first name.".to_owned(),
         "LASTNAME_INVALID" => "Enter a valid last name.".to_owned(),

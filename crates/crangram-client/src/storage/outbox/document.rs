@@ -18,6 +18,8 @@ pub(super) const MARKER: &str = "document_";
 pub(crate) enum Stage {
     Uploading { acknowledged: i32 },
     Submitted,
+    // No automatic or manual replay until Telegram explicitly rejects the schedule.
+    Scheduling,
 }
 
 /// Keep the original upload name when the optimistic bubble has only a photo or track.
@@ -108,6 +110,8 @@ pub(crate) fn save(
     }
     match file.stage {
         Stage::Submitted => bytes.push(flags),
+        Stage::Scheduling if schedule.is_some() => bytes.push(flags | SCHEDULING),
+        Stage::Scheduling => return Err(ClientError::InvalidState("missing upload schedule")),
         Stage::Uploading { acknowledged } => {
             bytes.push(2 | flags);
             bytes.extend_from_slice(&acknowledged.to_le_bytes());
@@ -162,6 +166,7 @@ pub(crate) fn save(
 // Old readers reject these flags instead of sending a plain reply.
 const HAS_QUOTE: u8 = 4;
 const HAS_SCHEDULE: u8 = 8;
+const SCHEDULING: u8 = 16;
 
 fn read_schedule(input: &mut SliceReader<'_>) -> Result<SendDeliveryMode, ClientError> {
     let invalid = || ClientError::InvalidState("invalid upload schedule");
@@ -202,6 +207,7 @@ pub(super) fn decode(
     let silent = flags & 1 != 0;
     let stage = match flags & !(HAS_QUOTE | HAS_SCHEDULE) {
         0 | 1 => Stage::Submitted,
+        SCHEDULING if flags & HAS_SCHEDULE != 0 => Stage::Scheduling,
         2 | 3 => Stage::Uploading {
             acknowledged: input.i32()?,
         },

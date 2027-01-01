@@ -1,4 +1,4 @@
-//! A local interruption precedes submission. A Telegram queue item never has a local upload ID.
+//! A paused upload belongs to the original topic. Only an explicit failure permits replay.
 
 use super::{
     ChatId, DirtySlices, DraftTarget, PendingOutgoing, Submission, TelegramClient, paused,
@@ -41,65 +41,142 @@ pub(in crate::client) fn interrupted_uploads(
     rows
 }
 
-// Retire the local retry before sending the RPC. A lost reply must not offer
-// another upload for something that may already be on the server.
-fn retire(c: &mut TelegramClient, chat: ChatId, id: i64) -> Result<(), String> {
+pub(in crate::client) const UNCERTAIN: &str =
+    "Telegram did not confirm the attachment. Check scheduled messages before retrying.";
+
+pub(in crate::client) fn retire_request(c: &mut TelegramClient, id: i64) {
     if c.pending_random_ids
         .get(&id)
-        .is_some_and(|p| p.schedule_row.is_some())
+        .is_some_and(PendingOutgoing::is_scheduled_upload)
     {
-        document::remove(&c.session, chat, id)
-            .map_err(|_| "Could not clear this upload. Check device storage.")?;
-        storage::discard_upload(&mut c.cached_media_keys, chat, id);
+        super::discard(c, id);
     }
-    c.pending_random_ids.remove(&id);
-    Ok(())
 }
 
-pub(super) fn finish(
+fn save_file(c: &TelegramClient, id: i64, file: &document::Document) -> Result<(), String> {
+    let pending = c
+        .pending_random_ids
+        .get(&id)
+        .ok_or("This upload was removed.")?;
+    let row = pending
+        .schedule_row
+        .as_deref()
+        .ok_or("This attachment is unavailable.")?;
+    let target = DraftTarget {
+        chat: pending.chat,
+        topic_id: pending.topic_id,
+    };
+    let saved = document::save(&c.session, target, row, file, None).and_then(|stored| {
+        // Incremental progress normally uses the write cache. A pause must survive restart.
+        if matches!(file.stage, document::Stage::Uploading { acknowledged } if acknowledged > 0) {
+            storage::flush_store()?;
+        }
+        Ok(stored)
+    });
+    if matches!(saved, Ok(true)) {
+        Ok(())
+    } else {
+        Err("Could not save the upload. Check device storage.".into())
+    }
+}
+
+pub(super) fn submit(
     c: &mut TelegramClient,
-    chat: ChatId,
-    id: i64,
+    target: DraftTarget,
+    request: crangram_tl::api::functions::messages::SendMedia,
     delivery: SendDeliveryMode,
     checkpoint: Option<document::Document>,
-) -> bool {
-    let result = scheduled::validate_single(c, chat, delivery)
-        .map_err(str::to_owned)
-        .and_then(|_| {
-            if let Some(reason) = contact_policy::policy(c, chat).restriction() {
-                return Err(reason);
-            }
-            retire(c, chat, id)
-        });
+) {
+    let id = request.random_id;
+    let result = (|| {
+        if let Some(reason) = contact_policy::policy(c, target.chat).restriction() {
+            return Err(reason);
+        }
+        if let Some(mut file) = checkpoint {
+            // Keep the source pinned, but disable replay across a crash before sending.
+            file.stage = document::Stage::Scheduling;
+            save_file(c, id, &file)?;
+        }
+        scheduled::send_attachment(c, target, request, delivery)
+    })();
     if let Err(reason) = result {
-        // The last uploaded part can be replayed under the same file ID.
-        // No message request has gone to Telegram.
-        if let Some(file) = checkpoint
-            && let Some(pending) = c.pending_random_ids.get_mut(&id)
+        pause(c, id, reason);
+    }
+}
+
+pub(in crate::client) fn on_error(
+    c: &mut TelegramClient,
+    request: scheduled::Submission,
+    error: &crangram_mtproto::RpcErrorInfo,
+) {
+    // A duplicate random ID can mean Telegram already accepted the file.
+    // Unknown and server errors leave the result uncertain too.
+    if matches!(error.code, 400 | 403 | 406 | 420) && error.message != "RANDOM_ID_DUPLICATE" {
+        let mut reason = crate::updates::format_rpc_error(error);
+        if let Some(part) = super::parts::missing_part(error)
+            && let Some(pending) = c.pending_random_ids.get_mut(&request.random_id)
+            && let super::OutgoingState::Uploading {
+                checkpoint: Some(file),
+                ..
+            } = &mut pending.state
+            && let document::Stage::Uploading { acknowledged } = &mut file.stage
         {
-            let topic = pending.topic_id;
+            *acknowledged = (*acknowledged).min(part);
+            reason = "Telegram needs part of the file again.".into();
+        }
+        pause(c, request.random_id, reason);
+    } else {
+        retire_request(c, request.random_id);
+        c.status_banner = Some(UNCERTAIN.into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
+pub(in crate::client) fn pause(c: &mut TelegramClient, id: i64, mut reason: String) {
+    let checkpoint = c
+        .pending_random_ids
+        .get(&id)
+        .and_then(|pending| match pending.state {
+            super::OutgoingState::Uploading {
+                checkpoint,
+                delivery,
+                ..
+            } if delivery.schedule_date().is_some() => {
+                checkpoint.map(|file| (pending.chat, pending.topic_id, file))
+            }
+            _ => None,
+        });
+    if let Some((chat, topic, file)) = checkpoint {
+        if save_file(c, id, &file).is_ok() {
+            reason.push_str(if chat.is_saved_messages(c.session.user_id) {
+                " Resume the upload in Reminders."
+            } else {
+                " Resume the upload in Scheduled Messages."
+            });
+        } else {
+            reason.push_str(" Resume before closing the app. Device storage is unavailable.");
+        }
+        if let Some(pending) = c.pending_random_ids.get_mut(&id) {
             pending.state =
                 super::OutgoingState::Submitted(Box::new(Submission::RestoredDocument(file)));
-            if c.outbox
-                .as_ref()
-                .is_some_and(|s| s.view.chat == chat && s.view.topic_id == topic)
-            {
-                let uploads = interrupted_uploads(c, chat, topic);
-                if let Some(session) = &mut c.outbox {
-                    let view = std::sync::Arc::make_mut(&mut session.view);
-                    view.uploads = uploads;
-                    view.upload_error = Some(reason.clone());
-                    c.mark_dirty_slices(DirtySlices::SCHEDULED);
-                }
-            }
-        } else {
-            super::discard(c, id);
         }
-        c.status_banner = Some(reason);
-        c.mark_dirty_slices(DirtySlices::BANNER);
-        return false;
+        if c.outbox
+            .as_ref()
+            .is_some_and(|s| s.view.chat == chat && s.view.topic_id == topic)
+        {
+            let uploads = interrupted_uploads(c, chat, topic);
+            if let Some(session) = &mut c.outbox {
+                let view = std::sync::Arc::make_mut(&mut session.view);
+                view.uploads = uploads;
+                view.upload_error = Some(reason.clone());
+                c.mark_dirty_slices(DirtySlices::SCHEDULED);
+            }
+        }
+    } else {
+        retire_request(c, id);
     }
-    true
+    c.status_banner = Some(reason);
+    c.mark_dirty_slices(DirtySlices::BANNER);
 }
 
 pub(in crate::client) fn recover_upload(
@@ -121,7 +198,11 @@ pub(in crate::client) fn recover_upload(
         return Err("This upload is no longer paused.".into());
     };
     if matches!(action, ScheduledAction::DiscardUpload(_)) {
-        return retire(c, chat, id);
+        document::remove(&c.session, chat, id)
+            .map_err(|_| "Could not clear this upload. Check device storage.")?;
+        storage::discard_upload(&mut c.cached_media_keys, chat, id);
+        c.pending_random_ids.remove(&id);
+        return Ok(());
     }
     let (Some(row), Some(request)) = (pending.schedule_row.as_deref(), pending.retry()) else {
         return Err("This attachment is unavailable.".into());
@@ -158,11 +239,7 @@ pub(in crate::client) fn recover_upload(
         .ok_or("The original file is unavailable.")?;
     let restart = paused::resume(c, target, row, &next, bytes, reply)?;
     if file.delivery != next.delivery {
-        let saved = document::save(&c.session, target, row, &next, None)
-            .and_then(|stored| storage::flush_store().map(|()| stored));
-        if !matches!(saved, Ok(true)) {
-            return Err("Could not save this delivery time. Check device storage.".into());
-        }
+        save_file(c, id, &next)?;
     }
     restart.start(c, id)
 }

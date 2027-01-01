@@ -7,7 +7,9 @@ use crangram_tl::{
     api::{enums, functions::messages},
 };
 
-use super::{DraftTarget, PendingRpc, TelegramClient, scheduled_edits, sync};
+use super::{
+    DraftTarget, PendingRpc, TelegramClient, outgoing::scheduled_upload, scheduled_edits, sync,
+};
 use crate::{
     ChatId, DirtySlices, OutboxStatus, ScheduledAction, ScheduledOutbox, ScheduledSend,
     schedule_now, scheduled_timestamp,
@@ -60,12 +62,9 @@ pub(super) fn send_attachment(
     target: DraftTarget,
     mut request: messages::SendMedia,
     delivery: crate::SendDeliveryMode,
-) -> super::DispatchFeedback {
+) -> Result<(), String> {
     // Uploading a large file can outlast its delivery time or a presence permission.
-    let date = match validate_single(c, target.chat, delivery) {
-        Ok(date) => date,
-        Err(reason) => return super::DispatchFeedback::rejected(c, reason.into()),
-    };
+    let date = validate_single(c, target.chat, delivery)?;
     request.schedule_date = Some(date.wire_date());
     request.schedule_repeat_period = delivery.repeat().map(crate::ScheduleRepeat::seconds);
     let pending = PendingRpc::ScheduleAttachment(Submission {
@@ -73,12 +72,10 @@ pub(super) fn send_attachment(
         delivery,
         random_id: request.random_id,
     });
-    if let Err(reason) = super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending) {
-        return super::DispatchFeedback::rejected(c, reason);
-    }
+    super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending)?;
     c.status_banner = Some("Scheduling attachment…".into());
     c.mark_dirty_slices(DirtySlices::BANNER);
-    super::DispatchFeedback::Handled
+    Ok(())
 }
 
 pub(super) fn process_receipt(
@@ -114,6 +111,7 @@ pub(super) fn on_attachment_result(
     now_ms: u64,
 ) {
     let target = request.target;
+    scheduled_upload::retire_request(c, request.random_id);
     let message = match process_receipt(c, request, body, now_ms) {
         Some(crate::ScheduleReceipt::Queued)
             if target.chat.is_saved_messages(c.session.user_id) =>
@@ -122,9 +120,7 @@ pub(super) fn on_attachment_result(
         }
         Some(crate::ScheduleReceipt::Queued) => "Attachment scheduled",
         Some(crate::ScheduleReceipt::Sent) => "Telegram sent the attachment immediately",
-        None => {
-            "Telegram did not confirm the attachment. Check scheduled messages before retrying."
-        }
+        None => scheduled_upload::UNCERTAIN,
     };
     c.status_banner = Some(message.into());
     c.mark_dirty_slices(DirtySlices::BANNER);
@@ -180,12 +176,19 @@ pub(super) fn switch_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
 }
 
 pub(super) fn disconnected(c: &mut TelegramClient) {
-    if c.pending_rpcs
+    let outstanding: Vec<_> = c
+        .pending_rpcs
         .values()
-        .any(|rpc| matches!(rpc, PendingRpc::ScheduleAttachment(..)))
-    {
-        c.status_banner =
-            Some("Connection lost. Check scheduled attachments before retrying.".into());
+        .filter_map(|rpc| match rpc {
+            PendingRpc::ScheduleAttachment(request) => Some(request.random_id),
+            _ => None,
+        })
+        .collect();
+    if !outstanding.is_empty() {
+        for id in outstanding {
+            scheduled_upload::retire_request(c, id);
+        }
+        c.status_banner = Some(scheduled_upload::UNCERTAIN.into());
         c.mark_dirty_slices(DirtySlices::BANNER);
     }
     if let Some(id) = c.outbox.as_ref().and_then(|s| s.pending) {

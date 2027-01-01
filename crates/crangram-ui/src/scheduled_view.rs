@@ -250,7 +250,9 @@ fn Queue(
             if let Some(message) = &view.upload_error {
                 Text(
                     message.clone(),
-                    Modifier::empty().test_tag("scheduled-upload-error"),
+                    Modifier::empty()
+                        .test_tag("scheduled-upload-error")
+                        .live_region(cranpose::LiveRegionMode::Assertive),
                     text_style(14.0, FontWeight::MEDIUM, palette.danger_red),
                 );
             }

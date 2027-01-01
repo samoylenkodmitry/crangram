@@ -188,6 +188,95 @@ fn an_interrupted_schedule_stays_out_of_history_and_can_only_resume_for_a_future
 }
 
 #[test]
+fn a_rejected_schedule_survives_restart_and_only_resumes_on_request() {
+    use crangram_client::{ScheduleDate, ScheduledAction, SendDeliveryMode, schedule_now};
+    use crangram_tl::api::functions::messages::GetDialogs;
+
+    let at = i32::try_from(schedule_now() + 3600).expect("future time");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&attempts);
+    let mut file = None;
+    let mut id = None;
+    let mut parts = Vec::new();
+    let mut app = SignedIn::new(move |query| {
+        if GetDialogs::from_bytes(query).is_ok() {
+            return Reply::Result(crate::forwarding::dialogs_reply());
+        }
+        if let Ok(part) = SaveFilePart::from_bytes(query) {
+            assert_eq!(*file.get_or_insert(part.file_id), part.file_id);
+            parts.push(part.file_part);
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = SendMedia::from_bytes(query) {
+            assert_eq!(req.schedule_date, Some(at));
+            assert_eq!(req.message, "Reading notes");
+            assert_eq!(*id.get_or_insert(req.random_id), req.random_id);
+            return match sent.fetch_add(1, Ordering::SeqCst) {
+                0 if parts == [0, 1] => Reply::Error(400, "SCHEDULE_TOO_MUCH".into()),
+                1 if parts == [0, 1, 1] => Reply::Error(400, "FILE_PART_0_MISSING".into()),
+                2 if parts == [0, 1, 1, 0, 1] => Reply::Error(400, "RANDOM_ID_DUPLICATE".into()),
+                _ => panic!("unexpected resubmission"),
+            };
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 3));
+    let mut command = send_document();
+    if let ClientCommand::SendAttachment { options, .. } = &mut command {
+        options.delivery = SendDeliveryMode::Scheduled(at);
+    }
+    let queue = |action| ClientCommand::Scheduled(CHAT, action);
+    app.client.dispatch(queue(ScheduledAction::Open));
+    app.client.dispatch(command);
+    let mut previous = None;
+    for attempt in 1..=2 {
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .outbox
+                .as_ref()
+                .is_some_and(|view| view.uploads.len() == 1 && view.upload_error.is_some())
+        }));
+        restart(&mut app);
+        assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 3));
+        app.client.dispatch(queue(ScheduledAction::Open));
+        app.client.tick();
+        let view = app
+            .client
+            .snapshot_ref()
+            .outbox
+            .as_ref()
+            .expect("scheduled messages");
+        let original = view.uploads[0].clone();
+        assert_eq!(original.date, ScheduleDate::At(at));
+        assert_eq!(
+            *previous.get_or_insert(original.random_id),
+            original.random_id
+        );
+        assert!(load_cached_message_media(CHAT, original.random_id).is_some());
+        assert_eq!(attempts.load(Ordering::SeqCst), attempt);
+        app.client
+            .dispatch(queue(ScheduledAction::ResumeUpload { original, at: None }));
+    }
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|s| s.contains("Check scheduled messages"))
+    }));
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .outbox
+            .as_ref()
+            .expect("queue")
+            .uploads
+            .is_empty()
+    );
+    assert!(load_cached_message_media(CHAT, previous.expect("upload")).is_none());
+}
+
+#[test]
 fn dismissing_a_paused_upload_releases_the_bytes_without_publishing_it() {
     let mut app = SignedIn::new(|query| {
         assert!(SendMedia::from_bytes(query).is_err());
