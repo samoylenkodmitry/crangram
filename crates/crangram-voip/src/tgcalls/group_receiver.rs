@@ -104,6 +104,14 @@ impl GroupVideoReceiver {
         })
     }
 
+    /// True for primary or repair sources announced for this endpoint.
+    #[must_use]
+    pub fn owns_source(&self, ssrc: u32) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.source.primary == ssrc || layer.source.repair == Some(ssrc))
+    }
+
     /// Returns the codecs available on this negotiated endpoint.
     pub fn codecs(&self) -> impl Iterator<Item = VideoRxCodec> + '_ {
         self.formats.payloads.iter().map(|p| p.codec)

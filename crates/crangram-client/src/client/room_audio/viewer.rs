@@ -116,22 +116,51 @@ fn lookup(room: &ActiveGroupCall, source: ConferenceSource) -> Option<(i64, i32,
     (user > 0 && !endpoint.is_empty()).then_some((user, p.source, endpoint))
 }
 
-// tgcalls GroupInstanceCustomImpl uses the thumbnail and full video heights
-// for a selected endpoint. Zero default height keeps other feeds unsubscribed.
-fn constraints(endpoint: Option<&str>) -> String {
+// Telegram's GroupInstanceCustomImpl stages full-size feeds. Keep screen text
+// legible and request the medium layer for cameras in a multi-feed grid.
+fn constraints(feeds: &[Feed]) -> String {
     const THUMBNAIL_HEIGHT: u32 = 180;
+    const MEDIUM_HEIGHT: u32 = 360;
     const FULL_HEIGHT: u32 = 720;
-    let mut message = json!({
+    let active = feeds.iter().filter(|feed| feed.incoming.is_some());
+    let single = active.clone().count() == 1;
+    let mut stage = Vec::new();
+    let mut targets = serde_json::Map::new();
+    for feed in active {
+        let id = &feed.target.endpoint;
+        let height = if single || matches!(feed.target.source, ConferenceSource::Screen(_)) {
+            stage.push(id);
+            FULL_HEIGHT
+        } else {
+            MEDIUM_HEIGHT
+        };
+        targets.insert(
+            id.to_owned(),
+            json!({
+                "minHeight": THUMBNAIL_HEIGHT,
+                "maxHeight": height
+            }),
+        );
+    }
+    json!({
         "colibriClass": "ReceiverVideoConstraints",
         "defaultConstraints": { "maxHeight": 0 },
-        "onStageEndpoints": endpoint.into_iter().collect::<Vec<_>>(),
-        "constraints": {}
-    });
-    if let Some(id) = endpoint {
-        message["constraints"][id] =
-            json!({ "minHeight": THUMBNAIL_HEIGHT, "maxHeight": FULL_HEIGHT });
-    }
-    message.to_string()
+        "onStageEndpoints": stage,
+        "constraints": targets
+    })
+    .to_string()
+}
+
+fn send_selection(
+    session: &mut Session,
+    seed: Option<Zeroizing<[u8; 32]>>,
+) -> Result<(), &'static str> {
+    session
+        .transport
+        .video_constraints(constraints(&session.viewer.feeds), seed, monotonic_nanos())
+        .map_err(|_| "Could not update the video selection.")?;
+    let _ = session.wake.try_send(());
+    Ok(())
 }
 
 struct Incoming {
@@ -140,10 +169,14 @@ struct Incoming {
     submitted: bool,
 }
 
+struct Feed {
+    target: Target,
+    incoming: Option<Incoming>,
+}
+
 #[derive(Default)]
 pub(super) struct Viewer {
-    target: Option<Target>,
-    incoming: Option<Incoming>,
+    feeds: Vec<Feed>,
     feedback_failed: bool,
 }
 
@@ -159,12 +192,23 @@ fn deliver<'a>(
 }
 
 impl Viewer {
+    fn streams(&self) -> impl Iterator<Item = &Incoming> {
+        self.feeds.iter().filter_map(|feed| feed.incoming.as_ref())
+    }
+
     pub(super) fn gap_deadline(&self) -> Option<u64> {
-        self.incoming.as_ref()?.receiver.gap_deadline()
+        self.streams()
+            .filter_map(|video| video.receiver.gap_deadline())
+            .min()
     }
 
     pub(super) fn receive(&mut self, crypto: &mut Conference, packet: RtpPacket<'_>, ms: u64) {
-        if let Some(video) = &mut self.incoming {
+        if let Some(video) = self
+            .feeds
+            .iter_mut()
+            .filter_map(|feed| feed.incoming.as_mut())
+            .find(|video| video.receiver.owns_source(packet.ssrc))
+        {
             video.receiver.receive(
                 crypto,
                 packet,
@@ -180,7 +224,11 @@ impl Viewer {
         crypto: &mut Conference,
         ms: u64,
     ) {
-        if let Some(video) = &mut self.incoming {
+        for video in self
+            .feeds
+            .iter_mut()
+            .filter_map(|feed| feed.incoming.as_mut())
+        {
             video.receiver.advance(
                 crypto,
                 ms,
@@ -234,6 +282,15 @@ pub(in crate::client) fn change(
     let Some(target) = Target::select(room, visit, source) else {
         return;
     };
+    if c.room_audio.as_ref().is_some_and(|session| {
+        session
+            .viewer
+            .feeds
+            .iter()
+            .any(|feed| feed.target.source == source || feed.target.endpoint == target.endpoint)
+    }) {
+        return;
+    }
     let lookup = functions::phone::GetGroupParticipants {
         call: input_group_call(room.call_ref),
         ids: Vec::new(),
@@ -241,15 +298,17 @@ pub(in crate::client) fn change(
         offset: String::new(),
         limit: 1,
     };
-    stop(c);
     let pending = PendingRpc::ConferenceVideo(target.request);
     if tracked_rpc(&mut c.link, &mut c.pending_rpcs, &lookup, pending).is_err() {
-        unavailable(c, "Could not request this video.");
+        report(c, "Could not request this video.");
         return;
     }
     if let Some(session) = &mut c.room_audio {
-        session.viewer.target = Some(target);
-        c.group_call.conference_video = Some(ConferenceVideo {
+        session.viewer.feeds.push(Feed {
+            target,
+            incoming: None,
+        });
+        c.group_call.conference_videos.push(ConferenceVideo {
             source,
             stream: None,
         });
@@ -257,32 +316,66 @@ pub(in crate::client) fn change(
     }
 }
 
+pub(in crate::client) fn unwatch(c: &mut TelegramClient, visit: u64, source: ConferenceSource) {
+    if c.room_audio
+        .as_ref()
+        .is_some_and(|session| session.visit == visit)
+    {
+        remove(c, |selected| selected == source);
+    }
+}
+
 pub(in crate::client) fn reconcile(c: &mut TelegramClient) {
-    let Some(target) = c.room_audio.as_ref().and_then(|s| s.viewer.target.as_ref()) else {
+    let Some(session) = &c.room_audio else {
         return;
     };
-    if !current_room(c, target.request.visit).is_some_and(|room| target.current(room)) {
+    if session.viewer.feeds.is_empty() {
+        return;
+    }
+    let Some(room) = current_room(c, session.visit) else {
         stop(c);
+        return;
+    };
+    let stale: Vec<_> = session
+        .viewer
+        .feeds
+        .iter()
+        .filter(|feed| !feed.target.current(room))
+        .map(|feed| feed.target.source)
+        .collect();
+    if !stale.is_empty() {
+        remove(c, |source| stale.contains(&source));
     }
 }
 
 pub(in crate::client) fn stop(c: &mut TelegramClient) {
+    remove(c, |_| true);
+}
+
+fn remove(c: &mut TelegramClient, selected: impl Fn(ConferenceSource) -> bool) {
     if let Some(session) = &mut c.room_audio {
-        let viewer = std::mem::take(&mut session.viewer);
-        if viewer.incoming.is_some() {
-            let _ = session
-                .transport
-                .video_constraints(constraints(None), None, monotonic_nanos());
-            let _ = session.wake.try_send(());
+        let mut subscribed = false;
+        session.viewer.feeds.retain(|feed| {
+            let drop_feed = selected(feed.target.source);
+            subscribed |= drop_feed && feed.incoming.is_some();
+            !drop_feed
+        });
+        if subscribed && send_selection(session, None).is_err() {
+            session.viewer.feedback_failed = true;
+        }
+        if session.viewer.feeds.is_empty() {
+            session.viewer.feedback_failed = false;
         }
     }
-    if c.group_call.conference_video.take().is_some() {
+    let videos = &mut c.group_call.conference_videos;
+    let count = videos.len();
+    videos.retain(|video| !selected(video.source));
+    if count != videos.len() {
         c.mark_dirty_slices(DirtySlices::CALL);
     }
 }
 
-fn unavailable(c: &mut TelegramClient, reason: &'static str) {
-    stop(c);
+fn report(c: &mut TelegramClient, reason: &'static str) {
     c.group_call.error = Some(reason.into());
     c.mark_dirty_slices(DirtySlices::CALL);
 }
@@ -292,15 +385,14 @@ pub(in crate::client) fn response(c: &mut TelegramClient, request: Request, body
     let Some(session) = &mut c.room_audio else {
         return;
     };
-    if session.viewer.incoming.is_some()
-        || !session
-            .viewer
-            .target
-            .as_ref()
-            .is_some_and(|target| target.request == request)
-    {
+    let Some(index) = session
+        .viewer
+        .feeds
+        .iter()
+        .position(|feed| feed.target.request == request && feed.incoming.is_none())
+    else {
         return;
-    }
+    };
     let page = body
         .and_then(|bytes| types::phone::GroupParticipants::from_bytes(bytes).ok())
         .filter(|page| {
@@ -309,22 +401,38 @@ pub(in crate::client) fn response(c: &mut TelegramClient, request: Request, body
                 .as_ref()
                 .is_some_and(|room| page.version >= room.version)
         });
-    if let Err(reason) = subscribe(session, page.as_ref()) {
-        unavailable(c, reason);
+    let source = session.viewer.feeds[index].target.source;
+    if let Err(reason) = subscribe(session, index, page.as_ref()) {
+        remove(c, |selected| selected == source);
+        report(c, reason);
     }
 }
 
 fn subscribe(
     session: &mut Session,
+    index: usize,
     page: Option<&types::phone::GroupParticipants>,
 ) -> Result<(), &'static str> {
-    let Some(target) = &session.viewer.target else {
-        return Ok(());
-    };
-    let receiver = page
+    let target = &session.viewer.feeds[index].target;
+    let sources = page
         .and_then(|page| target.layers(page))
-        .and_then(|sources| session.transport.video_receiver(target.user, sources))
         .ok_or("The participant's video changed or stopped. Select the feed again.")?;
+    // RTP packets identify a layer by SSRC. A packet may belong to only one
+    // receiver, even when the same participant publishes both kinds of video.
+    for video in session.viewer.streams() {
+        if sources.iter().any(|layer| {
+            video.receiver.owns_source(layer.primary)
+                || layer
+                    .repair
+                    .is_some_and(|id| video.receiver.owns_source(id))
+        }) {
+            return Err("This video overlaps an active feed. Select the feed again.");
+        }
+    }
+    let receiver = session
+        .transport
+        .video_receiver(target.user, sources)
+        .ok_or("This participant has no compatible video.")?;
     let mut decoder = CallVideoPipeline::new();
     for format in receiver.codecs() {
         decoder.ensure_decoder(decoder_codec(format));
@@ -337,46 +445,63 @@ fn subscribe(
     }
     let mut seed = Zeroizing::new([0_u8; 32]);
     fill_random(&mut seed[..]).map_err(|_| "Could not start a secure video channel.")?;
-    session
-        .transport
-        .video_constraints(
-            constraints(Some(&target.endpoint)),
-            Some(seed),
-            monotonic_nanos(),
-        )
-        .map_err(|_| "Could not subscribe to the video feed.")?;
-    session.viewer.incoming = Some(Incoming {
+    session.viewer.feeds[index].incoming = Some(Incoming {
         receiver,
         decoder,
         submitted: false,
     });
-    let _ = session.wake.try_send(());
-    Ok(())
+    send_selection(session, Some(seed))
 }
 
 pub(super) fn update(c: &mut TelegramClient) {
     let Some(session) = &c.room_audio else {
         return;
     };
-    let Some(video) = &session.viewer.incoming else {
-        return;
-    };
-    if session.transport.video_control_failed() || session.viewer.feedback_failed {
-        unavailable(c, "Video disconnected. Select the feed to retry.");
+    if session.viewer.feeds.is_empty() {
         return;
     }
-    let Some(frames) = video.decoder.remote_frames() else {
-        unavailable(c, "This device cannot decode the selected video.");
+    if session.viewer.feedback_failed
+        || (session.transport.video_control_failed() && session.viewer.streams().next().is_some())
+    {
+        stop(c);
+        report(c, "Video disconnected. Select the feeds to retry.");
         return;
-    };
-    if video.submitted
-        && let Some(selection) = &mut c.group_call.conference_video
-        && selection
+    }
+    let mut changed = false;
+    let mut failed = Vec::new();
+    // Entries are added together on selection. Removing by source preserves
+    // selection order even when participant lookups finish in reverse order.
+    for (feed, selection) in session
+        .viewer
+        .feeds
+        .iter()
+        .zip(&mut c.group_call.conference_videos)
+    {
+        let Some(video) = &feed.incoming else {
+            continue;
+        };
+        let Some(frames) = video.decoder.remote_frames() else {
+            failed.push(feed.target.source);
+            continue;
+        };
+        if selection
             .stream
             .as_ref()
-            .is_none_or(|stream| stream.frames() != *frames)
-    {
-        selection.stream = Some(RemoteVideoStream::new(frames.clone()));
+            .is_some_and(|stream| !stream.uses_frames(frames))
+        {
+            selection.stream = None;
+            changed = true;
+        }
+        if video.submitted && selection.stream.is_none() {
+            selection.stream = Some(RemoteVideoStream::new(frames.clone()));
+            changed = true;
+        }
+    }
+    if changed {
         c.mark_dirty_slices(DirtySlices::CALL);
+    }
+    if !failed.is_empty() {
+        remove(c, |source| failed.contains(&source));
+        report(c, "This device cannot decode one of the selected feeds.");
     }
 }

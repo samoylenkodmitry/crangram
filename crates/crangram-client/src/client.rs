@@ -3208,6 +3208,9 @@ impl TelegramClient {
             ClientCommand::WatchConferenceVideo { visit, source } => {
                 room_audio::viewer::change(self, visit, source)
             }
+            ClientCommand::UnwatchConferenceVideo { visit, source } => {
+                room_audio::viewer::unwatch(self, visit, source)
+            }
             ClientCommand::SetConferenceCamera { visit, action } => {
                 room_audio::camera::change(self, visit, action)
             }

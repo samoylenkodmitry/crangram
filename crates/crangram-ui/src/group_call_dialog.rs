@@ -487,7 +487,7 @@ fn ActiveRoomBody(
             receiver::ParticipantVideo(
                 receiver::choices(&room.participants),
                 audio.visit,
-                state.conference_video,
+                state.conference_videos,
                 vm,
                 palette,
             );
