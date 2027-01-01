@@ -176,7 +176,7 @@ pub struct ChatRecord {
     pub history_forbidden: bool,
     /// Whether this group or channel restricts forwarding.
     pub protected: bool,
-    /// Whether the broadcast channel has an associated discussion group.
+    /// Whether this broadcast or supergroup has a discussion link.
     pub has_discussion: bool,
     /// Group or channel ID.
     pub id: i64,
@@ -865,7 +865,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             Some(ChatRecord {
                 history_forbidden,
                 protected: c.noforwards || history_forbidden,
-                has_discussion: c.broadcast && c.has_link,
+                has_discussion: c.has_link,
                 id: c.id,
                 // Min hashes authorize photo lookups only, never history or posting.
                 access_hash: c.access_hash.filter(|_| !c.min).unwrap_or(0),

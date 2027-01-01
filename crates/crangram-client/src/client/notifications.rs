@@ -1,4 +1,6 @@
 // Local message alerts, tap routing, and OS notification quick actions (`C10`).
+pub(super) mod thread;
+
 use crangram_tl::api::{enums, functions, types};
 use crangram_voip::protocol::CallId;
 use cranpose_services::{NotifyRequest, default_notifier, unix_time_secs};
@@ -13,7 +15,8 @@ use super::{
 };
 use crate::{
     AuthStage, ChatId, ConnectionStatus, DirtySlices, LinkPreview, NotificationLink,
-    NotificationQuickAction, NotifyMutePreset, SendDeliveryMode, notification_link::Target,
+    NotificationQuickAction, NotifyMutePreset, SendDeliveryMode,
+    notification_link::{MessageScope, Target},
 };
 
 fn post(c: &TelegramClient, target: Target, title: &str, body: &str) -> Option<NotificationLink> {
@@ -42,7 +45,8 @@ fn post(c: &TelegramClient, target: Target, title: &str, body: &str) -> Option<N
     };
     let mut request = NotifyRequest::new(&link, title, body).with_deeplink(link);
     let reply = match target {
-        Target::Message { chat, topic, .. } => {
+        Target::Message { chat, scope, .. } => {
+            let topic = scope.topic();
             request = request.with_sound(notify_settings::alert_sound(
                 c,
                 chat,
@@ -119,8 +123,9 @@ pub(super) fn settings_ready(c: &mut TelegramClient) {
         }
         match event {
             Waiting::Message {
-                id, date, topic, ..
+                id, date, scope, ..
             } => {
+                let topic = scope.topic();
                 let key = chat.stable_key();
                 if c.viewing_message(chat, topic, i64::from(id))
                     || notify_settings::effective_muted(c, chat, topic, unix_time_secs() as i32)
@@ -139,7 +144,7 @@ pub(super) fn settings_ready(c: &mut TelegramClient) {
                     row.sender_name.clone()
                 };
                 let preview = crate::updates::message_preview(row);
-                message(c, chat, i64::from(id), date, topic, &title, &preview);
+                message(c, chat, i64::from(id), date, scope, &title, &preview);
             }
             Waiting::Secret(id) => {
                 let title = c
@@ -201,7 +206,7 @@ pub(super) fn message(
     chat: ChatId,
     id: i64,
     date: i32,
-    topic: Option<i32>,
+    scope: MessageScope,
     title: &str,
     body: &str,
 ) {
@@ -212,17 +217,17 @@ pub(super) fn message(
             Waiting::Message {
                 chat,
                 id,
-                topic,
+                scope,
                 date,
             },
         )
     {
-        let body = if notify_settings::effective_show_previews(c, chat, topic) {
+        let body = if notify_settings::effective_show_previews(c, chat, scope.topic()) {
             body
         } else {
             ""
         };
-        if let Some(link) = post(c, Target::Message { chat, id, topic }, title, body) {
+        if let Some(link) = post(c, Target::Message { chat, id, scope }, title, body) {
             c.posted_alerts.message(link, date);
         }
     }
@@ -265,9 +270,9 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
         return;
     }
     let (chat, destination) = match link.target {
-        Target::Message { chat, id, topic } => (
+        Target::Message { chat, id, scope } => (
             chat,
-            topic.map_or_else(
+            scope.topic().map_or_else(
                 || Destination::Post(i64::from(id)),
                 |topic_id| Destination::Topic {
                     topic_id,
@@ -291,6 +296,9 @@ pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
         Target::Secret(id) => (ChatId::Secret(id), Destination::Chat),
         Target::Call(_) => return,
     };
+    if thread::request(c, link) {
+        return;
+    }
     // A restored session can be authorized before the first dialogs arrive.
     // Never manufacture a peer or use a missing access hash for a tap.
     if !has_dialog(c, chat) {
@@ -465,7 +473,7 @@ pub(super) fn handle_action(
             }
             apply_secret_action(c, secret_id, chat, action)
         }
-        Target::Message { chat, id, topic } => {
+        Target::Message { chat, id, scope } => {
             let Some(dialog) = c.dialogs.get(&chat.stable_key()).filter(|d| d.id == chat) else {
                 return;
             };
@@ -483,7 +491,7 @@ pub(super) fn handle_action(
             if matches!(action, NotificationQuickAction::InlineReply(_)) && !dialog.can_post {
                 return;
             }
-            apply_cloud_action(c, chat, id, topic, action)
+            apply_cloud_action(c, chat, id, scope, action)
         }
     };
     // A read can already have removed this alert along with older ones. After a
@@ -527,23 +535,21 @@ fn apply_cloud_action(
     c: &mut TelegramClient,
     chat: ChatId,
     msg_id: i32,
-    topic: Option<i32>,
+    scope: MessageScope,
     action: NotificationQuickAction,
 ) -> bool {
+    let topic = scope.topic();
     match action {
         NotificationQuickAction::MarkRead => {
+            if let MessageScope::Reply(root) = scope {
+                if !thread::mark_read(c, chat, root, msg_id) {
+                    return false;
+                }
+                c.posted_alerts.read_scope(chat, Some(scope), Some(msg_id));
+                return true;
+            }
             if let Some(topic_id) = topic {
-                if let Some(peer) = c.input_peer_for(chat) {
-                    let req = functions::messages::ReadDiscussion {
-                        peer,
-                        msg_id: topic_id,
-                        read_max_id: msg_id,
-                    };
-                    if let Err(err) = c.link.send_rpc(&req) {
-                        log::debug!("failed to mark topic read from notification: {err}");
-                        return false;
-                    }
-                } else {
+                if !thread::mark_read(c, chat, topic_id, msg_id) {
                     return false;
                 }
                 if !expressions::apply_topic_read(c, chat, topic_id, msg_id) {
@@ -561,7 +567,11 @@ fn apply_cloud_action(
         }
         NotificationQuickAction::Mute(preset) => apply_cloud_mute_action(c, chat, topic, preset),
         NotificationQuickAction::InlineReply(text) => {
-            apply_cloud_inline_reply(c, chat, msg_id, topic, &text)
+            let root = match scope {
+                MessageScope::Reply(root) => Some(root),
+                _ => topic,
+            };
+            apply_cloud_inline_reply(c, chat, msg_id, root, &text)
         }
     }
 }

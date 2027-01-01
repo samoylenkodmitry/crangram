@@ -124,7 +124,11 @@ pub(super) fn incoming(
     let destination = NotificationLink {
         owner,
         environment: c.session.env,
-        target: Target::Message { chat, id, topic },
+        target: Target::Message {
+            chat,
+            id,
+            scope: topic.into(),
+        },
     }
     .to_string();
     // Reactions and incoming messages have independent read receipts.

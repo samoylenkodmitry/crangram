@@ -208,7 +208,7 @@ pub struct Discussion {
     pub status: DiscussionStatus,
     /// Results scoped to the forwarded post in the linked group.
     pub search: Option<crate::model::InChatSearchState>,
-    /// Selected result once its surrounding page is available.
+    /// Selected search result or notification once the surrounding page is available.
     pub search_focus: Option<i64>,
     /// Number of messages acknowledged during this visit.
     pub sent: u64,

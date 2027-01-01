@@ -587,11 +587,11 @@ fn DiscussionPane(
         },
     );
 
-    let focus = view.search_focus.filter(|_| searching);
+    let focus = view.search_focus;
     let focus_jump = jump.clone();
     LaunchedEffect(focus, async move |_| {
         if let Some(id) = focus {
-            vm.get().on_close_search(group_chat);
+            vm.get().on_thread_focus_shown(group_chat);
             focus_jump(id, JumpOrigin::Navigation);
         }
     });

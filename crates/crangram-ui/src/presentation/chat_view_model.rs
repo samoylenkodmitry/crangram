@@ -2614,6 +2614,14 @@ impl ChatViewModel {
         self.search_open.set(true);
     }
 
+    pub(crate) fn on_thread_focus_shown(&self, chat: ChatId) {
+        if self.search_open.value() {
+            self.on_close_search(chat);
+        } else if self.discussion_target.is_some() {
+            self.request_search(chat, ChatQuery::default());
+        }
+    }
+
     pub(crate) fn on_close_search(&self, chat: ChatId) {
         if self.search_open.value() {
             self.search_open.set(false);

@@ -50,7 +50,7 @@ impl DiscussionPeer {
         Self::resolve(channel.linked_chat_id?, None, &full.chats)
     }
 
-    fn resolve(group_id: i64, root: Option<i32>, chats: &[enums::Chat]) -> Option<Self> {
+    pub(super) fn resolve(group_id: i64, root: Option<i32>, chats: &[enums::Chat]) -> Option<Self> {
         let group = Self::group(group_id, chats)?;
         let banned = |rights: &types::ChatBannedRights| {
             rights.view_messages || rights.send_messages || rights.send_plain

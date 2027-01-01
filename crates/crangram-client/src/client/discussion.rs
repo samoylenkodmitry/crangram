@@ -36,6 +36,7 @@ pub(super) struct Session {
     pub(super) view: Arc<Discussion>,
     endpoint: Option<DiscussionPeer>,
     pending: Option<i64>,
+    alert: Option<crate::NotificationLink>,
 }
 
 pub(super) fn includes(c: &TelegramClient, chat: ChatId) -> bool {
@@ -100,6 +101,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         return;
     }
     if matches!(action, DiscussionAction::Open) {
+        c.pending_notification = None;
         open(c, target);
         return;
     }
@@ -283,6 +285,11 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
 }
 
 fn open(c: &mut TelegramClient, target: DiscussionTarget) {
+    begin(c, target, None);
+    locate(c, target);
+}
+
+fn begin(c: &mut TelegramClient, target: DiscussionTarget, alert: Option<crate::NotificationLink>) {
     close(c);
     let channel = ChatId::Channel(target.channel_id);
     let (post_preview, root_messages, comments) = target.post_id.map_or_else(
@@ -333,8 +340,8 @@ fn open(c: &mut TelegramClient, target: DiscussionTarget) {
         }),
         endpoint: None,
         pending: None,
+        alert,
     });
-    locate(c, target);
 }
 
 /// Asks Telegram for the group and for the root of the thread. The open page stays as it is.
@@ -391,6 +398,20 @@ impl GroupCard {
     }
 }
 
+pub(super) fn open_alert(
+    c: &mut TelegramClient,
+    target: DiscussionTarget,
+    endpoint: DiscussionPeer,
+    chats: &[enums::Chat],
+    forward: &enums::Message,
+    link: crate::NotificationLink,
+) {
+    begin(c, target, Some(link));
+    if resolve(c, endpoint, chats, Some(forward)).is_none() {
+        fail(c, "This comment thread is unavailable.".into());
+    }
+}
+
 fn cursor(message: Option<&ChatMessage>) -> Option<i32> {
     i32::try_from(message?.id).ok()
 }
@@ -398,6 +419,14 @@ fn cursor(message: Option<&ChatMessage>) -> Option<i32> {
 /// Goes on from the last loaded message, or looks for messages newer than the last page.
 fn refresh(c: &mut TelegramClient, endpoint: DiscussionPeer) {
     let Some(session) = &c.discussion else { return };
+    if let Some(crate::NotificationLink {
+        target: crate::notification_link::Target::Message { id, .. },
+        ..
+    }) = session.alert
+    {
+        load_page(c, endpoint, PageSpan::Around(id));
+        return;
+    }
     let span = match cursor(session.view.messages.last()) {
         None => endpoint.opening(),
         Some(last) if session.view.has_newer => PageSpan::After(last),
@@ -459,7 +488,16 @@ pub(super) fn on_result(c: &mut TelegramClient, kind: Request, body: &[u8], now_
         Request::Page(span) => {
             let result = apply_page(c, body, span);
             if result.is_none() && matches!(span, PageSpan::Around(_)) {
-                fail(c, "The quoted message is unavailable.".into());
+                let from_alert = c.discussion.as_mut().and_then(|s| s.alert.take()).is_some();
+                fail(
+                    c,
+                    if from_alert {
+                        "This comment is unavailable."
+                    } else {
+                        "The quoted message is unavailable."
+                    }
+                    .into(),
+                );
                 return;
             }
             result
@@ -622,6 +660,12 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
     let view = Arc::make_mut(&mut session.view);
     view.merge_page(page, span, count);
     let target = view.target;
+    if let PageSpan::Around(id) = span
+        && let Some(link) = session.alert.take()
+    {
+        view.search_focus = Some(i64::from(id));
+        super::notifications::thread::opened(c, link);
+    }
     if let Some(info) = counter(c, target) {
         info.count = count.min(u32::MAX as usize) as u32;
     }

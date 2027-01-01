@@ -2362,6 +2362,14 @@ pub(crate) fn ingest_message(
         {
             MessageOrigin::ForumTopic(crate::forum::topic_of(msg))
         }
+        ChatId::Channel(cid)
+            if origin == MessageOrigin::Live
+                && c.chats
+                    .get(&cid)
+                    .is_some_and(|r| r.is_megagroup && r.has_discussion) =>
+        {
+            super::notifications::thread::root(msg).map_or(origin, MessageOrigin::GroupReply)
+        }
         _ => origin,
     };
     let bumped_unread = messaging::append_message(c, extracted.chat, extracted.message, origin);
