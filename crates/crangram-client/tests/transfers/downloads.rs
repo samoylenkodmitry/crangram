@@ -320,8 +320,22 @@ fn locking_the_app_revokes_the_queue_and_the_open_picker() {
     assert!(app.client.can_export(&retained));
     lock.lock_now();
     assert!(!app.client.can_export(&retained));
+    // No repository step separates the lock from the next unlock.
+    lock.unlock_with_pin("321098").expect("unlock");
+    assert!(!app.client.can_export(&retained));
     app.client.tick();
     assert!(app.client.snapshot_ref().pending_export.is_none());
+
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|client| client.snapshot_ref().pending_export.is_some()));
+    let next = app
+        .client
+        .snapshot_ref()
+        .pending_export
+        .as_ref()
+        .expect("fresh request");
+    assert!(app.client.can_export(next));
+    assert!(!app.client.can_export(&retained));
 }
 
 #[test]

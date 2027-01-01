@@ -81,9 +81,22 @@ pub enum LockFailure {
     WrongPin,
 }
 
+// Opening a system picker can suspend an unlocked app. Only a lock or the end
+// of the signed-in session should revoke a request from that picker.
+#[derive(Clone, Debug, Default, Eq)]
+pub(crate) struct ContentAccess(Arc<()>);
+
+impl PartialEq for ContentAccess {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 // Keep a lease across suspension. A composition can stop before it draws the lock screen.
-#[derive(Default)]
-struct LockCapture(std::sync::Mutex<Option<cranpose_services::ScreenProtectionLease>>);
+struct LockCapture {
+    lease: std::sync::Mutex<Option<cranpose_services::ScreenProtectionLease>>,
+    access: MutableStateFlow<Option<ContentAccess>>,
+}
 
 impl LockCapture {
     fn lock(&self, gate: &MutableStateFlow<LockState>) -> bool {
@@ -91,9 +104,13 @@ impl LockCapture {
             return false;
         }
         let lease = cranpose_services::acquire_screen_protection();
-        if gate.compare_and_set(&LockState::Open, LockState::Locked) {
+        // Invalidate prior requests before a synchronous observer can unlock.
+        self.access.set(None);
+        let locked = gate.compare_and_set(&LockState::Open, LockState::Locked);
+        self.access.set(Some(ContentAccess::default()));
+        if locked {
             let previous = self
-                .0
+                .lease
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .replace(lease);
@@ -107,7 +124,7 @@ impl LockCapture {
 
     fn release_if_open(&self, gate: &MutableStateFlow<LockState>) {
         let mut active = self
-            .0
+            .lease
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if gate.value().admits_content() {
@@ -136,7 +153,10 @@ impl AppLock {
         let (initial_state, has_pin) = LockState::load_pair();
         let state = MutableStateFlow::new(initial_state);
         let pin_configured = MutableStateFlow::new(has_pin);
-        let capture = Arc::new(LockCapture::default());
+        let capture = Arc::new(LockCapture {
+            lease: std::sync::Mutex::default(),
+            access: MutableStateFlow::new(Some(ContentAccess::default())),
+        });
         let privacy = Arc::clone(&capture);
         let gate = state.clone();
         let visits =
@@ -172,6 +192,15 @@ impl AppLock {
     /// The second value describes the host lifecycle independently of the lock.
     pub fn visits(&self) -> StateFlow<(u64, bool)> {
         self.visits.as_state_flow()
+    }
+
+    pub(crate) fn content_access(&self) -> Option<ContentAccess> {
+        let access = self.capture.access.value()?;
+        self.admits_content().then_some(access)
+    }
+
+    pub(crate) fn revoke_access(&self) {
+        self.capture.access.set(Some(ContentAccess::default()));
     }
 
     pub(crate) fn visible(&self) -> bool {

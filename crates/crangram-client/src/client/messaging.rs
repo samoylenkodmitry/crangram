@@ -894,6 +894,9 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             format!("media_{message_id}.bin")
         }
     });
+    let Some(request) = super::media_export::SaveRequest::new(c, file_name) else {
+        return;
+    };
     let local = match super::outgoing::pending_document(c, chat, message_id) {
         Ok(bytes) => bytes,
         Err(problem) => {
@@ -918,12 +921,12 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
         Ok(Some(bytes)) => {
             super::media_export::queue(
                 c,
-                file_name,
+                request,
                 ExportContent::Bytes(bytes),
                 Some((chat, message_id)),
             );
         }
-        Ok(None) => match downloads::start(c, (chat, message_id), Some(file_name)) {
+        Ok(None) => match downloads::start(c, (chat, message_id), Some(request)) {
             Ok(()) if c.pending_export.is_none() => {
                 c.status_banner = Some("Saving after the download".to_owned());
             }

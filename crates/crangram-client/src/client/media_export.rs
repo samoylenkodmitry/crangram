@@ -2,8 +2,47 @@ use super::{MediaObjectId, TelegramClient, downloads};
 use crate::model::{ChatId, ExportContent, MediaExport, MessageAttachment};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct Access {
+    account: crate::AccountKey,
+    grant: crate::app_lock::ContentAccess,
+}
+
+impl Access {
+    fn allowed(&self, client: &TelegramClient) -> bool {
+        client.session.account_key() == Some(self.account)
+            && client.app_lock.content_access().as_ref() == Some(&self.grant)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SaveRequest {
+    file_name: String,
+    access: Access,
+}
+
+impl SaveRequest {
+    pub(super) fn new(client: &TelegramClient, file_name: String) -> Option<Self> {
+        Some(Self {
+            file_name,
+            access: Access {
+                account: client.session.account_key()?,
+                grant: client.app_lock.content_access()?,
+            },
+        })
+    }
+
+    pub(super) fn allowed(&self, client: &TelegramClient) -> bool {
+        self.access.allowed(client)
+    }
+
+    pub(super) fn grant(&self) -> crate::app_lock::ContentAccess {
+        self.access.grant.clone()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExportOrigin {
-    account: Option<crate::AccountKey>,
+    access: Access,
     attachment: Option<Attachment>,
     archive: Option<super::ArchiveSave>,
 }
@@ -17,7 +56,7 @@ struct Attachment {
 
 pub(super) fn queue(
     client: &mut TelegramClient,
-    file_name: String,
+    request: SaveRequest,
     content: ExportContent,
     message: Option<(ChatId, i64)>,
 ) {
@@ -29,18 +68,18 @@ pub(super) fn queue(
             .get(&(chat.stable_key(), message_id))
             .copied(),
     });
-    stage(client, file_name, content, attachment, None);
+    stage(client, request, content, attachment, None);
 }
 
 pub(super) fn queue_archive(
     client: &mut TelegramClient,
-    file_name: String,
+    request: SaveRequest,
     bytes: crate::SharedBytes,
     save: super::ArchiveSave,
 ) {
     stage(
         client,
-        file_name,
+        request,
         ExportContent::Bytes(bytes),
         None,
         Some(save),
@@ -49,16 +88,16 @@ pub(super) fn queue_archive(
 
 fn stage(
     client: &mut TelegramClient,
-    file_name: String,
+    request: SaveRequest,
     content: ExportContent,
     attachment: Option<Attachment>,
     archive: Option<super::ArchiveSave>,
 ) {
     client.pending_export = Some(MediaExport {
-        file_name,
+        file_name: request.file_name,
         content,
         origin: ExportOrigin {
-            account: client.session.account_key(),
+            access: request.access,
             attachment,
             archive,
         },
@@ -73,10 +112,7 @@ impl MediaExport {
 }
 
 pub(super) fn allowed(client: &TelegramClient, export: &MediaExport) -> bool {
-    if !client.app_lock.admits_content()
-        || export.origin.account.is_none()
-        || client.session.account_key() != export.origin.account
-    {
+    if !export.origin.access.allowed(client) {
         return false;
     }
     if let ExportContent::Gallery(photo, _) = &export.content {

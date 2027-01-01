@@ -6,7 +6,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use cranpose_services::{MediaCache, MediaDownload, ProgressiveMedia};
 
-use super::{TelegramClient, discussion};
+use super::{TelegramClient, discussion, media_export::SaveRequest};
 use crate::{
     media::{DOWNLOAD_PART_BYTES, DownloadTarget, MediaQueue},
     model::{
@@ -39,7 +39,7 @@ pub(crate) struct FileDownload {
     transfer: Transfer,
     percent: u8,
     // The Save dialog gets the file under this name as soon as the file is whole.
-    export_as: Option<String>,
+    export_as: Option<SaveRequest>,
 }
 
 /// What a message shows about its file.
@@ -173,12 +173,11 @@ pub(super) fn open_target(
     Ok((media, document))
 }
 
-/// Loads the parts that are missing on the disk. The Save dialog then gets the file under the
-/// name `export_as`.
+/// Loads missing parts and retains the original authorization for an optional save.
 pub(super) fn start(
     c: &mut TelegramClient,
     (chat, message_id): (ChatId, i64),
-    export_as: Option<String>,
+    export_as: Option<SaveRequest>,
 ) -> Result<(), &'static str> {
     let size = file_size(c, chat, message_id).ok_or("the message has no file")?;
     let (media, document) = open(c, (chat, message_id), size, PartsFor::Download)?;
@@ -199,7 +198,7 @@ fn track(
     (chat, message_id): (ChatId, i64),
     document: DocumentId,
     media: &ProgressiveMedia,
-    export_as: Option<String>,
+    export_as: Option<SaveRequest>,
     incoming: Option<&ChatMessage>,
 ) -> bool {
     // An edit can reuse a message ID while its previous download is in flight.
@@ -453,11 +452,11 @@ fn finish(c: &mut TelegramClient, file: FileDownload) {
     if current {
         mark(c, file.chat, file.message_id, FileState::Here);
     }
-    if let Some(file_name) = file.export_as {
-        if current && exportable(c, file.chat, file.message_id).is_some() {
+    if let Some(request) = file.export_as {
+        if current && request.allowed(c) && exportable(c, file.chat, file.message_id).is_some() {
             super::media_export::queue(
                 c,
-                file_name,
+                request,
                 ExportContent::File(download.media().clone()),
                 Some((file.chat, file.message_id)),
             );

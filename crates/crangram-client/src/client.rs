@@ -3154,10 +3154,15 @@ impl TelegramClient {
                 messaging::handle_request_export_media(self, chat, message_id);
             }
             ClientCommand::RequestGalleryPhoto(photo, destination) => {
-                if self.can_export_photo(&photo) {
-                    media_export::queue(
+                if self.can_export_photo(&photo)
+                    && let Some(request) = media_export::SaveRequest::new(
                         self,
                         photo.original.photo_file_name(photo.message_id),
+                    )
+                {
+                    media_export::queue(
+                        self,
+                        request,
                         crate::model::ExportContent::Gallery(photo, destination),
                         None,
                     );

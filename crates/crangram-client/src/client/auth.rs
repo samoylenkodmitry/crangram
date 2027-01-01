@@ -334,6 +334,7 @@ pub(crate) fn handle_log_out(c: &mut TelegramClient) {
 }
 
 pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
+    c.app_lock.revoke_access();
     c.file_downloads.clear();
     c.recent_searches = super::search_history::RecentSearches::default();
     c.phone_challenge = None;

@@ -250,7 +250,11 @@ fn account_data_export_honors_protected_content_and_cancellation() {
     ));
     let export = snap.pending_export.expect("pending export");
     assert_eq!(export.file_name, "crangram-export.json");
-    let ExportContent::Bytes(raw) = export.content else {
+    assert!(snap.data_portability.last_export_json.is_none());
+    let save = export.archive_save().expect("archive picker");
+    s.client.dispatch(ClientCommand::ClearPendingExport);
+    assert!(s.client.can_export(&export));
+    let ExportContent::Bytes(raw) = &export.content else {
         panic!("expected ExportContent::Bytes");
     };
     let json = std::str::from_utf8(raw.as_slice()).expect("utf8 json");
@@ -265,6 +269,24 @@ fn account_data_export_honors_protected_content_and_cancellation() {
     assert_eq!(parsed.chats[0].messages.len(), 1);
     assert_eq!(parsed.chats[0].messages[0].text, "Hello public export!");
     assert_eq!(parsed.search_messages("public").len(), 1);
+
+    let lock = s.client.app_lock();
+    lock.set_pin(None, "321098").expect("enable local test PIN");
+    lock.lock_now();
+    lock.unlock_with_pin("321098").expect("unlock");
+    assert!(!s.client.can_export(&export));
+    s.client.dispatch(ClientCommand::FinishArchiveSave(
+        save,
+        crangram_client::client::ArchiveOutcome::Blocked,
+    ));
+    s.client.tick();
+    let snap = s.client.snapshot_ref();
+    assert!(snap.pending_export.is_none());
+    assert!(snap.data_portability.last_export_json.is_none());
+    assert_eq!(
+        snap.data_portability.export_phase,
+        ExportJobPhase::Cancelled
+    );
 
     // 2. HTML export builds a self-contained browsable archive with sidebar index and search.
     s.client.dispatch(ClientCommand::StartAccountDataExport(
