@@ -2,8 +2,12 @@
 // cancellation, and protected-content redaction) and Telegram message-history
 // import orchestration (E10).
 
+mod archive;
+
 use std::fmt::Write as _;
 
+use archive::ArchiveIndex;
+pub use archive::{ArchiveOutcome, ArchiveSave};
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
     TlDeserialize,
@@ -13,13 +17,15 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, format_rpc_error, tracked_rpc};
 use crate::{
     AccountExportFormat, AccountExportOptions, ChatId, DataPortabilityState, DirtySlices,
-    ExportContent, ExportJobPhase, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
+    ExportJobPhase, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
     MessageAttachment, SharedBytes, extract_import_head, html_escape, json_escape,
     media::{NewUpload, UploadPayload},
 };
 
 #[derive(Clone, Debug)]
 struct ActiveExportJob {
+    owner: crate::AccountKey,
+    index: ArchiveIndex,
     options: AccountExportOptions,
     chat_keys: Vec<i64>,
     next_chat_idx: usize,
@@ -52,6 +58,7 @@ struct PendingImportPayload {
 pub(crate) struct DataPortabilityRuntime {
     pub(crate) state: DataPortabilityState,
     active_export: Option<ActiveExportJob>,
+    saving: Option<ArchiveSave>,
     pending_import: Option<PendingImportPayload>,
     import_seq: u64,
 }
@@ -66,6 +73,14 @@ pub(crate) fn handle_start_export(c: &mut TelegramClient, options: AccountExport
         return;
     }
 
+    let Some(owner) = c
+        .session
+        .account_key()
+        .filter(|_| c.app_lock.admits_content())
+    else {
+        return;
+    };
+    c.data_portability.saving = None;
     let mut chat_keys: Vec<i64> = if options.include_messages {
         c.messages.keys().copied().collect()
     } else {
@@ -79,6 +94,8 @@ pub(crate) fn handle_start_export(c: &mut TelegramClient, options: AccountExport
     let total_steps = (section_steps + chat_keys.len()).max(1);
 
     c.data_portability.active_export = Some(ActiveExportJob {
+        owner,
+        index: ArchiveIndex::default(),
         options,
         chat_keys,
         next_chat_idx: 0,
@@ -107,6 +124,11 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
         return;
     };
 
+    if c.session.account_key() != Some(job.owner) || !c.app_lock.admits_content() {
+        set_archive_outcome(c, ArchiveOutcome::Blocked);
+        return;
+    }
+
     if job.options.include_profile && job.profile_chunk.is_none() {
         job.profile_chunk = Some(render_profile_section(c, job.options.format));
         job.completed_steps = job.completed_steps.saturating_add(1);
@@ -132,7 +154,7 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
         let key = job.chat_keys[job.next_chat_idx];
         job.next_chat_idx += 1;
         let (chunk, exported, omitted, title, protected) =
-            render_chat_messages(c, key, job.options.format);
+            render_chat_messages(c, key, job.options.format, &mut job.index);
         job.message_chunks.push(chunk);
         job.chat_index_entries
             .push((key, title.clone(), exported, protected));
@@ -144,7 +166,11 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
         return;
     }
 
-    // All steps complete: assemble final bytes and hand off via MediaExport.
+    // A permission change can arrive between two cooperative export steps.
+    if !job.index.allowed(c) {
+        set_archive_outcome(c, ArchiveOutcome::Blocked);
+        return;
+    }
     let output = assemble_export_document(&job);
     let bytes = output.into_bytes();
     let bytes_len = bytes.len();
@@ -152,7 +178,9 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
     let file_name = job.options.format.file_name().to_owned();
     c.data_portability.state.last_export_json =
         (job.options.format == AccountExportFormat::Json).then(|| shared.clone());
-    super::media_export::queue(c, file_name.clone(), ExportContent::Bytes(shared), None);
+    let save = ArchiveSave::new(job.index);
+    c.data_portability.saving = Some(save.clone());
+    super::media_export::queue_archive(c, file_name.clone(), shared, save);
     c.data_portability.state.export_phase = ExportJobPhase::Completed {
         file_name: file_name.clone(),
         bytes_len,
@@ -160,7 +188,7 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
         protected_omitted: job.protected_omitted,
     };
     c.data_portability.state.status_message = Some(format!(
-        "Exported {file_name} ({bytes_len} bytes, {} protected omitted).",
+        "Ready to save {file_name} ({bytes_len} bytes, {} omitted).",
         job.protected_omitted
     ));
     c.data_portability.state.error = None;
@@ -168,12 +196,41 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_cancel_export(c: &mut TelegramClient) {
-    if c.data_portability.active_export.take().is_some() {
-        c.data_portability.state.export_phase = ExportJobPhase::Cancelled;
-        c.data_portability.state.status_message = Some("Account data export cancelled.".into());
-        c.data_portability.state.error = None;
-        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+    if c.data_portability.active_export.take().is_some()
+        || c.data_portability.saving.take().is_some()
+    {
+        set_archive_outcome(c, ArchiveOutcome::Cancelled);
     }
+}
+
+pub(super) fn finish_save(c: &mut TelegramClient, save: ArchiveSave, outcome: ArchiveOutcome) {
+    if c.data_portability.saving.as_ref() != Some(&save) {
+        return;
+    }
+    c.data_portability.saving = None;
+    set_archive_outcome(c, outcome);
+}
+
+fn set_archive_outcome(c: &mut TelegramClient, outcome: ArchiveOutcome) {
+    let state = &mut c.data_portability.state;
+    if outcome != ArchiveOutcome::Saved {
+        state.export_phase = ExportJobPhase::Cancelled;
+    }
+    state.error = None;
+    state.status_message = match outcome {
+        ArchiveOutcome::Saved => Some("Account archive saved.".into()),
+        ArchiveOutcome::Cancelled => Some("Account data export cancelled.".into()),
+        ArchiveOutcome::Blocked => {
+            state.error = Some("Content or access changed. Create a new archive.".into());
+            None
+        }
+        ArchiveOutcome::Failed => {
+            state.error =
+                Some("Could not save the archive. Check the destination and try again.".into());
+            None
+        }
+    };
+    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
 pub(crate) fn handle_check_history_import(c: &mut TelegramClient, draft: HistoryImportDraft) {
@@ -574,25 +631,14 @@ fn render_chat_messages(
     c: &TelegramClient,
     chat_key: i64,
     fmt: AccountExportFormat,
+    index: &mut ArchiveIndex,
 ) -> (String, usize, usize, String, bool) {
     let title = c
         .dialogs
         .get(&chat_key)
         .map_or_else(|| format!("Chat {chat_key}"), |d| d.title.clone());
-    let chat_protected = c
-        .dialogs
-        .get(&chat_key)
-        .map(|d| d.id)
-        .is_some_and(|cid| match cid {
-            ChatId::Group(id) | ChatId::Channel(id) => {
-                c.chats.get(&id).is_some_and(|rec| rec.protected)
-            }
-            ChatId::Secret(_) => true,
-            ChatId::User(_) => false,
-        });
-
     let messages = c.messages.get(&chat_key).map_or(&[][..], Vec::as_slice);
-    if chat_protected {
+    let Some(chat) = archive::permitted_chat(c, chat_key) else {
         let omitted = messages.len().max(1);
         let chunk = match fmt {
             AccountExportFormat::Json => format!(
@@ -605,21 +651,17 @@ fn render_chat_messages(
             ),
         };
         return (chunk, 0, omitted, title, true);
-    }
+    };
 
     let mut exported = 0usize;
-    let mut omitted = 0usize;
+    let visible = index.include(chat, messages);
     match fmt {
         AccountExportFormat::Json => {
             let mut out = format!(
                 "{{\"chat_id\":{chat_key},\"title\":{},\"messages\":[",
                 json_escape(&title),
             );
-            for msg in messages {
-                if msg.protected {
-                    omitted += 1;
-                    continue;
-                }
+            for msg in visible {
                 if exported > 0 {
                     out.push(',');
                 }
@@ -638,18 +680,14 @@ fn render_chat_messages(
                 exported += 1;
             }
             out.push_str("]}");
-            (out, exported, omitted, title, false)
+            (out, exported, messages.len() - exported, title, false)
         }
         AccountExportFormat::Html => {
             let mut out = format!(
                 "<article id=\"chat-{chat_key}\" class=\"chat\"><h3>{}</h3><ul class=\"messages\">",
                 html_escape(&title),
             );
-            for msg in messages {
-                if msg.protected {
-                    omitted += 1;
-                    continue;
-                }
+            for msg in visible {
                 let attach = msg.attachment.as_ref().map_or_default(|att| {
                     format!(
                         " <span class=\"att\">[{}]</span>",
@@ -667,7 +705,7 @@ fn render_chat_messages(
                 exported += 1;
             }
             out.push_str("</ul></article>");
-            (out, exported, omitted, title, false)
+            (out, exported, messages.len() - exported, title, false)
         }
     }
 }

@@ -5,6 +5,7 @@ use crate::model::{ChatId, ExportContent, MediaExport, MessageAttachment};
 pub(crate) struct ExportOrigin {
     account: Option<crate::AccountKey>,
     attachment: Option<Attachment>,
+    archive: Option<super::ArchiveSave>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,36 +29,64 @@ pub(super) fn queue(
             .get(&(chat.stable_key(), message_id))
             .copied(),
     });
+    stage(client, file_name, content, attachment, None);
+}
+
+pub(super) fn queue_archive(
+    client: &mut TelegramClient,
+    file_name: String,
+    bytes: crate::SharedBytes,
+    save: super::ArchiveSave,
+) {
+    stage(
+        client,
+        file_name,
+        ExportContent::Bytes(bytes),
+        None,
+        Some(save),
+    );
+}
+
+fn stage(
+    client: &mut TelegramClient,
+    file_name: String,
+    content: ExportContent,
+    attachment: Option<Attachment>,
+    archive: Option<super::ArchiveSave>,
+) {
     client.pending_export = Some(MediaExport {
         file_name,
         content,
         origin: ExportOrigin {
-            account: client
-                .session
-                .user_id
-                .map(|id| crate::AccountKey::new(client.session.env, id)),
+            account: client.session.account_key(),
             attachment,
+            archive,
         },
     });
 }
 
+impl MediaExport {
+    /// The handoff for this archive, if the export came from the account data screen.
+    pub fn archive_save(&self) -> Option<super::ArchiveSave> {
+        self.origin.archive.clone()
+    }
+}
+
 pub(super) fn allowed(client: &TelegramClient, export: &MediaExport) -> bool {
     if !client.app_lock.admits_content()
-        || client.session.user_id.is_none()
-        || client
-            .session
-            .user_id
-            .map(|id| crate::AccountKey::new(client.session.env, id))
-            != export.origin.account
+        || export.origin.account.is_none()
+        || client.session.account_key() != export.origin.account
     {
         return false;
     }
     if let ExportContent::Gallery(photo, _) = &export.content {
         return client.can_export_photo(photo);
     }
+    if let Some(archive) = &export.origin.archive {
+        return matches!(export.content, ExportContent::Bytes(_)) && archive.allowed(client);
+    }
     let Some(source) = &export.origin.attachment else {
-        // The account archive has no individual message.
-        return matches!(export.content, ExportContent::Bytes(_));
+        return false;
     };
     let Some(current) = downloads::exportable(client, source.chat, source.message_id) else {
         return false;
