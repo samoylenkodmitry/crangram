@@ -100,6 +100,7 @@ pub(crate) fn handle_accept_secret_chat(c: &mut TelegramClient, chat_id: i32) {
     let Some(req) = c.pending_secret_accepts.remove(&chat_id) else {
         return;
     };
+    c.posted_alerts.read_secret(chat_id);
     c.accepted_secret_queue.push(req);
     request_dh_config(c);
     seed_secret_dialogs(c);
@@ -175,6 +176,7 @@ pub(crate) fn handle_rekey_secret_chat(c: &mut TelegramClient, chat_id: i32) {
 }
 
 pub(crate) fn handle_discard_secret_chat(c: &mut TelegramClient, chat_id: i32) {
+    c.posted_alerts.read_secret(chat_id);
     c.pending_secret_accepts.remove(&chat_id);
     c.accepted_secret_queue.retain(|r| r.id != chat_id);
     if let Some(chat) = c.secret_chats.iter_mut().find(|s| s.id().0 == chat_id) {
@@ -367,6 +369,7 @@ pub(crate) fn handle_update_encryption(c: &mut TelegramClient, chat_enum: &enums
             c.mark_dirty();
         }
         enums::EncryptedChat::Discarded(d) => {
+            c.posted_alerts.read_secret(d.id);
             c.pending_secret_accepts.remove(&d.id);
             c.accepted_secret_queue.retain(|r| r.id != d.id);
             if let Some(chat) = c.secret_chats.iter_mut().find(|s| s.id().0 == d.id) {

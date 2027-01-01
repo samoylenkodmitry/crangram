@@ -385,6 +385,7 @@ pub(crate) fn handle_accept_call(c: &mut TelegramClient) {
     let action_res = c.active_call.as_mut().map(|call| call.session.accept());
     match action_res {
         Some(Ok(action)) => {
+            c.posted_alerts.end_call();
             take_call_audio(c);
             if let Some(ref mut call) = c.active_call
                 && call.local_video_active
@@ -1354,6 +1355,7 @@ fn end_call_with_reason(
     ui_reason: CallUiEndReason,
     banner: Option<String>,
 ) {
+    c.posted_alerts.end_call();
     c.audio.stop_capture();
     c.audio.stop_playback();
     if let Some(ref mut call) = c.active_call {
@@ -1386,6 +1388,7 @@ fn end_call_with_reason(
 }
 
 fn clear_call(c: &mut TelegramClient) {
+    c.posted_alerts.end_call();
     c.audio.stop_capture();
     c.audio.stop_playback();
     if let Some(ref mut call) = c.active_call {

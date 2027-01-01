@@ -391,6 +391,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.community_discovery.clear();
     c.channel_feed.clear();
     c.stories.clear();
+    c.posted_alerts.clear();
     c.member_directory = None;
     c.calendar = None;
     c.jump_target_message_id = None;

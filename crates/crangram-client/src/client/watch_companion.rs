@@ -97,7 +97,7 @@ pub(crate) fn handle_incoming(c: &mut TelegramClient, peer: String, path: String
     match decode_watch_command(&path, &data) {
         Ok(WatchCommand::Reply { chat, text }) => {
             let parsed = crate::parse_markdown(&text);
-            let _ = messaging::handle_send_text(
+            let result = messaging::handle_send_text(
                 c,
                 chat,
                 parsed,
@@ -108,6 +108,12 @@ pub(crate) fn handle_incoming(c: &mut TelegramClient, peer: String, path: String
                 crate::SendDeliveryMode::Normal,
                 crate::LinkPreview::Automatic,
             );
+            if result != super::DispatchFeedback::Handled {
+                c.watch_companion.state.error =
+                    Some("CranGram could not send the watch reply.".into());
+                c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+                return;
+            }
             c.watch_companion.state.last_received_action = Some(format!(
                 "Sent watch reply to chat {} ({peer})",
                 chat.stable_key()
@@ -118,7 +124,12 @@ pub(crate) fn handle_incoming(c: &mut TelegramClient, peer: String, path: String
         }
         Ok(WatchCommand::MarkRead { chat, max_id }) => {
             let max_opt = (max_id > 0).then_some(max_id);
-            messaging::handle_mark_read(c, chat, max_opt);
+            if !messaging::mark_dialog_read(c, chat, max_opt, messaging::ReadSource::External) {
+                c.watch_companion.state.error =
+                    Some("CranGram could not mark the chat as read.".into());
+                c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+                return;
+            }
             c.watch_companion.state.last_received_action = Some(format!(
                 "Marked chat {} read from watch ({peer})",
                 chat.stable_key()

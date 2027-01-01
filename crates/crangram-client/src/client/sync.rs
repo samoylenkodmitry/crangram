@@ -651,6 +651,8 @@ fn ingest_dialog_entries(
         let chat_id = peer_to_chat_id(&raw.peer);
         let key = chat_id.stable_key();
         super::history_cleanup::record_peer_ttl(c, chat_id, raw.ttl_period);
+        c.posted_alerts
+            .read(chat_id, None, Some(raw.read_inbox_max_id));
         c.dialog_read_inbox_max_id
             .insert(key, raw.read_inbox_max_id);
         let unread_mentions = u32::try_from(raw.unread_mentions_count).unwrap_or(0);
@@ -1355,7 +1357,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             record_channel_pts(c, u.channel_id, u.pts);
         }
         enums::Update::ReadHistoryInbox(u) => {
-            let key = peer_to_chat_id(&u.peer).stable_key();
+            let chat = peer_to_chat_id(&u.peer);
+            c.posted_alerts.read(chat, None, Some(u.max_id));
+            let key = chat.stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
             let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {
@@ -1374,7 +1378,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             c.sync.apply_pts(u.pts);
         }
         enums::Update::ReadChannelInbox(u) => {
-            let key = ChatId::Channel(u.channel_id).stable_key();
+            let chat = ChatId::Channel(u.channel_id);
+            c.posted_alerts.read(chat, None, Some(u.max_id));
+            let key = chat.stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
             let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {

@@ -14,16 +14,17 @@ use crate::{
     NotificationQuickAction, NotifyMutePreset, SendDeliveryMode, notification_link::Target,
 };
 
-fn post(c: &TelegramClient, target: Target, title: &str, body: &str) {
-    let Some(owner) = c.session.user_id else {
-        return;
-    };
-    let link = NotificationLink {
-        owner,
+fn post(c: &TelegramClient, target: Target, title: &str, body: &str) -> Option<NotificationLink> {
+    let destination = NotificationLink {
+        owner: c.session.user_id?,
         environment: c.session.env,
         target,
+    };
+    let notifier = default_notifier();
+    if !notifier.allowed() {
+        return None;
     }
-    .to_string();
+    let link = destination.to_string();
     // Notifications may remain on the system lock screen after the UI locks again.
     let (title, body) = if c.app_lock.hides_alerts() {
         (
@@ -38,14 +39,17 @@ fn post(c: &TelegramClient, target: Target, title: &str, body: &str) {
         (title, body)
     };
     let request = NotifyRequest::new(&link, title, body).with_deeplink(link);
-    default_notifier().notify(request);
+    notifier.notify(request);
+    Some(destination)
 }
 
-pub(super) fn incoming_call(c: &TelegramClient, id: i64, peer: &str) {
-    post(c, Target::Call(CallId(id)), peer, "Incoming call");
+pub(super) fn incoming_call(c: &mut TelegramClient, id: i64, peer: &str) {
+    if let Some(link) = post(c, Target::Call(CallId(id)), peer, "Incoming call") {
+        c.posted_alerts.incoming(link);
+    }
 }
 
-pub(super) fn secret(c: &TelegramClient, id: i32, peer: &str, body: &str) {
+pub(super) fn secret(c: &mut TelegramClient, id: i32, peer: &str, body: &str) {
     let chat = ChatId::Secret(id);
     if !c.viewing(chat) && !notify_settings::effective_muted(c, chat, None, unix_time_secs() as i32)
     {
@@ -54,14 +58,17 @@ pub(super) fn secret(c: &TelegramClient, id: i32, peer: &str, body: &str) {
         } else {
             ""
         };
-        post(c, Target::Secret(id), peer, body);
+        if let Some(link) = post(c, Target::Secret(id), peer, body) {
+            c.posted_alerts.incoming(link);
+        }
     }
 }
 
 pub(super) fn message(
-    c: &TelegramClient,
+    c: &mut TelegramClient,
     chat: ChatId,
     id: i64,
+    date: i32,
     topic: Option<i32>,
     title: &str,
     body: &str,
@@ -74,7 +81,9 @@ pub(super) fn message(
         } else {
             ""
         };
-        post(c, Target::Message { chat, id, topic }, title, body);
+        if let Some(link) = post(c, Target::Message { chat, id, topic }, title, body) {
+            c.posted_alerts.message(link, date);
+        }
     }
 }
 
@@ -82,19 +91,12 @@ pub(super) fn story(c: &mut TelegramClient, peer: ChatId, id: i32) {
     let Some(title) = notify_settings::story_sender(c, peer) else {
         return;
     };
-    let Some(owner) = c.session.user_id else {
-        return;
-    };
-    let target = Target::Story { peer, id };
-    let link = NotificationLink {
-        owner,
-        environment: c.session.env,
-        target,
-    };
-    if let Some((_, old)) = c.stories.alerts.insert(peer, (id, link.to_string())) {
+    if let Some(link) = post(c, Target::Story { peer, id }, &title, "New story")
+        && let Some((previous, old)) = c.stories.alerts.insert(peer, (id, link.to_string()))
+        && previous != id
+    {
         default_notifier().cancel(&old);
     }
-    post(c, target, &title, "New story");
 }
 
 pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
@@ -249,30 +251,41 @@ pub(super) fn handle_action(
     if !c.link.is_ready() {
         return;
     }
-    let alert_id = link.to_string();
-    match link.target {
-        Target::Call(_) | Target::Story { .. } => {}
+    let tracked = c.posted_alerts.contains(link);
+    let handled = match link.target {
+        Target::Call(_) | Target::Story { .. } => return,
         Target::Secret(secret_id) => {
             let chat = ChatId::Secret(secret_id);
             if !c.secret_chats.iter().any(|s| s.id().0 == secret_id) {
                 return;
             }
-            if apply_secret_action(c, secret_id, chat, action) {
-                default_notifier().cancel(&alert_id);
-            }
+            apply_secret_action(c, secret_id, chat, action)
         }
         Target::Message { chat, id, topic } => {
-            if c.dialogs
-                .get(&chat.stable_key())
-                .is_none_or(|dialog| dialog.id != chat)
-                || (matches!(chat, ChatId::Channel(_)) && c.access_hash_for(chat) == 0)
-            {
+            let Some(dialog) = c.dialogs.get(&chat.stable_key()).filter(|d| d.id == chat) else {
+                return;
+            };
+            if matches!(chat, ChatId::Channel(_)) && c.access_hash_for(chat) == 0 {
                 return;
             }
-            if apply_cloud_action(c, chat, id, topic, action) {
-                default_notifier().cancel(&alert_id);
+            if let ChatId::Channel(channel_id) = chat
+                && c.hidden_through
+                    .get(&channel_id)
+                    .is_some_and(|through| id <= *through)
+            {
+                c.posted_alerts.dismiss(link);
+                return;
             }
+            if matches!(action, NotificationQuickAction::InlineReply(_)) && !dialog.can_post {
+                return;
+            }
+            apply_cloud_action(c, chat, id, topic, action)
         }
+    };
+    // A read can already have removed this alert along with older ones. After a
+    // cold launch the platform still knows the ID even when the client does not.
+    if handled && (!tracked || c.posted_alerts.contains(link)) {
+        c.posted_alerts.dismiss(link);
     }
 }
 
@@ -284,8 +297,7 @@ fn apply_secret_action(
 ) -> bool {
     match action {
         NotificationQuickAction::MarkRead => {
-            messaging::handle_mark_read(c, chat, None);
-            true
+            messaging::mark_dialog_read(c, chat, None, messaging::ReadSource::External)
         }
         NotificationQuickAction::Mute(preset) => {
             let now_secs = unix_time_secs() as i32;
@@ -336,8 +348,12 @@ fn apply_cloud_action(
                 }
                 return true;
             }
-            messaging::handle_mark_read(c, chat, Some(i64::from(msg_id)));
-            true
+            messaging::mark_dialog_read(
+                c,
+                chat,
+                Some(i64::from(msg_id)),
+                messaging::ReadSource::External,
+            )
         }
         NotificationQuickAction::Mute(preset) => apply_cloud_mute_action(c, chat, topic, preset),
         NotificationQuickAction::InlineReply(text) => {

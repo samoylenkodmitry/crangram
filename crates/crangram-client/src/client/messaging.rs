@@ -921,76 +921,75 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: Opt
     if !c.app_lock.admits_content() {
         return;
     }
-    let key = chat.stable_key();
-    let mark_all = max_id.is_none();
-    let tl_max_id = match max_id {
-        None => 0, // Telegram uses zero for the entire history.
-        Some(_) if chat.is_secret() => 0,
-        Some(id) => {
-            let Ok(id) = i32::try_from(id) else { return };
-            if id <= 0 {
-                return;
-            }
-            id
-        }
-    };
-
-    if let Some(topic_id) = c
-        .topic_id()
-        .filter(|_| c.active_chat == Some(chat) && !mark_all)
+    if let Some(topic) = c.topic_id().filter(|_| c.active_chat == Some(chat))
+        && let Some(max) = max_id
     {
-        super::expressions::mark_topic_read(c, chat, topic_id, tl_max_id);
+        if let Ok(through) = i32::try_from(max)
+            && through > 0
+        {
+            super::expressions::mark_topic_read(c, chat, topic, through);
+        }
         return;
     }
+    mark_dialog_read(c, chat, max_id, ReadSource::Conversation);
+}
 
-    match chat {
-        ChatId::Secret(secret_id) => {
-            if let Some(dialog) = c.dialogs.get_mut(&key) {
-                dialog.unread_count = 0;
-            }
-            if c.active_chat == Some(chat) {
-                c.first_unread_id = None;
-            }
-            mark_secret_chat_read(c, secret_id);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadSource {
+    Conversation,
+    External,
+}
+
+// A watch or notification specifies its own destination. The open topic on the
+// phone must never change that destination.
+pub(super) fn mark_dialog_read(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    max_id: Option<i64>,
+    source: ReadSource,
+) -> bool {
+    if !c.app_lock.admits_content() {
+        return false;
+    }
+    let key = chat.stable_key();
+    if let ChatId::Secret(secret_id) = chat {
+        if let Some(dialog) = c.dialogs.get_mut(&key) {
+            dialog.unread_count = 0;
         }
-        ChatId::Channel(id) => {
-            let prev_read = c.dialog_read_inbox_max_id.get(&key).copied().unwrap_or(0);
-            if !mark_all && tl_max_id <= prev_read {
-                return;
-            }
-            update_local_read_state(c, chat, mark_all, tl_max_id);
-            if let Some(rec) = c.chats.get(&id) {
-                let req = functions::channels::ReadHistory {
-                    channel: enums::InputChannel::InputChannel(types::InputChannel {
-                        channel_id: id,
-                        access_hash: rec.access_hash,
-                    }),
-                    max_id: tl_max_id,
+        if c.active_chat == Some(chat) {
+            c.first_unread_id = None;
+        }
+        mark_secret_chat_read(c, secret_id);
+    } else {
+        let through = match max_id {
+            None => None,
+            Some(id) => {
+                let Ok(id) = i32::try_from(id) else {
+                    return false;
                 };
-                if let Err(err) = c.link.send_rpc(&req) {
-                    log::debug!("failed to mark channel read: {err}");
+                if id <= 0 {
+                    return false;
                 }
+                Some(id)
             }
+        };
+        let previous = c.dialog_read_inbox_max_id.get(&key).copied().unwrap_or(0);
+        if through.is_some_and(|id| id <= previous) {
+            c.posted_alerts.read(chat, None, through);
+            return true;
         }
-        ChatId::User(_) | ChatId::Group(_) => {
-            let prev_read = c.dialog_read_inbox_max_id.get(&key).copied().unwrap_or(0);
-            if !mark_all && tl_max_id <= prev_read {
-                return;
-            }
-            if !mark_all {
-                super::effects_dice_emoji::on_read(c, chat, prev_read, tl_max_id);
-            }
-            update_local_read_state(c, chat, mark_all, tl_max_id);
-            if let Some(peer) = c.input_peer_for(chat) {
-                let req = functions::messages::ReadHistory {
-                    peer,
-                    max_id: tl_max_id,
-                };
-                if let Err(err) = c.link.send_rpc(&req) {
-                    log::debug!("failed to mark history read: {err}");
-                }
-            }
+        // Telegram represents a read of the entire conversation with zero.
+        let max = through.unwrap_or(0);
+        if !send_read_history(c, chat, max) && source == ReadSource::External {
+            return false;
         }
+        if let Some(id) = through
+            && matches!(chat, ChatId::User(_) | ChatId::Group(_))
+        {
+            super::effects_dice_emoji::on_read(c, chat, previous, id);
+        }
+        update_local_read_state(c, chat, through.is_none(), max);
+        c.posted_alerts.read(chat, None, through);
     }
     sync::recompute_folder_unreads(c);
     let dirty = if c.active_chat == Some(chat) {
@@ -999,6 +998,28 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: Opt
         DirtySlices::DIALOGS
     };
     c.mark_dirty_slices(dirty);
+    true
+}
+
+fn send_read_history(c: &mut TelegramClient, chat: ChatId, max_id: i32) -> bool {
+    let result = if let ChatId::Channel(id) = chat {
+        let Some(channel) = c.input_channel_for(id) else {
+            return false;
+        };
+        c.link
+            .send_rpc(&functions::channels::ReadHistory { channel, max_id })
+    } else {
+        let Some(peer) = c.input_peer_for(chat) else {
+            return false;
+        };
+        c.link
+            .send_rpc(&functions::messages::ReadHistory { peer, max_id })
+    };
+    if let Err(err) = result {
+        log::debug!("failed to mark history read: {err}");
+        return false;
+    }
+    true
 }
 
 fn update_local_read_state(c: &mut TelegramClient, chat: ChatId, mark_all: bool, tl_max_id: i32) {
@@ -1054,6 +1075,7 @@ pub(crate) fn mark_secret_chat_read(c: &mut TelegramClient, secret_id: i32) {
     if !c.app_lock.admits_content() {
         return;
     }
+    c.posted_alerts.read_secret(secret_id);
     let now_ms = unix_time_ms();
     let mut read_ids = Vec::new();
     let mut started_ttl = false;
@@ -1427,7 +1449,7 @@ pub(crate) fn append_message(
             } else {
                 &msg.sender_name
             };
-            super::notifications::message(c, chat, msg.id, topic, title, &preview);
+            super::notifications::message(c, chat, msg.id, date, topic, title, &preview);
         }
         let list = c.messages.entry(key).or_default();
         list.push(msg);
@@ -1516,6 +1538,8 @@ pub(crate) fn append_message(
 }
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
+    c.posted_alerts
+        .forget(|peer, id, _| peer == chat && message_ids.contains(&id));
     downloads::restore::forget(c, |peer, id| peer == chat && message_ids.contains(&id));
     super::outgoing::forget(c, |id, pending| {
         pending.chat == chat && message_ids.contains(&id)

@@ -105,6 +105,7 @@ mod passport;
 mod peer_refresh;
 mod pinned;
 mod polls;
+mod posted_alerts;
 mod privacy;
 mod private_text;
 mod profile_gifts;
@@ -1784,6 +1785,7 @@ pub struct TelegramClient {
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
+    posted_alerts: posted_alerts::PostedAlerts,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
     deep_link_seq: u64,
@@ -2272,6 +2274,7 @@ impl TelegramClient {
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
+            posted_alerts: posted_alerts::PostedAlerts::default(),
             poll_voters: None,
             poll_voters_request_seq: 0,
             deep_link_seq: 0,
