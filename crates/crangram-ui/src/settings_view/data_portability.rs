@@ -10,8 +10,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, VerticalAlignment, composable, remember,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldState, VerticalAlignment, composable, remember,
         rememberMutableStateOf,
     },
     text::FontWeight,
@@ -23,6 +23,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::DataPortabilityViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -90,7 +91,7 @@ fn DataPortabilityBody(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(380.0, 680.0)
                 .padding(16.0)
                 .test_tag("data-portability-dialog"),

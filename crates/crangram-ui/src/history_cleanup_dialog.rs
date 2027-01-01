@@ -21,6 +21,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     list_actions::ActionDialog,
+    quiet_tap::QuietTap as _,
     schedule_picker::DayPicker,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options},
@@ -136,7 +137,7 @@ pub(crate) fn HistoryCleanupDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(14.0)
                 .test_tag("history-cleanup-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -432,7 +433,7 @@ pub(crate) fn AutoDeleteTimerDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(14.0)
                 .test_tag("auto-delete-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),

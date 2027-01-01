@@ -30,6 +30,7 @@ use cranpose_services::{
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     watch_companion_effects::refresh_watch_peers_async,
     widgets::{
@@ -76,7 +77,7 @@ pub(crate) fn WatchCompanionDialog(
                         20.0,
                         palette,
                     )
-                    .clickable(|_: Point| {})
+                    .keep_taps()
                     .clip_to_bounds(),
                     BoxSpec::new(),
                     move || {

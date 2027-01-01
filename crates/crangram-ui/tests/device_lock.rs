@@ -1,6 +1,8 @@
 //! The system prompt and lifecycle are shared by this test binary.
 #![cfg(feature = "preview")]
 
+#[path = "support/settings.rs"]
+mod settings_page;
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -35,6 +37,7 @@ use cranpose_services::{
     LifecycleState, dispatch_lifecycle_state, finish_device_auth,
     set_platform_device_authenticator,
 };
+use settings_page::tap_setting;
 use support::{Robot, conversation, render_commands};
 
 #[derive(Default)]
@@ -127,11 +130,11 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     dispatch_lifecycle_state(LifecycleState::Resumed);
     let mut robot = launch();
     support::open_settings(&mut robot);
-    tap(&mut robot, "enable-device-lock");
+    tap_setting(&mut robot, "enable-device-lock");
     phone.answer(DeviceAuthOutcome::Cancelled, &mut robot);
-    tap(&mut robot, "enable-device-lock");
+    tap_setting(&mut robot, "enable-device-lock");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
-    tap(&mut robot, "lock-now");
+    tap_setting(&mut robot, "lock-now");
     assert!(cranpose_services::is_screen_capture_protected());
     robot.find_by_tag("unlock-device").assert_exists();
     assert!(!robot.find_by_tag("settings-sheet").exists());
@@ -144,7 +147,7 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
     robot.find_by_tag("open-menu-btn").assert_exists();
     support::open_settings(&mut robot);
-    tap(&mut robot, "lock-now");
+    tap_setting(&mut robot, "lock-now");
     robot.find_by_tag("app-locked").assert_exists();
     tap(&mut robot, "unlock-device");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
@@ -175,9 +178,9 @@ fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
     dispatch_lifecycle_state(LifecycleState::Resumed);
     robot.wait_for_motion();
     support::open_settings(&mut robot);
-    tap(&mut robot, "disable-device-lock");
+    tap_setting(&mut robot, "disable-device-lock");
     phone.answer(DeviceAuthOutcome::Cancelled, &mut robot);
-    tap(&mut robot, "disable-device-lock");
+    tap_setting(&mut robot, "disable-device-lock");
     phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
     drop(robot);
     let mut robot = launch();

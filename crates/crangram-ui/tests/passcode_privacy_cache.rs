@@ -7,6 +7,8 @@
 
 #[path = "support/scroll.rs"]
 mod scroll;
+#[path = "support/settings.rs"]
+mod settings_page;
 mod support;
 
 use std::{
@@ -83,6 +85,12 @@ fn tap(robot: &mut Robot, tag: &str) {
     robot.wait_for_motion();
 }
 
+fn type_setting(robot: &mut Robot, tag: &str, text: &str) {
+    settings_page::tap_setting(robot, tag);
+    assert!(robot.shell_mut().on_paste(text), "paste into {tag}");
+    robot.wait_for_motion();
+}
+
 fn type_into(robot: &mut Robot, tag: &str, text: &str) {
     tap(robot, tag);
     assert!(robot.shell_mut().on_paste(text), "paste into {tag}");
@@ -107,13 +115,13 @@ fn local_app_passcode_pin_works_without_os_biometrics_and_survives_restart() {
     robot.find_by_tag("settings-pin-section").assert_exists();
 
     // 1. Enable a 4-digit local passcode PIN.
-    type_into(&mut robot, "settings-pin-new", "2580");
-    type_into(&mut robot, "settings-pin-confirm", "2580");
-    tap(&mut robot, "settings-pin-save");
+    type_setting(&mut robot, "settings-pin-new", "2580");
+    type_setting(&mut robot, "settings-pin-confirm", "2580");
+    settings_page::tap_setting(&mut robot, "settings-pin-save");
     robot.find_by_tag("lock-now").assert_exists();
 
     // 2. Lock immediately: private content hides and PIN form appears.
-    tap(&mut robot, "lock-now");
+    settings_page::tap_setting(&mut robot, "lock-now");
     robot.find_by_tag("app-locked").assert_exists();
     robot.find_by_tag("unlock-pin-input").assert_exists();
     assert!(!robot.find_by_tag("open-menu-btn").exists());
@@ -138,8 +146,8 @@ fn local_app_passcode_pin_works_without_os_biometrics_and_survives_restart() {
 
     // 6. Removing the PIN requires the current PIN and disables app lock across restart.
     support::open_settings(&mut robot);
-    type_into(&mut robot, "settings-pin-current", "2580");
-    tap(&mut robot, "settings-pin-remove");
+    type_setting(&mut robot, "settings-pin-current", "2580");
+    settings_page::tap_setting(&mut robot, "settings-pin-remove");
     drop(robot);
 
     let mut robot = launch_with_lock();

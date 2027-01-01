@@ -94,6 +94,7 @@ use crate::{
     presentation::{
         AppMessages, AttachmentKind, ChatViewModel, ComposerMode, ForumPage, MediaPlayerViewModel,
     },
+    quiet_tap::QuietTap as _,
     reading_order::ReadingOrder,
     reply_trail::{JumpOrigin, ReplyTrail, rememberReplyTrail},
     theme::{CrangramPalette, text_style},
@@ -3846,7 +3847,7 @@ pub(crate) fn MessageActionsDialog(
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     Box(
-                        Modifier::empty().fill_max_size().clickable(move |_| {
+                        Modifier::empty().fill_max_size().quiet_tap(move |_| {
                             vm.get().on_clear_message_read_by();
                             vm.get().on_clear_message_reactions();
                             selected_msg.set(None);

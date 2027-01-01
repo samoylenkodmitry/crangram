@@ -222,14 +222,15 @@ fn the_first_of_many_folders_swipes_right_for_the_menu_and_left_for_the_next_fol
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
     robot.wait_for_motion();
 
-    let row = robot
-        .find_by_tag(&format!("dialog-swipe-{}", ChatId::User(42).stable_key()))
+    let photo = robot
+        .find_by_tag(&format!("dialog-avatar-{}", ChatId::User(42).stable_key()))
         .bounds()
-        .expect("chat row bounds");
-    let mid_y = row.y + row.height * 0.5;
+        .expect("the photo of the row");
+    let mid_y = photo.y + photo.height * 0.5;
+    let far = robot.viewport_size().0 as f32 * 0.65;
 
     // On folder 0 with a next folder, swiping right still pulls the menu out.
-    robot.drag(row.x + 24.0, mid_y, row.x + row.width * 0.65, mid_y);
+    robot.drag(24.0, mid_y, far, mid_y);
     robot.wait_for_motion();
     robot.find_by_tag("side-drawer").assert_exists();
     assert!(robot.find_by_tag("side-drawer-close").click());
@@ -237,7 +238,7 @@ fn the_first_of_many_folders_swipes_right_for_the_menu_and_left_for_the_next_fol
 
     // Swiping left on folder 0 yields to the HorizontalPager and switches to folder 2 instead of archiving!
     commands.borrow_mut().clear();
-    robot.drag(row.x + row.width - 24.0, mid_y, row.x + 24.0, mid_y);
+    robot.drag(far, mid_y, 24.0, mid_y);
     robot.wait_for_motion();
     assert!(
         !commands

@@ -20,6 +20,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::MemberActionsViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -79,7 +80,7 @@ pub(crate) fn MemberActionsDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(300.0, 640.0)
                 .padding(16.0)
                 .test_tag("member-actions-dialog"),

@@ -74,7 +74,7 @@ fn TitleBar(ctx: SettingsContext, insets: EdgeInsets, on_close: Callback) {
             .fill_max_width()
             .align(Alignment::TOP_CENTER)
             .padding_each(insets.left + EDGE, insets.top, insets.right + EDGE, 0.0)
-            .height(insets.top + BUTTON + 4.0),
+            .height(BUTTON + 4.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let close = on_close.clone();

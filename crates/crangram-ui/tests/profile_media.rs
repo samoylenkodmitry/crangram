@@ -18,6 +18,9 @@ use support::render;
 #[path = "support/profile_settings.rs"]
 mod settings;
 use settings::settings_snapshot;
+#[path = "support/settings.rs"]
+mod settings_page;
+use settings_page::tap_setting;
 
 #[test]
 fn settings_profile_media_checks_saves_toggles_and_reorders_usernames() {
@@ -223,8 +226,7 @@ fn stars_balance_is_requested_only_from_settings() {
             .iter()
             .any(|c| matches!(c, ClientCommand::LoadStarsBalance))
     );
-    assert!(robot.find_by_tag("settings-stars-balance").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-stars-balance");
     assert_eq!(
         commands
             .borrow()
@@ -245,13 +247,11 @@ fn settings_hides_the_last_failure_until_requested_and_offers_retry() {
     support::open_settings(&mut robot);
     robot.wait_for_motion();
     robot.find_by_text("My Stars").assert_exists();
-    assert!(robot.find_by_tag("settings-stars-balance").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-stars-balance");
     robot
         .find_by_text("Stars unavailable · Retry")
         .assert_exists();
-    assert!(robot.find_by_tag("settings-stars-balance").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-stars-balance");
     assert_eq!(
         commands
             .borrow()
@@ -275,8 +275,7 @@ fn settings_shows_the_exact_fraction_and_blocks_a_second_request_while_loading()
         support::open_settings(&mut robot);
         robot.wait_for_motion();
         assert!(!robot.find_by_text("42.75 Stars · Refresh").exists());
-        assert!(robot.find_by_tag("settings-stars-balance").click());
-        robot.wait_for_motion();
+        tap_setting(&mut robot, "settings-stars-balance");
         let requested = commands
             .borrow()
             .iter()
@@ -298,10 +297,8 @@ fn my_stars_opens_a_separate_history_page_and_can_return() {
     support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("settings-stars-history").exists());
-    assert!(robot.find_by_tag("settings-stars-balance").click());
-    robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-stars-history").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-stars-balance");
+    tap_setting(&mut robot, "settings-stars-history");
     robot.find_by_text("No Stars transactions").assert_exists();
     assert!(robot.find_by_tag("stars-history-back").click());
     robot.wait_for_motion();
@@ -328,11 +325,9 @@ fn transactions_show_refunds_and_keep_the_current_page_on_a_failed_load() {
     let mut robot = support::render_commands(snap.clone(), actions, None);
     support::open_settings(&mut robot);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-stars-balance").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-stars-balance");
     assert!(sent.borrow().is_empty());
-    assert!(robot.find_by_tag("settings-stars-history").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-stars-history");
     robot.find_by_text("Loading transactions…").assert_exists();
     assert!(!robot.find_by_tag("stars-history-load").exists());
     let history = &mut snap.self_extended_profile.stars_history;
@@ -409,15 +404,10 @@ fn subscriptions_keep_the_billing_period_and_retry_only_the_failed_page() {
     })
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), actions, None);
-    for tag in [
-        "open-menu-btn",
-        "open-settings-btn",
-        "settings-stars-balance",
-        "settings-stars-subscriptions",
-    ] {
-        assert!(robot.find_by_tag(tag).click());
-        robot.wait_for_motion();
-    }
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "settings-stars-balance");
+    assert!(robot.find_by_tag("settings-stars-subscriptions").click());
+    robot.wait_for_motion();
     robot.find_by_text("Book club · Library").assert_exists();
     robot.find_by_text("123 Stars every 7 days").assert_exists();
     robot.find_by_text("Insufficient Stars").assert_exists();
@@ -475,8 +465,7 @@ fn account_limits_follow_the_active_plan_and_only_load_on_request() {
             })
             .assert_exists();
         assert_eq!(requested(), 0);
-        assert!(robot.find_by_tag("settings-account-limits").click());
-        robot.wait_for_motion();
+        tap_setting(&mut robot, "settings-account-limits");
         assert_eq!(requested(), 1);
         robot
             .find_by_text(if premium {
@@ -491,8 +480,7 @@ fn account_limits_follow_the_active_plan_and_only_load_on_request() {
         robot
             .find_by_text("Standard 1.00 GB · Premium 2.00 GB")
             .assert_exists();
-        assert!(robot.find_by_tag("settings-hide-limits").click());
-        robot.wait_for_motion();
+        tap_setting(&mut robot, "settings-hide-limits");
         assert!(!robot.find_by_text("Standard 12 · Premium 28").exists());
         assert_eq!(requested(), 1);
     }
@@ -528,8 +516,7 @@ fn limits_do_not_guess_the_plan_or_duplicate_pending_requests() {
         });
         support::open_settings(&mut robot);
         robot.wait_for_motion();
-        assert!(robot.find_by_tag("settings-account-limits").click());
-        robot.wait_for_motion();
+        tap_setting(&mut robot, "settings-account-limits");
         robot.find_by_text(label).assert_exists();
         assert!(!robot.find_by_text("Your plan is Standard").exists());
         let _ = robot.find_by_tag("settings-account-limits").click();
@@ -552,8 +539,7 @@ fn business_settings_request_the_list_only_on_open_and_accept_a_custom_prefill()
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::LoadBusinessLinks))
     );
-    assert!(robot.find_by_tag("settings-business-links").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-business-links");
     assert!(
         commands
             .borrow()
@@ -598,15 +584,10 @@ fn business_link_recovery_requires_a_refresh_without_repeating_creation() {
         ClientCommand::CreateBusinessLink { .. } => panic!("no automatic retry"),
         _ => {}
     });
-    for tag in [
-        "open-menu-btn",
-        "open-settings-btn",
-        "settings-business-links",
-        "business-link-refresh",
-    ] {
-        assert!(robot.find_by_tag(tag).click(), "{tag}");
-        robot.wait_for_motion();
-    }
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "settings-business-links");
+    assert!(robot.find_by_tag("business-link-refresh").click());
+    robot.wait_for_motion();
     assert!(!robot.find_by_tag("business-link-create").exists());
     assert_eq!(*calls.borrow(), 2);
 }
@@ -644,10 +625,9 @@ fn business_link_edits_start_with_the_saved_text_and_delete_requires_confirmatio
         assert!(robot.find_by_tag(tag).click(), "{tag}");
         robot.wait_for_motion();
     };
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "settings-business-links");
     for tag in [
-        "open-menu-btn",
-        "open-settings-btn",
-        "settings-business-links",
         "business-link-delete",
         "business-link-cancel",
         "business-link-edit",
@@ -684,8 +664,7 @@ fn quick_replies_check_a_shortcut_before_showing_the_message_editor() {
     support::open_settings(&mut robot);
     robot.wait_for_motion();
     assert!(commands.borrow().is_empty());
-    assert!(robot.find_by_tag("settings-quick-replies").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-quick-replies");
     assert!(!robot.find_by_tag("quick-reply-save").exists());
     assert!(robot.find_by_tag("quick-reply-name").click());
     assert!(robot.shell_mut().on_paste("/hours"));
@@ -717,8 +696,7 @@ fn quick_editor() -> (
     });
     support::open_settings(&mut robot);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-quick-replies").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-quick-replies");
     robot.find_by_text("/hours").assert_exists();
     (robot, commands)
 }
@@ -775,8 +753,7 @@ fn filtering_shortcuts_preserves_server_ids_and_only_opens_a_review() {
     });
     support::open_settings(&mut robot);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-quick-replies").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-quick-replies");
     robot.find_by_text("/hours · 2 messages").assert_exists();
     assert!(robot.find_by_tag("quick-reply-name").click());
     assert!(robot.shell_mut().on_paste("/GREETING"));
@@ -838,8 +815,7 @@ fn owners_can_move_or_rename_a_shortcut_and_cancel_deletion() {
         });
         support::open_settings(&mut robot);
         robot.wait_for_motion();
-        assert!(robot.find_by_tag("settings-quick-replies").click());
-        robot.wait_for_motion();
+        tap_setting(&mut robot, "settings-quick-replies");
         assert!(!robot.find_by_tag("quick-reply-up").exists());
         assert!(!robot.find_by_tag("quick-reply-send").exists());
         match &change {
@@ -892,10 +868,16 @@ fn automatic_page(
     });
     support::open_settings(&mut robot);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-automatic-replies").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-automatic-replies");
     assert!(commands.borrow().is_empty());
     (robot, commands)
+}
+
+// The glass of a segmented control rocks on for more than the two seconds that one wait allows.
+fn pick_segment(robot: &mut support::Robot, label: &str) {
+    assert!(robot.find_by_text(label).click(), "{label}");
+    robot.advance_time(1_000_000_000);
+    robot.wait_for_motion();
 }
 
 fn automatic_tap(robot: &mut support::Robot, tag: &str) {
@@ -912,8 +894,7 @@ fn automatic_greeting_uses_the_chosen_shortcut_interval_and_audience() {
     automatic_tap(&mut robot, "automatic-shortcuts");
     assert!(robot.find_by_text("/returns").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_text("21").click());
-    robot.wait_for_motion();
+    pick_segment(&mut robot, "21");
     automatic_tap(&mut robot, "automatic-audience");
     automatic_tap(&mut robot, "automatic-contacts");
     assert!(commands.borrow().is_empty());
@@ -937,8 +918,7 @@ fn automatic_greeting_uses_the_chosen_shortcut_interval_and_audience() {
 fn automatic_away_rule_needs_a_complete_period_and_supports_offline_only() {
     use crangram_client::{AwaySchedule, BusinessReplyChange as Change, ReplyTiming};
     let (mut robot, commands) = automatic_page(None);
-    assert!(robot.find_by_text("Away").click());
-    robot.wait_for_motion();
+    pick_segment(&mut robot, "Away");
     automatic_tap(&mut robot, "automatic-shortcuts");
     assert!(robot.find_by_text("/hours").click());
     robot.wait_for_motion();
@@ -1058,8 +1038,7 @@ fn business_editor(
     });
     support::open_settings(&mut robot);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag(tag).click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, tag);
     robot.set_viewport(320, 568);
     robot.wait_for_motion();
     (robot, commands)
@@ -1269,7 +1248,7 @@ fn business_bot_settings_show_granted_access_and_send_only_a_confirmed_revocatio
     };
     support::open_settings(&mut robot);
     assert_eq!(*loads.borrow(), 0);
-    click(&mut robot, "settings-business-bots");
+    tap_setting(&mut robot, "settings-business-bots");
     assert_eq!(*loads.borrow(), 1);
     robot.set_viewport(320, 700);
     robot.wait_for_motion();
@@ -1305,15 +1284,10 @@ fn an_unknown_business_bot_result_allows_a_refresh_only() {
         ClientCommand::DisconnectBusinessBot { .. } => panic!("no automatic retry"),
         _ => {}
     });
-    for tag in [
-        "open-menu-btn",
-        "open-settings-btn",
-        "settings-business-bots",
-        "business-bots-refresh",
-    ] {
-        assert!(robot.find_by_tag(tag).click(), "{tag}");
-        robot.wait_for_motion();
-    }
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "settings-business-bots");
+    assert!(robot.find_by_tag("business-bots-refresh").click());
+    robot.wait_for_motion();
     assert!(!robot.find_by_tag("business-bot-confirm").exists());
     assert_eq!(*loads.borrow(), 2);
 }
@@ -1334,15 +1308,10 @@ fn a_business_username_search_never_submits_a_grant() {
         ClientCommand::ConnectBusinessBot(_) => panic!("no grant on lookup"),
         _ => {}
     });
-    for tag in [
-        "open-menu-btn",
-        "open-settings-btn",
-        "settings-business-bots",
-        "business-bot-username",
-    ] {
-        assert!(robot.find_by_tag(tag).click(), "{tag}");
-        robot.wait_for_motion();
-    }
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "settings-business-bots");
+    assert!(robot.find_by_tag("business-bot-username").click());
+    robot.wait_for_motion();
     assert!(robot.shell_mut().on_paste("@booking_bot"));
     robot.wait_for_motion();
     assert!(robot.find_by_tag("business-bot-find").click());
@@ -1377,7 +1346,7 @@ fn the_bot_grant_starts_empty_and_requires_review_of_the_chats_and_rights() {
         robot.wait_for_motion();
     };
     support::open_settings(&mut robot);
-    tap(&mut robot, "settings-business-bots");
+    tap_setting(&mut robot, "settings-business-bots");
     robot.set_viewport(360, 800);
     robot.wait_for_motion();
     robot
@@ -1491,7 +1460,7 @@ fn business_access_edits_start_from_the_current_grant_and_require_review() {
         robot.wait_for_motion();
     };
     support::open_settings(&mut robot);
-    tap(&mut robot, "settings-business-bots");
+    tap_setting(&mut robot, "settings-business-bots");
     robot.set_viewport(360, 800);
     robot.wait_for_motion();
     tap(&mut robot, "business-bot-edit-513");
@@ -1568,15 +1537,10 @@ fn my_stars_reviews_the_price_before_resuming_and_keeps_rejoining_separate() {
     })
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap.clone(), actions, None);
-    for tag in [
-        "open-menu-btn",
-        "open-settings-btn",
-        "settings-stars-balance",
-        "settings-stars-subscriptions",
-    ] {
-        assert!(robot.find_by_tag(tag).click());
-        robot.wait_for_motion();
-    }
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "settings-stars-balance");
+    assert!(robot.find_by_tag("settings-stars-subscriptions").click());
+    robot.wait_for_motion();
     robot.find_by_tag("rejoin-channel").assert_exists();
     assert!(!robot.find_by_tag("stop-renewal").exists());
     assert!(robot.find_by_tag("resume-renewal").click());

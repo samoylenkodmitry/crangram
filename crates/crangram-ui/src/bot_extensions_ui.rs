@@ -10,8 +10,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
         remember, rememberMutableStateOf,
     },
     text::FontWeight,
@@ -23,6 +23,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::BotExtensionsViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -91,7 +92,7 @@ fn BotLoginConfirmDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(16.0)
                 .test_tag("bot-url-auth-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -318,7 +319,7 @@ fn BotLoginAcceptedDialog(
                     20.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(16.0)
                 .test_tag("bot-url-auth-accepted-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -401,7 +402,7 @@ fn RequestedPeerPickerDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(280.0, 560.0)
                 .padding(16.0)
                 .test_tag("bot-peer-picker-dialog"),
@@ -611,7 +612,7 @@ fn GameLeaderboardDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(320.0, 620.0)
                 .padding(16.0)
                 .test_tag("bot-game-dialog"),

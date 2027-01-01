@@ -58,7 +58,15 @@ fn a_drag_pulls_the_menu_out_and_back() {
 #[test]
 fn a_short_drag_and_a_drag_along_the_list_leave_the_menu_shut() {
     let (mut robot, _) = chat_list();
-    pull(&mut robot, 40.0, 75.0);
+    // The finger rests before it leaves, so the page gets no push.
+    robot.mouse_move(40.0, LIST_Y);
+    robot.mouse_down();
+    for x in [50.0, 60.0, 70.0, 75.0] {
+        robot.mouse_move(x, LIST_Y);
+        (0..4).for_each(|_| robot.advance_time(16_666_667));
+    }
+    robot.mouse_up();
+    robot.wait_for_motion();
     assert!(!is_open(&mut robot));
     robot.drag(200.0, 700.0, 215.0, 300.0);
     robot.wait_for_motion();

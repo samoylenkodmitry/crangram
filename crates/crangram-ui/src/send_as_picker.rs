@@ -18,6 +18,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::ChatViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, PillButton, glass_modal_modifier,
@@ -92,7 +93,7 @@ pub(crate) fn SendAsPickerDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(12.0)
                 .test_tag("send-as-dialog"),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),

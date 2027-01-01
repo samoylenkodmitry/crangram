@@ -23,6 +23,7 @@ use crate::{
     drop_handler::{DropDispatchGate, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::AttachmentTarget,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec,
@@ -207,7 +208,7 @@ fn IncomingShareDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(260.0, 560.0)
                 .padding(16.0)
                 .test_tag("incoming-share-dialog"),

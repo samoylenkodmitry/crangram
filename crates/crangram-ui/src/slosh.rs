@@ -14,6 +14,9 @@ const SPRINGS: [Spring; 4] = [
 ];
 // A list that moves this fast, in dp per second, throws the water three quarters of its way.
 const FAST: f32 = 1000.0;
+// A list that jumps to a far row counts as this fast. The water could go no further and would take
+// longer to come back.
+const TOP: f32 = 3.0 * FAST;
 // The speed of a finger is uneven. This many seconds even it out.
 const EVEN: f32 = 0.045;
 const LONGEST_STEP: f32 = 0.006;
@@ -123,8 +126,9 @@ impl Slosh {
         }
         let even = 1.0 - (-seconds / EVEN).exp();
         let travel = std::mem::replace(&mut self.travel, Point::ZERO);
-        self.speed.x += (travel.x / seconds - self.speed.x) * even;
-        self.speed.y += (travel.y / seconds - self.speed.y) * even;
+        let pace = |travel: f32| (travel / seconds).clamp(-TOP, TOP);
+        self.speed.x += (pace(travel.x) - self.speed.x) * even;
+        self.speed.y += (pace(travel.y) - self.speed.y) * even;
         let goals = [self.speed.x, self.speed.y].map(|speed| -(speed / FAST).tanh());
         let steps = (seconds / LONGEST_STEP).ceil().max(1.0);
         for _ in 0..steps as usize {

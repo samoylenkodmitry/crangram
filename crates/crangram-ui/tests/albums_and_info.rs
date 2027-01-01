@@ -6,6 +6,8 @@ use std::{cell::RefCell, rc::Rc};
 
 #[path = "support/header_blur.rs"]
 mod header_blur;
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use crangram_client::{
@@ -13,6 +15,7 @@ use crangram_client::{
     DeliveryState, MessageAttachment, SharedMediaItem, SharedMediaTab,
 };
 use cranpose::prelude::{Key, KeyEvent};
+use scroll::scroll_to;
 use support::{CHAT, conversation, render};
 
 fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
@@ -275,12 +278,14 @@ fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
     robot.wait_for_motion();
     assert!(robot.find_by_tag("info-more").click());
     robot.wait_for_motion();
+    scroll_to(&mut robot, "info-block-btn", 790.0);
     assert!(robot.find_by_tag("info-block-btn").click());
     robot.wait_for_motion();
 
     // First clear tap asks for confirmation; second tap dispatches ClearChatHistory.
     assert!(robot.find_by_tag("info-more").click());
     robot.wait_for_motion();
+    scroll_to(&mut robot, "info-clear-btn", 790.0);
     assert!(robot.find_by_tag("info-clear-btn").click());
     robot.wait_for_motion();
     assert!(
@@ -367,6 +372,7 @@ fn channel_info_drawer_exposes_leave_channel_action() {
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
     assert!(robot.find_by_tag("info-more").click());
     robot.wait_for_motion();
+    scroll_to(&mut robot, "info-membership-btn", 790.0);
     assert!(robot.find_by_tag("info-membership-btn").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(

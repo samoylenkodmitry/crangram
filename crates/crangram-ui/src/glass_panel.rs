@@ -20,6 +20,7 @@ use crate::{
     live_glass::{Ground, provide_ground, provide_shipped_glass},
     motion::{Unfolding, colour_shift, rememberLatest},
     presentation::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel},
+    quiet_tap::QuietTap as _,
     tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
     widgets::{CrangramVerticalScrollbar, PillButtonEnabled},
@@ -88,7 +89,7 @@ fn PanelBody(
     Column(
         crate::glass::sheet(Modifier::empty().fill_max_width(), RADIUS, palette)
             // A touch on the panel stops here and does not reach the chat below.
-            .clickable_with_indication(cranpose::prelude::Indication::NONE, |_: Point| {})
+            .keep_taps()
             .padding_symmetric(14.0, 10.0)
             .test_tag("glass-panel"),
         ColumnSpec::new(),

@@ -19,6 +19,7 @@ use cranpose_services::{
 };
 
 use crate::{
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, glass_modal_modifier},
 };
@@ -194,7 +195,7 @@ pub(crate) fn PickerDialog(
                     palette,
                 );
                 // The scrim must ignore taps on labels and disabled actions inside the sheet.
-                content(panel.clickable(|_| {}).vertical_scroll(scroll, false));
+                content(panel.keep_taps().vertical_scroll(scroll, false));
             });
         });
     });

@@ -143,6 +143,7 @@ mod profile_gifts;
 mod public_post_prompt;
 mod qr_login_scanner_dialog;
 mod quick_replies;
+mod quiet_tap;
 mod reaction_picker;
 mod reading_order;
 mod recent_searches;

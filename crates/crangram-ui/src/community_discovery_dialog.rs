@@ -10,7 +10,7 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Column, ColumnSpec, LinearArrangement, Modifier, Point,
+        Alignment, Box, BoxSpec, Brush, Column, ColumnSpec, LinearArrangement, Modifier,
         RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextWithOptions, VerticalAlignment,
         composable, key, remember,
     },
@@ -23,6 +23,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::CommunityDiscoveryViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, PillButton, PillButtonEnabled,
@@ -71,7 +72,7 @@ fn CommunityDiscoveryDialog(vm: Handle<CommunityDiscoveryViewModel>, palette: Cr
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(320.0, 680.0)
                 .padding(16.0)
                 .test_tag("community-discovery-dialog"),

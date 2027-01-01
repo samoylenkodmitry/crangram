@@ -11,8 +11,8 @@ use cranpose::{
     liquid::LiquidTheme,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, HorizontalAlignment, LinearArrangement,
-        Modifier, Point, Row, RowSpec, ScrollState, Text, TextWithOptions, VerticalAlignment,
-        composable, remember,
+        Modifier, Row, RowSpec, ScrollState, Text, TextWithOptions, VerticalAlignment, composable,
+        remember,
     },
     text::FontWeight,
 };
@@ -21,6 +21,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::DialogListViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline, PillButton,
@@ -106,7 +107,7 @@ pub(crate) fn ChatPeekDialog(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(300.0, 560.0)
                 .padding(14.0)
                 .test_tag("chat-peek-modal"),

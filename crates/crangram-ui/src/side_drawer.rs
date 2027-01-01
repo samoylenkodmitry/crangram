@@ -7,6 +7,8 @@ use cranpose::{
     NestedScrollSource, prelude::*,
 };
 
+use crate::quiet_tap::QuietTap as _;
+
 // The page leaves this much of itself on the screen.
 const PAGE_LEFT: f32 = 76.0;
 const WIDEST: f32 = 330.0;
@@ -148,13 +150,19 @@ pub(crate) fn SideDrawer(
         }
         let (slides, page) = (drawer.clone(), page.clone());
         let pull = Rc::clone(&pull);
-        Box(
+        // A page whose lists take no sideways drag takes it itself.
+        let sheet = if is_pulled {
             Modifier::empty()
                 .fill_max_size()
-                .graphics_layer(move || GraphicsLayer {
-                    translation_x: slides.offset(),
-                    ..Default::default()
-                }),
+                .anchored_draggable(Axis::Horizontal, drawer.drag.clone())
+        } else {
+            Modifier::empty().fill_max_size()
+        };
+        Box(
+            sheet.graphics_layer(move || GraphicsLayer {
+                translation_x: slides.offset(),
+                ..Default::default()
+            }),
             BoxSpec::new(),
             move || NestedScroll(Rc::clone(&pull), page.clone()),
         );
@@ -195,7 +203,7 @@ fn Aside(drawer: Drawer) {
             .fill_max_size()
             .offset_with(move || Point::new(place.offset(), 0.0))
             .anchored_draggable(Axis::Horizontal, drag)
-            .clickable_with_indication(Indication::NONE, move |_: Point| drawer.close())
+            .quiet_tap(move |_| drawer.close())
             .content_description("Close menu")
             .test_tag("side-drawer-close"),
         BoxSpec::new(),

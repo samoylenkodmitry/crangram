@@ -20,6 +20,7 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     presentation::ChatSettingsViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options},
 };
@@ -93,7 +94,7 @@ pub(super) fn DiscussionDialog(
                 22.0,
                 palette,
             )
-            .clickable(|_: Point| {})
+            .keep_taps()
             .height_in(0.0, 520.0)
             .padding(16.0)
             .test_tag("discussion-settings-panel"),

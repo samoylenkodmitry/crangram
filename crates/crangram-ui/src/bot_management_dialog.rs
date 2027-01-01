@@ -11,8 +11,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextFieldState, VerticalAlignment, composable, key, remember,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextFieldState, VerticalAlignment, composable, key, remember,
         rememberMutableStateOf,
     },
     text::FontWeight,
@@ -24,6 +24,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::BotManagementViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -81,7 +82,7 @@ fn BotManagementDialog(
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("bot-management-dialog"),
                 BoxSpec::new(),
                 move || {

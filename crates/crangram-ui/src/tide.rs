@@ -212,16 +212,28 @@ impl Motion {
         self.next_ring = (self.next_ring + 1) % RINGS;
     }
 
-    // A list that moves takes all frames for itself. A light or a ring would freeze on the water, so
-    // they go out.
+    // A pointer rests over the water with no button down.
+    fn is_hovered(&self) -> bool {
+        (f32::MIN_POSITIVE..=HOVER_LIGHT).contains(&self.light_target[2])
+    }
+
+    // A list that moves takes all frames for itself. The light of a finger or a ring would freeze on
+    // the water, so they go out.
     fn hold(&mut self) {
         if self.is_held {
             return;
         }
         self.is_held = true;
+        self.calm();
+        if !self.is_hovered() {
+            self.frame.light[2] = 0.0;
+        }
+    }
+
+    // What a finger stirs while the water holds still would start late, when the list has stopped.
+    fn calm(&mut self) {
         self.surge_speed = 0.0;
         self.frame.surge = 0.0;
-        self.frame.light[2] = 0.0;
         self.frame.rings = [Ring::default(); RINGS];
     }
 
@@ -253,6 +265,10 @@ impl Motion {
         self.quiet_for += seconds;
         if self.is_held {
             self.is_held = self.slosh.is_moving();
+            self.calm();
+            if self.is_hovered() {
+                follow_light(&mut self.frame.light, self.light_target, seconds);
+            }
             return;
         }
         self.turn_squares(seconds);

@@ -1451,6 +1451,9 @@ fn speech_dictation_keeps_recording_off_after_settings_until_an_explicit_start()
 
 #[path = "support/profile_settings.rs"]
 mod settings;
+#[path = "support/settings.rs"]
+mod settings_page;
+use settings_page::tap_setting;
 
 #[test]
 fn business_pin_needs_an_explicit_location_request_and_a_separate_publication() {
@@ -1469,15 +1472,10 @@ fn business_pin_needs_an_explicit_location_request_and_a_separate_publication() 
             sink.borrow_mut().push(address);
         }
     });
-    for tag in [
-        "open-menu-btn",
-        "open-settings-btn",
-        "settings-business-address",
-        "business-address-text",
-    ] {
-        assert!(robot.find_by_tag(tag).click(), "{tag}");
-        robot.wait_for_motion();
-    }
+    support::open_settings(&mut robot);
+    tap_setting(&mut robot, "settings-business-address");
+    assert!(robot.find_by_tag("business-address-text").click());
+    robot.wait_for_motion();
     assert!(robot.shell_mut().on_paste("Market"));
     robot.wait_for_motion();
     assert_eq!(provider.starts.load(Ordering::Acquire), 0);

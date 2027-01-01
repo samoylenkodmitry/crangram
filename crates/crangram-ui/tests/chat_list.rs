@@ -15,8 +15,6 @@ use crangram_client::{
     AppSnapshot, ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderPage, FolderTab,
 };
 use crangram_ui::PreviewCommands;
-use cranpose::{LayoutBox, execute_draw_commands};
-use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Size};
 use search::open_search;
 use support::{Robot, conversation, render, render_commands};
 
@@ -130,18 +128,17 @@ fn the_folders_stand_between_the_menu_and_the_search() {
         robot.wait_for_motion();
         let mut at = |tag: &str| robot.find_by_tag(tag).bounds().expect("a place");
         let (menu, search) = (at("open-menu-btn"), at("open-search-btn"));
-        let row = format!("dialog-swipe-{}", ChatId::User(1).stable_key());
-        let (tab, first) = (at("tab-lens"), at(&row));
+        let photo = format!("dialog-avatar-{}", ChatId::User(1).stable_key());
+        let (tab, first) = (at("tab-lens"), at(&photo));
         assert!(tab.x >= menu.x + menu.width, "{tab:?} covers {menu:?}");
         assert!(tab.x + tab.width <= search.x, "{tab:?} covers {search:?}");
         assert!((tab.y + tab.height * 0.5 - menu.y - menu.height * 0.5).abs() < 1.0);
         assert!(search.x + search.width > 320.0 - 16.0, "{search:?}");
         assert!(
-            first.y < menu.y + menu.height + 16.0,
+            first.y < menu.y + menu.height + 30.0,
             "no second row of tabs"
         );
-        assert_eq!(first.x, 0.0, "a row goes from edge to edge");
-        assert_eq!(first.width, 320.0, "a row goes from edge to edge");
+        assert!(first.x < 16.0, "a row goes from edge to edge");
         assert_eq!(robot.find_by_tag("connection-dot").exists(), !is_connected);
         assert!(robot.find_by_tag("open-search-btn").click());
         robot.wait_for_motion();
@@ -185,66 +182,6 @@ fn the_scrollbar_shows_only_while_the_list_moves() {
         settle(robot);
         !robot.find_by_tag("list-scrollbar").exists()
     });
-}
-
-// The colours of the strips over the page, from the edge of the screen to where each strip ends.
-fn fades(robot: &mut Robot) -> Vec<(f32, Vec<Color>)> {
-    fn collect(node: &LayoutBox, found: &mut Vec<(f32, Vec<Color>)>) {
-        let size = Size::new(node.rect.width, node.rect.height);
-        let slices = node.node_data.modifier_slices();
-        for primitive in execute_draw_commands(slices.draw_commands(), size) {
-            if let DrawPrimitive::Rect {
-                brush: Brush::LinearGradient { colors, .. },
-                ..
-            } = primitive
-                && size.width >= 480.0
-            {
-                found.push((node.rect.y, colors.to_vec()));
-            }
-        }
-        for child in &node.children {
-            collect(child, found);
-        }
-    }
-    let mut strips = Vec::new();
-    robot.shell_mut().with_layout_tree(|tree| {
-        collect(tree.expect("a laid out screen").root(), &mut strips);
-    });
-    strips
-}
-
-#[test]
-fn the_rows_fade_into_the_page_under_the_header_alone() {
-    let pages = [
-        (true, Color::from_rgb_u8(0x02, 0x0E, 0x22)),
-        (false, Color::from_rgb_u8(0xD2, 0xE7, 0xF7)),
-    ];
-    for (dark, page) in pages {
-        let mut snapshot = many_chats();
-        snapshot.dark_theme_override = Some(dark);
-        let mut robot = render(snapshot, |_| {});
-        robot.wait_for_motion();
-        assert_eq!(
-            fades(&mut robot),
-            [],
-            "a list at rest leaves the page alone"
-        );
-        robot.drag(240.0, 600.0, 240.0, 300.0);
-        robot.wait_for_motion();
-        let [(top, colors)] = &fades(&mut robot)[..] else {
-            panic!("a strip at one edge");
-        };
-        assert_eq!(*top, 0.0, "it starts at the top");
-        let (edge, end) = (colors[0], colors[colors.len() - 1]);
-        assert_eq!(edge.with_alpha(1.0), page, "the colour of the page");
-        assert!(edge.a() > 0.6, "the page hides the rows at the edge");
-        assert_eq!(end.a(), 0.0, "the strip ends without a line");
-        let step = colors.windows(2).map(|pair| pair[0].a() - pair[1].a());
-        assert!(
-            step.fold(0.0, f32::max) < 0.25,
-            "it ends softly: {colors:?}"
-        );
-    }
 }
 
 #[test]

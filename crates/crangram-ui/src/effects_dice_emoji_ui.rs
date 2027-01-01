@@ -25,6 +25,7 @@ use emoji_packs::EmojiPacksTab;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{ChatViewModel, EffectPickerViewModel},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, GlassHairline, PillButton, SearchInput, glass_modal_modifier},
 };
@@ -154,7 +155,7 @@ pub(crate) fn EffectsDiceEmojiSheet(
                 22.0,
                 palette,
             )
-            .clickable(|_: Point| {})
+            .keep_taps()
             .padding(16.0),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
             move || {
@@ -408,7 +409,7 @@ fn MediaEffectPicker(
                 22.0,
                 palette,
             )
-            .clickable(|_: Point| {})
+            .keep_taps()
             .padding(16.0),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
             move || {

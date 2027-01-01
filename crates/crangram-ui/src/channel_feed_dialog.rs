@@ -7,8 +7,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, TextWithOptions, VerticalAlignment, composable, key, remember,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, TextWithOptions, VerticalAlignment, composable, key, remember,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -19,6 +19,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::ChannelFeedViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, PillButton, glass_modal_modifier, single_line_options,
@@ -54,7 +55,7 @@ pub(crate) fn ChannelFeedSlot(services: Handle<AppServices>, palette: CrangramPa
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("channel-feed-dialog"),
                 BoxSpec::new(),
                 move || {

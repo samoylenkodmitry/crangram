@@ -5,7 +5,7 @@ use crangram_client::{AudioQueueState, AudioQueueTrack, AudioRepeatMode, AudioSt
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Point, Row, RowSpec, Text, TextWithOptions, VerticalAlignment,
+        LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment,
         composable, rememberLazyListState,
     },
     text::FontWeight,
@@ -17,6 +17,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     list_actions::ActionDialog,
     presentation::MediaPlayerViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, glass_modal_modifier, single_line_options},
 };
@@ -38,7 +39,7 @@ pub(crate) fn AudioQueueSheet(
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(14.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {

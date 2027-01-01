@@ -12,7 +12,7 @@ use cranpose::{
     liquid::LiquidTheme,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, MutableState,
-        Point, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
+        Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
         composable, key, local_uri_handler, remember, rememberMutableStateOf,
     },
     text::FontWeight,
@@ -23,6 +23,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::StoriesViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -411,7 +412,7 @@ pub(crate) fn LiveStoryDialog(
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("live-story-dialog"),
                 BoxSpec::new(),
                 move || {

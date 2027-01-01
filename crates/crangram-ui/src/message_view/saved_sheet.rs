@@ -18,6 +18,7 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     presentation::ChatViewModel,
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, GlassHairline, PillButton, PillButtonEnabled, glass_modal_modifier,
@@ -69,7 +70,7 @@ pub(crate) fn SavedSheet(
                         24.0,
                         palette,
                     )
-                    .clickable(|_: Point| {})
+                    .keep_taps()
                     .padding(14.0)
                     .test_tag("saved-browser"),
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -411,7 +412,7 @@ fn TagEditor(
                     palette,
                 )
                 .vertical_scroll(scroll, false)
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .padding(14.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                 move || {

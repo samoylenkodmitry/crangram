@@ -22,6 +22,7 @@ use crate::{
     presentation::{
         ChannelSignatureSetting, ChatSettingsViewModel, ContentProtectionSetting, PreHistorySetting,
     },
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -58,7 +59,7 @@ pub(crate) fn ChatSettingsDialog(vm: Handle<ChatSettingsViewModel>, palette: Cra
                     22.0,
                     palette,
                 )
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .height_in(280.0, 620.0)
                 .padding(16.0)
                 .test_tag("chat-settings-dialog"),

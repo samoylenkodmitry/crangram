@@ -21,6 +21,7 @@ use crate::{
     data::AppServices,
     icons::{IconKind, VectorIcon},
     presentation::{ChatViewModel, ForwardViewModel},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField,
@@ -244,7 +245,7 @@ fn ForwardContents(
             26.0,
             palette,
         )
-        .clickable(|_: Point| {})
+        .keep_taps()
         .padding(14.0)
         .test_tag(if quoting {
             "quote-dialog"

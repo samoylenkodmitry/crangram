@@ -9,9 +9,8 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-        RowSpec, ScrollState, Text, VerticalAlignment, composable, remember,
-        rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, VerticalAlignment, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -22,6 +21,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::{AiAssistViewModel, AppEvent, AppMessages},
+    quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, PillButton, PillButtonEnabled,
@@ -103,7 +103,7 @@ fn AiTextEditDialog(
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("ai-edit-dialog"),
                 BoxSpec::new(),
                 move || {
@@ -436,7 +436,7 @@ fn SummaryDialog(state: SummaryState, vm: Handle<AiAssistViewModel>, palette: Cr
                     palette,
                 )
                 .clip_to_bounds()
-                .clickable(|_: Point| {})
+                .keep_taps()
                 .test_tag("ai-summary-dialog"),
                 BoxSpec::new(),
                 move || {
