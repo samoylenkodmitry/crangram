@@ -2,7 +2,8 @@ use std::net::{IpAddr, SocketAddr};
 
 use crangram_tl::api::enums;
 use crangram_voip::tgcalls::{
-    GroupAnswer, GroupCandidate, GroupRtx, H264_CLOCK_RATE, OPUS_PAYLOAD_TYPE,
+    GroupAnswer, GroupCandidate, GroupRtx, GroupVideoFormats, GroupVideoPayload, H264_CLOCK_RATE,
+    OPUS_PAYLOAD_TYPE,
 };
 use serde_json::Value;
 
@@ -88,21 +89,38 @@ fn retransmission(codecs: &[Value], primary: &Value, pt: u8) -> Option<GroupRtx>
     matches.next().is_none().then_some(format)
 }
 
-fn camera_format(video: &Value) -> Option<(u8, Option<GroupRtx>)> {
-    let codecs = video["payload-types"].as_array()?;
-    codecs.iter().find_map(|codec| {
-        let pt = payload(codecs, codec, "h264")?;
-        if number(&codec["parameters"]["packetization-mode"])? != 1 {
-            return None;
-        }
-        Some((pt, retransmission(codecs, codec, pt)))
-    })
+fn video_formats(video: &Value) -> GroupVideoFormats {
+    let Some(codecs) = video["payload-types"].as_array() else {
+        return GroupVideoFormats::default();
+    };
+    let payloads = codecs
+        .iter()
+        .filter_map(|codec| {
+            let primary = payload(codecs, codec, "h264")?;
+            if number(&codec["parameters"]["packetization-mode"])? != 1 {
+                return None;
+            }
+            Some(GroupVideoPayload {
+                primary,
+                repair: retransmission(codecs, codec, primary),
+            })
+        })
+        .collect();
+    let orientation = video["rtp-hdrexts"].as_array().and_then(|extensions| {
+        extensions.iter().find_map(|ext| {
+            let id = u8::try_from(number(&ext["id"])?).ok()?;
+            (id != 0 && ext["uri"] == "urn:3gpp:video-orientation").then_some(id)
+        })
+    });
+    GroupVideoFormats {
+        payloads,
+        orientation,
+    }
 }
 
 pub(in crate::client) fn parse(updates: &enums::Updates) -> Option<GroupAnswer> {
     let mut value: Value = serde_json::from_str(parameters(updates)?).ok()?;
-    let (camera_payload, camera_rtx) =
-        camera_format(&value["video"]).map_or((None, None), |(pt, rtx)| (Some(pt), rtx));
+    let video_formats = video_formats(&value["video"]);
     let transport = value.get_mut("transport")?;
     let fingerprints = transport["fingerprints"]
         .as_array()?
@@ -128,8 +146,7 @@ pub(in crate::client) fn parse(updates: &enums::Updates) -> Option<GroupAnswer> 
         return None;
     };
     Some(GroupAnswer {
-        camera_payload,
-        camera_rtx,
+        video_formats,
         ufrag,
         password,
         fingerprints,

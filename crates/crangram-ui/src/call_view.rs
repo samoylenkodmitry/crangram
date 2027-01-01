@@ -232,25 +232,7 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                             }
                             _ => ContentScale::Fit,
                         };
-                        let size_state = video_display_size;
-                        PlayerSurfaceIntake(
-                            frames.clone(),
-                            Modifier::empty().fill_max_size(),
-                            scale,
-                            move |decoded, presenter| {
-                                if let Some(frame) = decoded.latest_frame() {
-                                    let rot =
-                                        VideoRotation::from_degrees(frame.info().metadata as i32)
-                                            .unwrap_or_else(|| frame.rotation());
-                                    let rotated = frame.with_rotation(rot);
-                                    let disp = rotated.display_size();
-                                    if size_state.get_non_reactive() != Some(disp) {
-                                        size_state.set(Some(disp));
-                                    }
-                                    let _ = presenter.present(rotated, None);
-                                }
-                            },
-                        );
+                        RemoteCallSurface(frames.clone(), scale, video_display_size);
                     },
                 );
             }
@@ -1190,6 +1172,33 @@ fn CallActionButtons(
                     "call-end-btn",
                     move || vm.get().on_hangup(),
                 );
+            }
+        },
+    );
+}
+
+/// Present a rotated Cranpose queue with the same orientation in all call types.
+#[cfg(feature = "video")]
+#[composable]
+pub(crate) fn RemoteCallSurface(
+    frames: cranpose_services::DecodedFrames,
+    scale: ContentScale,
+    size_state: cranpose::prelude::MutableState<Option<(u32, u32)>>,
+) {
+    PlayerSurfaceIntake(
+        frames,
+        Modifier::empty().fill_max_size(),
+        scale,
+        move |decoded, presenter| {
+            if let Some(frame) = decoded.latest_frame() {
+                let rot = VideoRotation::from_degrees(frame.info().metadata as i32)
+                    .unwrap_or_else(|| frame.rotation());
+                let rotated = frame.with_rotation(rot);
+                let disp = rotated.display_size();
+                if size_state.get_non_reactive() != Some(disp) {
+                    size_state.set(Some(disp));
+                }
+                let _ = presenter.present(rotated, None);
             }
         },
     );

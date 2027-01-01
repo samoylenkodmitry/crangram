@@ -424,6 +424,7 @@ pub(crate) fn on_load_room_result(
 
 pub(crate) fn handle_leave_room(c: &mut TelegramClient) {
     super::room_audio::camera::stop(c);
+    super::room_audio::viewer::stop(c);
     super::room_audio::mute(c);
     if c.conference.is_some() {
         super::conference::leave(c);
@@ -596,6 +597,7 @@ pub(crate) fn on_load_more_participants_result(c: &mut TelegramClient, call_id: 
         for part in decoded {
             upsert_participant(&mut room.participants, part);
         }
+        super::room_audio::viewer::reconcile(c);
         super::broadcast::participants_changed(c);
     }
     c.mark_dirty_slices(DirtySlices::CALL);
@@ -1266,6 +1268,7 @@ pub(crate) fn on_live_participants_update(
         } else if silenced {
             super::room_audio::mute(c);
         }
+        super::room_audio::viewer::reconcile(c);
         super::broadcast::participants_changed(c);
         c.mark_dirty_slices(DirtySlices::CALL);
     }

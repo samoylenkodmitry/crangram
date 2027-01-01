@@ -1347,6 +1347,7 @@ pub(crate) enum PendingRpc {
     RoomSpeakers(u64),
     RoomMicrophone(room_audio::Request),
     ConferenceCamera(room_audio::camera::Request),
+    ConferenceVideo(room_audio::viewer::Request),
     EditGroupCallParticipant {
         call_id: i64,
         peer: ChatId,
@@ -2514,6 +2515,7 @@ impl TelegramClient {
             ClientCommand::Interrupted => {
                 room_audio::mute(self);
                 room_audio::camera::stop(self);
+                room_audio::viewer::stop(self);
                 age_check::cover(self);
                 if self.mini_apps.age_check != crate::AgeCheck::Closed {
                     age_check::cancel(self);
@@ -3185,6 +3187,9 @@ impl TelegramClient {
             ClientCommand::JoinConferenceAudio => conference::join(self, conference::Mode::Audio),
             ClientCommand::SetRoomMicrophone { visit, enabled } => {
                 room_audio::microphone(self, room_audio::Request { visit, enabled })
+            }
+            ClientCommand::WatchConferenceVideo { visit, source } => {
+                room_audio::viewer::change(self, visit, source)
             }
             ClientCommand::SetConferenceCamera { visit, action } => {
                 room_audio::camera::change(self, visit, action)
@@ -6378,6 +6383,9 @@ impl TelegramClient {
             PendingRpc::ConferenceCamera(request) => {
                 room_audio::camera::response(self, request, Ok((body, now_ms)))
             }
+            PendingRpc::ConferenceVideo(request) => {
+                room_audio::viewer::response(self, request, Some(body))
+            }
             PendingRpc::RoomSpeakers(visit) => {
                 room_audio::sources::response(self, visit, Some(body))
             }
@@ -7366,6 +7374,10 @@ impl TelegramClient {
             }
             PendingRpc::ConferenceCamera(request) => {
                 room_audio::camera::response(self, request, Err(format_rpc_error(&error)));
+                return;
+            }
+            PendingRpc::ConferenceVideo(request) => {
+                room_audio::viewer::response(self, request, None);
                 return;
             }
             PendingRpc::RoomSpeakers(visit) => {

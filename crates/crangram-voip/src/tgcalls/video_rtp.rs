@@ -214,7 +214,12 @@ impl VideoRtpReorderer {
         ready
     }
 
-    /// Advances reorder timeouts on periodic ticks so stalled gaps release buffered packets cleanly.
+    pub(super) fn gap_deadline(&self) -> Option<u64> {
+        self.gap_started_ms
+            .map(|start| start.saturating_add(REORDER_MAX_WAIT_MS))
+    }
+
+    /// Release a stalled gap on its reorder deadline.
     pub fn poll(&mut self, now_ms: u64) -> Vec<OrderedVideoPacket> {
         let mut ready = Vec::new();
         if !self.initialized {

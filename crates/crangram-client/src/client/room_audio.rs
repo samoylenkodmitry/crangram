@@ -3,6 +3,7 @@ pub(super) mod answer;
 pub(super) mod camera;
 mod microphone;
 pub(super) mod sources;
+pub(super) mod viewer;
 use std::time::Duration;
 
 use coroflow::{Capacity, Receiver, Sender, channel, delay, select};
@@ -54,6 +55,7 @@ pub(super) struct Session {
     transport: GroupTransport,
     voice: GroupVoice,
     camera: camera::Publisher,
+    viewer: viewer::Viewer,
     sources: sources::Sources,
     device: CallAudioBridge,
     pending_unmute: bool,
@@ -92,12 +94,14 @@ pub(super) fn start(
                 && session.transport.camera_supported()
                 && cranpose_services::camera_supported())
             .then_some(crate::ConferenceCamera::Off);
+            let can_watch = session.encrypted && session.transport.can_receive_video();
             c.room_audio = Some(session);
             c.group_call.audio = Some(GroupAudioState {
                 visit,
                 ready: false,
                 microphone: false,
                 camera,
+                can_watch,
                 changing: false,
             });
         }
@@ -108,7 +112,8 @@ pub(super) fn start(
 
 pub(super) fn stop(c: &mut TelegramClient) {
     c.room_audio = None;
-    if c.group_call.audio.take().is_some() {
+    let watching = c.group_call.conference_video.take().is_some();
+    if c.group_call.audio.take().is_some() || watching {
         c.mark_dirty_slices(DirtySlices::CALL);
     }
 }
@@ -121,6 +126,7 @@ pub(super) fn membership_changed(c: &mut TelegramClient) {
     {
         mute(c);
         camera::stop(c);
+        viewer::stop(c);
         if let Some(audio) = &mut c.group_call.audio {
             audio.ready = false;
         }
@@ -147,6 +153,7 @@ impl TelegramClient {
         if !self.app_lock.visible() || !self.group_call.open {
             camera::stop(self);
         }
+        viewer::reconcile(self);
         let session = self
             .room_audio
             .as_mut()
@@ -174,8 +181,10 @@ impl TelegramClient {
             Ok((ready, wait)) => {
                 if ready {
                     camera::update(self);
+                    viewer::update(self);
                 } else {
                     camera::stop(self);
+                    viewer::stop(self);
                 }
                 if let Some(state) = &mut self.group_call.audio
                     && state.ready != ready
@@ -237,6 +246,7 @@ impl Session {
             transport,
             voice,
             camera: camera::Publisher::default(),
+            viewer: viewer::Viewer::default(),
             device,
             sources: sources::Sources::default(),
             pending_unmute: false,
@@ -274,6 +284,12 @@ impl Session {
                 .map_err(|e| e.to_string())?
                 && let Some(privacy) = privacy(self.encrypted, keys.as_deref_mut())
             {
+                if packet.payload_type != crangram_voip::tgcalls::OPUS_PAYLOAD_TYPE {
+                    if let GroupPrivacy::Conference(crypto) = privacy {
+                        self.viewer.receive(crypto, packet, ms);
+                    }
+                    continue;
+                }
                 let source = packet.ssrc.cast_signed();
                 let Some(speaker) = speaker(room, source) else {
                     self.sources.missing(room, source);
@@ -288,6 +304,7 @@ impl Session {
         if ready {
             self.render(room, keys.as_deref_mut(), ms)?;
             if let Some(crypto) = keys {
+                self.viewer.advance(&mut self.transport, crypto, ms);
                 self.camera.publish(&mut self.transport, crypto, ms);
             }
         }
@@ -297,9 +314,14 @@ impl Session {
                 Err(error) => return Err(error.to_string()),
             }
         }
+        let now = monotonic_nanos();
+        let gap = self
+            .viewer
+            .gap_deadline()
+            .map(|at| Duration::from_nanos(at.saturating_mul(1_000_000).saturating_sub(now)));
         let wait = GroupAudioWake {
             events: self.events.clone(),
-            deadline: self.transport.remaining(monotonic_nanos()),
+            deadline: self.transport.remaining(now).into_iter().chain(gap).min(),
         };
         Ok((ready, wait))
     }

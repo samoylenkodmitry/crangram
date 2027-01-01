@@ -3294,6 +3294,13 @@ pub enum ClientCommand {
         /// Only a local action may request camera access.
         action: crate::ConferenceCameraAction,
     },
+    /// Subscribe to one remote conference camera or presentation.
+    WatchConferenceVideo {
+        /// Join generation from the visible panel.
+        visit: u64,
+        /// Clear the subscription with `None`.
+        source: Option<crate::ConferenceSource>,
+    },
     /// Fetch missing server blocks for the current authenticated visit.
     RefreshConference(u64),
     /// Send an end-to-end encrypted in-call text for the indicated visit.

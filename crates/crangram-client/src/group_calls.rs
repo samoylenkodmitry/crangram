@@ -610,13 +610,38 @@ pub struct GroupAudioState {
     pub microphone: bool,
     /// Present only for an encrypted visit with a negotiated camera format.
     pub camera: Option<ConferenceCamera>,
+    /// The conference negotiated an incoming video format.
+    pub can_watch: bool,
 }
+
+/// Remote track selected in an encrypted conference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConferenceSource {
+    /// The participant's camera feed.
+    Camera(ChatId),
+    /// The participant's screen presentation.
+    Screen(ChatId),
+}
+
+/// A single subscription tied to the current room visit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConferenceVideo {
+    /// Participant and track requested by the user.
+    pub source: ConferenceSource,
+    /// Populated once the decoder accepts an authenticated picture.
+    pub stream: Option<crate::model::RemoteVideoStream>,
+}
+
+// Cranpose frame queues compare by stable identity, independent of frame contents.
+impl Eq for ConferenceVideo {}
 
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupCallState {
     /// Present only during an audio connection.
     pub audio: Option<GroupAudioState>,
+    /// The selected remote conference camera or screen share.
+    pub conference_video: Option<ConferenceVideo>,
     /// Available only after Telegram confirms a signed conference join.
     pub conference: Option<ConferenceChat>,
     /// Whether the group call / livestream modal sheet is currently open.

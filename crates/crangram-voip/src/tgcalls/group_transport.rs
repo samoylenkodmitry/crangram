@@ -12,7 +12,8 @@ use zeroize::Zeroize;
 
 use super::{
     GroupCallOffer, OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, RtpMarker, RtpPacket, SrtpContext,
-    SrtpRole, TgCallsError, UnprotectOutcome, is_rtcp_packet, verify_cert_fingerprint,
+    SrtpRole, TgCallsError, UnprotectOutcome, group_control::Control, is_rtcp_packet,
+    verify_cert_fingerprint,
 };
 
 /// A UDP endpoint advertised in Telegram's group join response.
@@ -35,10 +36,8 @@ pub struct GroupAnswer {
     pub password: String,
     /// SHA-256 fingerprints from the authenticated join response.
     pub fingerprints: Vec<String>,
-    /// H.264 non-interleaved payload type negotiated in the video section.
-    pub camera_payload: Option<u8>,
-    /// Generic NACK and RTX negotiated for the primary camera format.
-    pub camera_rtx: Option<super::GroupRtx>,
+    /// Negotiated video formats. The first compatible profile also drives the camera.
+    pub video_formats: super::GroupVideoFormats,
     /// Datagram endpoints of the media server.
     pub candidates: Vec<GroupCandidate>,
 }
@@ -52,6 +51,8 @@ impl Drop for GroupAnswer {
 /// A controlled ICE endpoint and DTLS server for Telegram's group SFU.
 /// The owner supplies the clock and transports all datagrams.
 pub struct GroupTransport {
+    control: Control,
+    formats: super::GroupVideoFormats,
     camera: Option<(u32, u8)>,
     recovery: Option<super::group_rtx::History>,
     keyframe: bool,
@@ -93,14 +94,15 @@ impl GroupTransport {
             return Err(invalid_answer());
         }
         let source = offer.source().cast_unsigned();
+        let profile = answer.video_formats.payloads.first();
         let camera = offer
             .camera_sources()
-            .zip(answer.camera_payload)
+            .zip(profile.map(|p| p.primary))
             .filter(|(_, pt)| (96..=127).contains(pt) && *pt != OPUS_PAYLOAD_TYPE)
             .map(|([primary, _], pt)| (primary.cast_unsigned(), pt));
         let recovery = offer
             .camera_sources()
-            .zip(answer.camera_rtx)
+            .zip(profile.and_then(|p| p.repair))
             .filter(|(_, rtx)| {
                 camera.is_some_and(|(_, pt)| pt != rtx.payload_type)
                     && (96..=127).contains(&rtx.payload_type)
@@ -149,6 +151,8 @@ impl GroupTransport {
             return Err(invalid_answer());
         }
         let mut session = Self {
+            control: Control::Idle,
+            formats: std::mem::take(&mut answer.video_formats),
             camera,
             recovery,
             keyframe: true,
@@ -194,6 +198,7 @@ impl GroupTransport {
             .poll_timeout()
             .into_iter()
             .chain(self.deadline)
+            .chain(self.control.deadline())
             .min()
             .map(|at| at.saturating_duration_since(now))
     }
@@ -209,9 +214,68 @@ impl GroupTransport {
             self.dtls
                 .handle_timeout(now)
                 .map_err(|e| TgCallsError::Dtls(e.to_string()))?;
-            self.drain_dtls()?;
+            self.drain_dtls(now)?;
+        } else if self.control.deadline().is_some_and(|at| at <= now) {
+            self.drain_dtls(now)?;
         }
         Ok(())
+    }
+
+    /// True if the join answer includes a supported camera or screen codec.
+    #[must_use]
+    pub fn can_receive_video(&self) -> bool {
+        !self.formats.payloads.is_empty()
+    }
+
+    /// A failed data channel leaves the authenticated voice connection usable.
+    #[must_use]
+    pub fn video_control_failed(&self) -> bool {
+        matches!(self.control, Control::Failed)
+    }
+
+    /// Update the receiver constraints over Telegram's verified DTLS connection.
+    /// A new association needs an independent entropy seed from the caller.
+    pub fn video_constraints(
+        &mut self,
+        message: String,
+        seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        nanos: u64,
+    ) -> Result<(), TgCallsError> {
+        if !self.ready() || !self.can_receive_video() {
+            return Err(TgCallsError::Closed);
+        }
+        let now = self.instant(nanos);
+        self.control
+            .queue(self.remote.ok_or(TgCallsError::Closed)?, now, message, seed);
+        self.drain_dtls(now)?;
+        if self.video_control_failed() {
+            return Err(TgCallsError::Closed);
+        }
+        Ok(())
+    }
+
+    /// Bind incoming video to the selected participant and advertised layers only.
+    pub fn video_receiver(
+        &self,
+        user: i64,
+        sources: Vec<super::GroupVideoSource>,
+    ) -> Option<super::GroupVideoReceiver> {
+        super::GroupVideoReceiver::new(user, sources, self.formats.clone())
+    }
+
+    /// Send feedback for the selected remote publisher through this peer's SRTCP.
+    pub fn video_feedback(
+        &mut self,
+        receiver: &mut super::GroupVideoReceiver,
+        now_ms: u64,
+    ) -> Result<(), TgCallsError> {
+        let (Some(remote), Some(keys)) = (self.remote, &mut self.srtp) else {
+            return Err(TgCallsError::Closed);
+        };
+        receiver.feedback(self.source, now_ms, |report| {
+            self.out.push((remote, keys.protect_rtcp(report)?));
+            Ok(())
+        })
     }
 
     /// Authenticating incoming RTP here keeps unauthenticated media out of the decoder.
@@ -244,7 +308,7 @@ impl GroupTransport {
                 self.dtls
                     .handle_packet(data)
                     .map_err(|e| TgCallsError::Dtls(e.to_string()))?;
-                self.drain_dtls()?;
+                self.drain_dtls(now)?;
             }
             Some(128..=191) if self.remote == Some(from) && self.ready() => {
                 let Some(srtp) = &mut self.srtp else {
@@ -276,7 +340,9 @@ impl GroupTransport {
                     }
                 } else if let Ok(UnprotectOutcome::Rtp(packet)) =
                     srtp.unprotect_rtp(data, &mut self.scratch)
-                    && packet.payload_type == OPUS_PAYLOAD_TYPE
+                    && (packet.payload_type == OPUS_PAYLOAD_TYPE
+                        || (matches!(self.control, Control::Active(_))
+                            && self.formats.accepts(packet.payload_type)))
                 {
                     return Ok(Some(packet));
                 }
@@ -392,12 +458,12 @@ impl GroupTransport {
             self.dtls
                 .handle_timeout(now)
                 .map_err(|e| TgCallsError::Dtls(e.to_string()))?;
-            self.drain_dtls()?;
+            self.drain_dtls(now)?;
         }
         Ok(())
     }
 
-    fn drain_dtls(&mut self) -> Result<(), TgCallsError> {
+    fn drain_dtls(&mut self, now: Instant) -> Result<(), TgCallsError> {
         let remote = self.remote.ok_or(TgCallsError::Closed)?;
         self.scratch.resize(self.scratch.capacity().max(2048), 0);
         loop {
@@ -406,6 +472,10 @@ impl GroupTransport {
                 Output::BufferTooSmall { needed } => self.scratch.resize(needed, 0),
                 Output::Timeout(when) => {
                     self.deadline = Some(when);
+                    if self.verified && self.established && self.control.flush(now, &mut self.dtls)
+                    {
+                        continue;
+                    }
                     break;
                 }
                 Output::PeerCert(cert) => {
@@ -420,6 +490,9 @@ impl GroupTransport {
                 }
                 Output::KeyingMaterial(keys, profile) => self.keying = Some((keys, profile)),
                 Output::Connected => self.established = true,
+                Output::ApplicationData(data) if self.verified && self.established => {
+                    self.control.input(now, data)
+                }
                 Output::CloseNotify => return Err(TgCallsError::Closed),
                 _ => {}
             }
