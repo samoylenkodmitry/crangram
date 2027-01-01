@@ -468,7 +468,7 @@ pub(crate) fn VideoAttachment(
     let message_id = data.message_id;
     let downloaded = data.downloaded;
     let loads = data.downloading;
-    let busy = loads && data.is_gif;
+    let busy = loads && !downloaded && data.is_gif;
     let active_round = if data.is_round {
         media_state
             .active_round
@@ -485,11 +485,19 @@ pub(crate) fn VideoAttachment(
     } else {
         None
     };
-    let progressive = cfg!(feature = "video") && loads && !chat.is_secret();
+    let progressive = cfg!(feature = "video")
+        && loads
+        && !chat.is_secret()
+        && crangram_client::storage::gif_supports_ranges(&data.mime_type, data.size_bytes);
     let inline_gif = data.is_gif
         && !veiled
         && (downloaded || progressive)
-        && crate::motion::is_gif_autoplay_allowed();
+        && !media_state
+            .active_video
+            .as_ref()
+            .is_some_and(|video| video.stream.is_of(chat, message_id))
+        && crate::motion::is_gif_autoplay_allowed()
+        && !crate::motion::is_motion_reduced();
     let badge = if data.is_round {
         format_duration(data.duration_secs.max(0) as u32)
     } else if data.is_gif {

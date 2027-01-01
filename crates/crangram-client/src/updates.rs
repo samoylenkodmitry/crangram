@@ -3707,10 +3707,28 @@ fn extract_document_media(
             None,
         );
     }
+    // Telegram also sends animation documents with ImageSize and no Video attribute.
+    let image_gif = doc.mime_type.eq_ignore_ascii_case("image/gif");
+    if image_gif || (animated && doc.mime_type.eq_ignore_ascii_case("video/mp4")) {
+        animated = true;
+        video_info.get_or_insert_with(|| {
+            let (width, height) = doc
+                .attributes
+                .iter()
+                .find_map(|attr| match attr {
+                    enums::DocumentAttribute::ImageSize(size) => Some((size.w, size.h)),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (0, width, height, false)
+        });
+    }
     if let Some((duration_secs, width, height, is_round)) = video_info {
         let display_name = if file_name.is_empty() {
             if is_round {
                 "video_note.mp4".to_owned()
+            } else if image_gif {
+                "animation.gif".to_owned()
             } else if animated {
                 "animation.mp4".to_owned()
             } else {

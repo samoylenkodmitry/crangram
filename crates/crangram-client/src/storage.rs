@@ -1499,6 +1499,13 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
     }
 }
 
+/// Telegram's MPEG-4 animations can use the video range cache. Image GIFs
+/// need their complete byte stream for the image decoder.
+#[must_use]
+pub fn gif_supports_ranges(mime: &str, bytes: i64) -> bool {
+    bytes > 0 && mime.eq_ignore_ascii_case("video/mp4")
+}
+
 /// The type of an audio file that plays as a voice note.
 pub const OGG_MIME: &str = "audio/ogg";
 
@@ -1507,7 +1514,7 @@ pub const OGG_MIME: &str = "audio/ogg";
 #[must_use]
 pub fn playable_mime(mime_type: &str, file_name: &str) -> String {
     let given = mime_type.to_ascii_lowercase();
-    if given.starts_with("video/") || given.starts_with("audio/") {
+    if given == "image/gif" || given.starts_with("video/") || given.starts_with("audio/") {
         given
     } else {
         sniff_media_mime(&[], file_name).to_owned()

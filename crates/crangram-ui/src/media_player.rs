@@ -4,6 +4,7 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
+mod image_gif;
 mod round_video;
 #[cfg(feature = "video")]
 mod sponsorship;
@@ -20,7 +21,8 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, ContentScale,
         GraphicsLayer, ImageRequest, LinearArrangement, Modifier, Row, RowSpec, Text,
-        TextWithOptions, VerticalAlignment, composable, rememberMutableStateOf, window_insets,
+        TextWithOptions, VerticalAlignment, composable, mutableStateOf, rememberKeyed,
+        rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{DialogSpec, FlowRow, FlowSpec},
@@ -31,9 +33,9 @@ use cranpose::{
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Brush, Canvas, ContentFrame, Key, KeyEventType,
         MediaPlayback, PlayMedia, PlaybackNotice, Stroke, StrokeCap, UnhandledKeyEvents,
-        VideoPlayer, VideoPlayerSpec, mutableStateOf, rememberKeyed, rememberMuteButtonState,
-        rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
-        rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
+        VideoPlayer, VideoPlayerSpec, rememberMuteButtonState, rememberPlayPauseButtonState,
+        rememberPlaybackSpeedState, rememberPlaybackStatus, rememberPlaybackTimeline,
+        rememberPlayer, rememberPlayerWith,
     },
     rememberPictureInPictureButtonState, request_player_display_mode,
 };
@@ -411,6 +413,10 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
     let Some(video) = state.active_video else {
         return;
     };
+    if video.is_gif && video.mime_type.eq_ignore_ascii_case("image/gif") {
+        image_gif::Viewer(video, media_vm, palette);
+        return;
+    }
     let rotation = state.video_rotation;
     let captions_enabled = state.video_captions_enabled;
     #[cfg(feature = "video")]
@@ -996,7 +1002,6 @@ fn VideoPlayerModalBody(
     );
 }
 
-#[cfg(feature = "video")]
 #[derive(Clone, PartialEq)]
 enum GifSource {
     Loading,
@@ -1019,36 +1024,45 @@ pub(crate) fn InlineGifSurface(
         thumb_bytes,
         ..
     } = data;
+    let size = data.size_bytes;
+    let can_stream = cfg!(feature = "video")
+        && !chat.is_secret()
+        && crangram_client::storage::gif_supports_ranges(&data.mime_type, size);
+    // A progress row can disappear before the message reports a completed file.
+    // Keep a running MP4 reader through that transition. An image waits for all its bytes.
+    let identity = (chat, message_id, size, can_stream);
+    let clip = rememberKeyed(identity, |_| mutableStateOf(GifSource::Loading));
+    let ready = data.downloaded || (has_parts && can_stream);
+    LaunchedEffect((identity, ready, data.downloaded), async move |_| {
+        if !ready
+            || matches!(
+                clip.get_non_reactive(),
+                GifSource::Cached(_) | GifSource::Stream(_)
+            )
+        {
+            return;
+        }
+        if data.downloaded
+            && let Some(bytes) = image_gif::cached(chat, message_id).await
+        {
+            clip.set(GifSource::Cached(bytes));
+        } else if can_stream {
+            clip.set(GifSource::Stream(
+                media_vm.get().stream(chat, message_id, size),
+            ));
+        } else {
+            clip.set(GifSource::Missing);
+        }
+    });
+    let source = clip.get();
+    if let GifSource::Cached(bytes) = &source
+        && crangram_client::storage::sniff_media_mime(bytes.as_slice(), "") == "image/gif"
+    {
+        image_gif::Inline(bytes, file_name, chat, message_id, thumb_bytes, palette);
+        return;
+    }
     #[cfg(feature = "video")]
     {
-        let size = data.size_bytes;
-        let can_stream =
-            !chat.is_secret() && size > 0 && data.mime_type.eq_ignore_ascii_case("video/mp4");
-        // The downloads flow can drop its row before the message reports completion.
-        // Progress determines when we can open a source, never when we dispose it.
-        let identity = (chat, message_id, size, can_stream);
-        let clip = rememberKeyed(identity, |_| mutableStateOf(GifSource::Loading));
-        let ready = has_parts || data.downloaded;
-        LaunchedEffect((identity, ready), async move |_| {
-            if !ready || clip.get() != GifSource::Loading {
-                return;
-            }
-            if data.downloaded {
-                let read = async move { load_cached_message_media(chat, message_id) };
-                if let Ok(Some(bytes)) = with_context(&Dispatchers::io(), read).await {
-                    clip.set(GifSource::Cached(bytes));
-                    return;
-                }
-            }
-            if can_stream {
-                clip.set(GifSource::Stream(
-                    media_vm.get().stream(chat, message_id, size),
-                ));
-            } else {
-                clip.set(GifSource::Missing);
-            }
-        });
-        let source = clip.get();
         let item = match &source {
             GifSource::Cached(bytes) => Some(MediaItem::from_bytes(
                 bytes.to_arc(),
@@ -1109,9 +1123,15 @@ pub(crate) fn InlineGifSurface(
     }
     #[cfg(not(feature = "video"))]
     {
-        let _ = (has_parts, media_vm);
         ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
-        GifHint("GIF preview unavailable", palette);
+        GifHint(
+            if source == GifSource::Loading {
+                "Opening GIF…"
+            } else {
+                "GIF preview unavailable"
+            },
+            palette,
+        );
     }
 }
 
