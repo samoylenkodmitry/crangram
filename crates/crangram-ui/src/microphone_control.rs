@@ -1,8 +1,9 @@
 //! Shared microphone labels and actions for recording and room controls.
 
-use cranpose::prelude::composable;
+use cranpose::prelude::{CollectEvents, composable, rememberEventStream};
 use cranpose_services::{
-    MicrophoneAction, MicrophonePermission, rememberMicrophoneAction, rememberMicrophonePermission,
+    AudioFocus, MicrophoneAction, MicrophonePermission, observe_audio_focus,
+    rememberMicrophoneAction, rememberMicrophonePermission,
 };
 
 use crate::icons::IconKind;
@@ -55,6 +56,15 @@ impl MicrophoneControl {
             self.action.launch();
         }
     }
+}
+
+// Loss and gain can arrive in the same frame. The recorder must still see the loss.
+#[composable]
+pub(crate) fn OnAudioFocusChange(on_change: impl Fn(AudioFocus) + 'static) {
+    let events = rememberEventStream((), |sender| {
+        observe_audio_focus(move |focus| sender.send(focus))
+    });
+    CollectEvents(events, (), on_change);
 }
 
 /// Interrupts only a live microphone when its permission disappears.

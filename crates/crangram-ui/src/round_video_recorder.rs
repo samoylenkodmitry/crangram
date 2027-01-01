@@ -21,15 +21,15 @@ use cranpose::{
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, rememberHandle};
 use cranpose_services::{
-    LensFacing, MicrophonePermission, camera, camera_state, monotonic_nanos, rememberCameraFrames,
-    rememberCameraLenses, rememberCameraState, rememberMicrophonePermission, start_camera,
-    stop_camera,
+    AudioFocus, LensFacing, MicrophonePermission, camera, camera_state, monotonic_nanos,
+    rememberCameraFrames, rememberCameraLenses, rememberCameraState, rememberMicrophonePermission,
+    start_camera, stop_camera,
 };
 
 use crate::{
     call_view::{PreviewMirror, crop_src_rect, downscale_camera_frame},
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
-    microphone_control::{OnMicrophoneRevoked, rememberMicrophoneControl},
+    microphone_control::{OnAudioFocusChange, OnMicrophoneRevoked, rememberMicrophoneControl},
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButtonEnabled, format_duration},
@@ -103,7 +103,25 @@ pub(crate) fn RoundVideoRecorderBar(
         PreviewMirror::Normal
     };
 
-    let interrupted = generation != current_visit.get() || !foreground;
+    OnAudioFocusChange(move |focus| {
+        if matches!(focus, AudioFocus::LostTransient | AudioFocus::Lost) {
+            paused.set(true);
+            captured.get().borrow_mut().stop_microphone();
+        }
+    });
+    let private_note = vm
+        .get()
+        .ephemeral_viewer()
+        .collectAsState()
+        .get()
+        .as_ref()
+        .is_some_and(crangram_client::EphemeralMediaViewer::owns_playback);
+    LaunchedEffect(private_note, async move |_| {
+        if private_note {
+            paused.set(true);
+        }
+    });
+    let interrupted = generation != current_visit.get() || !foreground || private_note;
     let capturing = !interrupted && !paused.get() && !is_encoding && !cancelled.get();
     let owns_camera = rememberMutableStateOf(|| false);
     DisposableEffect(capturing, move |_| {
@@ -384,7 +402,10 @@ pub(crate) fn RoundVideoRecorderBar(
                         if is_paused { "Resume" } else { "Pause" }.to_owned(),
                         palette.surface,
                         palette.text_primary,
-                        !is_encoding && foreground && elapsed_secs.get() < MAX_ROUND_SECS,
+                        !is_encoding
+                            && foreground
+                            && !private_note
+                            && elapsed_secs.get() < MAX_ROUND_SECS,
                         Modifier::empty().test_tag("round-video-pause-btn"),
                         move || {
                             if is_paused {
@@ -404,7 +425,7 @@ pub(crate) fn RoundVideoRecorderBar(
                         .to_owned(),
                         palette.accent,
                         palette.text_on_accent,
-                        !is_encoding && foreground && has_frames.get(),
+                        !is_encoding && foreground && !private_note && has_frames.get(),
                         Modifier::empty()
                             .weight(1.0)
                             .test_tag("round-video-send-btn"),

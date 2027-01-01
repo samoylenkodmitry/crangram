@@ -8,7 +8,7 @@ use crangram_tl::{
         types::{DecryptedMessageActionDeleteMessages, DecryptedMessageActionReadMessages},
     },
 };
-use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
+use cranpose_services::{AudioFocus, fill_random, unix_time_ms, unix_time_secs};
 
 use super::{
     DispatchFeedback, PendingRpc, TelegramClient,
@@ -632,14 +632,18 @@ pub(crate) fn handle_vote_poll(
     c.send_rpc_tracked(&req, PendingRpc::VotePoll);
 }
 
-pub(super) fn handle_voice_focus(c: &mut TelegramClient, focus: cranpose_services::AudioFocus) {
+pub(super) fn handle_voice_focus(c: &mut TelegramClient, focus: AudioFocus) {
+    if matches!(focus, AudioFocus::LostTransient | AudioFocus::Lost) {
+        // Freeze the recording or save the preview cursor before the player drops its source.
+        super::voice_recorder::handle_pause(c);
+    }
     let preview = c.voice_player.is_preview();
     let target = c.voice_player.state();
     if !preview && target.is_none() {
         return;
     }
     // Never resume content removed while the platform owned the audio device.
-    if focus == cranpose_services::AudioFocus::Gained
+    if focus == AudioFocus::Gained
         && target.is_some_and(|(chat, id, _)| {
             !matches!(
                 super::downloads::media_message(c, chat, id)

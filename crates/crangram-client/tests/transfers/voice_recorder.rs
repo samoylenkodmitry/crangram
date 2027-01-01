@@ -24,7 +24,7 @@ use cranpose_audio::backend::{
     Recorder, Renderer, clear_platform_input, clear_platform_output, set_platform_input,
     set_platform_output,
 };
-use cranpose_services::AudioError;
+use cranpose_services::{AudioError, AudioFocus};
 
 use super::support::{Reply, SignedIn, blobs::lock};
 
@@ -308,6 +308,16 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
     app.client.tick();
     assert!((app.client.snapshot_ref().voice_recorder.preview_progress - 0.65).abs() < 0.05);
 
+    // A call interrupts the preview. A rapid gain must not rewind it or start capture.
+    app.client
+        .dispatch(ClientCommand::VoiceAudioFocus(AudioFocus::LostTransient));
+    app.client
+        .dispatch(ClientCommand::VoiceAudioFocus(AudioFocus::Gained));
+    app.client.tick();
+    let interrupted = &app.client.snapshot_ref().voice_recorder;
+    assert_eq!(interrupted.phase, VoiceRecordingPhase::Paused);
+    assert!((interrupted.preview_progress - 0.65).abs() < 0.05);
+
     // 3. Resume appends a second 0.5 s segment (total ~1.0 s), then discard resets cleanly.
     app.client.dispatch(ClientCommand::ResumeVoiceRecording);
     app.client.tick();
@@ -315,6 +325,21 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
         app.client.snapshot_ref().voice_recorder.phase,
         VoiceRecordingPhase::Recording
     );
+    app.client
+        .dispatch(ClientCommand::VoiceAudioFocus(AudioFocus::Ducked));
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().voice_recorder.phase,
+        VoiceRecordingPhase::Recording
+    );
+    app.client
+        .dispatch(ClientCommand::VoiceAudioFocus(AudioFocus::Lost));
+    app.client
+        .dispatch(ClientCommand::VoiceAudioFocus(AudioFocus::Gained));
+    app.client.tick();
+    let recording = &app.client.snapshot_ref().voice_recorder;
+    assert_eq!(recording.phase, VoiceRecordingPhase::Paused);
+    assert!(recording.locked && recording.has_audio);
     app.client.dispatch(ClientCommand::CancelVoiceRecording);
     app.client.tick();
     assert_eq!(
