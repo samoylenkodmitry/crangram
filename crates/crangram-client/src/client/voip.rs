@@ -66,6 +66,14 @@ pub(crate) struct CallVideoPipeline {
     tx_rtp_ts: u32,
 }
 
+pub(super) fn decoder_codec(codec: VideoRxCodec) -> VideoCodec {
+    match codec {
+        VideoRxCodec::H264 => VideoCodec::H264,
+        VideoRxCodec::Vp8 => VideoCodec::Vp8,
+        VideoRxCodec::Vp9 => VideoCodec::Vp9,
+    }
+}
+
 impl CallVideoPipeline {
     pub(crate) fn new() -> Self {
         Self {
@@ -126,12 +134,19 @@ impl CallVideoPipeline {
 
     // Report decoder replacement separately from the need for a new keyframe.
     pub(super) fn decode_rx(&mut self, au: &VideoAccessUnit) -> (bool, bool) {
-        let target_codec = match au.codec {
-            VideoRxCodec::H264 => VideoCodec::H264,
-            VideoRxCodec::Vp9 => VideoCodec::Vp9,
-        };
+        let target_codec = decoder_codec(au.codec);
         let mut reopened = false;
         if self.decoder_codec != Some(target_codec) {
+            if !au.is_keyframe {
+                return (false, false);
+            }
+            // A failed switch must never feed new bytes to the old decoder.
+            self.decoder = None;
+            self.decoder_codec = None;
+            self.remote_frames = None;
+            self.rx_submitted = 0;
+            self.rx_pts_us = 0;
+            self.last_rx_rtp_ts = None;
             open_call_video_decoder(
                 &mut self.decoder,
                 &mut self.decoder_codec,
@@ -1270,16 +1285,10 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
             if fill_random(&mut entropy).is_ok() {
                 let now_ms = unix_time_ms();
                 let mut key_copy = call_key;
-                let mut rx_video_codecs = Vec::new();
-                if VideoDecoder::capabilities(VideoCodec::H264).is_ok() {
-                    rx_video_codecs.push(VideoRxCodec::H264);
-                }
-                if VideoDecoder::capabilities(VideoCodec::Vp9).is_ok() {
-                    rx_video_codecs.push(VideoRxCodec::Vp9);
-                }
-                if rx_video_codecs.is_empty() {
-                    rx_video_codecs.push(VideoRxCodec::H264);
-                }
+                let rx_video_codecs = [VideoRxCodec::H264, VideoRxCodec::Vp8, VideoRxCodec::Vp9]
+                    .into_iter()
+                    .filter(|&codec| VideoDecoder::capabilities(decoder_codec(codec)).is_ok())
+                    .collect();
                 let cfg = TgCallsConfig {
                     is_outgoing: call.session.role() == CallRole::Caller,
                     video_enabled: true,
@@ -1320,7 +1329,6 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
                 }
             }
         }
-        call.video.ensure_decoder(VideoCodec::H264);
         if call.local_video_active && !call.camera_started {
             camera_banner = ensure_call_camera_started(call);
         }
