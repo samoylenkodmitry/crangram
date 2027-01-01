@@ -943,6 +943,119 @@ fn a_large_text_profile_refreshes_only_the_managed_chat_after_an_uncertain_chang
 }
 
 #[test]
+fn collectible_marketplace_signs_only_on_request_and_shows_the_final_price() {
+    use std::sync::Arc;
+
+    use crangram_client::{
+        GiftAction, GiftDesign, GiftPrice, GiftShop, GiftStep, ResaleDraft, ResaleGift, ResalePage,
+        ResaleReview,
+    };
+    let mut snap = peer_profile();
+    let profile = snap.chat_info.as_mut().expect("profile");
+    profile.extended = ExtendedProfileView {
+        accepts_collectibles: true,
+        ..Default::default()
+    };
+    profile.common_chats_count = None;
+    let chat = profile.chat;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&calls);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::Gift(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "gift-market", 565.);
+    assert!(robot.find_by_tag("gift-market").click());
+    robot.wait_for_motion();
+    assert_eq!(*calls.borrow(), [GiftAction::Market(chat)]);
+    let design = GiftDesign {
+        id: 12,
+        title: "Tulip".into(),
+        thumbnail: None,
+        price: GiftPrice::Resale(75),
+        upgrade: None,
+        remaining: Some(3),
+        check_access: false,
+        premium: false,
+    };
+    let item = ResaleGift {
+        id: 45,
+        slug: "private-slug".into(),
+        name: "Tulip #16".into(),
+        stars: 80,
+        premium: false,
+    };
+    let mut show = |session, step| {
+        snap.chat_info.as_mut().expect("info").extended.gift_shop = Some(Arc::new(GiftShop {
+            session,
+            step,
+            test: false,
+            note_limit: Some(4),
+            designs: Arc::new(vec![design.clone()]),
+        }));
+        updates.set(snap.clone());
+    };
+    show(1, GiftStep::Choose);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gift-design-12").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.borrow().last(), Some(&GiftAction::Listings(1, 12)));
+    show(
+        2,
+        GiftStep::Market(Arc::new(ResalePage {
+            design: 12,
+            items: vec![item.clone()],
+            next: None,
+        })),
+    );
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("resale-item-45").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gift-message").click());
+    assert!(robot.shell_mut().on_paste("🎁hi"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("resale-sign").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("resale-review").click());
+    robot.wait_for_motion();
+    let draft = ResaleDraft {
+        id: 45,
+        message: "🎁hi".into(),
+        signed: true,
+    };
+    assert_eq!(
+        calls.borrow().last(),
+        Some(&GiftAction::ReviewResale(2, draft.clone()))
+    );
+    assert!(
+        !calls
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, GiftAction::Confirm(_)))
+    );
+    show(
+        3,
+        GiftStep::ConfirmResale(Arc::new(ResaleReview { item, draft })),
+    );
+    robot.wait_for_motion();
+    robot
+        .find_by_text("The gift will include your signature.")
+        .assert_exists();
+    robot.find_by_text("Buy for 80 Stars").assert_exists();
+    robot.find_by_text("🎁hi").assert_exists();
+    assert!(!robot.find_by_text("private-slug").exists());
+    assert!(robot.find_by_tag("resale-confirm").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.borrow().last(), Some(&GiftAction::Confirm(3)));
+}
+
+#[test]
 fn a_collectible_transfer_shows_the_recipient_and_cost_before_confirmation() {
     use std::sync::Arc;
 

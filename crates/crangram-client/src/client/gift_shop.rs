@@ -1,6 +1,7 @@
 //! Gift ordering follows the open full profile. A submitted payment outlives the sheet.
 pub(super) mod auction;
 mod purchase;
+mod resale;
 mod transfer;
 mod wins;
 use std::{
@@ -37,6 +38,8 @@ pub(crate) enum Request {
     Auction(u64, i64),
     Wins(u64, i64),
     Catalog(u64),
+    Market(u64),
+    Listings(u64),
     Config(u64),
     Check(u64),
     Form(u64),
@@ -98,14 +101,8 @@ fn request(c: &mut TelegramClient, method: &impl TlFunction, req: Request) {
     }
 }
 
-fn open(c: &mut TelegramClient, chat: ChatId) {
-    if !c
-        .chat_info
-        .as_ref()
-        .is_some_and(|i| i.chat == chat && i.extended.gift_access.is_some() && !i.blocked)
-        || c.input_peer_for(chat).is_none()
-        || shop(c).is_some()
-    {
+fn open(c: &mut TelegramClient, chat: ChatId, catalog: fn(u64) -> Request) {
+    if c.input_peer_for(chat).is_none() || shop(c).is_some() {
         return;
     }
     let pending = c.gift_state.payments.get(&chat).copied();
@@ -125,11 +122,7 @@ fn open(c: &mut TelegramClient, chat: ChatId) {
     );
     if pending.is_none() {
         request(c, &help::GetAppConfig { hash: 0 }, Request::Config(session));
-        request(
-            c,
-            &payments::GetStarGifts { hash: 0 },
-            Request::Catalog(session),
-        );
+        request(c, &payments::GetStarGifts { hash: 0 }, catalog(session));
     }
 }
 
@@ -142,7 +135,21 @@ pub(super) fn act(c: &mut TelegramClient, action: GiftAction) {
         GiftAction::MoreTransfers(id) => transfer::more(c, id),
         GiftAction::ReviewTransfer(id, gift) => transfer::review(c, id, gift),
         GiftAction::ConfirmTransfer(id) => transfer::confirm(c, id),
-        GiftAction::Open(chat) => open(c, chat),
+        GiftAction::Open(chat) => {
+            if c.chat_info
+                .as_ref()
+                .is_some_and(|i| i.chat == chat && i.extended.gift_access.is_some() && !i.blocked)
+            {
+                open(c, chat, Request::Catalog);
+            }
+        }
+        GiftAction::Market(chat) => {
+            if transfer::target(c).is_some_and(|(peer, _)| peer == chat) {
+                open(c, chat, Request::Market);
+            }
+        }
+        GiftAction::Listings(id, design) => resale::load(c, id, design),
+        GiftAction::ReviewResale(id, draft) => resale::review(c, id, draft),
         GiftAction::Auction(id, gift) => auction::open(c, id, gift),
         GiftAction::ReviewBid(id, bid) => auction::review(c, id, bid),
         GiftAction::Wins(id) => wins::open(c, id),
@@ -171,6 +178,9 @@ pub(super) fn act(c: &mut TelegramClient, action: GiftAction) {
                     && matches!(
                         s.step,
                         GiftStep::Checking(_)
+                            | GiftStep::Market(_)
+                            | GiftStep::CheckingResale(_)
+                            | GiftStep::ConfirmResale(_)
                             | GiftStep::Confirm(_)
                             | GiftStep::Error(_)
                             | GiftStep::Auction(_)
@@ -269,6 +279,8 @@ pub(super) fn receive(c: &mut TelegramClient, req: Request, body: &[u8], now_ms:
     match req {
         Request::Transfer(req) => transfer::receive(c, req, body, now_ms),
         Request::Catalog(id) => catalog(c, id, body),
+        Request::Market(id) => resale::catalog(c, id, body),
+        Request::Listings(id) => resale::receive(c, id, body),
         Request::Auction(id, gift) => auction::receive(c, id, gift, body),
         Request::Wins(id, gift) => wins::receive(c, id, gift, body),
         Request::Config(id) => {
@@ -294,7 +306,12 @@ pub(super) fn fail(c: &mut TelegramClient, req: Request, error: &str) {
         Request::Wins(id, gift) => wins::failed(c, id, gift),
         Request::Config(_) => {}
         Request::Pay(chat, id) => purchase::failed(c, chat, id, error),
-        Request::Auction(id, _) | Request::Catalog(id) | Request::Check(id) | Request::Form(id) => {
+        Request::Auction(id, _)
+        | Request::Catalog(id)
+        | Request::Market(id)
+        | Request::Listings(id)
+        | Request::Check(id)
+        | Request::Form(id) => {
             let text = match error {
                 "OFFLINE" => "Reconnect to Telegram to load gifts.",
                 "STALE" => "Auction terms expired. Open the auction again.",
@@ -327,6 +344,9 @@ pub(super) fn disconnect(c: &mut TelegramClient) {
                 s.step = GiftStep::Payment(StarPayment::Unconfirmed);
             }),
             GiftStep::Loading
+            | GiftStep::LoadingResale(_)
+            | GiftStep::CheckingResale(_)
+            | GiftStep::ConfirmResale(_)
             | GiftStep::Checking(_)
             | GiftStep::Confirm(_)
             | GiftStep::LoadingAuction(_)

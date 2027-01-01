@@ -256,8 +256,8 @@ pub use star_reaction::{
 mod profile_gifts;
 pub use gift_shop::{
     AuctionBid, AuctionRound, AuctionWin, AuctionWins, BidReview, GiftAccess, GiftAction,
-    GiftAuction, GiftDesign, GiftDraft, GiftPrice, GiftQuote, GiftShop, GiftStep, StandingBid,
-    TransferGift,
+    GiftAuction, GiftDesign, GiftDraft, GiftPrice, GiftQuote, GiftShop, GiftStep, ResaleDraft,
+    ResaleGift, ResalePage, ResaleReview, StandingBid, TransferGift,
 };
 pub use profile_gifts::{GiftCollection, ProfileGift, ProfileGiftKey, ProfileGifts};
 mod stars_history;

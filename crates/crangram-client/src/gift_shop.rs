@@ -1,6 +1,52 @@
 //! Standard gifts. The form ID and peer access hash stay inside the client.
 use std::sync::Arc;
 
+/// A collectible currently offered for a fixed, whole-Star price.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResaleGift {
+    /// Server item identifier.
+    pub id: i64,
+    /// Unique listing used by the invoice.
+    pub slug: String,
+    /// Design title and edition number.
+    pub name: String,
+    /// Exact Stars price.
+    pub stars: i64,
+    /// Only Premium recipients of the offer can buy it.
+    pub premium: bool,
+}
+
+/// One design's current listings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResalePage {
+    /// Catalog design.
+    pub design: i64,
+    /// Listings in server order.
+    pub items: Vec<ResaleGift>,
+    /// Opaque continuation.
+    pub next: Option<String>,
+}
+
+/// An optional message and explicit attribution choice for a single listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResaleDraft {
+    /// Identifier from the current page.
+    pub id: i64,
+    /// Whether to include the sender's signature.
+    pub signed: bool,
+    /// Accompanying text.
+    pub message: String,
+}
+
+/// One frozen marketplace purchase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResaleReview {
+    /// Offer with exact price.
+    pub item: ResaleGift,
+    /// Attribution and comment.
+    pub draft: ResaleDraft,
+}
+
 use crate::{ChatId, SharedBytes, StarPayment};
 
 /// Types of standard gifts the recipient permits.
@@ -17,6 +63,8 @@ pub enum GiftAccess {
 /// Payment route advertised by a gift's catalog entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GiftPrice {
+    /// Lowest advertised resale price for this collectible design.
+    Resale(i64),
     /// Immediate purchase for this many Stars.
     Fixed(i64),
     /// The auction sets the price independently of the catalog.
@@ -226,6 +274,14 @@ pub enum AuctionWins {
 /// Current stage of a single gift order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiftStep {
+    /// Waiting for a page of resale items.
+    LoadingResale(Arc<ResalePage>),
+    /// Choose a collectible to buy from its current owner.
+    Market(Arc<ResalePage>),
+    /// Waiting for an exact invoice match.
+    CheckingResale(Arc<ResaleReview>),
+    /// Review a signature and exact cost before the payment.
+    ConfirmResale(Arc<ResaleReview>),
     /// Auction ID and its award history.
     Wins(i64, AuctionWins),
     /// Waiting for the selected gift's auction.
@@ -276,6 +332,12 @@ pub struct GiftShop {
 /// Profile and order intents. A price request cannot authorize payment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GiftAction {
+    /// Browse marketplace designs for this recipient.
+    Market(ChatId),
+    /// Load listings or continue the current design's page.
+    Listings(u64, i64),
+    /// Review a single marketplace gift.
+    ReviewResale(u64, ResaleDraft),
     /// Request the account's prizes for the displayed auction or retry a failed request.
     Wins(u64),
     /// Open an auction or refresh the current one.

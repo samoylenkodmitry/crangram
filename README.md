@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **752 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **755 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -60,7 +60,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 590 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Tested | 593 | A public offline test covers the action. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 34 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 34 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 35 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
@@ -68,7 +68,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
 | In v0.1.22 | 5 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.22) includes the change. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks package verification. |
 
-The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 439 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
+The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/208) covered 1,219 client and UI tests in 134 targets. The [source inventory](scripts/telegram_methods.py) found direct references to 440 of 913 declarations in [Telegram layer 237](schemas/api.tl). This count includes low-level operations. Some declarations serve bots or restricted services. A reference alone gives no evidence of a working user interface.
 
 **Browse by area**
 
@@ -1205,7 +1205,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 ### Gifts and channel revenue
 
 <details>
-<summary>41 checks · E04 E06</summary>
+<summary>44 checks · E04 E06</summary>
 
 [Gifts](https://core.telegram.org/api/gifts) · [Auctions](https://core.telegram.org/api/auctions) · [Giveaways](https://core.telegram.org/api/giveaways) · [Boost](https://core.telegram.org/api/boost) · [Sponsored messages](https://core.telegram.org/api/sponsored-messages) · [Revenue](https://core.telegram.org/api/revenue) · [Gift crafting](https://telegram.org/blog/crafting-android-design-and-more) · [Signed gifts](https://telegram.org/blog/welcome-messages-buttons-TG-13)
 
@@ -1224,7 +1224,10 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Verify a collectible profile from another account | Eligibility | Check visibility and theme selection. Collection management and full animation remain open. | — |
 | Upgrade or craft a collectible | Eligibility | Check costs and irreversible changes before confirmation. | — |
 | Browse the gift marketplace | Eligibility | CranGram still needs the resale catalog. Verify offers and withdrawal restrictions. | — |
-| Sign a [marketplace gift](https://telegram.org/blog/welcome-messages-buttons-TG-13#signed-gifts-from-the-marketplace) | Eligibility | The resale checkout still needs the Collectible filter and a review of the sender signature and comment before purchase. | — |
+| Browse collectible gifts | Tested | An eligible recipient’s marketplace lists designs with resale stock. Listings show individual editions and their Stars prices. A sold-out original design can still have resale offers. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/resale.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Sign a [marketplace gift](https://telegram.org/blog/welcome-messages-buttons-TG-13#signed-gifts-from-the-marketplace) | Tested | The sender can add a signature and a comment before reviewing the exact collectible and price. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/resale.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
+| Confirm a resale invoice | Tested | A price change stops checkout. Only the current review can submit once. The client preserves the same recipient and attribution on the invoice. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/resale.rs) |
+| Verify resale gift delivery | Eligibility | Verify delivery, sender visibility and refunds with eligible accounts. TON and on-chain offers remain outside this Stars checkout. | — |
 | Open a [collectible auction](https://core.telegram.org/api/auctions) | Tested | The gift shop separates auction entries from fixed prices. The sheet shows the current round and the minimum for this account. An ended auction shows the average price. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) · [UI](crates/crangram-ui/tests/extended_profile.rs) |
 | Open an [auction link](https://core.telegram.org/api/links#auction-links) | Tested | The preview checks the public slug and shows the current round or final price. It hides expired prices. Refresh loads new terms. Bidding still starts in the recipient’s profile. | [Preview](crates/crangram-ui/tests/deep_link_preview.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) |
 | Place a first bid | Tested | A bid can include a note and hide the sender on the profile. The payment form must match the requested Stars. Only confirmation submits the bid. | [Client](crates/crangram-client/tests/transfers/extended_profile/gifts/purchase/auction.rs) |

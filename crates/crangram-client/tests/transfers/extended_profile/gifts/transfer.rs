@@ -159,10 +159,13 @@ fn unique_gift_restriction_applies_even_when_standard_gifts_are_allowed() {
         },
         |wire| {
             assert!(payments::GetSavedStarGifts::from_bytes(wire).is_err());
+            assert!(payments::GetStarGifts::from_bytes(wire).is_err());
             Reply::Silence
         },
     );
     dispatch(&mut app, Action::OpenTransfers(CHAT));
+    assert!(shop(&app.client).is_none());
+    dispatch(&mut app, Action::Market(CHAT));
     assert!(shop(&app.client).is_none());
 }
 
