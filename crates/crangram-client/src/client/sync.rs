@@ -2079,7 +2079,7 @@ pub(crate) fn register_extracted_media(
         extracted.chat.stable_key(),
         extracted.message.id
     );
-    let mut automatic = extracted.auto_download.take();
+    let mut automatic = super::photo_transfers::automatic(c, extracted);
     if let Some(target) = extracted.deferred_download.as_ref()
         && let Some(crate::MessageAttachment::Video {
             is_gif: true,
@@ -2219,6 +2219,7 @@ pub(super) fn invalidate_replaced_media(
     super::discussion::for_message_mut(c, chat, msg_id, |existing| {
         existing.attachment = None;
     });
+    c.pending_photos.remove(&key);
     if let Some(target) = c.pending_doc_downloads.remove(&key)
         && let Some(clip) = target.motion_cache_key()
     {

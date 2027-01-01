@@ -714,7 +714,7 @@ fn replace_media_evicts_disk_cache_drops_late_old_media_and_plays_exports_new_at
             m.id == 202
                 && matches!(
                     &m.attachment,
-                    Some(MessageAttachment::Photo { bytes: Some(b), downloading: false, .. })
+                    Some(MessageAttachment::Photo { bytes: Some(b), still: crangram_client::PhotoStill::Original, .. })
                         if b.as_slice() == NEW_PHOTO
                 )
         })

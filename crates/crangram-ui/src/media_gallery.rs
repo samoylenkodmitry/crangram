@@ -4,7 +4,7 @@ mod paid_album;
 use std::{collections::BTreeSet, hash::Hash, rc::Rc};
 
 use crangram_client::model::{
-    ChatId, ChatMessage, MessageAttachment, PhotoDestination, SharedBytes,
+    ChatId, ChatMessage, MessageAttachment, PhotoDestination, PhotoStill, SharedBytes,
 };
 use cranpose::{
     AsyncImage, LaunchedEffect,
@@ -36,7 +36,7 @@ pub(crate) struct GalleryItem {
     pub(crate) sender_name: String,
     pub(crate) time_label: String,
     pub(crate) caption: String,
-    pub(crate) downloading: bool,
+    still: PhotoStill,
     protected: bool,
     covered: bool,
     paid: Option<crangram_client::PaidAlbumItem>,
@@ -67,7 +67,10 @@ impl GalleryItem {
 
     fn original(&self) -> Option<&SharedBytes> {
         self.bytes.as_ref().filter(|bytes| {
-            !self.covered && !self.protected && !self.downloading && !bytes.is_empty()
+            !self.covered
+                && !self.protected
+                && self.still == PhotoStill::Original
+                && !bytes.is_empty()
         })
     }
 }
@@ -108,16 +111,16 @@ fn append_gallery_items(out: &mut Vec<GalleryItem>, chat: ChatId, messages: &[Ch
         let Some(attachment) = &msg.attachment else {
             continue;
         };
-        let (bytes, width, height, caption, downloading, spoiler) = match attachment {
+        let (bytes, width, height, caption, still, spoiler) = match attachment {
             MessageAttachment::Photo {
                 bytes,
                 width,
                 height,
                 caption,
-                downloading,
+                still,
                 spoiler,
-            } => (bytes, width, height, caption, *downloading, spoiler),
-            MessageAttachment::LivePhoto {
+            }
+            | MessageAttachment::LivePhoto {
                 bytes,
                 width,
                 height,
@@ -125,14 +128,7 @@ fn append_gallery_items(out: &mut Vec<GalleryItem>, chat: ChatId, messages: &[Ch
                 still,
                 spoiler,
                 ..
-            } => (
-                bytes,
-                width,
-                height,
-                caption,
-                *still == crangram_client::model::LivePhotoStill::Downloading,
-                spoiler,
-            ),
+            } => (bytes, width, height, caption, *still, spoiler),
             _ => continue,
         };
         let resolved_caption = if caption.is_empty() {
@@ -149,7 +145,7 @@ fn append_gallery_items(out: &mut Vec<GalleryItem>, chat: ChatId, messages: &[Ch
             sender_name: msg.sender_name.clone(),
             time_label: msg.time_label.clone(),
             caption: resolved_caption,
-            downloading,
+            still,
             protected: !msg.can_save_attachment() || attachment.original_photo().is_none(),
             covered: *spoiler,
             paid: None,
@@ -172,7 +168,7 @@ pub(crate) fn avatar_gallery_item(
         sender_name,
         time_label: String::new(),
         caption,
-        downloading: false,
+        still: PhotoStill::Original,
         protected: false,
         covered: false,
         paid: None,
@@ -332,7 +328,7 @@ fn GalleryDialog(
                                     }
                                 });
                             } else {
-                                GalleryPage(photo, state, palette);
+                                GalleryPage(photo, state, palette, message_vm);
                             }
                         },
                     );
@@ -541,7 +537,35 @@ pub(crate) fn zoomed_image(zoom: Option<ZoomState>, viewport: Size, pixels: Size
 }
 
 #[composable(no_skip)]
-fn GalleryPage(photo: GalleryItem, zoom: Option<ZoomState>, palette: CrangramPalette) {
+pub(crate) fn PhotoDownloadButton(
+    still: PhotoStill,
+    message_id: i64,
+    palette: CrangramPalette,
+    on_request: impl Fn(i64) + 'static,
+) {
+    let PhotoStill::Deferred { photo_id, size } = still else {
+        return;
+    };
+    let label = size.map_or_else(
+        || "Download photo".to_owned(),
+        |bytes| format!("Download · {}", crangram_client::format_byte_size(bytes)),
+    );
+    crate::widgets::PillButton(
+        label,
+        palette.surface_elevated,
+        palette.accent_text,
+        Modifier::empty().test_tag(format!("photo-download-{message_id}")),
+        move || on_request(photo_id),
+    );
+}
+
+#[composable(no_skip)]
+fn GalleryPage(
+    photo: GalleryItem,
+    zoom: Option<ZoomState>,
+    palette: CrangramPalette,
+    vm: Option<Handle<ChatViewModel>>,
+) {
     BoxWithConstraints(Modifier::empty().fill_max_size(), move |scope| {
         let bounds = scope.constraints();
         let viewport = Size::new(bounds.max_width, bounds.max_height);
@@ -571,7 +595,7 @@ fn GalleryPage(photo: GalleryItem, zoom: Option<ZoomState>, palette: CrangramPal
                         );
                     }
                     Some(ImageLoadState::Loading) => {}
-                    _ if !photo.downloading => {
+                    _ if matches!(photo.still, PhotoStill::Original | PhotoStill::Preview) => {
                         Text(
                             "Photo unavailable",
                             Modifier::empty(),
@@ -580,7 +604,16 @@ fn GalleryPage(photo: GalleryItem, zoom: Option<ZoomState>, palette: CrangramPal
                     }
                     _ => {}
                 }
-                if photo.downloading || matches!(image, Some(ImageLoadState::Loading)) {
+                if let Some(vm) = vm
+                    && let PhotoStill::Deferred { .. } = photo.still
+                {
+                    PhotoDownloadButton(photo.still, photo.message_id, palette, move |photo_id| {
+                        vm.get()
+                            .on_download_photo(photo.chat, photo.message_id, photo_id);
+                    });
+                } else if photo.still == PhotoStill::Downloading
+                    || matches!(image, Some(ImageLoadState::Loading))
+                {
                     CircularProgressIndicator(
                         Modifier::empty().size_points(28.0, 28.0),
                         palette.accent,

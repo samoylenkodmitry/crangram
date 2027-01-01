@@ -199,7 +199,7 @@ pub(crate) fn handle_send_edited_media(
             width: processed.width as i32,
             height: processed.height as i32,
             caption: request.caption.clone(),
-            downloading: false,
+            still: crate::PhotoStill::Original,
             spoiler: request.spec.spoiler.is_spoiler(),
         }
         .into()

@@ -41,6 +41,7 @@ mod gift;
 mod invoice_photos;
 mod member_directory;
 mod payment_receipt;
+mod photo_transfers;
 mod saved;
 pub mod storage_usage;
 mod watch_companion;
@@ -1729,6 +1730,7 @@ pub struct TelegramClient {
     scheduled_edits: crate::storage::outbox::edits::Edits,
     pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
+    pending_photos: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
     paid_photo: Option<crate::PaidPhoto>,
     paid_recovery: paid_recovery::PaidRecovery,
@@ -2232,6 +2234,7 @@ impl TelegramClient {
             scheduled_edits: Default::default(),
             pending_random_ids: HashMap::new(),
             pending_webpages: HashMap::new(),
+            pending_photos: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
             paid_photo: None,
             paid_recovery: paid_recovery::PaidRecovery::default(),
@@ -3094,6 +3097,13 @@ impl TelegramClient {
             }
             ClientCommand::DeleteForumTopic { chat, topic_id } => {
                 forum_manage::handle_delete_topic(self, chat, topic_id);
+            }
+            ClientCommand::DownloadPhoto {
+                chat,
+                message_id,
+                photo_id,
+            } => {
+                photo_transfers::request(self, chat, message_id, photo_id);
             }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);

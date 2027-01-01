@@ -1802,17 +1802,17 @@ pub(crate) fn preserve_local_bytes(
     };
     match (new_att, old_att) {
         (
-            MessageAttachment::Photo {
-                bytes, downloading, ..
-            },
+            MessageAttachment::Photo { bytes, still, .. },
             MessageAttachment::Photo {
                 bytes: old_bytes,
-                downloading: old_dl,
+                still: old_still,
                 ..
             },
-        ) if bytes.is_none() && old_bytes.is_some() => {
+        ) if old_bytes.is_some() && bytes.is_none() => {
             *bytes = old_bytes;
-            *downloading = old_dl;
+            if old_still == crate::PhotoStill::Original {
+                *still = old_still;
+            }
         }
         (
             MessageAttachment::VoiceNote { ogg_bytes, .. },

@@ -81,6 +81,7 @@ fn withdraw(c: &mut TelegramClient, channel: Option<i64>, removed: impl Fn(i64) 
     let affected: HashSet<_> = c
         .message_media_ids
         .keys()
+        .chain(c.pending_photos.keys())
         .chain(c.pending_doc_downloads.keys())
         .copied()
         .filter(|&(key, id)| matches(key, id))
@@ -95,6 +96,7 @@ fn withdraw(c: &mut TelegramClient, channel: Option<i64>, removed: impl Fn(i64) 
         });
         super::sync::invalidate_replaced_media(c, chat, id, None);
         c.message_media_ids.remove(&(key, id));
+        c.pending_photos.remove(&(key, id));
         c.pending_doc_downloads.remove(&(key, id));
     }
     let mut changed = Vec::new();

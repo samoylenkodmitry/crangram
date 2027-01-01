@@ -806,18 +806,14 @@ fn load_secret_messages_at_key(
         if let Some(ref mut attachment) = item.message.attachment {
             match attachment {
                 MessageAttachment::Photo {
-                    bytes: slot,
-                    downloading,
-                    ..
+                    bytes: slot, still, ..
                 }
                 | MessageAttachment::LivePhoto {
-                    bytes: slot,
-                    downloading,
-                    ..
+                    bytes: slot, still, ..
                 } => {
                     if let Ok(Some(cached)) = load_media(&media_key) {
                         *slot = Some(SharedBytes::from(cached));
-                        *downloading = false;
+                        *still = crate::PhotoStill::Original;
                     }
                 }
                 MessageAttachment::VoiceNote { ogg_bytes, .. } => {
@@ -2473,7 +2469,7 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
             width: r.i32()?,
             height: r.i32()?,
             caption: r.string()?,
-            downloading: false,
+            still: crate::PhotoStill::Preview,
             spoiler: false,
         })),
         2 => {

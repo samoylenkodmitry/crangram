@@ -827,9 +827,16 @@ pub struct AttachmentOptions {
     pub delivery: SendDeliveryMode,
 }
 
-/// Availability of a Live Photo still, independent of the motion track.
+/// Availability of an image, independent of any companion motion track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LivePhotoStill {
+pub enum PhotoStill {
+    /// The full Telegram photo is available by explicit request.
+    Deferred {
+        /// Telegram photo ID for rejecting taps after a media replacement.
+        photo_id: i64,
+        /// Advertised size of the largest rendition in bytes.
+        size: Option<u64>,
+    },
     /// No full image is available. A stripped preview can still be displayed.
     Preview,
     /// The client requested the full image.
@@ -837,6 +844,9 @@ pub enum LivePhotoStill {
     /// The bytes are from the uploaded photo or completed full-size download.
     Original,
 }
+
+/// Availability of the still in a Live Photo.
+pub type LivePhotoStill = PhotoStill;
 
 /// Account status for a giveaway in the open chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -866,8 +876,8 @@ pub enum MessageAttachment {
         height: i32,
         /// Optional caption.
         caption: String,
-        /// Whether the full image is currently downloading.
-        downloading: bool,
+        /// A preview may already be visible while the original is remote.
+        still: PhotoStill,
         /// Whether Telegram marked this photo with a tap-to-reveal spoiler veil.
         spoiler: bool,
     },
@@ -1218,7 +1228,7 @@ impl MessageAttachment {
         match self {
             Self::Photo {
                 bytes,
-                downloading: false,
+                still: PhotoStill::Original,
                 ..
             }
             | Self::LivePhoto {
@@ -3535,6 +3545,15 @@ pub enum ClientCommand {
         stream: MediaStream,
         /// Expected duration of the original track.
         duration_secs: i32,
+    },
+    /// Requests the full image currently offered in a chat or discussion.
+    DownloadPhoto {
+        /// Chat that owns the image.
+        chat: ChatId,
+        /// ID of the containing message.
+        message_id: i64,
+        /// Telegram photo ID displayed at the time of the tap.
+        photo_id: i64,
     },
     /// Loads the missing parts of a file attachment.
     DownloadDocument {

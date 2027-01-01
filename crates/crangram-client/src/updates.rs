@@ -1927,7 +1927,11 @@ pub(crate) fn extract_scoped_message(
                             width,
                             height,
                             caption: String::new(),
-                            downloading: download.is_some(),
+                            still: if download.is_some() {
+                                crate::PhotoStill::Downloading
+                            } else {
+                                crate::PhotoStill::Preview
+                            },
                             spoiler: false,
                         });
                         auto_download = download;
@@ -3079,7 +3083,11 @@ pub(crate) fn extract_media(
                 width,
                 height,
                 caption: String::new(),
-                downloading: download.is_some(),
+                still: if download.is_some() {
+                    crate::PhotoStill::Downloading
+                } else {
+                    crate::PhotoStill::Preview
+                },
                 spoiler: p.spoiler,
             };
             (Some(attachment), download, None)
@@ -3914,15 +3922,20 @@ fn photo_source(
         .sizes
         .iter()
         .filter_map(|size| {
-            let (name, w, h) = match size {
-                enums::PhotoSize::PhotoSize(s) => (&s.r#type, s.w, s.h),
-                enums::PhotoSize::Progressive(s) => (&s.r#type, s.w, s.h),
+            let (name, w, h, length) = match size {
+                enums::PhotoSize::PhotoSize(s) => (&s.r#type, s.w, s.h, Some(s.size)),
+                enums::PhotoSize::Progressive(s) => {
+                    (&s.r#type, s.w, s.h, s.sizes.iter().copied().max())
+                }
                 _ => return None,
             };
-            (w > 0 && h > 0 && !name.is_empty()).then_some((name, w, h))
+            let bytes = length
+                .filter(|&n| n > 0)
+                .and_then(|n| u64::try_from(n).ok());
+            (w > 0 && h > 0 && !name.is_empty()).then_some((name, w, h, bytes))
         })
-        .max_by_key(|&(_, w, h)| i64::from(w) * i64::from(h));
-    let Some((kind, w, h)) = best else {
+        .max_by_key(|&(_, w, h, _)| i64::from(w) * i64::from(h));
+    let Some((kind, w, h, size)) = best else {
         return (preview, None, 0, 0);
     };
     let target = DownloadTarget::CloudPhoto {
@@ -3932,6 +3945,7 @@ fn photo_source(
         access_hash: photo.access_hash,
         file_reference: photo.file_reference.clone(),
         thumb_size: kind.clone(),
+        size,
         dc_id: photo.dc_id as i16,
     };
     (preview, Some(target), w, h)

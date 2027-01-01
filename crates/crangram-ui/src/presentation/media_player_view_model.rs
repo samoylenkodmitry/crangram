@@ -1069,6 +1069,14 @@ impl MediaPlayerViewModel {
             .dispatch(ClientCommand::RequestExportMedia { chat, message_id });
     }
 
+    pub(crate) fn on_download_photo(&self, chat: ChatId, message_id: i64, photo_id: i64) {
+        self.telegram.dispatch(ClientCommand::DownloadPhoto {
+            chat,
+            message_id,
+            photo_id,
+        });
+    }
+
     fn download(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::DownloadDocument { chat, message_id });

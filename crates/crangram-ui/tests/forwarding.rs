@@ -118,7 +118,7 @@ fn forward_batch_dispatches_comment_options_and_album_expansion_on_narrow_screen
         width: 320,
         height: 240,
         caption: "Sunset".into(),
-        downloading: false,
+        still: crangram_client::PhotoStill::Preview,
         spoiler: false,
     });
     let mut second_photo = snap.active_messages[0].clone();
@@ -130,7 +130,7 @@ fn forward_batch_dispatches_comment_options_and_album_expansion_on_narrow_screen
         width: 320,
         height: 240,
         caption: String::new(),
-        downloading: false,
+        still: crangram_client::PhotoStill::Preview,
         spoiler: false,
     });
     snap.active_messages.push(second_photo);

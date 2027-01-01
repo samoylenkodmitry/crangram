@@ -117,7 +117,7 @@ fn message_and_album_glass_follow_the_sender_side_of_the_group() {
                 width: 800,
                 height: 600,
                 caption: String::new(),
-                downloading: false,
+                still: crangram_client::PhotoStill::Preview,
                 spoiler: false,
             });
         }

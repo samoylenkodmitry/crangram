@@ -1334,7 +1334,11 @@ fn extract_secret_media(
                     width: p.w,
                     height: p.h,
                     caption: p.caption.clone(),
-                    downloading,
+                    still: if downloading {
+                        crate::PhotoStill::Downloading
+                    } else {
+                        crate::PhotoStill::Preview
+                    },
                     spoiler: false,
                 }),
                 target,

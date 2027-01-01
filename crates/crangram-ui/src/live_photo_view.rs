@@ -29,6 +29,7 @@ pub(crate) struct LivePhotoViewData {
     pub(crate) height: i32,
     pub(crate) duration_secs: i32,
     pub(crate) initial_mode: LivePhotoMode,
+    pub(crate) still: crangram_client::PhotoStill,
     pub(crate) video_bytes: Option<SharedBytes>,
     pub(crate) caption: String,
     pub(crate) downloading: bool,
@@ -78,6 +79,17 @@ pub(crate) fn LivePhotoAttachment(
     let play = is_revealed && (active_mode == LivePhotoMode::Loop || playing_once.get());
     let available = data.bytes.as_ref().is_some_and(|bytes| !bytes.is_empty());
     let status_text = match active_mode {
+        LivePhotoMode::Still
+            if is_revealed
+                && matches!(data.still, crangram_client::PhotoStill::Deferred { .. }) =>
+        {
+            "Still photo · tap to download".to_owned()
+        }
+        LivePhotoMode::Still
+            if is_revealed && data.still == crangram_client::PhotoStill::Downloading =>
+        {
+            "Downloading photo…".to_owned()
+        }
         LivePhotoMode::Still if available && is_revealed => "Still photo · tap to open".to_owned(),
         LivePhotoMode::Still => "Still photo".to_owned(),
         _ if !is_revealed => "Live Photo".to_owned(),
@@ -116,7 +128,11 @@ pub(crate) fn LivePhotoAttachment(
                                 request();
                             }
                         } else if active_mode == LivePhotoMode::Still {
-                            if available {
+                            if let crangram_client::PhotoStill::Deferred { photo_id, .. } =
+                                data.still
+                            {
+                                vm.get().on_download_photo(chat, msg_id, photo_id);
+                            } else if available {
                                 lightbox.set(Some(LightboxPhoto {
                                     chat,
                                     message_id: msg_id,

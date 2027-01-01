@@ -104,7 +104,7 @@ fn secret_photo_msg(id: i64, text: &str, ttl: i32) -> ChatMessage {
             width: 320,
             height: 240,
             caption: text.into(),
-            downloading: false,
+            still: crangram_client::PhotoStill::Preview,
             spoiler: false,
         }),
         ttl_seconds: ttl,

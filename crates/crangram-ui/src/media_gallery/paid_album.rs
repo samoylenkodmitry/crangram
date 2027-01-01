@@ -52,7 +52,7 @@ pub(crate) fn PaidAlbumCard(
                 sender_name: "Album".into(),
                 time_label: String::new(),
                 caption: String::new(),
-                downloading: false,
+                still: crangram_client::PhotoStill::Preview,
                 protected: true,
                 covered: page.spoiler,
             })
@@ -135,7 +135,7 @@ pub(super) fn PaidPage(
     });
     match status {
         PaidPhotoState::Ready(bytes) => photo.bytes = Some(bytes),
-        PaidPhotoState::Loading => photo.downloading = true,
+        PaidPhotoState::Loading => photo.still = crangram_client::PhotoStill::Downloading,
         PaidPhotoState::Unavailable => {
             Box(
                 Modifier::empty().fill_max_size(),
@@ -156,5 +156,5 @@ pub(super) fn PaidPage(
             return;
         }
     }
-    GalleryPage(photo, zoom, palette);
+    GalleryPage(photo, zoom, palette, None);
 }
