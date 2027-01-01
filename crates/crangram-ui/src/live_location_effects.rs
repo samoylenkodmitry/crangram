@@ -1,16 +1,16 @@
-// Automatic background live-location updates backed by Cranpose's `rememberLocation`
-// and `acquire_background_work` services (`README.md:728`).
+//! Automatic edits for confirmed shares from this installation.
 
 use std::{collections::HashMap, time::Duration};
 
-use crangram_client::{AccountKey, ChatId, ClientCommand, LiveLocationAction};
+use crangram_client::{AccountKey, ChatId, ClientCommand};
 use cranpose::prelude::{
-    DisposableEffect, LaunchedEffect, composable, key, rememberMutableStateOf,
+    CollectEvents, DisposableEffect, composable, key, local_lifecycle_state, rememberEventStream,
+    rememberKeyed, rememberMutableStateOf,
 };
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
 use cranpose_services::{
     LocationAccuracy, LocationPermission, LocationStatus, acquire_background_work,
-    location_permission, rememberLocation, unix_time_ms,
+    location_permission, observe_location, unix_time_ms,
 };
 
 use crate::data::AppServices;
@@ -34,47 +34,50 @@ pub(crate) fn LiveLocationEffects(services: Handle<AppServices>) {
         .get()
         .telegram
         .accounts()
-        .collectAsStateWithLifecycle()
-        .get()
-        .active_account;
+        .collectAsState()
+        .read(|a| a.active_account);
     if let Some(account) = account {
-        key(account, move || AccountShares(services, account));
+        let receipts = services
+            .get()
+            .telegram
+            .device_locations()
+            .collectAsState()
+            .get();
+        key(account, move || {
+            let now = (unix_time_ms() / 1_000) as i64;
+            AccountShares(services, account, receipts.active(account, now));
+        });
     }
 }
 
 #[composable]
-fn AccountShares(services: Handle<AppServices>, account: AccountKey) {
+pub(crate) fn AccountShares(
+    services: Handle<AppServices>,
+    account: AccountKey,
+    receipts: impl Iterator<Item = (ChatId, i64, i64, Option<i64>)>,
+) {
     let tracked = rememberMutableStateOf(HashMap::<(ChatId, i64), TrackedLiveShare>::new);
-    let messages_slice = services
-        .get()
-        .telegram
-        .messages()
-        .collectAsStateWithLifecycle()
-        .get();
-
-    let now_secs = i64::try_from(unix_time_ms() / 1_000).unwrap_or(i64::MAX);
-    let local = &messages_slice.device_locations;
-    let mut current = tracked.get_non_reactive();
-    let before = current.len();
-    current.retain(|&(chat, id), _| local.allows(account, chat, id, now_secs));
-    let mut changed = current.len() != before;
-    for (chat, message_id, sent, expires_at_secs) in local.active(account, now_secs) {
-        let share = current.entry((chat, message_id)).or_insert_with(|| {
-            changed = true;
-            TrackedLiveShare {
-                chat,
-                message_id,
-                expires_at_secs,
-                earliest_fix_ms: sent.unsigned_abs().saturating_mul(1_000),
-                last_sent: None,
-            }
-        });
-        if share.expires_at_secs != expires_at_secs {
-            share.expires_at_secs = expires_at_secs;
-            changed = true;
+    let now_secs = (unix_time_ms() / 1_000) as i64;
+    let mut previous = tracked.get_non_reactive();
+    let mut current = HashMap::with_capacity(previous.len());
+    for (chat, message_id, sent, expires_at_secs) in receipts {
+        if expires_at_secs.is_some_and(|end| end <= now_secs) {
+            continue;
         }
+        let id = (chat, message_id);
+        let sent_ms = sent.unsigned_abs().saturating_mul(1_000);
+        let mut share = previous.remove(&id).unwrap_or(TrackedLiveShare {
+            chat,
+            message_id,
+            expires_at_secs,
+            earliest_fix_ms: sent_ms,
+            last_sent: None,
+        });
+        share.earliest_fix_ms = share.earliest_fix_ms.max(sent_ms);
+        share.expires_at_secs = expires_at_secs;
+        current.insert(id, share);
     }
-    if changed {
+    if tracked.read(|old| *old != current) {
         tracked.set(current);
     }
 
@@ -117,50 +120,52 @@ fn ActiveLiveLocationTracker(
     account: AccountKey,
     tracked: cranpose::prelude::MutableState<HashMap<(ChatId, i64), TrackedLiveShare>>,
 ) {
-    let reading = rememberLocation(Some(LocationAccuracy::Fine)).value();
-    if matches!(
-        reading.status,
-        LocationStatus::Acquiring | LocationStatus::Live
-    ) && location_permission() == LocationPermission::Granted
-    {
-        DisposableEffect((), |scope| {
-            let lease = acquire_background_work("CranGram live location");
-            scope.on_dispose(move || drop(lease))
-        });
-    }
-    let fix_key = reading
-        .fix
-        .map(|f| (f.latitude.to_bits(), f.longitude.to_bits(), f.timestamp_ms));
-    LaunchedEffect((reading.status, fix_key), async move |_| {
-        let now_ms = unix_time_ms();
-        if matches!(
-            reading.status,
-            LocationStatus::Denied | LocationStatus::NeedsPermission | LocationStatus::Unavailable
-        ) || location_permission() != LocationPermission::Granted
-        {
-            // Providers can replay a cached position when access returns.
-            tracked.update(|shares| {
-                for entry in shares.values_mut() {
-                    entry.earliest_fix_ms = entry.earliest_fix_ms.max(now_ms.saturating_add(1));
-                }
-            });
+    // A visit to system settings can change permission without a provider callback.
+    let lifecycle = local_lifecycle_state().current();
+    let permission = rememberKeyed(lifecycle, |_| location_permission());
+    // A new tracker cannot prove that an earlier cached sample had continuous permission.
+    let blocked = rememberMutableStateOf(|| true);
+    let acquiring = rememberMutableStateOf(|| false);
+    let events = rememberEventStream(permission, move |sender| {
+        observe_location(Some(LocationAccuracy::Fine), move |reading| {
+            sender.send((reading, unix_time_ms(), location_permission()));
+        })
+    });
+    // Preserve denial and recovery even when both events arrive before the next frame.
+    CollectEvents(events, permission, move |(reading, observed_ms, access)| {
+        let allowed = access == LocationPermission::Granted
+            && location_permission() == LocationPermission::Granted
+            && !matches!(
+                reading.status,
+                LocationStatus::Denied
+                    | LocationStatus::NeedsPermission
+                    | LocationStatus::Unavailable
+            );
+        acquiring.set(
+            allowed
+                && matches!(
+                    reading.status,
+                    LocationStatus::Acquiring | LocationStatus::Live
+                ),
+        );
+        if !allowed {
+            blocked.set(true);
             return;
         }
-        let Some(fix) = reading.live_fix() else {
+        if blocked.get_non_reactive() {
+            blocked.set(false);
+            tracked.update(|shares| {
+                for entry in shares.values_mut() {
+                    entry.earliest_fix_ms = entry.earliest_fix_ms.max(observed_ms);
+                    entry.last_sent = None;
+                }
+            });
+        }
+        let Some(fix) = reading.live_fix().filter(|f| f.timestamp_ms <= observed_ms) else {
             return;
         };
-        let now_secs = i64::try_from(now_ms / 1_000).unwrap_or(i64::MAX);
-        let captured_secs = i64::try_from(fix.timestamp_ms / 1_000).unwrap_or(i64::MAX);
-        let heading = fix.heading_deg.and_then(|deg| {
-            if deg.is_finite() {
-                let rounded = deg.round() as i32;
-                let normalized = rounded.rem_euclid(360);
-                Some(if normalized == 0 { 360 } else { normalized })
-            } else {
-                None
-            }
-        });
-
+        let now_secs = (unix_time_ms() / 1_000) as i64;
+        let captured_secs = (fix.timestamp_ms / 1_000) as i64;
         let mut map = tracked.get_non_reactive();
         let mut updates = Vec::new();
         let mut mutated = false;
@@ -193,36 +198,23 @@ fn ActiveLiveLocationTracker(
             tracked.set(map);
         }
         for (chat, message_id) in updates {
-            if services.get().telegram.accounts().value().active_account != Some(account)
-                || location_permission() != LocationPermission::Granted
-            {
-                break;
-            }
-            if !services
-                .get()
-                .telegram
-                .messages()
-                .value()
-                .device_locations
-                .allows(account, chat, message_id, now_secs)
-            {
-                continue;
-            }
             services
                 .get()
                 .telegram
-                .dispatch(ClientCommand::UpdateLiveLocation {
+                .dispatch(ClientCommand::UploadDeviceLocation {
+                    account,
                     chat,
                     message_id,
-                    action: LiveLocationAction::Update {
-                        lat: fix.latitude,
-                        lon: fix.longitude,
-                        heading,
-                        proximity_radius: None,
-                    },
+                    captured_ms: fix.timestamp_ms,
                 });
         }
     });
+    if acquiring.get() {
+        DisposableEffect((), |scope| {
+            let lease = acquire_background_work("CranGram live location");
+            scope.on_dispose(move || drop(lease))
+        });
+    }
 }
 
 fn haversine_meters(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {

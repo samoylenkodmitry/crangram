@@ -164,3 +164,33 @@ fn a_zone_change_before_apply_requires_confirmation_of_the_new_offset() {
         )]
     );
 }
+
+#[test]
+fn reopening_after_a_zone_change_offers_both_instants_with_their_original_seconds() {
+    let _zone = install(HOUR, HOUR);
+    let initial = JAN_1 + 23 * HOUR + 17;
+    for keep in [true, false] {
+        let mut snap = at(initial);
+        Arc::make_mut(snap.outbox.as_mut().expect("outbox")).messages[0].original_offset = Some(0);
+        let (mut robot, actions) = record(snap);
+        robot
+            .find_by_text("Originally 2030-01-01 23:00 UTC")
+            .assert_exists();
+        tap(&mut robot, "scheduled-edit-42");
+        tap(&mut robot, "schedule-next");
+        robot.find_by_tag("schedule-zone-change").assert_exists();
+        if keep {
+            tap(&mut robot, "schedule-keep-instant");
+            robot
+                .find_by_text("2030-01-02 00:00 UTC+01:00")
+                .assert_exists();
+        }
+        assert!(actions.borrow().is_empty());
+        tap(&mut robot, "schedule-apply");
+        let expected = if keep { initial } else { initial - HOUR };
+        assert_eq!(
+            actions.borrow().as_slice(),
+            [ScheduledAction::Reschedule(ScheduledId(42), expected)]
+        );
+    }
+}

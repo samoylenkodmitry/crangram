@@ -209,5 +209,5 @@ mod widgets;
 pub use app::CrangramApp;
 pub use photo_request::photo_request;
 #[cfg(feature = "preview")]
-pub use preview::{CrangramPreview, PreviewCommands, PreviewOverlays};
+pub use preview::{CrangramPreview, PreviewCommands, PreviewLocation, PreviewOverlays};
 pub use watch_companion_ui::WatchCompanionApp;

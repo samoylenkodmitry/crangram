@@ -420,6 +420,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.channel_pts.clear();
     c.hidden_through.clear();
     c.interrupted_edits.clear();
+    c.schedule_offsets = Default::default();
     c.scheduled_edits.clear();
     c.pending_random_ids.clear();
     c.pending_webpages.clear();
@@ -505,6 +506,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
         super::ringtone_files::sign_out(c, account);
     }
     super::interrupted_edits::forget(c, |_, _, _| true);
+    super::schedule_offsets::clear(c);
     super::scheduled_edits::forget(c, |_, _| true);
     super::outgoing::forget(c, |_, _| true);
     super::downloads::restore::clear(c);

@@ -134,11 +134,23 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
                     id: msg_id,
                     pts: msg_id,
                     pts_count: 1,
-                    date: 1_700_000_500 + msg_id,
+                    date: unix_time_secs() as i32,
                     media: None,
                     entities: None,
                     ttl_period: None,
                 }))
+                .to_bytes(),
+            );
+        }
+        if crangram_tl::api::functions::messages::GetMessages::from_bytes(data).is_ok() {
+            let sent = unix_time_secs() as i32;
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![live_geo_message(602, true, sent, 37.7749, -122.4194, 3600)],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }
                 .to_bytes(),
             );
         }
@@ -381,6 +393,97 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
         app.client.tick();
     }
     assert_eq!(lock(&edit_calls).len(), 3);
+    check_device_permission(&mut app, chat, || lock(&edit_calls).len());
+}
+
+fn check_device_permission(app: &mut SignedIn, chat: ChatId, count: impl Fn() -> usize) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use cranpose_services::{
+        LocationAccuracy, LocationError, LocationFix, LocationPermission, LocationProvider,
+        LocationReading, LocationStatus, clear_platform_location, publish_location,
+        set_platform_location, unix_time_ms,
+    };
+    struct Device(AtomicBool);
+    impl LocationProvider for Device {
+        fn available(&self) -> bool {
+            true
+        }
+        fn permission(&self) -> LocationPermission {
+            if self.0.load(Ordering::Acquire) {
+                LocationPermission::Granted
+            } else {
+                LocationPermission::Denied
+            }
+        }
+        fn request_permission(&self) {}
+        fn start(&self, _: LocationAccuracy) -> Result<(), LocationError> {
+            Ok(())
+        }
+        fn stop(&self) {}
+    }
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            clear_platform_location();
+        }
+    }
+
+    let account = app
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
+    let device = Arc::new(Device(AtomicBool::new(true)));
+    set_platform_location(device.clone());
+    let _restore = Restore;
+    let captured_ms = unix_time_ms();
+    assert!(
+        app.client
+            .device_locations()
+            .allows(account, chat, 602, (captured_ms / 1000) as i64)
+    );
+    publish_location(LocationReading {
+        status: LocationStatus::Live,
+        fix: Some(LocationFix {
+            latitude: 44.81,
+            longitude: 20.43,
+            timestamp_ms: captured_ms,
+            heading_deg: Some(90.0),
+            horizontal_accuracy_m: None,
+            altitude_m: None,
+            speed_mps: None,
+        }),
+    });
+    let send = |message_id| ClientCommand::UploadDeviceLocation {
+        account,
+        chat,
+        message_id,
+        captured_ms,
+    };
+    let queued = send(602);
+    device.0.store(false, Ordering::Release);
+    app.client.dispatch(queued);
+    app.client.tick();
+    assert_eq!(count(), 3, "permission changed before dispatch");
+    device.0.store(true, Ordering::Release);
+    app.client.dispatch(send(501));
+    app.client.dispatch(send(602));
+    app.client.tick();
+    assert_eq!(
+        count(),
+        4,
+        "only the locally confirmed message accepts a GPS edit"
+    );
+    app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        chat,
+        message_id: 602,
+        action: LiveLocationAction::Stop,
+    });
+    app.client.dispatch(send(602));
+    app.client.tick();
+    assert_eq!(count(), 5, "only the stop should reach Telegram");
 }
 
 pub(super) fn config_with_venue_bot(username: Option<&str>) -> Vec<u8> {

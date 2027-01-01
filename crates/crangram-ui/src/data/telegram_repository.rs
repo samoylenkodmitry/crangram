@@ -112,7 +112,6 @@ impl DeletionScopes {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessagesSlice {
-    pub(crate) device_locations: crangram_client::client::DeviceLocations,
     pub(crate) source: Option<ChatId>,
     pub(crate) has_discussion: bool,
     pub(crate) active_messages: Arc<[ChatMessage]>,
@@ -240,9 +239,6 @@ impl MessagesSlice {
 
 fn messages_slice_from(snap: &AppSnapshot, client: Option<&TelegramClient>) -> MessagesSlice {
     MessagesSlice {
-        device_locations: client
-            .map(|c| c.device_locations().clone())
-            .unwrap_or_default(),
         source: snap.active_chat,
         has_discussion: snap.has_discussion,
         stale_paid_previews: Arc::from(snap.stale_paid_previews.as_slice()),
@@ -377,6 +373,7 @@ struct TelegramRepositoryInner {
     data_portability: MutableStateFlow<Arc<crangram_client::DataPortabilityState>>,
     watch_companion: MutableStateFlow<Arc<crangram_client::WatchCompanionState>>,
     messages: MutableStateFlow<MessagesSlice>,
+    device_locations: MutableStateFlow<crangram_client::client::DeviceLocations>,
     reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     call_history: MutableStateFlow<crangram_client::CallHistoryState>,
@@ -466,6 +463,7 @@ impl TelegramRepository {
         let proxy_diagnostics = Arc::new(client.snapshot_ref().proxy_diagnostics.clone());
         let data_portability = Arc::new(client.snapshot_ref().data_portability.clone());
         let watch_companion = Arc::new(client.snapshot_ref().watch_companion.clone());
+        let device_locations = client.device_locations().clone();
         let messages = messages_slice_from(client.snapshot_ref(), Some(&client));
         let reactions = reactions_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -543,6 +541,7 @@ impl TelegramRepository {
                 data_portability: MutableStateFlow::new(data_portability),
                 watch_companion: MutableStateFlow::new(watch_companion),
                 messages: MutableStateFlow::new(messages),
+                device_locations: MutableStateFlow::new(device_locations),
                 reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
                 call_history: MutableStateFlow::new(crangram_client::CallHistoryState::default()),
@@ -652,6 +651,7 @@ impl TelegramRepository {
                 data_portability: MutableStateFlow::new(Arc::new(initial.data_portability.clone())),
                 watch_companion: MutableStateFlow::new(Arc::new(initial.watch_companion.clone())),
                 messages: MutableStateFlow::new(messages_slice_from(&initial, None)),
+                device_locations: MutableStateFlow::new(Default::default()),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
                 call_history: MutableStateFlow::new(initial.call_history.clone()),
@@ -856,6 +856,13 @@ impl TelegramRepository {
         dirty: DirtySlices,
         client: Option<&TelegramClient>,
     ) -> Option<MediaExport> {
+        if dirty.intersects(DirtySlices::AUTH.union(DirtySlices::MESSAGES))
+            && let Some(client) = client
+        {
+            self.inner
+                .device_locations
+                .set(client.device_locations().clone());
+        }
         if dirty.intersects(DirtySlices::AUTH) {
             self.inner.auth.set(auth_slice_from(snap));
             self.inner.passkeys.set(snap.passkeys.clone());
@@ -1360,6 +1367,10 @@ impl TelegramRepository {
 
     pub(crate) fn watch_companion(&self) -> StateFlow<Arc<crangram_client::WatchCompanionState>> {
         self.inner.watch_companion.as_state_flow()
+    }
+
+    pub(crate) fn device_locations(&self) -> StateFlow<crangram_client::client::DeviceLocations> {
+        self.inner.device_locations.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {

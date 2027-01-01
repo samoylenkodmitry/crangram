@@ -25,11 +25,11 @@ use std::{
 
 use coroflow::MutableStateFlow;
 use crangram_client::{
-    AuthStage, ChatMessage, ClientCommand, ConnectionStatus, DeliveryState, LiveLocationAction,
-    MessageAttachment, PasskeyChallengeView, PasskeysState,
+    AuthStage, ChatMessage, ClientCommand, ConnectionStatus, DeliveryState, MessageAttachment,
+    PasskeyChallengeView, PasskeysState,
 };
 use crangram_mtproto::Environment;
-use crangram_ui::PreviewCommands;
+use crangram_ui::{PreviewCommands, PreviewLocation};
 use crangram_voip::protocol::CallState;
 use cranpose_services::{
     CallUiEvent, ContactsError, ContactsPermission, ContactsProvider, DeviceContact, HttpError,
@@ -135,6 +135,30 @@ impl Drop for ContactsGuard {
     }
 }
 
+fn local_receipts(
+    snapshot: &mut crangram_client::AppSnapshot,
+) -> MutableStateFlow<Vec<PreviewLocation>> {
+    snapshot.accounts.active_account = Some(crangram_client::AccountKey::new(Environment::Test, 7));
+    MutableStateFlow::new(
+        snapshot
+            .active_messages
+            .iter()
+            .map(|row| {
+                let sent = i64::from(row.date);
+                let Some(MessageAttachment::GeoLive { period_secs, .. }) = row.attachment else {
+                    panic!("expected a location")
+                };
+                PreviewLocation {
+                    chat: CHAT,
+                    message_id: row.id,
+                    sent,
+                    expires: crangram_client::live_location_deadline(sent, period_secs),
+                }
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn live_location_msg(id: i64, now_secs: i32) -> ChatMessage {
     ChatMessage {
         protected: false,
@@ -180,21 +204,27 @@ fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fix
     set_platform_location(Arc::clone(&provider) as _);
     let _guard = LocationGuard;
 
+    let (_clock, time) = location_clock();
+    time.advance_time_by(std::time::Duration::from_secs(120));
     let now_ms = unix_time_ms();
-    let now_secs = i32::try_from(now_ms / 1_000).unwrap_or(i32::MAX);
+    let now_secs = i32::try_from(now_ms / 1_000).expect("date");
     let mut snap = conversation();
     snap.active_chat = Some(CHAT);
     snap.active_messages = vec![live_location_msg(701, now_secs)];
 
     let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&sent);
-    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    let receipts = local_receipts(&mut snap);
+    let commands = PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_live_shares(receipts.as_state_flow());
+    let mut robot = render_commands(snap, commands, Some(Rc::clone(&time)));
+    time.run_current();
     robot.wait_for_motion();
 
     // LiveLocationEffects started location tracking for the outgoing GeoLive message.
     assert!(provider.starts.load(Ordering::Acquire) >= 1);
 
-    // First fix dispatches UpdateLiveLocation immediately.
+    // The queue references the current fix without retaining its coordinates.
     publish_location(LocationReading {
         status: LocationStatus::Live,
         fix: Some(LocationFix {
@@ -215,17 +245,16 @@ fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fix
         .filter(|c| {
             matches!(
                 c,
-                ClientCommand::UpdateLiveLocation {
-                    chat,
-                    message_id: 701,
-                    action: LiveLocationAction::Update { heading: Some(90), .. },
-                } if *chat == CHAT
+                ClientCommand::UploadDeviceLocation {
+                    chat, message_id: 701, captured_ms, ..
+                } if *chat == CHAT && *captured_ms == now_ms
             )
         })
         .count();
     assert_eq!(count_after_first, 1);
 
     // Tiny move (< 15 m) 2 seconds later is throttled.
+    time.advance_time_by(std::time::Duration::from_secs(2));
     publish_location(LocationReading {
         status: LocationStatus::Live,
         fix: Some(LocationFix {
@@ -242,11 +271,12 @@ fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fix
     let count_after_tiny = sent
         .borrow()
         .iter()
-        .filter(|c| matches!(c, ClientCommand::UpdateLiveLocation { .. }))
+        .filter(|c| matches!(c, ClientCommand::UploadDeviceLocation { .. }))
         .count();
     assert_eq!(count_after_tiny, 1);
 
     // Larger move (>= 15 m) dispatches a fresh update.
+    time.advance_time_by(std::time::Duration::from_secs(2));
     publish_location(LocationReading {
         status: LocationStatus::Live,
         fix: Some(LocationFix {
@@ -263,7 +293,7 @@ fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fix
     let count_after_move = sent
         .borrow()
         .iter()
-        .filter(|c| matches!(c, ClientCommand::UpdateLiveLocation { .. }))
+        .filter(|c| matches!(c, ClientCommand::UploadDeviceLocation { .. }))
         .count();
     assert_eq!(count_after_move, 2);
 
@@ -335,20 +365,16 @@ fn live_location_uses_only_new_fixes_captured_during_each_share() {
     ];
     let updates = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&updates);
-    let mut robot = render_with_scheduler(
-        snap,
-        move |cmd| {
-            if let ClientCommand::UpdateLiveLocation {
-                message_id,
-                action: LiveLocationAction::Update { .. },
-                ..
-            } = cmd
-            {
-                sink.borrow_mut().push(message_id);
-            }
-        },
-        Some(Rc::clone(&time)),
-    );
+    let receipts = local_receipts(&mut snap);
+    // History from a second installation is never a receipt.
+    snap.active_messages.push(live_location_msg(703, now_secs));
+    let commands = PreviewCommands::new(move |cmd| {
+        if let ClientCommand::UploadDeviceLocation { message_id, .. } = cmd {
+            sink.borrow_mut().push(message_id);
+        }
+    })
+    .with_live_shares(receipts.as_state_flow());
+    let mut robot = render_commands(snap, commands, Some(Rc::clone(&time)));
     time.run_current();
     robot.wait_for_motion();
     let publish = |timestamp_ms, latitude| {
@@ -368,15 +394,15 @@ fn live_location_uses_only_new_fixes_captured_during_each_share() {
 
     publish(now_ms - 1_000, 45.268);
     robot.wait_for_motion();
-    assert_eq!(
-        &*updates.borrow(),
-        &[701],
-        "the cached fix predates the second share"
+    assert!(
+        updates.borrow().is_empty(),
+        "the cached fix predates this subscription"
     );
 
     publish(now_ms, 45.269);
     robot.wait_for_motion();
-    assert_eq!(updates.borrow().len(), 3);
+    updates.borrow_mut().sort_unstable();
+    assert_eq!(&*updates.borrow(), &[701, 702]);
     updates.borrow_mut().clear();
 
     // Even a throttled fix establishes the order of provider samples.
@@ -394,8 +420,13 @@ fn live_location_uses_only_new_fixes_captured_during_each_share() {
         status: LocationStatus::Denied,
         fix: None,
     });
-    robot.wait_for_motion();
-    publish(now_ms + 2_500, 45.272);
+    // There is no frame between losing permission, regaining it and receiving a cached fix.
+    time.advance_time_by(std::time::Duration::from_secs(5));
+    publish_location(LocationReading {
+        status: LocationStatus::Acquiring,
+        fix: None,
+    });
+    publish(now_ms + 6_000, 45.272);
     robot.wait_for_motion();
     assert!(
         updates.borrow().is_empty(),
@@ -408,7 +439,7 @@ fn live_location_uses_only_new_fixes_captured_during_each_share() {
     assert!(updates.borrow().is_empty());
 
     time.advance_time_by(std::time::Duration::from_secs(1));
-    publish(now_ms + 4_000, 45.273);
+    publish(now_ms + 9_000, 45.273);
     robot.wait_for_motion();
     updates.borrow_mut().sort_unstable();
     assert_eq!(&*updates.borrow(), &[701, 702]);
@@ -427,8 +458,11 @@ fn the_last_live_share_releases_the_provider_at_expiry_without_another_fix() {
     let mut snapshot = conversation();
     snapshot.active_chat = Some(CHAT);
     snapshot.active_messages = vec![live_location_msg(710, 0), live_location_msg(711, 60)];
+    let receipts = local_receipts(&mut snapshot);
     let updates = MutableStateFlow::new(snapshot.clone());
-    let commands = PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let commands = PreviewCommands::new(|_| {})
+        .with_snapshots(updates.as_state_flow())
+        .with_live_shares(receipts.as_state_flow());
     let mut robot = render_commands(snapshot.clone(), commands, Some(Rc::clone(&time)));
     time.run_current();
     robot.wait_for_motion();
@@ -458,6 +492,7 @@ fn the_last_live_share_releases_the_provider_at_expiry_without_another_fix() {
 
     snapshot.active_chat = Some(CHAT);
     snapshot.active_messages = vec![live_location_msg(712, 3_660)];
+    receipts.set(local_receipts(&mut snapshot).value());
     updates.set(snapshot.clone());
     time.run_current();
     robot.wait_for_motion();
@@ -473,6 +508,7 @@ fn the_last_live_share_releases_the_provider_at_expiry_without_another_fix() {
         "loading is not a deletion"
     );
     snapshot.history_loading = false;
+    receipts.set(Vec::new());
     updates.set(snapshot);
     time.run_current();
     robot.wait_for_motion();

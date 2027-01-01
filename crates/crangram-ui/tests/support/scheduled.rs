@@ -17,6 +17,7 @@ pub(super) fn queue(status: OutboxStatus) -> AppSnapshot {
         upload_error: None,
         messages: vec![ScheduledMessage {
             id: ScheduledId(42),
+            original_offset: None,
             date: ScheduleDate::At(1_893_456_000),
             text: "Check the report".into(),
             body: Some(crangram_client::ScheduledBody {

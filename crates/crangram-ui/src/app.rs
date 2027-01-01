@@ -123,6 +123,25 @@ pub(crate) fn render_snapshot_preview(
         let services = rememberHandle(move || {
             AppServices::from_snapshot(snapshot, observer.get().as_ref().clone())
         });
+        if let Some(locations) = &observer.get().locations
+            && let Some(owner) = services
+                .get()
+                .telegram
+                .accounts()
+                .collectAsState()
+                .read(|accounts| accounts.active_account)
+        {
+            let shares = locations.collectAsState().get();
+            cranpose::prelude::key(owner, move || {
+                crate::live_location_effects::AccountShares(
+                    services,
+                    owner,
+                    shares
+                        .iter()
+                        .map(|row| (row.chat, row.message_id, row.sent, row.expires)),
+                );
+            });
+        }
         CrangramRoot(
             services,
             InitialOverlays {

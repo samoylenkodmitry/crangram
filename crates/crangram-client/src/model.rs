@@ -4029,6 +4029,17 @@ pub enum ClientCommand {
     SendVenue(crate::VenueShareDraft),
     /// Sends a static pin (`InputMediaGeoPoint`) or live location (`InputMediaGeoLive`) (`M11`).
     SendLocation(crate::LocationShareDraft),
+    /// Publish a specific GPS sample only while this installation still owns the share.
+    UploadDeviceLocation {
+        /// Account under which the provider observed this fix.
+        account: crate::AccountKey,
+        /// Owning conversation.
+        chat: ChatId,
+        /// Server message ID from the send receipt.
+        message_id: i64,
+        /// Capture time of the current Cranpose fix. The queue holds no coordinates.
+        captured_ms: u64,
+    },
     /// Updates coordinates on or stops an active outgoing live-location message (`messages.editMessage`) (`M11`).
     UpdateLiveLocation {
         /// Owning conversation.

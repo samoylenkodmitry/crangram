@@ -75,6 +75,14 @@ pub enum ScheduleDate {
 }
 
 impl ScheduleDate {
+    pub(crate) const fn from_wire(at: i32) -> Self {
+        if at == WHEN_ONLINE {
+            Self::WhenOnline
+        } else {
+            Self::At(at)
+        }
+    }
+
     /// The MTProto schedule_date field, including Telegram's presence condition.
     #[must_use]
     pub const fn wire_date(self) -> i32 {
@@ -238,6 +246,8 @@ pub struct ScheduledMessage {
     pub id: ScheduledId,
     /// Delivery condition.
     pub date: ScheduleDate,
+    /// UTC offset at delivery when this device first saw this exact schedule.
+    pub original_offset: Option<i32>,
     /// Message text, caption or attachment preview.
     pub text: Arc<str>,
     /// Original editable body. Unsupported attachments have a preview only.
@@ -290,11 +300,8 @@ impl ScheduledMessage {
         };
         Some(Self {
             id: ScheduledId(m.id),
-            date: if m.date == WHEN_ONLINE {
-                ScheduleDate::WhenOnline
-            } else {
-                ScheduleDate::At(m.date)
-            },
+            date: ScheduleDate::from_wire(m.date),
+            original_offset: None,
             body: ScheduledBody::decode(message, &text),
             text,
             repeat_period: m.schedule_repeat_period,
