@@ -368,6 +368,79 @@ pub(super) fn album_upload(query: &[u8], photo_id: &mut i32) -> Reply {
 }
 
 #[test]
+fn an_album_with_a_lost_receipt_reuses_each_message_id_on_manual_retry() {
+    retry_album(None);
+}
+
+#[test]
+fn editing_after_an_uncertain_album_send_starts_a_new_submission() {
+    retry_album(Some("Updated caption"));
+}
+
+fn retry_album(edit: Option<&'static str>) {
+    use super::offline_composer::AfterReconnect;
+    let mut photo_id = 0;
+    let mut submitted: Option<Vec<i64>> = None;
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = functions::messages::SendMultiMedia::from_bytes(query) {
+            let ids: Vec<_> = req.multi_media.iter().map(|item| item.random_id).collect();
+            assert_eq!(ids.len(), 2);
+            assert_ne!(ids[0], ids[1]);
+            let Some(first) = &submitted else {
+                submitted = Some(ids);
+                return Reply::Disconnect;
+            };
+            if let Some(caption) = edit {
+                assert_eq!(req.multi_media[0].message, caption);
+                assert!(ids.iter().all(|id| !first.contains(id)));
+            } else {
+                assert_eq!(first, &ids);
+            }
+            return Reply::Result(
+                types::Updates {
+                    updates: ids
+                        .into_iter()
+                        .zip([101, 102])
+                        .map(|(random_id, id)| {
+                            enums::Update::MessageId(types::UpdateMessageId { random_id, id })
+                        })
+                        .collect(),
+                    chats: vec![],
+                    users: vec![],
+                    date: 1_760_000_010,
+                    seq: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        album_upload(query, &mut photo_id)
+    });
+    app.client
+        .dispatch(ClientCommand::OpenAlbumComposer { chat: CHAT });
+    submit_photos(&mut app, CHAT);
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.error.is_some()));
+    let draft = &app.client.snapshot_ref().album_composer;
+    assert!(!draft.sending);
+    assert_eq!(draft.items.len(), 2);
+    assert_eq!(
+        draft.error.as_deref(),
+        Some("Delivery unconfirmed. Check this chat before retrying.")
+    );
+    let item_id = draft.items[0].id;
+    let _clock = AfterReconnect::advance();
+    assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
+    assert!(!app.client.snapshot_ref().album_composer.sending);
+    if let Some(caption) = edit {
+        app.client.dispatch(ClientCommand::UpdateAlbumItemCaption {
+            item_id,
+            caption: caption.into(),
+        });
+    }
+    app.client.dispatch(ClientCommand::SendAlbum);
+    assert!(app.tick_until(|c| c.snapshot_ref().album_composer.chat.is_none()));
+}
+
+#[test]
 fn album_addresses_the_original_forum_topic_and_leaves_general_and_all_unthreaded() {
     use super::{forum::FORUM, topic_actions::forum_with};
     let chat = ChatId::Channel(FORUM);
