@@ -488,7 +488,14 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                 },
                             );
                             if let Some(emojis) = call_col.emojis {
-                                EmojiVerificationCard(emojis);
+                                crate::call_verification::VerificationCard(
+                                    emojis,
+                                    "Compare these symbols with the other caller",
+                                    entering(Modifier::empty(), Entrance::Piece(0))
+                                        .test_tag("call-fingerprint"),
+                                    CALL_CHIP,
+                                    Color::from_rgb_u8(255, 255, 255),
+                                );
                             }
                             let stats = call_col.clone();
                             Unfolding(show_stats.get(), move || {
@@ -915,41 +922,6 @@ fn CallAvatarWithPulse(
                     image_bytes: None,
                 },
                 palette,
-            );
-        },
-    );
-}
-
-#[composable]
-fn EmojiVerificationCard(emojis: [&'static str; 4]) {
-    Column(
-        crate::glass::panel(
-            entering(Modifier::empty(), Entrance::Piece(0)),
-            22.0,
-            CALL_CHIP,
-        )
-        .padding_symmetric(20.0, 12.0),
-        ColumnSpec::new()
-            .vertical_arrangement(LinearArrangement::SpacedBy(4.0))
-            .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
-        move || {
-            Row(
-                Modifier::empty(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(14.0)),
-                move || {
-                    for (order, glyph) in (1..).zip(emojis) {
-                        Text(
-                            glyph,
-                            entering(Modifier::empty(), Entrance::Piece(order)),
-                            text_style(28.0, FontWeight::NORMAL, Color::from_rgb_u8(255, 255, 255)),
-                        );
-                    }
-                },
-            );
-            Text(
-                "Compare these 4 emojis with peer",
-                Modifier::empty(),
-                text_style(12.0, FontWeight::MEDIUM, Color::from_rgb_u8(186, 206, 226)),
             );
         },
     );

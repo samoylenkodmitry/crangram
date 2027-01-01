@@ -24,7 +24,7 @@ use crate::{
 
 #[composable]
 pub(super) fn ConferencePanel(
-    chat: Option<ConferenceChat>,
+    chat: Option<&ConferenceChat>,
     busy: bool,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
@@ -59,26 +59,35 @@ pub(super) fn ConferencePanel(
         return;
     };
     key(chat.visit, move || {
-        let status = match chat.emojis {
-            Some(icons) => format!(
-                "Compare these symbols with everyone in the call\n{}",
-                icons.join("  ")
-            ),
-            None if chat.verifying => "Waiting for participants to confirm their keys…".to_owned(),
-            None => "Catching up on conference updates…".to_owned(),
-        };
         Text(
             format!("Participants: {}", chat.participants),
             Modifier::empty(),
             text_style(13.0, FontWeight::BOLD, palette.accent_text),
         );
-        Text(
-            status,
-            Modifier::empty()
-                .test_tag("conference-fingerprint")
-                .live_region(cranpose::LiveRegionMode::Polite),
-            text_style(15.0, FontWeight::NORMAL, palette.text_primary),
-        );
+        if let Some(symbols) = chat.emojis {
+            crate::call_verification::VerificationCard(
+                symbols,
+                "Compare these symbols with everyone in the call",
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("conference-fingerprint"),
+                palette.surface_elevated,
+                palette.text_primary,
+            );
+        } else {
+            let status = if chat.verifying {
+                "Waiting for participants to confirm their keys…"
+            } else {
+                "Catching up on conference updates…"
+            };
+            Text(
+                status,
+                Modifier::empty()
+                    .test_tag("conference-verification-pending")
+                    .live_region(cranpose::LiveRegionMode::Polite),
+                text_style(15.0, FontWeight::NORMAL, palette.text_primary),
+            );
+        }
         PillButtonEnabled(
             "Leave encrypted chat".to_owned(),
             palette.surface_elevated,
@@ -97,8 +106,8 @@ pub(super) fn ConferencePanel(
                 ConferenceLine(message, palette);
             }
         }
-        reactions::Picker(&chat, art, busy, vm, palette);
-        Composer(&chat, field, busy, vm, palette);
+        reactions::Picker(chat, art, busy, vm, palette);
+        Composer(chat, field, busy, vm, palette);
     });
 }
 

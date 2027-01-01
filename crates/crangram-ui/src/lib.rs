@@ -19,6 +19,7 @@ mod bubble_look;
 mod business_profile;
 mod calendar_days;
 mod call_history_dialog;
+mod call_verification;
 mod call_view;
 mod channel_boost_dialog;
 mod channel_direct_messages_dialog;

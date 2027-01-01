@@ -11,8 +11,8 @@ mod screen;
 
 use crangram_client::{
     ActiveGroupCall, ChatId, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
-    GroupCallParticipantAction, GroupCallParticipantView, GroupCallSettingsAction, JoinMutedPolicy,
-    ScheduledReminderAction,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallSettingsAction, GroupCallState,
+    JoinMutedPolicy, ScheduledReminderAction,
 };
 use cranpose::{
     liquid::LiquidTheme,
@@ -214,15 +214,7 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                                     );
                                 }
                                 if !floating {
-                                    ActiveRoomBody(
-                                        room,
-                                        state.busy,
-                                        state.participants_loading,
-                                        state.stream_channels_loading,
-                                        state.broadcast.is_some(),
-                                        vm,
-                                        palette,
-                                    );
+                                    ActiveRoomBody(room, &state, vm, palette);
                                 }
                             } else if let Some(chat) = state.target_chat {
                                 CreateRoomBody(
@@ -347,13 +339,14 @@ fn CreateRoomBody(
 #[composable]
 fn ActiveRoomBody(
     room: ActiveGroupCall,
-    busy: bool,
-    participants_loading: bool,
-    stream_channels_loading: bool,
-    watching: bool,
+    state: &GroupCallState,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
+    let busy = state.busy;
+    let participants_loading = state.participants_loading;
+    let stream_channels_loading = state.stream_channels_loading;
+    let watching = state.broadcast.is_some();
     let self_peer = vm.get().self_user_id();
     let call_ref = room.call_ref;
     let chat = room.chat;
@@ -479,8 +472,12 @@ fn ActiveRoomBody(
     let joined = room.joined;
     let hand_raised = room.self_hand_raised;
     let is_conference = room.kind == GroupCallKind::Conference;
-    let state = vm.get().state().collectAsStateWithLifecycle().get();
-    if let Some(audio) = state.audio {
+    // The room, controls and symbols belong to one published call snapshot.
+    let conference = state.joined_conference();
+    if let Some(audio) = state
+        .audio
+        .filter(|audio| !is_conference || conference.is_some_and(|chat| chat.visit == audio.visit))
+    {
         let unmute = if !audio.microphone && audio.ready && !audio.changing && !busy {
             Some(rememberMicrophoneControl(audio.visit, move || {
                 vm.get().on_toggle_microphone(audio);
@@ -524,7 +521,7 @@ fn ActiveRoomBody(
             receiver::ParticipantVideo(
                 receiver::choices(&room.participants),
                 audio.visit,
-                state.conference_videos,
+                state.conference_videos.clone(),
                 vm,
                 palette,
             );
@@ -579,7 +576,7 @@ fn ActiveRoomBody(
     }
     if is_conference {
         cranpose::prelude::key((call_ref, state.conference_draft_visit), || {
-            conference::ConferencePanel(state.conference, busy, vm, palette);
+            conference::ConferencePanel(conference, busy, vm, palette);
         });
     } else {
         FlowRow(
