@@ -36,8 +36,8 @@ use cranpose_services::{
     LifecycleState, LocationAccuracy, LocationError, LocationFix, LocationPermission,
     LocationProvider, LocationReading, LocationStatus, PasskeyAssertionResponse,
     PasskeyAvailability, PasskeyProvider, PasskeyRegistrationResponse, PasskeyRequest,
-    SpeechAvailability, SpeechBackend, SpeechError, SpeechEvent, SpeechRequest, StubHttpClient,
-    clear_platform_contacts, clear_platform_http_client, clear_platform_location,
+    SpeechAvailability, SpeechBackend, SpeechError, SpeechEvent, SpeechRequest, SpeechSession,
+    StubHttpClient, clear_platform_contacts, clear_platform_http_client, clear_platform_location,
     clear_platform_speech, dispatch_lifecycle_state, finish_passkey_assertion,
     finish_passkey_registration, publish_call_ui_event, publish_contacts, publish_location,
     publish_speech_event, set_platform_contacts, set_platform_http_client, set_platform_location,
@@ -1011,7 +1011,7 @@ impl SpeechBackend for StubSpeechBackend {
         if let Some(error) = self.start_failure.lock().expect("start failure").take() {
             return Err(error);
         }
-        publish_speech_event(SpeechEvent::Started);
+        SpeechSession::begin().publish(SpeechEvent::Started);
         Ok(())
     }
 
@@ -1248,6 +1248,52 @@ fn speech_dictation_announces_each_action_and_cancels_a_pending_result() {
         time.run_current();
         robot.wait_for_motion();
         robot.find_by_text("lake").assert_exists();
+    });
+}
+
+#[test]
+fn restarting_voice_search_rejects_the_previous_permission_answer_and_transcript() {
+    with_voice_search(|robot, time, _, requests| {
+        start_voice_search_from_keyboard(robot, time);
+        let previous = SpeechSession::current().expect("voice search request");
+        key(robot, cranpose::prelude::Key::Escape);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(!previous.is_current());
+        activate_speech_action(robot, "Voice search");
+        time.run_current();
+        robot.wait_for_motion();
+        let current = SpeechSession::current().expect("new request");
+
+        previous.publish(SpeechEvent::FinalTranscript("discard this".into()));
+        previous.publish(SpeechEvent::Ended);
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("Listening…").assert_exists();
+        current.publish(SpeechEvent::FinalTranscript("fresh query".into()));
+        current.publish(SpeechEvent::Ended);
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.find_by_text("fresh query").assert_exists();
+        assert!(
+            requests
+                .borrow()
+                .iter()
+                .all(|text| text.is_empty() || text == "fresh query")
+        );
+    });
+}
+
+#[test]
+fn a_speech_permission_failure_with_a_working_microphone_explains_which_access_is_missing() {
+    with_voice_search(|robot, time, backend, _| {
+        *backend.start_failure.lock().expect("authorization error") =
+            Some(SpeechError::PermissionDenied);
+        start_voice_search_from_keyboard(robot, time);
+        robot
+            .find_by_text("Allow speech recognition in system settings")
+            .assert_exists();
     });
 }
 
