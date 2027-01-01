@@ -2321,7 +2321,7 @@ pub(crate) fn extract_reactions_with_alts(
             enums::Reaction::Emoji(e) if !e.emoticon.is_empty() => {
                 out.push(MessageReaction {
                     emoji: e.emoticon.clone(),
-                    custom_emoji_id: None,
+                    source: crate::ReactionSource::Emoji,
                     count,
                     chosen,
                 });
@@ -2334,9 +2334,27 @@ pub(crate) fn extract_reactions_with_alts(
                     .unwrap_or_else(|| crate::CUSTOM_EMOJI_FALLBACK.to_owned());
                 out.push(MessageReaction {
                     emoji,
-                    custom_emoji_id: Some(c.document_id),
+                    source: crate::ReactionSource::CustomEmoji(c.document_id),
                     count,
                     chosen,
+                });
+            }
+            enums::Reaction::Paid(_) if count > 0 => {
+                // Only the account's own amount belongs in the compact reaction row.
+                let mine = reactions
+                    .top_reactors
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|entry| entry.my)
+                    .and_then(|entry| u32::try_from(entry.count).ok())
+                    .filter(|amount| *amount <= count)
+                    .and_then(std::num::NonZeroU32::new);
+                out.push(MessageReaction {
+                    emoji: "⭐".to_owned(),
+                    source: crate::ReactionSource::PaidStars { mine },
+                    count,
+                    chosen: mine.is_some() || chosen,
                 });
             }
             enums::Reaction::Empty(_)

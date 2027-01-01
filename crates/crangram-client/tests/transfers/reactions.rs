@@ -328,6 +328,211 @@ fn sample_user(id: i64, first_name: &str) -> enums::User {
     }))
 }
 
+fn star_reactions(total: i32) -> types::MessageReactions {
+    types::MessageReactions {
+        min: false,
+        can_see_list: false,
+        reactions_as_tags: false,
+        results: vec![
+            types::ReactionCount {
+                chosen_order: Some(0),
+                reaction: enums::Reaction::Paid(types::ReactionPaid),
+                count: total,
+            },
+            types::ReactionCount {
+                chosen_order: None,
+                reaction: enums::Reaction::Emoji(types::ReactionEmoji {
+                    emoticon: "⭐".to_owned(),
+                }),
+                count: 2,
+            },
+        ],
+        recent_reactions: None,
+        top_reactors: Some(vec![
+            types::MessageReactor {
+                top: true,
+                my: false,
+                anonymous: true,
+                peer_id: None,
+                count: 12,
+            },
+            types::MessageReactor {
+                top: false,
+                my: true,
+                anonymous: true,
+                peer_id: None,
+                count: 5,
+            },
+        ]),
+    }
+}
+
+#[test]
+fn star_totals_survive_toggling_the_free_star_emoji() {
+    const CHANNEL: i64 = 913;
+    let chat = ChatId::Channel(CHANNEL);
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = functions::messages::GetHistory::from_bytes(body) {
+            let peer = enums::Peer::Channel(types::PeerChannel {
+                channel_id: CHANNEL,
+            });
+            let mut channel = channel_record(CHANNEL, "News");
+            if let enums::Chat::Channel(c) = &mut channel {
+                c.broadcast = true;
+                c.megagroup = false;
+            }
+            if !matches!(req.peer, enums::InputPeer::Channel(ref ch) if ch.channel_id == CHANNEL) {
+                return Reply::Result(
+                    types::messages::Messages {
+                        messages: vec![],
+                        topics: vec![],
+                        chats: vec![channel],
+                        users: vec![],
+                    }
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                types::messages::ChannelMessages {
+                    inexact: false,
+                    pts: 1,
+                    count: 1,
+                    offset_id_offset: None,
+                    messages: vec![text_message(peer, 42, "News", Some(star_reactions(17)))],
+                    topics: Vec::new(),
+                    chats: vec![channel],
+                    users: Vec::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::SendReaction::from_bytes(body) {
+            assert!(
+                matches!(req.reaction.as_deref(), Some([enums::Reaction::Emoji(e)]) if e.emoticon == "⭐")
+            );
+            return Reply::Result(
+                types::Updates {
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_200,
+                    seq: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(CHAT)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 42)));
+    let post = &app.client.snapshot_ref().active_messages[0];
+    assert_eq!(
+        post.reactions.len(),
+        2,
+        "paid Stars and the free star emoji are separate"
+    );
+    app.client.dispatch(ClientCommand::ToggleReaction {
+        chat,
+        message_id: 42,
+        reaction: ReactionKind::emoji("⭐"),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().active_messages[0]
+            .reactions
+            .iter()
+            .any(|r| r.count == 3 && r.chosen)
+    }));
+    let post = &app.client.snapshot_ref().active_messages[0];
+    assert!(post.reactions.iter().any(|r| r.count == 17 && r.chosen));
+    assert!(post.reactions.iter().any(|r| matches!(
+        r.source, crangram_client::ReactionSource::PaidStars { mine: Some(amount) }
+        if amount.get() == 5 && r.reaction_kind().is_none()
+    )));
+    let mut totals = star_reactions(30);
+    totals.results[0].chosen_order = None;
+    totals
+        .top_reactors
+        .as_mut()
+        .expect("leaders")
+        .retain(|entry| !entry.my);
+    let update = types::UpdateMessageReactions {
+        peer: enums::Peer::Channel(types::PeerChannel {
+            channel_id: CHANNEL,
+        }),
+        msg_id: 42,
+        top_msg_id: None,
+        saved_peer_id: None,
+        reactions: totals,
+    };
+    app.deliver(
+        enums::Updates::Updates(Box::new(types::Updates {
+            updates: vec![enums::Update::MessageReactions(Box::new(update))],
+            users: vec![],
+            chats: vec![],
+            date: 1_700_000_201,
+            seq: 0,
+        }))
+        .to_bytes(),
+    );
+    let post = &app.client.snapshot_ref().active_messages[0];
+    assert!(post.reactions.iter().any(|r| matches!(
+        r.source, crangram_client::ReactionSource::PaidStars { mine: None }
+        if r.count == 30 && !r.chosen
+    )));
+}
+
+#[test]
+fn the_secret_log_never_restores_a_paid_total_as_a_free_star() {
+    use std::collections::HashMap;
+
+    use crangram_client::{
+        storage::{StoredSecretMessage, load_secret_messages, save_secret_messages},
+        updates::extract_chat_message,
+    };
+    let _dc = SignedIn::new(|_| Reply::Silence);
+    let mut reactions = star_reactions(17);
+    reactions.results.push(types::ReactionCount {
+        chosen_order: None,
+        reaction: enums::Reaction::CustomEmoji(types::ReactionCustomEmoji { document_id: 77 }),
+        count: 4,
+    });
+    let item = text_message(
+        enums::Peer::User(types::PeerUser { user_id: 12 }),
+        10,
+        "Test",
+        Some(reactions),
+    );
+    let message = extract_chat_message(&item, &HashMap::new(), &HashMap::new(), 0)
+        .expect("message")
+        .message;
+    assert!(message.reactions[0].is_paid());
+    let stored = StoredSecretMessage {
+        message,
+        expires_at_ms: None,
+    };
+    save_secret_messages(42, std::slice::from_ref(&stored)).expect("save");
+    let rows = load_secret_messages(42).expect("restore");
+    assert_eq!(rows[0].message.reactions, stored.message.reactions[1..]);
+}
+
+#[test]
+fn invalid_paid_reaction_amounts_never_claim_a_personal_contribution() {
+    use crangram_client::{ReactionSource, updates::extract_reactions};
+    for total in [-1, 0] {
+        assert!(
+            extract_reactions(&star_reactions(total))
+                .iter()
+                .all(|r| !r.is_paid())
+        );
+    }
+    let rows = extract_reactions(&star_reactions(4));
+    assert!(matches!(
+        rows[0].source,
+        ReactionSource::PaidStars { mine: None }
+    ));
+}
+
 #[test]
 fn chat_allowed_reactions_guard_disallowed_and_resolve_custom_emoji() {
     const RESTRICTED_CH: i64 = 910;
@@ -445,7 +650,7 @@ fn chat_allowed_reactions_guard_disallowed_and_resolve_custom_emoji() {
                 .active_messages
                 .first()
                 .and_then(|m| m.reactions.first())
-                .is_some_and(|r| r.custom_emoji_id == Some(CUSTOM_ID) && r.emoji == "🚀")
+                .is_some_and(|r| r.custom_emoji_id() == Some(CUSTOM_ID) && r.emoji == "🚀")
     }));
 
     // Load policy via chat info -> verifies AllowedReactions::Some and blocks disallowed emoji.

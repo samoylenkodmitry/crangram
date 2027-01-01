@@ -2348,7 +2348,8 @@ pub(crate) fn rememberFirstReactions(reactions: &[MessageReaction]) -> Rc<[Strin
     remember(|| {
         reactions
             .iter()
-            .map(|reaction| reaction.reaction_kind().stable_key())
+            .filter_map(MessageReaction::reaction_kind)
+            .map(|kind| kind.stable_key())
             .collect::<Rc<[String]>>()
     })
     .with(Rc::clone)
@@ -2373,7 +2374,15 @@ pub(crate) fn ReactionsStrip(
             .cross_axis_spacing(4.0),
         move || {
             for reaction in &reactions {
-                let kind = reaction.reaction_kind();
+                if let crangram_client::ReactionSource::PaidStars { mine } = reaction.source {
+                    key("paid-stars", || {
+                        PaidStarCount(reaction.count, mine, palette);
+                    });
+                    continue;
+                }
+                let Some(kind) = reaction.reaction_kind() else {
+                    continue;
+                };
                 let stable = kind.stable_key();
                 let is_new = !present_before.contains(&stable);
                 key(stable, || {
@@ -2382,6 +2391,41 @@ pub(crate) fn ReactionsStrip(
                     });
                 });
             }
+        },
+    );
+}
+
+#[composable]
+fn PaidStarCount(count: u32, mine: Option<std::num::NonZeroU32>, palette: CrangramPalette) {
+    let look = ChipLook::current();
+    let stars = if count == 1 { "Star" } else { "Stars" };
+    let label = match mine {
+        Some(own) => format!("{count} {stars} · {own} yours"),
+        None => format!("{count} {stars}"),
+    };
+    let background = if mine.is_some() {
+        palette.accent_soft
+    } else {
+        palette.reaction_bg
+    };
+    let surface = crate::glass::pebble(
+        Modifier::empty()
+            .test_tag("paid-star-total")
+            .content_description(label.clone())
+            .height_in(look.height, f32::INFINITY),
+        look.height * 0.5,
+        background,
+        palette.divider,
+    );
+    Row(
+        surface.padding_symmetric(look.side, 2.0),
+        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Text(
+                format!("⭐ {label}"),
+                Modifier::empty(),
+                text_style(look.count, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
         },
     );
 }
@@ -2396,7 +2440,7 @@ fn ReactionChip(
     let touch = rememberTouch();
     let MessageReaction {
         emoji,
-        custom_emoji_id: _,
+        source: _,
         count,
         chosen,
     } = reaction;

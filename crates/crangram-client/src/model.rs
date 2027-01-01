@@ -683,13 +683,33 @@ pub struct TextSpan {
     pub kind: TextStyleKind,
 }
 
+/// The Telegram constructor for a displayed reaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReactionSource {
+    /// A free Unicode reaction.
+    Emoji,
+    /// A custom emoji document.
+    CustomEmoji(i64),
+    /// A channel contribution in Stars, separate from the free star emoji.
+    PaidStars {
+        /// The current account's contribution when Telegram supplies it.
+        mine: Option<std::num::NonZeroU32>,
+    },
+}
+
+impl ReactionSource {
+    pub(crate) fn emoji(document_id: Option<i64>) -> Self {
+        document_id.map_or(Self::Emoji, Self::CustomEmoji)
+    }
+}
+
 /// Reaction pill shown below a message bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageReaction {
     /// Visible emoji glyph (or resolved alt emoji for custom emoji reactions).
     pub emoji: String,
-    /// Custom emoji document identifier when this reaction is a Telegram custom emoji.
-    pub custom_emoji_id: Option<i64>,
+    /// Reaction identity independent of the displayed glyph.
+    pub source: ReactionSource,
     /// Total reaction count.
     pub count: u32,
     /// Whether the current user reacted with this reaction.
@@ -697,13 +717,40 @@ pub struct MessageReaction {
 }
 
 impl MessageReaction {
-    /// Returns the wire reaction identity corresponding to this reaction pill.
+    /// Returns the document ID for a custom emoji reaction.
     #[must_use]
-    pub fn reaction_kind(&self) -> crate::ReactionKind {
-        match self.custom_emoji_id {
-            Some(id) => crate::ReactionKind::CustomEmoji(id),
-            None => crate::ReactionKind::Emoji(self.emoji.clone()),
+    pub fn custom_emoji_id(&self) -> Option<i64> {
+        match self.source {
+            ReactionSource::CustomEmoji(id) => Some(id),
+            _ => None,
         }
+    }
+
+    /// Returns the identity for the ordinary emoji toggle and participant filter.
+    /// Star contributions have their own Telegram API.
+    #[must_use]
+    pub fn reaction_kind(&self) -> Option<crate::ReactionKind> {
+        match self.source {
+            ReactionSource::Emoji => Some(crate::ReactionKind::Emoji(self.emoji.clone())),
+            ReactionSource::CustomEmoji(id) => Some(crate::ReactionKind::CustomEmoji(id)),
+            ReactionSource::PaidStars { .. } => None,
+        }
+    }
+
+    pub(crate) fn matches_emoji(&self, reaction: &crate::ReactionKind) -> bool {
+        match (self.source, reaction) {
+            (ReactionSource::Emoji, crate::ReactionKind::Emoji(emoji)) => self.emoji == *emoji,
+            (ReactionSource::CustomEmoji(id), crate::ReactionKind::CustomEmoji(other)) => {
+                id == *other
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this contribution belongs to the paid Stars total.
+    #[must_use]
+    pub fn is_paid(&self) -> bool {
+        matches!(self.source, ReactionSource::PaidStars { .. })
     }
 }
 

@@ -2234,17 +2234,22 @@ fn read_entities(r: &mut SliceReader<'_>) -> Result<Vec<TextSpan>, ClientError> 
 }
 
 fn write_reactions(out: &mut Vec<u8>, reactions: &[MessageReaction]) {
-    let count = reactions.len().min(MAX_STORED_ITEMS);
+    // Only emoji reactions can belong to the secret chat log.
+    let reactions = reactions
+        .iter()
+        .filter(|rx| !rx.is_paid())
+        .take(MAX_STORED_ITEMS);
+    let count = reactions.clone().count();
     #[expect(
         clippy::cast_possible_truncation,
         reason = "capped at MAX_STORED_ITEMS"
     )]
     out.extend_from_slice(&(count as u32).to_le_bytes());
-    for rx in reactions.iter().take(count) {
+    for rx in reactions {
         write_string(out, &rx.emoji);
         out.extend_from_slice(&rx.count.to_le_bytes());
         out.push(u8::from(rx.chosen));
-        match rx.custom_emoji_id {
+        match rx.custom_emoji_id() {
             Some(id) => {
                 out.push(1);
                 out.extend_from_slice(&id.to_le_bytes());
@@ -2266,7 +2271,7 @@ fn read_reactions(r: &mut SliceReader<'_>) -> Result<Vec<MessageReaction>, Clien
         let custom_emoji_id = if r.bool_u8()? { Some(r.i64()?) } else { None };
         out.push(MessageReaction {
             emoji,
-            custom_emoji_id,
+            source: crate::ReactionSource::emoji(custom_emoji_id),
             count,
             chosen,
         });

@@ -3812,7 +3812,8 @@ pub(crate) fn MessageActionsDialog(
     let participants_view = reactions_slice
         .message_reactions
         .filter(|v| v.chat == chat_id && v.message_id == msg.id);
-    let can_view_reactions = !is_secret && !msg.reactions.is_empty() && msg_id > 0;
+    let can_view_reactions =
+        !is_secret && msg.reactions.iter().any(|item| !item.is_paid()) && msg_id > 0;
     let safe = window_insets().safe_area;
     let can_copy = !msg.protected;
     let preview = Rc::new(msg);

@@ -212,7 +212,7 @@ pub(crate) fn handle_toggle_reaction(
         .is_some_and(|msg| {
             msg.reactions
                 .iter()
-                .any(|r| r.chosen && r.reaction_kind() == reaction)
+                .any(|r| r.chosen && r.matches_emoji(&reaction))
         });
     let wire_reactions = if already_chosen {
         Some(Vec::new())
@@ -712,45 +712,33 @@ pub(crate) fn toggle_reaction_list(
     reaction: &ReactionKind,
     label: &str,
 ) {
-    let was_chosen = reactions
+    if let Some(pos) = reactions
         .iter()
-        .any(|r| r.chosen && &r.reaction_kind() == reaction);
-    if was_chosen {
-        if let Some(pos) = reactions
-            .iter()
-            .position(|r| &r.reaction_kind() == reaction)
-        {
-            reactions[pos].chosen = false;
-            reactions[pos].count = reactions[pos].count.saturating_sub(1);
-            if reactions[pos].count == 0 {
-                reactions.remove(pos);
-            }
+        .position(|r| r.chosen && r.matches_emoji(reaction))
+    {
+        reactions[pos].chosen = false;
+        reactions[pos].count = reactions[pos].count.saturating_sub(1);
+        if reactions[pos].count == 0 {
+            reactions.remove(pos);
         }
         return;
     }
-    // Single-reaction replacement on standard free accounts: un-choose any prior reaction.
-    let mut i = 0;
-    while i < reactions.len() {
-        if reactions[i].chosen && &reactions[i].reaction_kind() != reaction {
-            reactions[i].chosen = false;
-            reactions[i].count = reactions[i].count.saturating_sub(1);
-            if reactions[i].count == 0 {
-                reactions.remove(i);
-                continue;
-            }
+    // A free emoji replaces another free choice. Stars belong to a separate payment.
+    reactions.retain_mut(|item| {
+        if !item.chosen || item.is_paid() {
+            return true;
         }
-        i += 1;
-    }
-    if let Some(pos) = reactions
-        .iter()
-        .position(|r| &r.reaction_kind() == reaction)
-    {
+        item.chosen = false;
+        item.count = item.count.saturating_sub(1);
+        item.count != 0
+    });
+    if let Some(pos) = reactions.iter().position(|r| r.matches_emoji(reaction)) {
         reactions[pos].chosen = true;
         reactions[pos].count += 1;
     } else {
         reactions.push(MessageReaction {
             emoji: label.to_owned(),
-            custom_emoji_id: reaction.custom_emoji_id(),
+            source: crate::ReactionSource::emoji(reaction.custom_emoji_id()),
             count: 1,
             chosen: true,
         });
@@ -767,7 +755,7 @@ fn refresh_custom_emoji_labels(c: &mut TelegramClient) {
     for list in c.messages.values_mut() {
         for msg in list {
             for rx in &mut msg.reactions {
-                if let Some(id) = rx.custom_emoji_id
+                if let Some(id) = rx.custom_emoji_id()
                     && let Some(alt) = c.custom_emoji_alts.get(&id)
                     && !alt.is_empty()
                 {
