@@ -9,7 +9,11 @@ pub const MAX_AUDIO_QUEUE_TRACKS: usize = 200;
 
 const QUEUE_NAMESPACE: &str = "crangram";
 const QUEUE_MAGIC: &[u8; 4] = b"CGAQ";
-const QUEUE_VERSION: u8 = 1;
+const LEGACY_QUEUE_VERSION: u8 = 1;
+const QUEUE_VERSION: u8 = 2;
+const FORWARD: u8 = 0;
+const SHUFFLED: u8 = 1;
+const REVERSED: u8 = 2;
 
 /// Repeat behavior for the persistent audio player queue (`C04`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +102,8 @@ pub struct AudioQueueState {
     pub current_index: Option<usize>,
     /// Whether shuffle playback order is enabled.
     pub shuffle: bool,
+    /// Whether the playlist runs from the most recent message toward the oldest.
+    pub reversed: bool,
     /// Active repeat policy (`Off`, `All`, `One`).
     pub repeat: AudioRepeatMode,
     /// Active permutation of `0..tracks.len()` used when `shuffle` is enabled.
@@ -111,6 +117,39 @@ impl AudioQueueState {
         self.current_index.and_then(|idx| self.tracks.get(idx))
     }
 
+    /// Find the message in the current order, even after the queue was reordered.
+    #[must_use]
+    pub fn index_of(&self, chat: ChatId, id: i64) -> Option<usize> {
+        self.tracks
+            .iter()
+            .position(|track| track.chat == chat && track.message_id == id)
+    }
+
+    /// Match all search terms against the artist or title. Results retain playlist indices.
+    #[must_use]
+    pub fn matching_indices(&self, query: &str) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return (0..self.tracks.len()).collect();
+        }
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, track)| {
+                let title = track.title.to_lowercase();
+                let artist = track
+                    .performer
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                query
+                    .split_whitespace()
+                    .all(|term| title.contains(term) || artist.contains(term))
+                    .then_some(index)
+            })
+            .collect()
+    }
+
     /// Replaces the queue with `tracks` (capped and deduplicated) and selects `(chat, message_id)`.
     pub fn load_playlist(
         &mut self,
@@ -119,31 +158,35 @@ impl AudioQueueState {
         target_message_id: i64,
         shuffle_seed: u64,
     ) -> Option<&AudioQueueTrack> {
-        let mut deduped = Vec::with_capacity(tracks.len().min(MAX_AUDIO_QUEUE_TRACKS));
-        for track in tracks {
-            if deduped.len() >= MAX_AUDIO_QUEUE_TRACKS {
-                break;
-            }
-            if !deduped
-                .iter()
-                .any(|t: &AudioQueueTrack| t.chat == track.chat && t.message_id == track.message_id)
-            {
-                deduped.push(track);
-            }
-        }
-        self.tracks = deduped;
-        self.current_index = self
-            .tracks
+        // Keep a bounded window around the tapped song, even in long histories.
+        let mut seen = std::collections::HashSet::new();
+        let mut tracks = tracks;
+        tracks.retain(|t| seen.insert((t.chat, t.message_id)));
+        let target = tracks
             .iter()
             .position(|t| t.chat == target_chat && t.message_id == target_message_id);
-        if self.current_index.is_none() && !self.tracks.is_empty() {
-            self.current_index = Some(0);
+        let start = target
+            .unwrap_or_default()
+            .saturating_sub(MAX_AUDIO_QUEUE_TRACKS / 2)
+            .min(tracks.len().saturating_sub(MAX_AUDIO_QUEUE_TRACKS));
+        self.tracks = tracks
+            .into_iter()
+            .skip(start)
+            .take(MAX_AUDIO_QUEUE_TRACKS)
+            .collect();
+        if self.reversed {
+            self.tracks.reverse();
         }
+        self.current_index = match target {
+            Some(index) if self.reversed => Some(self.tracks.len() - 1 - (index - start)),
+            Some(index) => Some(index - start),
+            None => (!self.tracks.is_empty()).then_some(0),
+        };
         self.rebuild_shuffle_order(shuffle_seed);
         self.current()
     }
 
-    /// Appends a track if not already present (respecting [`MAX_AUDIO_QUEUE_TRACKS`]).
+    /// Adds a newer track at the chronological end, up to [`MAX_AUDIO_QUEUE_TRACKS`].
     pub fn enqueue(&mut self, track: AudioQueueTrack) {
         if self.tracks.len() >= MAX_AUDIO_QUEUE_TRACKS {
             return;
@@ -153,6 +196,11 @@ impl AudioQueueState {
             .iter()
             .any(|t| t.chat == track.chat && t.message_id == track.message_id)
         {
+            return;
+        }
+        if self.reversed {
+            self.tracks.insert(0, track);
+            self.current_index = self.current_index.map(|i| i + 1);
             return;
         }
         let new_idx = self.tracks.len();
@@ -178,26 +226,59 @@ impl AudioQueueState {
         if index >= self.tracks.len() {
             return false;
         }
-        self.tracks.remove(index);
         let was_current = self.current_index == Some(index);
-        self.current_index = match self.current_index {
-            None => None,
-            Some(_) if self.tracks.is_empty() => None,
-            Some(cur) if cur == index => Some(index.min(self.tracks.len() - 1)),
-            Some(cur) if cur > index => Some(cur - 1),
-            Some(cur) => Some(cur),
-        };
+        let shuffle_position = self.shuffle_order.iter().position(|&slot| slot == index);
+        self.tracks.remove(index);
         self.shuffle_order.retain(|&idx| idx != index);
         for slot in &mut self.shuffle_order {
             if *slot > index {
                 *slot -= 1;
             }
         }
+        self.current_index = match self.current_index {
+            None => None,
+            Some(_) if self.tracks.is_empty() => None,
+            Some(cur) if cur == index => {
+                let position = shuffle_position.unwrap_or(index);
+                let next = if position == self.tracks.len() && self.repeat == AudioRepeatMode::All {
+                    0
+                } else {
+                    position.min(self.tracks.len() - 1)
+                };
+                Some(self.shuffle_order.get(next).copied().unwrap_or(next))
+            }
+            Some(cur) if cur > index => Some(cur - 1),
+            Some(cur) => Some(cur),
+        };
         was_current
+    }
+
+    /// Reverses playback and display order without switching the playing song.
+    pub fn toggle_reverse(&mut self) {
+        self.shuffle = false;
+        self.shuffle_order.clear();
+        self.reversed = !self.reversed;
+        self.tracks.reverse();
+        let len = self.tracks.len();
+        self.current_index = self.current_index.filter(|&i| i < len).map(|i| len - 1 - i);
+    }
+
+    /// Toggle shuffle with a fresh permutation each time it is enabled.
+    pub fn change_shuffle(&mut self) {
+        let mut bytes = [0_u8; size_of::<u64>()];
+        let seed = if !self.shuffle && cranpose_services::fill_random(&mut bytes).is_ok() {
+            u64::from_ne_bytes(bytes)
+        } else {
+            account_seed(self)
+        };
+        self.toggle_shuffle(seed);
     }
 
     /// Toggles shuffle mode and computes a deterministic permutation keeping the active track first.
     pub fn toggle_shuffle(&mut self, seed: u64) {
+        if self.reversed {
+            self.toggle_reverse();
+        }
         self.shuffle = !self.shuffle;
         self.rebuild_shuffle_order(seed);
     }
@@ -369,19 +450,27 @@ pub fn restore_account_queue(accounts: &crate::AccountsState) -> AudioQueueState
 fn write_queue(key: &str, state: &AudioQueueState) {
     let mut persisted_tracks = Vec::new();
     let mut mapped_current: Option<u32> = None;
+    let mut remap = vec![None; state.tracks.len()];
     for (idx, track) in state.tracks.iter().enumerate() {
         if track.chat.is_secret() {
             continue;
         }
+        remap[idx] = u32::try_from(persisted_tracks.len()).ok();
         if state.current_index == Some(idx) {
-            mapped_current = u32::try_from(persisted_tracks.len()).ok();
+            mapped_current = remap[idx];
         }
         persisted_tracks.push(track);
     }
     let mut out = Vec::new();
     out.extend_from_slice(QUEUE_MAGIC);
     out.push(QUEUE_VERSION);
-    out.push(u8::from(state.shuffle));
+    out.push(if state.shuffle {
+        SHUFFLED
+    } else if state.reversed {
+        REVERSED
+    } else {
+        FORWARD
+    });
     out.push(state.repeat.to_byte());
     out.extend_from_slice(&mapped_current.unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(&(persisted_tracks.len() as u32).to_le_bytes());
@@ -395,6 +484,14 @@ fn write_queue(key: &str, state: &AudioQueueState) {
         write_str(&mut out, &track.mime_type);
         out.extend_from_slice(&track.size_bytes.to_le_bytes());
         out.extend_from_slice(&track.duration_secs.to_le_bytes());
+    }
+    // Save the actual remaining order. Re-seeding at restore loses shuffle history.
+    if state.shuffle {
+        for &slot in &state.shuffle_order {
+            if let Some(Some(index)) = remap.get(slot) {
+                out.extend_from_slice(&index.to_le_bytes());
+            }
+        }
     }
     if let Err(err) = blob_store().write(QUEUE_NAMESPACE, key, &out) {
         log::warn!("failed to persist audio queue: {err}");
@@ -416,10 +513,20 @@ pub fn clear_audio_queue_storage(account_id: i64) {
 }
 
 fn decode_audio_queue(bytes: &[u8]) -> Option<AudioQueueState> {
-    if bytes.len() < 15 || &bytes[0..4] != QUEUE_MAGIC || bytes[4] != QUEUE_VERSION {
+    if bytes.len() < 15 || &bytes[0..4] != QUEUE_MAGIC {
         return None;
     }
-    let shuffle = bytes[5] != 0;
+    let legacy = match bytes[4] {
+        LEGACY_QUEUE_VERSION => true,
+        QUEUE_VERSION => false,
+        _ => return None,
+    };
+    let (shuffle, reversed) = match bytes[5] {
+        FORWARD => (false, false),
+        SHUFFLED => (true, false),
+        REVERSED if !legacy => (false, true),
+        _ => return None,
+    };
     let repeat = AudioRepeatMode::from_byte(bytes[6]);
     let current_raw = u32::from_le_bytes([bytes[7], bytes[8], bytes[9], bytes[10]]);
     let count = u32::from_le_bytes([bytes[11], bytes[12], bytes[13], bytes[14]]) as usize;
@@ -435,6 +542,12 @@ fn decode_audio_queue(bytes: &[u8]) -> Option<AudioQueueState> {
         let chat = decode_chat_id(tag, chat_num)?;
         let message_id = read_i64(bytes, &mut cursor)?;
         let title = read_str(bytes, &mut cursor)?;
+        let title = if legacy && crate::storage::sniff_media_mime(&[], &title).starts_with("audio/")
+        {
+            crate::track_metadata::file_title(&title)
+        } else {
+            title
+        };
         let performer = read_opt_str(bytes, &mut cursor)?;
         let mime_type = read_str(bytes, &mut cursor)?;
         let size_bytes = read_i64(bytes, &mut cursor)?;
@@ -459,11 +572,23 @@ fn decode_audio_queue(bytes: &[u8]) -> Option<AudioQueueState> {
         tracks,
         current_index,
         shuffle,
+        reversed,
         repeat,
         shuffle_order: Vec::new(),
     };
-    state.rebuild_shuffle_order(account_seed(&state));
-    Some(state)
+    if legacy {
+        state.rebuild_shuffle_order(account_seed(&state));
+    } else if shuffle {
+        let mut seen = vec![false; count];
+        for _ in 0..count {
+            let slot = usize::try_from(read_i32(bytes, &mut cursor)?).ok()?;
+            if std::mem::replace(seen.get_mut(slot)?, true) {
+                return None;
+            }
+            state.shuffle_order.push(slot);
+        }
+    }
+    (cursor == bytes.len()).then_some(state)
 }
 
 fn account_seed(state: &AudioQueueState) -> u64 {

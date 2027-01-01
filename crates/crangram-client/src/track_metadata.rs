@@ -16,7 +16,7 @@ impl TrackMetadata {
         let title = audio
             .and_then(|a| a.title.as_deref())
             .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != name)
+            .filter(|s| !s.is_empty() && *s != name && !matches_file_stem(s, name))
             .map_or_else(|| file_title(name), str::to_owned);
         let performer = audio
             .and_then(|a| a.performer.as_deref())
@@ -31,7 +31,13 @@ impl TrackMetadata {
     }
 }
 
-fn file_title(name: &str) -> String {
+fn matches_file_stem(title: &str, name: &str) -> bool {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    leaf.rsplit_once('.').is_some_and(|(stem, _)| stem == title)
+        && sniff_media_mime(&[], leaf).starts_with("audio/")
+}
+
+pub(crate) fn file_title(name: &str) -> String {
     let leaf = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
     if leaf.is_empty() {
         return "Audio".into();

@@ -179,6 +179,16 @@ impl Default for MediaPlaybackState {
 }
 
 impl MediaPlaybackState {
+    // A voice note takes over playback without erasing the music queue.
+    fn into_voice(self, pending: Option<PendingClip>) -> Self {
+        Self {
+            audio_queue: self.audio_queue,
+            video_captions_enabled: self.video_captions_enabled,
+            pending,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn waiting_for(&self, chat: ChatId, message_id: i64) -> bool {
         self.pending == Some(PendingClip::Ogg(chat, message_id))
     }
@@ -283,7 +293,7 @@ impl MediaPlayerViewModel {
                     } else if next_account.is_some() {
                         let restored = restore_account_queue(&accounts);
                         let mut next = queue_state.value();
-                        if next.audio_queue.tracks.is_empty() && !restored.tracks.is_empty() {
+                        if next.audio_queue.tracks.is_empty() && next.audio_queue != restored {
                             next.audio_queue = restored;
                             queue_state.set(next);
                         }
@@ -326,7 +336,7 @@ impl MediaPlayerViewModel {
                     match action {
                         Completion::Dismiss => pending.set(next),
                         Completion::Play(command) => {
-                            pending.set(MediaPlaybackState::default());
+                            pending.set(next.into_voice(None));
                             updates.dispatch(command);
                         }
                     };
@@ -460,13 +470,14 @@ impl MediaPlayerViewModel {
                 }
                 MessageAttachment::VoiceNote { ogg_bytes, .. } => {
                     if ogg_bytes.is_none() {
-                        self.state.set(MediaPlaybackState {
-                            pending: Some(PendingClip::Voice(target, position)),
-                            ..Default::default()
-                        });
+                        self.state.set(
+                            self.state
+                                .value()
+                                .into_voice(Some(PendingClip::Voice(target, position))),
+                        );
                         self.download(chat, message_id);
                     } else {
-                        self.state.set(MediaPlaybackState::default());
+                        self.state.set(self.state.value().into_voice(None));
                         self.telegram.dispatch(ClientCommand::PlayVoiceAt {
                             chat,
                             message_id,
@@ -618,7 +629,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_voice(&self, chat: ChatId, message_id: i64) {
-        self.state.set(MediaPlaybackState::default());
+        self.state.set(self.state.value().into_voice(None));
         toggle_voice(&self.telegram, chat, message_id);
     }
 
@@ -743,12 +754,16 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
+    pub(crate) fn on_reverse_audio_order(&self) {
+        let mut next = self.state.value();
+        next.audio_queue.toggle_reverse();
+        self.persist_audio_queue(&next.audio_queue);
+        self.state.set(next);
+    }
+
     pub(crate) fn on_toggle_audio_shuffle(&self) {
         let mut next = self.state.value();
-        let seed = next.audio_queue.current().map_or(7, |t| {
-            (t.message_id as u64) ^ (next.audio_queue.tracks.len() as u64)
-        });
-        next.audio_queue.toggle_shuffle(seed);
+        next.audio_queue.change_shuffle();
         self.persist_audio_queue(&next.audio_queue);
         self.state.set(next);
     }
@@ -766,8 +781,11 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
-    pub(crate) fn on_select_queue_track(&self, index: usize) {
+    pub(crate) fn on_select_queue_track(&self, chat: ChatId, id: i64) {
         let mut next = self.state.value();
+        let Some(index) = next.audio_queue.index_of(chat, id) else {
+            return;
+        };
         let Some(track) = next.audio_queue.select_index(index).cloned() else {
             return;
         };
@@ -775,18 +793,29 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
-    pub(crate) fn on_remove_queue_track(&self, index: usize) {
+    pub(crate) fn on_remove_queue_track(&self, chat: ChatId, id: i64) {
         let mut next = self.state.value();
-        let removed_active = next.audio_queue.remove_at(index);
-        self.persist_audio_queue(&next.audio_queue);
-        if removed_active {
+        let Some(index) = next.audio_queue.index_of(chat, id) else {
+            return;
+        };
+        let removed = next.audio_queue.remove_at(index);
+        if removed
+            && next
+                .active_audio
+                .as_ref()
+                .is_some_and(|audio| audio.stream.is_of(chat, id))
+        {
             if let Some(replacement) = next.audio_queue.current().cloned() {
                 self.activate_queue_track(&mut next, replacement);
-            } else {
-                next.active_audio = None;
-                next.audio_queue_open = false;
+                self.state.set(next);
+                return;
             }
+            next.active_audio = None;
         }
+        if next.audio_queue.tracks.is_empty() {
+            next.audio_queue_open = false;
+        }
+        self.persist_audio_queue(&next.audio_queue);
         self.state.set(next);
     }
 
@@ -802,6 +831,7 @@ impl MediaPlayerViewModel {
     fn activate_queue_track(&self, next: &mut MediaPlaybackState, track: AudioQueueTrack) {
         self.persist_audio_queue(&next.audio_queue);
         next.audio_toggle_nonce = 0;
+        next.pending = None;
         next.active_round = None;
         let stream = MediaStream::new(
             track.chat,
