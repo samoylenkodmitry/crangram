@@ -24,7 +24,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::StoriesViewModel,
     quiet_tap::QuietTap as _,
-    switch_row::{InlineSwitch, SwitchLabel, SwitchRow},
+    switch_row::{ChoiceRow, InlineSwitch, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -617,40 +618,27 @@ pub(crate) fn LiveStoryDialog(
                                         .test_tag("live-story-caption-input"),
                                     palette,
                                 );
-                                FlowRow(
-                                    Modifier::empty().fill_max_width(),
-                                    FlowSpec::new()
-                                        .main_axis_spacing(6.0)
-                                        .cross_axis_spacing(6.0),
-                                    move || {
-                                        for (label, tag, choice) in [
-                                            ("Everyone", "everyone", StoryAudience::Everyone),
-                                            ("Contacts", "contacts", StoryAudience::Contacts),
-                                            (
+                                ChoiceRow(
+                                    vec![
+                                        (
+                                            StoryAudience::Everyone,
+                                            Segment::tagged("Everyone", "live-story-aud-everyone"),
+                                        ),
+                                        (
+                                            StoryAudience::Contacts,
+                                            Segment::tagged("Contacts", "live-story-aud-contacts"),
+                                        ),
+                                        (
+                                            StoryAudience::CloseFriends,
+                                            Segment::tagged(
                                                 "Close Friends",
-                                                "close-friends",
-                                                StoryAudience::CloseFriends,
+                                                "live-story-aud-close-friends",
                                             ),
-                                        ] {
-                                            let selected = aud_for_row == choice;
-                                            PillButton(
-                                                label.to_owned(),
-                                                if selected {
-                                                    palette.accent
-                                                } else {
-                                                    palette.surface
-                                                },
-                                                if selected {
-                                                    palette.text_on_accent
-                                                } else {
-                                                    palette.text_primary
-                                                },
-                                                Modifier::empty()
-                                                    .test_tag(format!("live-story-aud-{tag}")),
-                                                move || audience.set(choice.clone()),
-                                            );
-                                        }
-                                    },
+                                        ),
+                                    ],
+                                    aud_for_row,
+                                    palette,
+                                    move |choice| audience.set(choice),
                                 );
                                 SwitchRow(
                                     SwitchLabel::new("Chat overlay", "live-story-chat-toggle"),

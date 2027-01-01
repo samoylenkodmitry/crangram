@@ -22,6 +22,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::{AiAssistViewModel, AppEvent, AppMessages},
     quiet_tap::QuietTap as _,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, PillButton, PillButtonEnabled,
@@ -149,68 +151,85 @@ fn AiTextEditDialog(
                             );
 
                             let mode_now = selected_mode.get();
-                            FlowRow(
-                                Modifier::empty().fill_max_width(),
-                                FlowSpec::new()
-                                    .main_axis_spacing(6.0)
-                                    .cross_axis_spacing(6.0),
-                                move || {
-                                    for (mode, tag) in [
-                                        (AiComposeMode::Rewrite, "ai-edit-mode-rewrite"),
-                                        (AiComposeMode::Proofread, "ai-edit-mode-proofread"),
-                                        (AiComposeMode::Emojify, "ai-edit-mode-emojify"),
-                                        (AiComposeMode::Translate, "ai-edit-mode-translate"),
-                                    ] {
-                                        let active = mode_now == mode;
-                                        PillButton(
-                                            mode.label().to_owned(),
-                                            if active {
-                                                palette.accent
-                                            } else {
-                                                palette.surface
-                                            },
-                                            if active {
-                                                palette.text_on_accent
-                                            } else {
-                                                palette.text_primary
-                                            },
-                                            Modifier::empty().test_tag(tag),
-                                            move || selected_mode.set(mode),
-                                        );
-                                    }
-                                },
+                            ChoiceRow(
+                                vec![
+                                    (
+                                        AiComposeMode::Rewrite,
+                                        Segment::tagged(
+                                            AiComposeMode::Rewrite.label(),
+                                            "ai-edit-mode-rewrite",
+                                        ),
+                                    ),
+                                    (
+                                        AiComposeMode::Proofread,
+                                        Segment::tagged(
+                                            AiComposeMode::Proofread.label(),
+                                            "ai-edit-mode-proofread",
+                                        ),
+                                    ),
+                                    (
+                                        AiComposeMode::Emojify,
+                                        Segment::tagged(
+                                            AiComposeMode::Emojify.label(),
+                                            "ai-edit-mode-emojify",
+                                        ),
+                                    ),
+                                    (
+                                        AiComposeMode::Translate,
+                                        Segment::tagged(
+                                            AiComposeMode::Translate.label(),
+                                            "ai-edit-mode-translate",
+                                        ),
+                                    ),
+                                ],
+                                mode_now,
+                                palette,
+                                move |choice| selected_mode.set(choice),
                             );
 
                             if mode_now == AiComposeMode::Rewrite {
                                 let tone_now = selected_tone.get();
-                                FlowRow(
-                                    Modifier::empty().fill_max_width(),
-                                    FlowSpec::new()
-                                        .main_axis_spacing(6.0)
-                                        .cross_axis_spacing(6.0),
-                                    move || {
-                                        for (tone, tag) in [
-                                            (AiComposeTone::Neutral, "ai-edit-tone-neutral"),
-                                            (AiComposeTone::Formal, "ai-edit-tone-formal"),
-                                            (AiComposeTone::Casual, "ai-edit-tone-casual"),
-                                            (AiComposeTone::Concise, "ai-edit-tone-concise"),
-                                            (AiComposeTone::Friendly, "ai-edit-tone-friendly"),
-                                        ] {
-                                            let active = tone_now == tone;
-                                            let label = tone.label().to_owned();
-                                            PillButton(
-                                                label,
-                                                if active {
-                                                    palette.accent_soft
-                                                } else {
-                                                    palette.surface
-                                                },
-                                                palette.accent_text,
-                                                Modifier::empty().test_tag(tag),
-                                                move || selected_tone.set(tone.clone()),
-                                            );
-                                        }
-                                    },
+                                ChoiceRow(
+                                    vec![
+                                        (
+                                            AiComposeTone::Neutral,
+                                            Segment::tagged(
+                                                AiComposeTone::Neutral.label(),
+                                                "ai-edit-tone-neutral",
+                                            ),
+                                        ),
+                                        (
+                                            AiComposeTone::Formal,
+                                            Segment::tagged(
+                                                AiComposeTone::Formal.label(),
+                                                "ai-edit-tone-formal",
+                                            ),
+                                        ),
+                                        (
+                                            AiComposeTone::Casual,
+                                            Segment::tagged(
+                                                AiComposeTone::Casual.label(),
+                                                "ai-edit-tone-casual",
+                                            ),
+                                        ),
+                                        (
+                                            AiComposeTone::Concise,
+                                            Segment::tagged(
+                                                AiComposeTone::Concise.label(),
+                                                "ai-edit-tone-concise",
+                                            ),
+                                        ),
+                                        (
+                                            AiComposeTone::Friendly,
+                                            Segment::tagged(
+                                                AiComposeTone::Friendly.label(),
+                                                "ai-edit-tone-friendly",
+                                            ),
+                                        ),
+                                    ],
+                                    tone_now,
+                                    palette,
+                                    move |choice| selected_tone.set(choice),
                                 );
                             }
 

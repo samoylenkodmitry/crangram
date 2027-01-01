@@ -3,10 +3,14 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use cranpose::{
-    LaunchedEffect, MutableState, delay, liquid::LiquidMotion, prelude::*,
-    widgets::local_popup_viewport, with_current_composer,
+    LaunchedEffect, ModalBackProgress, MutableState, delay,
+    liquid::LiquidMotion,
+    prelude::*,
+    widgets::{DismissReason, local_popup_viewport},
+    with_current_composer,
 };
 use cranpose_animation::{Animatable, Easing, tween};
+use cranpose_navigation::SwipeBackArea;
 
 const LEAVES_MILLIS: u64 = 200;
 // A page that its owner keeps open comes back after this time.
@@ -42,13 +46,19 @@ impl SwipeOut {
         }
     }
 
-    pub(crate) fn has_moved(&self) -> bool {
-        self.shown.get_non_reactive() > 0.0
+    /// Carries a page that a finger has moved the rest of its way and then closes it. The answer
+    /// is false for a page that stands in its place.
+    pub(crate) fn leaves(&self) -> bool {
+        let has_moved = self.shown.get_non_reactive() > 0.0;
+        if has_moved {
+            self.is_leaving.set(true);
+        }
+        has_moved
     }
 
-    /// Carries the page the rest of its way and then closes it.
-    pub(crate) fn leave(&self) {
-        self.is_leaving.set(true);
+    /// Whether the page closes itself for `reason`.
+    pub(crate) fn answers(&self, reason: DismissReason) -> bool {
+        reason == DismissReason::BackRequested && self.leaves()
     }
 
     /// The share of the page that is still in the window. A draw that reads it follows the page.
@@ -63,6 +73,13 @@ impl SwipeOut {
             ..Default::default()
         })
     }
+}
+
+/// Lets a finger drag to the right from any place on `page` and moves `out` with it.
+#[composable]
+pub(crate) fn FollowsBackSwipe(out: SwipeOut, page: impl Fn() + 'static) {
+    ModalBackProgress(move |progress| out.follow(progress));
+    SwipeBackArea(Modifier::empty(), page);
 }
 
 /// `close` closes the page for good.

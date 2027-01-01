@@ -17,6 +17,7 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     presentation::GroupModerationViewModel,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
         InputFieldSpec, PillButton, PillButtonEnabled, SecureFieldSpec, StyledSecureField,
@@ -162,24 +163,14 @@ pub(crate) fn OwnershipTransferControl(
                     .test_tag(format!("mod-transfer-password-{uid}")),
                 palette,
             );
-            PillButton(
-                if leaving {
-                    "Leave group after transfer: Yes"
-                } else {
-                    "Leave group after transfer: No"
-                }
-                .to_owned(),
-                if leaving {
-                    palette.accent_soft
-                } else {
-                    palette.surface
-                },
-                palette.text_primary,
-                Modifier::empty()
-                    .fill_max_width()
-                    .semantics(move |cfg| cfg.selected = Some(leaving))
-                    .test_tag(format!("mod-transfer-leave-toggle-{uid}")),
-                move || leave_after.set(!leaving),
+            SwitchRow(
+                SwitchLabel::new(
+                    "Leave group after transfer",
+                    format!("mod-transfer-leave-toggle-{uid}"),
+                ),
+                leaving,
+                palette,
+                move |is_on| leave_after.set(is_on),
             );
             Row(
                 Modifier::empty().fill_max_width(),

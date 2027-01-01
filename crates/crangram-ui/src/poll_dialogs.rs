@@ -28,6 +28,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::ChatViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton,
@@ -36,25 +38,13 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ToggleState {
-    Off,
-    On,
-}
-
-impl ToggleState {
-    const fn from_flag(flag: bool) -> Self {
-        if flag { Self::On } else { Self::Off }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum LoadState {
     Idle,
     Busy,
 }
 
 const CLOSE_TIMER_PRESETS: [(&str, Option<i32>, &str); 6] = [
-    ("No limit", None, "poll-timer-none"),
+    ("None", None, "poll-timer-none"),
     ("1m", Some(60), "poll-timer-60"),
     ("5m", Some(300), "poll-timer-300"),
     ("15m", Some(900), "poll-timer-900"),
@@ -642,97 +632,82 @@ pub(crate) fn PollComposerDialog(
 #[composable]
 fn PollSettingsSection(settings: cranpose::MutableState<PollSettings>, palette: CrangramPalette) {
     let cfg = settings.get();
-    FlowRow(
-        Modifier::empty().fill_max_width(),
-        FlowSpec::new()
-            .main_axis_spacing(8.0)
-            .cross_axis_spacing(8.0),
-        move || {
-            PollToggleChip(
-                "Anonymous",
-                ToggleState::from_flag(cfg.anonymous),
-                "poll-toggle-anonymous",
-                palette,
-                Callback::new(move || {
-                    let mut next = settings.get_non_reactive();
-                    next.anonymous = !next.anonymous;
-                    settings.set(next);
-                }),
-            );
-            if !cfg.quiz {
-                PollToggleChip(
-                    "Multiple answers",
-                    ToggleState::from_flag(cfg.multiple_choice),
-                    "poll-toggle-multiple",
-                    palette,
-                    Callback::new(move || {
-                        let mut next = settings.get_non_reactive();
-                        next.multiple_choice = !next.multiple_choice;
-                        settings.set(next);
-                    }),
-                );
+    SwitchRow(
+        SwitchLabel::new("Anonymous", "poll-toggle-anonymous"),
+        cfg.anonymous,
+        palette,
+        move |is_on| {
+            let mut next = settings.get_non_reactive();
+            next.anonymous = is_on;
+            settings.set(next);
+        },
+    );
+    if !cfg.quiz {
+        SwitchRow(
+            SwitchLabel::new("Multiple answers", "poll-toggle-multiple"),
+            cfg.multiple_choice,
+            palette,
+            move |is_on| {
+                let mut next = settings.get_non_reactive();
+                next.multiple_choice = is_on;
+                settings.set(next);
+            },
+        );
+    }
+    SwitchRow(
+        SwitchLabel::new("Quiz mode", "poll-toggle-quiz"),
+        cfg.quiz,
+        palette,
+        move |is_on| {
+            let mut next = settings.get_non_reactive();
+            next.quiz = is_on;
+            if is_on {
+                next.multiple_choice = false;
+                next.open_answers = false;
             }
-            PollToggleChip(
-                "Quiz mode",
-                ToggleState::from_flag(cfg.quiz),
-                "poll-toggle-quiz",
-                palette,
-                Callback::new(move || {
-                    let mut next = settings.get_non_reactive();
-                    next.quiz = !next.quiz;
-                    if next.quiz {
-                        next.multiple_choice = false;
-                        next.open_answers = false;
-                    }
-                    settings.set(next);
-                }),
-            );
-            PollToggleChip(
-                "Shuffle options",
-                ToggleState::from_flag(cfg.shuffle_answers),
-                "poll-toggle-shuffle",
-                palette,
-                Callback::new(move || {
-                    let mut next = settings.get_non_reactive();
-                    next.shuffle_answers = !next.shuffle_answers;
-                    settings.set(next);
-                }),
-            );
-            PollToggleChip(
-                "No revoting",
-                ToggleState::from_flag(cfg.revoting_disabled),
-                "poll-toggle-no-revote",
-                palette,
-                Callback::new(move || {
-                    let mut next = settings.get_non_reactive();
-                    next.revoting_disabled = !next.revoting_disabled;
-                    settings.set(next);
-                }),
-            );
-            if !cfg.quiz {
-                PollToggleChip(
-                    "Allow suggestions",
-                    ToggleState::from_flag(cfg.open_answers),
-                    "poll-toggle-open-answers",
-                    palette,
-                    Callback::new(move || {
-                        let mut next = settings.get_non_reactive();
-                        next.open_answers = !next.open_answers;
-                        settings.set(next);
-                    }),
-                );
-            }
-            PollToggleChip(
-                "Hide results until close",
-                ToggleState::from_flag(cfg.hide_results_until_close),
-                "poll-toggle-hide-results",
-                palette,
-                Callback::new(move || {
-                    let mut next = settings.get_non_reactive();
-                    next.hide_results_until_close = !next.hide_results_until_close;
-                    settings.set(next);
-                }),
-            );
+            settings.set(next);
+        },
+    );
+    SwitchRow(
+        SwitchLabel::new("Shuffle options", "poll-toggle-shuffle"),
+        cfg.shuffle_answers,
+        palette,
+        move |is_on| {
+            let mut next = settings.get_non_reactive();
+            next.shuffle_answers = is_on;
+            settings.set(next);
+        },
+    );
+    SwitchRow(
+        SwitchLabel::new("No revoting", "poll-toggle-no-revote"),
+        cfg.revoting_disabled,
+        palette,
+        move |is_on| {
+            let mut next = settings.get_non_reactive();
+            next.revoting_disabled = is_on;
+            settings.set(next);
+        },
+    );
+    if !cfg.quiz {
+        SwitchRow(
+            SwitchLabel::new("Allow suggestions", "poll-toggle-open-answers"),
+            cfg.open_answers,
+            palette,
+            move |is_on| {
+                let mut next = settings.get_non_reactive();
+                next.open_answers = is_on;
+                settings.set(next);
+            },
+        );
+    }
+    SwitchRow(
+        SwitchLabel::new("Hide results until close", "poll-toggle-hide-results"),
+        cfg.hide_results_until_close,
+        palette,
+        move |is_on| {
+            let mut next = settings.get_non_reactive();
+            next.hide_results_until_close = is_on;
+            settings.set(next);
         },
     );
 
@@ -741,68 +716,15 @@ fn PollSettingsSection(settings: cranpose::MutableState<PollSettings>, palette: 
         Modifier::empty().padding_symmetric(4.0, 0.0),
         text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
     );
-    FlowRow(
-        Modifier::empty().fill_max_width(),
-        FlowSpec::new()
-            .main_axis_spacing(8.0)
-            .cross_axis_spacing(8.0),
-        move || {
-            for (label, period, tag) in CLOSE_TIMER_PRESETS {
-                PollToggleChip(
-                    label,
-                    ToggleState::from_flag(cfg.close_period_secs == period),
-                    tag,
-                    palette,
-                    Callback::new(move || {
-                        let mut next = settings.get_non_reactive();
-                        next.close_period_secs = period;
-                        settings.set(next);
-                    }),
-                );
-            }
-        },
-    );
-}
-
-#[composable]
-fn PollToggleChip(
-    label: &'static str,
-    state: ToggleState,
-    tag: &'static str,
-    palette: CrangramPalette,
-    on_toggle: Callback,
-) {
-    let active = state == ToggleState::On;
-    let bg = if active {
-        palette.accent_soft
-    } else {
-        palette.surface
-    };
-    let fg = if active {
-        palette.accent_text
-    } else {
-        palette.text_primary
-    };
-    Row(
-        crate::glass::panel(Modifier::empty(), 16.0, bg)
-            .clickable(move |_: Point| on_toggle.call())
-            .padding_symmetric(11.0, 7.0)
-            .test_tag(tag),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            if active {
-                VectorIcon(IconKind::Check, fg, 13.0);
-            }
-            TextWithOptions(
-                label.to_owned(),
-                Modifier::empty(),
-                text_style(12.5, FontWeight::SEMI_BOLD, fg),
-                single_line_options(),
-            );
-        },
-    );
+    let limits = CLOSE_TIMER_PRESETS
+        .into_iter()
+        .map(|(label, period, tag)| (period, Segment::tagged(label, tag)))
+        .collect();
+    ChoiceRow(limits, cfg.close_period_secs, palette, move |period| {
+        let mut next = settings.get_non_reactive();
+        next.close_period_secs = period;
+        settings.set(next);
+    });
 }
 
 #[composable]

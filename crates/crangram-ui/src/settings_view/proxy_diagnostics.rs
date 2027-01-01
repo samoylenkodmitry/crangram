@@ -23,6 +23,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::ProxyDiagnosticsViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::{ChoiceRow, SwitchLabel, SwitchRow},
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -327,62 +329,40 @@ fn ProxyRoutingCard(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            PillButton(
-                if use_proxy {
-                    "Use Proxy: ON"
-                } else {
-                    "Use Proxy: OFF"
-                }
-                .to_owned(),
-                if use_proxy {
-                    palette.accent
-                } else {
-                    palette.surface
-                },
-                if use_proxy {
-                    palette.text_on_accent
-                } else {
-                    palette.text_primary
-                },
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("proxy-use-toggle"),
-                move || {
-                    vm.get().on_set_use_proxy(if use_proxy {
-                        ProxyEnableAction::Disable
-                    } else {
+            SwitchRow(
+                SwitchLabel::new("Use proxy", "proxy-use-toggle"),
+                use_proxy,
+                palette,
+                move |is_on| {
+                    vm.get().on_set_use_proxy(if is_on {
                         ProxyEnableAction::Enable
+                    } else {
+                        ProxyEnableAction::Disable
                     });
                 },
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for (prof, tag) in [
-                        (ProxyNetworkProfile::WiFi, "proxy-net-wifi"),
-                        (ProxyNetworkProfile::Cellular, "proxy-net-cellular"),
-                        (ProxyNetworkProfile::Roaming, "proxy-net-roaming"),
-                    ] {
-                        let sel = net_profile == prof;
-                        PillButton(
-                            prof.label().to_owned(),
-                            if sel {
-                                palette.accent_soft
-                            } else {
-                                palette.surface
-                            },
-                            if sel {
-                                palette.accent_text
-                            } else {
-                                palette.text_secondary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(tag),
-                            move || vm.get().on_set_network_profile(prof),
-                        );
-                    }
-                },
+            ChoiceRow(
+                vec![
+                    (
+                        ProxyNetworkProfile::WiFi,
+                        Segment::tagged(ProxyNetworkProfile::WiFi.label(), "proxy-net-wifi"),
+                    ),
+                    (
+                        ProxyNetworkProfile::Cellular,
+                        Segment::tagged(
+                            ProxyNetworkProfile::Cellular.label(),
+                            "proxy-net-cellular",
+                        ),
+                    ),
+                    (
+                        ProxyNetworkProfile::Roaming,
+                        Segment::tagged(ProxyNetworkProfile::Roaming.label(), "proxy-net-roaming"),
+                    ),
+                ],
+                net_profile,
+                palette,
+                move |choice| vm.get().on_set_network_profile(choice),
             );
 
             if proxies.is_empty() {
@@ -516,32 +496,20 @@ fn AddProxySection(
                 Modifier::empty(),
                 text_style(13.0, FontWeight::BOLD, palette.text_primary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for (choice, label, tag) in [
-                        (
-                            ProxyProtocolChoice::MtProto,
-                            "MTProto",
-                            "proxy-proto-mtproto",
-                        ),
-                        (ProxyProtocolChoice::Socks5, "SOCKS5", "proxy-proto-socks5"),
-                    ] {
-                        let sel = proto == choice;
-                        PillButton(
-                            label.to_owned(),
-                            if sel { palette.accent } else { palette.surface },
-                            if sel {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(tag),
-                            move || fields.protocol.set(choice),
-                        );
-                    }
-                },
+            ChoiceRow(
+                vec![
+                    (
+                        ProxyProtocolChoice::MtProto,
+                        Segment::tagged("MTProto", "proxy-proto-mtproto"),
+                    ),
+                    (
+                        ProxyProtocolChoice::Socks5,
+                        Segment::tagged("SOCKS5", "proxy-proto-socks5"),
+                    ),
+                ],
+                proto,
+                palette,
+                move |choice| fields.protocol.set(choice),
             );
             Row(
                 Modifier::empty().fill_max_width(),

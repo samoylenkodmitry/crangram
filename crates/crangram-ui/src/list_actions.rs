@@ -3,9 +3,9 @@ use std::rc::Rc;
 
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, Modifier, Point, PointerButton,
-        PointerEventKind, Row, RowSpec, ScrollState, Text, TextWithOptions, VerticalAlignment,
-        composable, remember,
+        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, GraphicsLayer, Modifier, Point,
+        PointerButton, PointerEventKind, RenderEffect, Row, RowSpec, ScrollState, Text,
+        TextWithOptions, VerticalAlignment, composable, local_density, remember,
     },
     text::FontWeight,
     widgets::{DialogSpec, DialogWithFadingScrim},
@@ -16,6 +16,7 @@ use crate::{
     icons::{IconKind, VectorIcon},
     motion::{colour_shift, rememberTouch},
     quiet_tap::QuietTap as _,
+    swipe_out::{FollowsBackSwipe, rememberSwipeOut},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, GlassHairline, glass_modal_modifier, single_line_options},
 };
@@ -87,25 +88,46 @@ pub(crate) fn QuickMenu(
     });
 }
 
+const BACKDROP_BLUR: f32 = 10.0;
+
 /// Full bleed blur behind the menu. Only the panel avoids the keyboard and system bars.
 #[composable]
 pub(crate) fn ActionDialog(on_dismiss: Callback, content: impl Fn(Modifier) + Clone + 'static) {
     let insets = cranpose::prelude::window_insets();
     let safe = insets.safe_area;
+    let back = on_dismiss.clone();
+    let out = rememberSwipeOut(move || back.call());
+    let (leaving, dimmed) = (out.clone(), out.clone());
     let dismiss = on_dismiss.clone();
     let shown = animate_float_as_state_with_initial(0.0, 1.0, colour_shift(), "row actions");
     DialogWithFadingScrim(
         DialogSpec::default().with_window_insets(false),
         Color::from_rgba_u8(0, 10, 28, 110),
-        move || shown.get(),
-        move |_| dismiss.call(),
+        move || shown.get() * dimmed.left(),
+        move |reason| {
+            if !leaving.answers(reason) {
+                dismiss.call();
+            }
+        },
         move || {
             let outside = on_dismiss.clone();
             let content = content.clone();
-            Box(
-                action_backdrop(),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
+            let carried = out.clone();
+            let density = local_density().current();
+            FollowsBackSwipe(out.clone(), move || {
+                let (outside, content) = (outside.clone(), content.clone());
+                let (carried, leaving) = (carried.clone(), carried.clone());
+                let blur = density.to_px(BACKDROP_BLUR);
+                // The page beneath gets sharp while a finger carries the dialog away.
+                let backdrop = Modifier::empty().fill_max_size().graphics_layer(move || {
+                    let radius = blur * leaving.left();
+                    GraphicsLayer {
+                        backdrop_effect: (radius > 0.0).then(|| RenderEffect::blur(radius)),
+                        clip: true,
+                        ..Default::default()
+                    }
+                });
+                Box(backdrop, BoxSpec::new(), move || {
                     let close = outside.clone();
                     Box(
                         Modifier::empty()
@@ -114,20 +136,29 @@ pub(crate) fn ActionDialog(on_dismiss: Callback, content: impl Fn(Modifier) + Cl
                         BoxSpec::new(),
                         || {},
                     );
-                    content(Modifier::empty().padding_each(
-                        safe.left,
-                        safe.top,
-                        safe.right,
-                        safe.bottom.max(insets.ime.bottom),
-                    ));
-                },
-            );
+                    let content = content.clone();
+                    Box(
+                        carried.carried(Modifier::empty().fill_max_size()),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            content(Modifier::empty().padding_each(
+                                safe.left,
+                                safe.top,
+                                safe.right,
+                                safe.bottom.max(insets.ime.bottom),
+                            ));
+                        },
+                    );
+                });
+            });
         },
     );
 }
 
 pub(crate) fn action_backdrop() -> Modifier {
-    Modifier::empty().fill_max_size().backdrop_blur(10.0.into())
+    Modifier::empty()
+        .fill_max_size()
+        .backdrop_blur(BACKDROP_BLUR.into())
 }
 
 #[composable]

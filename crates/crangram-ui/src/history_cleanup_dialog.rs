@@ -23,6 +23,7 @@ use crate::{
     list_actions::ActionDialog,
     quiet_tap::QuietTap as _,
     schedule_picker::DayPicker,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, PillButtonEnabled, glass_modal_modifier, single_line_options},
 };
@@ -323,23 +324,11 @@ pub(crate) fn HistoryCleanupDialog(
                         } else {
                             "Also delete for everyone".into()
                         };
-                        crate::widgets::CheckPill(
-                            revoke_label,
+                        SwitchRow(
+                            SwitchLabel::new(revoke_label, "history-delete-revoke-toggle"),
                             revoke,
-                            if revoke {
-                                palette.danger_soft
-                            } else {
-                                palette.surface
-                            },
-                            if revoke {
-                                palette.danger_red
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty()
-                                .fill_max_width()
-                                .test_tag("history-delete-revoke-toggle"),
-                            move || revoke_everyone.set(!revoke_everyone.get_non_reactive()),
+                            palette,
+                            move |is_on| revoke_everyone.set(is_on),
                         );
                     }
 

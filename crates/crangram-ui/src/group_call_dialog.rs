@@ -28,6 +28,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::GroupCallViewModel,
     quiet_tap::QuietTap as _,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
@@ -261,66 +263,33 @@ fn CreateRoomBody(
                     .test_tag("group-call-create-title"),
                 palette,
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    for choice in [GroupCallKind::VoiceChat, GroupCallKind::LiveStream] {
-                        let active = choice == kind;
-                        PillButton(
-                            choice.label().to_owned(),
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.surface_elevated
-                            },
-                            if active {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(match choice {
-                                GroupCallKind::VoiceChat => "group-call-mode-voice",
-                                GroupCallKind::LiveStream => "group-call-mode-live",
-                                GroupCallKind::Conference => "group-call-mode-conference",
-                            }),
-                            move || selected_kind.set(choice),
-                        );
-                    }
-                },
+            ChoiceRow(
+                vec![
+                    (
+                        GroupCallKind::VoiceChat,
+                        Segment::tagged(GroupCallKind::VoiceChat.label(), "group-call-mode-voice"),
+                    ),
+                    (
+                        GroupCallKind::LiveStream,
+                        Segment::tagged(GroupCallKind::LiveStream.label(), "group-call-mode-live"),
+                    ),
+                ],
+                kind,
+                palette,
+                move |choice| selected_kind.set(choice),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    let presets = [
-                        ("Now", None, "group-call-sched-now"),
-                        ("In 1h", Some(3_600), "group-call-sched-1h"),
-                        ("In 24h", Some(86_400), "group-call-sched-24h"),
-                    ];
-                    for (label, offset, tag) in presets {
-                        let active = sched == offset;
-                        PillButton(
-                            label.to_owned(),
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.surface_elevated
-                            },
-                            if active {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(tag),
-                            move || schedule_offset_secs.set(offset),
-                        );
-                    }
-                },
+            ChoiceRow(
+                vec![
+                    (None, Segment::tagged("Now", "group-call-sched-now")),
+                    (Some(3_600), Segment::tagged("In 1h", "group-call-sched-1h")),
+                    (
+                        Some(86_400),
+                        Segment::tagged("In 24h", "group-call-sched-24h"),
+                    ),
+                ],
+                sched,
+                palette,
+                move |offset| schedule_offset_secs.set(offset),
             );
             PillButtonEnabled(
                 if loading {

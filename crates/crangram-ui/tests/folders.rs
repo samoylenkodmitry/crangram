@@ -8,12 +8,16 @@ mod choice;
 #[path = "support/scroll.rs"]
 mod scroll;
 mod support;
+#[path = "support/switch.rs"]
+mod switch;
 use std::{cell::RefCell, rc::Rc};
 
 use choice::{Check, assert_checkbox};
 use crangram_client::{ChatId, ClientCommand, FolderRule, FolderTab};
+use cranpose::ToggleableState;
 use scroll::scroll_to;
 use support::{CHAT, conversation, render};
+use switch::assert_switch;
 
 #[test]
 fn settings_chat_folders_create_reorder_and_delete_flow() {
@@ -121,24 +125,14 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
     robot.wait_for_motion();
     assert!(robot.find_by_text("😁").click());
     robot.wait_for_motion();
-    assert_checkbox(
+    assert_switch(
         &mut robot,
         "folder-flag-exclude-muted",
-        Check {
-            checked: false,
-            enabled: true,
-        },
+        ToggleableState::Off,
     );
     assert!(robot.find_by_tag("folder-flag-exclude-muted").click());
     robot.wait_for_motion();
-    assert_checkbox(
-        &mut robot,
-        "folder-flag-exclude-muted",
-        Check {
-            checked: true,
-            enabled: true,
-        },
-    );
+    assert_switch(&mut robot, "folder-flag-exclude-muted", ToggleableState::On);
     assert!(robot.find_by_tag("folder-bucket-pinned").click());
     robot.wait_for_motion();
     assert!(

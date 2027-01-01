@@ -2,9 +2,8 @@
 use crangram_client::{GiftAction, GiftShop, ResaleDraft, ResalePage, ResaleReview};
 use cranpose::prelude::{Modifier, composable, rememberMutableStateOf};
 
-use super::{
-    CheckPill, CrangramPalette, Detail, Editor, Note, PillButton, PillButtonEnabled, Profile,
-};
+use super::{CrangramPalette, Detail, Editor, Note, PillButton, PillButtonEnabled, Profile};
+use crate::switch_row::{SwitchLabel, SwitchRow};
 
 #[composable]
 pub(super) fn Offers(
@@ -20,13 +19,11 @@ pub(super) fn Offers(
     if let Some(item) = page.items.iter().find(|item| Some(item.id) == choice.get()) {
         Detail(format!("{} · {} Stars", item.name, item.stars), palette);
         let valid = Note(shop, editor, palette);
-        CheckPill(
-            "Add my signature".into(),
+        SwitchRow(
+            SwitchLabel::new("Add my signature", "resale-sign"),
             signed.get(),
-            palette.surface_elevated,
-            palette.text_primary,
-            Modifier::empty().test_tag("resale-sign"),
-            move || signed.set(!signed.get()),
+            palette,
+            move |is_on| signed.set(is_on),
         );
         let gift = item.id;
         PillButtonEnabled(

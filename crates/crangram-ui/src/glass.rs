@@ -3,13 +3,12 @@
 use std::{rc::Rc, time::Duration};
 
 use cranpose::{
-    LaunchedEffect, ModalBackProgress, delay,
+    LaunchedEffect, delay,
     liquid::LiquidShape,
     prelude::*,
     widgets::{DialogSpec, DialogWithFadingScrim, DismissReason},
 };
 use cranpose_animation::animate_float_as_state_with_initial;
-use cranpose_navigation::SwipeBackArea;
 
 use crate::{
     bubble_look::BubbleLook,
@@ -18,7 +17,7 @@ use crate::{
     drop_seed::DropSeed,
     live_glass::{Ground, current_ground, is_clear, material, provide_ground},
     motion::{Entrance, colour_shift, entering},
-    swipe_out::rememberSwipeOut,
+    swipe_out::{FollowsBackSwipe, rememberSwipeOut},
     theme::CrangramPalette,
     tide::MovesWater,
 };
@@ -333,9 +332,7 @@ pub(crate) fn GlassDialog<C>(
         Color::from_rgba_u8(0, 10, 28, 150),
         move || scrim.get() * dimmed.left(),
         move |reason| {
-            if reason == DismissReason::BackRequested && leaving.has_moved() {
-                leaving.leave();
-            } else {
+            if !leaving.answers(reason) {
                 on_dismiss(reason);
             }
         },
@@ -358,15 +355,11 @@ pub(crate) fn GlassDialog<C>(
                     },
                 );
             };
-            let follows_swipe = spec.dismiss_on_back;
-            if follows_swipe {
-                let followed = out.clone();
-                ModalBackProgress(move |progress| followed.follow(progress));
-            }
+            let followed = out.clone();
             let swiped = move || {
                 let surface = surface.clone();
-                if follows_swipe {
-                    SwipeBackArea(Modifier::empty(), surface);
+                if spec.dismiss_on_back {
+                    FollowsBackSwipe(followed.clone(), surface);
                 } else {
                     surface();
                 }

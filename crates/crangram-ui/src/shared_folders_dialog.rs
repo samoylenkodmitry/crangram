@@ -19,6 +19,8 @@ use cranpose_coroflow::Handle;
 use crate::{
     list_actions::ActionDialog,
     presentation::DialogListViewModel,
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, GlassHairline, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -121,42 +123,29 @@ pub(crate) fn SharedFoldersDialog(
                     },
                 );
 
-                Row(
-                    Modifier::empty().fill_max_width(),
-                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                    move || {
-                        for (kind, label, tag) in [
-                            (SharedFolderTab::Join, "Join Link", "shared-tab-join"),
-                            (SharedFolderTab::Share, "Share Links", "shared-tab-share"),
-                            (
-                                SharedFolderTab::Manage,
-                                "Updates & Leave",
-                                "shared-tab-manage",
-                            ),
-                        ] {
-                            let selected = active_tab == kind;
-                            PillButton(
-                                label.into(),
-                                if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_secondary
-                                },
-                                Modifier::empty().test_tag(tag),
-                                move || {
-                                    tab.set(kind);
-                                    if kind == SharedFolderTab::Share
-                                        && let Some(fid) = selected_filter.get()
-                                    {
-                                        vm.get().on_load_folder_invites(fid);
-                                    }
-                                },
-                            );
+                ChoiceRow(
+                    vec![
+                        (
+                            SharedFolderTab::Join,
+                            Segment::tagged("Join", "shared-tab-join"),
+                        ),
+                        (
+                            SharedFolderTab::Share,
+                            Segment::tagged("Share", "shared-tab-share"),
+                        ),
+                        (
+                            SharedFolderTab::Manage,
+                            Segment::tagged("Manage", "shared-tab-manage"),
+                        ),
+                    ],
+                    active_tab,
+                    palette,
+                    move |kind| {
+                        tab.set(kind);
+                        if kind == SharedFolderTab::Share
+                            && let Some(fid) = selected_filter.get()
+                        {
+                            vm.get().on_load_folder_invites(fid);
                         }
                     },
                 );

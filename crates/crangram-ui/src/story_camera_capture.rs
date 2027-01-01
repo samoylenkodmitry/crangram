@@ -25,6 +25,8 @@ use cranpose_services::{
 
 use crate::{
     call_view::{PreviewMirror, crop_src_rect, downscale_camera_frame},
+    switch_row::ChoiceRow,
+    tab_lens::Segment,
     theme::{CrangramPalette, text_style},
     widgets::{PillButton, PillButtonEnabled},
 };
@@ -97,45 +99,24 @@ pub(crate) fn StoryCaptureModeStrip(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for (item_mode, label, tag) in [
-                        (
-                            StoryCaptureMode::FileCard,
-                            "Card / File",
-                            "story-mode-file-btn",
-                        ),
-                        (
-                            StoryCaptureMode::LiveCamera,
-                            "Live Camera",
-                            "story-mode-camera-btn",
-                        ),
-                        (
-                            StoryCaptureMode::DualCamera,
-                            "Dual Camera",
-                            "story-mode-dual-camera-btn",
-                        ),
-                    ] {
-                        let active = current == item_mode;
-                        PillButton(
-                            label.to_owned(),
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.surface
-                            },
-                            if active {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            Modifier::empty().weight(1.0).test_tag(tag),
-                            move || mode.set(item_mode),
-                        );
-                    }
-                },
+            ChoiceRow(
+                vec![
+                    (
+                        StoryCaptureMode::FileCard,
+                        Segment::tagged("Card / File", "story-mode-file-btn"),
+                    ),
+                    (
+                        StoryCaptureMode::LiveCamera,
+                        Segment::tagged("Live Camera", "story-mode-camera-btn"),
+                    ),
+                    (
+                        StoryCaptureMode::DualCamera,
+                        Segment::tagged("Dual Camera", "story-mode-dual-camera-btn"),
+                    ),
+                ],
+                current,
+                palette,
+                move |choice| mode.set(choice),
             );
 
             if current != StoryCaptureMode::FileCard {

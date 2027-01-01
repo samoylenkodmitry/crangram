@@ -24,9 +24,10 @@ use crate::{
     payment_receipt::InvoiceDialog,
     presentation::ExtendedProfileViewModel,
     profile_gifts::GiftImage,
+    switch_row::{SwitchLabel, SwitchRow},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, CheckPill, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
+        Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
         glass_modal_modifier,
     },
 };
@@ -501,28 +502,24 @@ fn Note(shop: &GiftShop, editor: Editor, palette: CrangramPalette) -> bool {
 #[composable]
 fn Message(shop: &GiftShop, editor: Editor, palette: CrangramPalette) -> bool {
     let valid = Note(shop, editor, palette);
-    CheckPill(
-        "Hide my name on the profile".into(),
+    SwitchRow(
+        SwitchLabel::new("Hide my name on the profile", "gift-private")
+            .note("The recipient can still see your name."),
         editor.hidden.get(),
-        palette.surface_elevated,
-        palette.text_primary,
-        Modifier::empty().test_tag("gift-private"),
-        move || editor.hidden.set(!editor.hidden.get()),
+        palette,
+        move |is_on| editor.hidden.set(is_on),
     );
-    Detail("The recipient can still see your name.".into(), palette);
     valid
 }
 
 #[composable]
 fn Extras(design: &GiftDesign, editor: Editor, palette: CrangramPalette) {
     if let Some(price) = design.upgrade {
-        CheckPill(
-            format!("Prepay upgrade · {price} Stars"),
+        SwitchRow(
+            SwitchLabel::new(format!("Prepay upgrade · {price} Stars"), "gift-upgrade"),
             editor.upgrade.get(),
-            palette.surface_elevated,
-            palette.text_primary,
-            Modifier::empty().test_tag("gift-upgrade"),
-            move || editor.upgrade.set(!editor.upgrade.get()),
+            palette,
+            move |is_on| editor.upgrade.set(is_on),
         );
     }
 }
