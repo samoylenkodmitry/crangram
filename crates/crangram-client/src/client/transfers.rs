@@ -322,11 +322,7 @@ pub(crate) fn handle_send_attachment_with_reply(
     reply: UploadReplyOptions,
 ) {
     let as_media = reply.kind == crate::AttachmentKind::Media;
-    let is_image = as_media
-        && matches!(
-            mime_type.as_str(),
-            "image/jpeg" | "image/png" | "image/webp"
-        );
+    let is_image = reply.kind.sends_photo(&mime_type);
     let is_gif = as_media && mime_type == "image/gif";
     let is_video = as_media && mime_type.starts_with("video/");
     let is_audio = as_media && mime_type.starts_with("audio/");
@@ -350,17 +346,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         MessageAttachment::local_video(file_name.clone(), mime_type.clone(), bytes.len() as i64)
             .into()
     } else if is_audio {
-        let track = crate::track_metadata::TrackMetadata::new(None, &file_name, &mime_type);
-        MessageAttachment::Audio {
-            title: track.title,
-            performer: track.performer,
-            mime_type: track.mime_type,
-            duration_secs: 0,
-            size_bytes: bytes.len() as i64,
-            downloaded: true,
-            downloading: false,
-        }
-        .into()
+        local_track(&file_name, &mime_type, bytes.len() as i64, FileState::Here).into()
     } else {
         MessageAttachment::Document {
             file_name: file_name.clone(),
@@ -381,6 +367,12 @@ pub(crate) fn handle_send_attachment_with_reply(
             &bytes,
             &reply,
         );
+        if (is_image || is_audio)
+            && !chat.is_secret()
+            && let Some(pending) = c.pending_random_ids.get_mut(&random_id)
+        {
+            pending.remember_source(&file_name, &mime_type, bytes.len() as i64);
+        }
     }
 
     let payload = match chat {
@@ -435,13 +427,26 @@ pub(crate) fn handle_send_attachment_with_reply(
     }
 }
 
-fn is_compressed_photo_mime(kind: crate::AttachmentKind, mime_type: &str) -> bool {
-    kind == crate::AttachmentKind::Media
-        && matches!(mime_type, "image/jpeg" | "image/png" | "image/webp")
+pub(super) fn local_track(
+    file_name: &str,
+    mime_type: &str,
+    size: i64,
+    state: FileState,
+) -> MessageAttachment {
+    let track = crate::track_metadata::TrackMetadata::new(None, file_name, mime_type);
+    MessageAttachment::Audio {
+        title: track.title,
+        performer: track.performer,
+        mime_type: track.mime_type,
+        duration_secs: 0,
+        size_bytes: size,
+        downloaded: state == FileState::Here,
+        downloading: state == FileState::Loading,
+    }
 }
 
 fn supports_replacement_spoiler(kind: crate::AttachmentKind, mime_type: &str) -> bool {
-    is_compressed_photo_mime(kind, mime_type)
+    kind.sends_photo(mime_type)
         || (kind == crate::AttachmentKind::Media
             && (mime_type.starts_with("video/") || mime_type == "image/gif"))
 }
@@ -1650,14 +1655,7 @@ fn send_uploaded_cloud_media(
             ttl_seconds,
         } => (
             chat,
-            enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
-                spoiler: false,
-                live_photo: false,
-                file: input_file,
-                stickers: None,
-                ttl_seconds,
-                video: None,
-            })),
+            uploaded_photo(input_file, ttl_seconds),
             caption,
             random_id,
             reply_to,
@@ -1890,6 +1888,20 @@ pub(super) fn upload_request(
     })
 }
 
+pub(super) fn uploaded_photo(
+    input_file: enums::InputFile,
+    ttl_seconds: Option<i32>,
+) -> enums::InputMedia {
+    enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
+        spoiler: false,
+        live_photo: false,
+        file: input_file,
+        stickers: None,
+        ttl_seconds,
+        video: None,
+    }))
+}
+
 pub(super) fn plain_document_media(
     input_file: enums::InputFile,
     kind: crate::AttachmentKind,
@@ -1989,7 +2001,7 @@ fn send_replace_message_media(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     };
-    let media = if is_compressed_photo_mime(kind, &mime_type) {
+    let media = if kind.sends_photo(&mime_type) {
         enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
             spoiler: validated_spoiler,
             live_photo: false,
