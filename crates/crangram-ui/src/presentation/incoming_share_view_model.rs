@@ -7,7 +7,9 @@ use crangram_client::{
     client::{DispatchFeedback, DraftTarget},
 };
 
-use crate::data::{IncomingFile, SharedItem, TelegramRepository};
+use crate::data::{IncomingAccess, IncomingFile, SharedItem, TelegramRepository};
+
+const INTERRUPTED: &str = "Sharing was interrupted. Review the remaining items and try again.";
 
 #[derive(Clone, PartialEq, Eq)]
 enum RecipientScope {
@@ -300,6 +302,31 @@ impl IncomingShareViewModel {
         self.review.set(review);
     }
 
+    pub(crate) fn on_leave_session(&self, owner: Option<AccountKey>) {
+        if let Some(job) = self.transfer.take() {
+            job.cancel();
+        }
+        let mut review = self.review.value();
+        let account = self.telegram.accounts().value().active_account;
+        if matches!(
+            self.telegram.auth().value().auth,
+            crangram_client::AuthStage::Authorized
+        ) && (account == owner || (owner.is_none() && review.destination.is_none()))
+        {
+            if review.sending {
+                review.sending = false;
+                review.error = Some(INTERRUPTED);
+                self.review.set(review);
+            }
+            return;
+        }
+        if review.destination.is_some() {
+            self.telegram
+                .dispatch(ClientCommand::ReviewShareForum(None));
+        }
+        self.review.set(ShareReview::default());
+    }
+
     pub(crate) fn on_confirm(&self) {
         let mut review = self.review.value();
         if !review.can_edit() {
@@ -310,12 +337,13 @@ impl IncomingShareViewModel {
         self.review.set(review);
         let state = self.review.clone();
         let telegram = self.telegram.clone();
+        let access = IncomingAccess::capture(&telegram);
         let job = self.scope.launch(async move {
             while let Some(target) = state.value().destination {
                 let Some(item) = state.value().items.pop_front() else {
                     return;
                 };
-                let prepared = match validate(&telegram, &target) {
+                let prepared = match validate(&telegram, &target, access) {
                     Ok(()) => prepare(target.target(), item).await,
                     Err(reason) => Err(reason),
                 };
@@ -323,7 +351,9 @@ impl IncomingShareViewModel {
                 if !current.sending || current.destination.as_ref() != Some(&target) {
                     return;
                 }
-                if let Err(reason) = prepared.and_then(|cmd| deliver(&telegram, &target, cmd)) {
+                if let Err(reason) =
+                    prepared.and_then(|cmd| deliver(&telegram, &target, access, cmd))
+                {
                     current.error = Some(reason);
                     current.sending = false;
                     state.set(current);
@@ -393,7 +423,14 @@ async fn prepare(target: DraftTarget, item: SharedItem) -> Result<ClientCommand,
     })
 }
 
-fn validate(telegram: &TelegramRepository, destination: &Destination) -> Result<(), &'static str> {
+fn validate(
+    telegram: &TelegramRepository,
+    destination: &Destination,
+    access: IncomingAccess,
+) -> Result<(), &'static str> {
+    if !access.current(telegram) {
+        return Err(INTERRUPTED);
+    }
     let owner = telegram.accounts().value().active_account;
     let saved = saved_chat(owner, telegram.profile().value().as_ref()) == Some(destination.chat);
     if owner != destination.owner || saved != destination.saved {
@@ -426,9 +463,10 @@ fn validate(telegram: &TelegramRepository, destination: &Destination) -> Result<
 fn deliver(
     telegram: &TelegramRepository,
     destination: &Destination,
+    access: IncomingAccess,
     command: ClientCommand,
 ) -> Result<(), &'static str> {
-    validate(telegram, destination)?;
+    validate(telegram, destination, access)?;
     match telegram.dispatch_with_feedback(command) {
         DispatchFeedback::Handled => Ok(()),
         DispatchFeedback::KeepDraft => {

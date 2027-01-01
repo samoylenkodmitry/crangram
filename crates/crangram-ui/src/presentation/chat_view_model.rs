@@ -1335,16 +1335,10 @@ impl ChatViewModel {
     ) -> impl Fn(Result<crate::data::IncomingFile, &'static str>) -> bool + use<> {
         let (target, options) = self.picked_attachment(chat, AttachmentKind::Media);
         let telegram = self.telegram.clone();
-        let owner = telegram.accounts().value().active_account;
-        let visit = telegram.app_lock().map(|gate| gate.visits().value().0);
+        let access = crate::data::IncomingAccess::capture(&telegram);
         let ephemeral = self.ephemeral_mode.clone();
         move |result| {
-            if telegram.accounts().value().active_account != owner
-                || telegram.app_lock().is_some_and(|gate| {
-                    let (current, foreground) = gate.visits().value();
-                    !foreground || visit != Some(current) || !gate.state().value().admits_content()
-                })
-            {
+            if !access.current(&telegram) {
                 return false;
             }
             let ready = match &target {

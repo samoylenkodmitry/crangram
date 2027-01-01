@@ -6,7 +6,7 @@ mod folder_tags;
 mod glass_style;
 mod glass_tuning;
 mod incoming_file;
-pub(crate) use incoming_file::{IncomingFile, SharedItem, mime_from_file_name};
+pub(crate) use incoming_file::{IncomingAccess, IncomingFile, SharedItem, mime_from_file_name};
 mod notification_clips;
 mod saved_text;
 mod telegram_repository;

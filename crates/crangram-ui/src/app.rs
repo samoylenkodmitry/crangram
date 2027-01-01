@@ -358,6 +358,15 @@ fn AuthorizedShell(
     let incoming = viewModel((), move |scope| {
         IncomingShareViewModel::new(scope, services.get().telegram.clone())
     });
+    let share_owner = services
+        .get()
+        .telegram
+        .accounts()
+        .collectAsStateWithLifecycle()
+        .read(|state| state.active_account);
+    cranpose::DisposableEffect(share_owner, move |scope| {
+        scope.on_dispose(move || incoming.get().on_leave_session(share_owner))
+    });
     let shell_size = rememberMutableStateOf(|| Size {
         width: 0.0,
         height: 0.0,
