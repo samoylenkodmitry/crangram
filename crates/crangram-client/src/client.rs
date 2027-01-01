@@ -2721,7 +2721,7 @@ impl TelegramClient {
                     parsed,
                     messaging::TextReply::Direct {
                         topic_id,
-                        parent: None,
+                        alert: None,
                     },
                     crate::SendDeliveryMode::Normal,
                     crate::LinkPreview::Automatic,
@@ -3926,7 +3926,7 @@ impl TelegramClient {
                     },
                     messaging::TextReply::Direct {
                         topic_id: None,
-                        parent: None,
+                        alert: None,
                     },
                     crate::SendDeliveryMode::Normal,
                     crate::LinkPreview::Automatic,

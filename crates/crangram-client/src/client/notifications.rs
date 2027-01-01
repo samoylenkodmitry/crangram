@@ -555,13 +555,6 @@ pub(super) fn handle_action(
         return;
     }
     let tracked = c.posted_alerts.contains(link);
-    let await_receipt = matches!(
-        (link.target, &action),
-        (
-            Target::Message { .. },
-            NotificationQuickAction::Mute(_) | NotificationQuickAction::MarkRead
-        )
-    );
     let handled = match link.target {
         Target::Call(_) | Target::Story { .. } => return,
         Target::Secret(secret_id) => {
@@ -589,13 +582,14 @@ pub(super) fn handle_action(
             if matches!(action, NotificationQuickAction::InlineReply(_)) && !dialog.can_post {
                 return;
             }
-            apply_cloud_action(c, chat, id, scope, link, action)
+            apply_cloud_action(c, chat, scope, link, action);
+            return;
         }
     };
     // A read can already have removed this alert along with older ones. After a
     // cold launch the platform still knows the ID even when the client does not.
-    // The receipt handler owns dismissal for cloud reads and mutes.
-    if handled && !await_receipt && (!tracked || c.posted_alerts.contains(link)) {
+    // Cloud actions use their receipt handlers instead.
+    if handled && (!tracked || c.posted_alerts.contains(link)) {
         c.posted_alerts.dismiss(link);
     }
 }
@@ -633,7 +627,6 @@ fn apply_secret_action(
 fn apply_cloud_action(
     c: &mut TelegramClient,
     chat: ChatId,
-    msg_id: i32,
     scope: MessageScope,
     link: NotificationLink,
     action: NotificationQuickAction,
@@ -649,7 +642,7 @@ fn apply_cloud_action(
                 MessageScope::Reply(root) => Some(root),
                 _ => topic,
             };
-            apply_cloud_inline_reply(c, chat, msg_id, root, &text)
+            apply_cloud_inline_reply(c, chat, link, root, text)
         }
     }
 }
@@ -670,20 +663,30 @@ fn apply_cloud_mute_action(
 fn apply_cloud_inline_reply(
     c: &mut TelegramClient,
     chat: ChatId,
-    msg_id: i32,
+    link: NotificationLink,
     topic: Option<i32>,
-    text: &str,
+    text: String,
 ) -> bool {
+    if c.pending_random_ids
+        .values()
+        .any(|pending| pending.alert() == Some(link))
+    {
+        c.status_banner = Some(
+            "A reply to this notification is still pending. Check the chat before retrying.".into(),
+        );
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return false;
+    }
     messaging::handle_send_text(
         c,
         chat,
         crate::RichText {
-            text: text.to_owned(),
+            text,
             entities: Vec::new(),
         },
         messaging::TextReply::Direct {
             topic_id: topic,
-            parent: Some(i64::from(msg_id)),
+            alert: Some(link),
         },
         SendDeliveryMode::Normal,
         LinkPreview::Automatic,

@@ -10,12 +10,21 @@ use super::{
     SessionRecord, SliceReader, account_blob_key, blob_store, read_entities, remove_and_flush,
     write_and_flush, write_entities, write_opt_i64, write_string,
 };
-use crate::{LinkPreview, PreviewLayout, PreviewSize, RichText, client::DraftTarget};
+use crate::{
+    LinkPreview, NotificationLink, PreviewLayout, PreviewSize, RichText,
+    client::DraftTarget,
+    notification_link::{MessageScope, Target},
+};
 
 // Old records start the preview with 0, 1 or 2. The prefix ensures that
 // truncation never silently turns a selected quote into a plain reply.
 const QUOTED: u8 = 3;
 const CROSS_CHAT: u8 = 4;
+// The account, conversation, root and parent already live in the record key
+// and header. Only the native reply origin needs its own discriminator.
+const ALERT_CHAT: u8 = 5;
+const ALERT_TOPIC: u8 = 6;
+const ALERT_THREAD: u8 = 7;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExternalPost {
@@ -156,6 +165,7 @@ fn read_preview(input: &mut SliceReader<'_>, tag: u8) -> Result<LinkPreview, Cli
 }
 
 pub(crate) struct Options {
+    pub(crate) notification: Option<NotificationLink>,
     pub(crate) silent: bool,
     pub(crate) effect: Option<i64>,
     pub(crate) send_as: Option<ChatId>,
@@ -243,7 +253,24 @@ pub(crate) fn save(
     }
     write_string(&mut bytes, &message.text);
     write_entities(&mut bytes, &message.entities);
-    if let Some(quote) = options.quote {
+    if let Some(link) = options.notification {
+        let Target::Message { chat, id, scope } = link.target else {
+            return Err(ClientError::InvalidState("invalid notification reply"));
+        };
+        if link.account_key() != account
+            || chat != target.chat
+            || message.reply_to_id != Some(i64::from(id))
+            || options.quote.is_some()
+        {
+            return Err(ClientError::InvalidState("mismatched notification reply"));
+        }
+        bytes.push(match scope {
+            MessageScope::Chat if target.topic_id.is_none() => ALERT_CHAT,
+            MessageScope::Topic(root) if Some(root) == target.topic_id => ALERT_TOPIC,
+            MessageScope::Reply(root) if Some(root) == target.topic_id && root < id => ALERT_THREAD,
+            _ => return Err(ClientError::InvalidState("invalid notification thread")),
+        });
+    } else if let Some(quote) = options.quote {
         quote.write(&mut bytes, message.reply_to_id)?;
     }
     write_preview(&mut bytes, &options.preview);
@@ -253,7 +280,12 @@ pub(crate) fn save(
     write_and_flush(&key(account, message.id), &bytes)
 }
 
-fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, ClientError> {
+fn decode(
+    account: AccountKey,
+    random_id: i64,
+    is_document: bool,
+    bytes: &[u8],
+) -> Result<Entry, ClientError> {
     let invalid = || ClientError::InvalidState("invalid outbox record");
     if bytes.len() > MAX_STORED_BYTES {
         return Err(invalid());
@@ -304,6 +336,24 @@ fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, Clie
     } else {
         None
     };
+    let notification = if quote.is_none() && matches!(tag, ALERT_CHAT | ALERT_TOPIC | ALERT_THREAD)
+    {
+        let id = i32::try_from(parent.ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let scope = match (tag, topic_id) {
+            (ALERT_CHAT, None) => MessageScope::Chat,
+            (ALERT_TOPIC, Some(root)) => MessageScope::Topic(root),
+            (ALERT_THREAD, Some(root)) if root < id => MessageScope::Reply(root),
+            _ => return Err(invalid()),
+        };
+        tag = input.u8()?;
+        Some(NotificationLink {
+            owner: account.user_id,
+            environment: account.env,
+            target: Target::Message { chat, id, scope },
+        })
+    } else {
+        None
+    };
     let preview = read_preview(&mut input, tag)?.checked(&text, &entities);
     if input.remaining() != 0 {
         return Err(invalid());
@@ -315,6 +365,7 @@ fn decode(random_id: i64, is_document: bool, bytes: &[u8]) -> Result<Entry, Clie
         parent,
         body: RichText { text, entities },
         content: Content::Text(Options {
+            notification,
             silent,
             effect,
             send_as,
@@ -354,7 +405,7 @@ pub(crate) fn load(session: &SessionRecord) -> Result<Vec<Entry>, ClientError> {
                 continue;
             }
         };
-        match decode(id, is_document, &bytes) {
+        match decode(account, id, is_document, &bytes) {
             Ok(entry) => {
                 let expected = if is_document {
                     document::key(account, entry.target.chat, id)
