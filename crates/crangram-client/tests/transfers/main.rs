@@ -92,6 +92,7 @@ mod polls;
 mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
+mod push_registration;
 mod rich_documents;
 mod ringtones_and_actions;
 mod saved_chat;

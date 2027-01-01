@@ -120,6 +120,7 @@ mod private_text;
 mod profile_gifts;
 mod profile_media;
 mod proxy_diagnostics;
+mod push;
 mod quick_replies;
 mod quote_jump;
 mod quoted_reply;
@@ -181,7 +182,7 @@ use crangram_voip::{
 };
 use cranpose_services::{
     BackgroundWorkLease, InboxObserver, MediaCache, UdpSocketHandle, fill_random,
-    observe_push_payloads, push_token, request_push_registration, unix_time_ms,
+    observe_push_payloads, unix_time_ms,
 };
 use downloads::FileDownload;
 pub(crate) use media_export::ExportOrigin;
@@ -1410,9 +1411,7 @@ pub(crate) enum PendingRpc {
         call_id: Option<i64>,
         action: crate::RtmpUrlAction,
     },
-    RegisterDevice {
-        token: cranpose_services::PushToken,
-    },
+    Push(push::Change),
     TranscribeAudio {
         seq: u64,
         chat: ChatId,
@@ -1796,8 +1795,7 @@ pub struct TelegramClient {
     pub(crate) pending_export: Option<MediaExport>,
     pub(crate) media_cache: Option<MediaCache>,
     pub(crate) file_downloads: Vec<FileDownload>,
-    pub(crate) registered_push_token: Option<cranpose_services::PushToken>,
-    push_request: Option<cranpose_services::PushToken>,
+    push: push::Registration,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
     pub(crate) status_banner: Option<String>,
@@ -2078,6 +2076,7 @@ impl TelegramClient {
         };
 
         crate::notification_controls::register();
+        let push = push::Registration::new(wake.clone());
         let incoming_push_flag = Arc::new(AtomicBool::new(false));
         let flag_clone = Arc::clone(&incoming_push_flag);
         let push_wake = wake.clone();
@@ -2300,8 +2299,7 @@ impl TelegramClient {
             app_lock: crate::AppLock::restore(),
             media_cache: downloads::cache(),
             file_downloads: Vec::new(),
-            registered_push_token: None,
-            push_request: None,
+            push,
             incoming_push_flag,
             _push_observer: push_observer,
             status_banner: None,
@@ -2551,10 +2549,8 @@ impl TelegramClient {
                 sync::handle_open_chat(self, chat);
                 group_calls::refresh_active_chat_call(self);
             }
-            ClientCommand::NotificationPermissionGranted => {
-                request_push_registration();
-                sync::maybe_register_push(self);
-            }
+            ClientCommand::NotificationPermissionGranted => push::granted(self),
+            ClientCommand::NotificationPermissionRevoked => push::revoked(self),
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::TrimMemory(level) => data_usage::trim(self, level),
             ClientCommand::ProtectNotificationPreviews => {
@@ -5089,11 +5085,13 @@ impl TelegramClient {
     pub fn tick(&mut self) {
         let now_ms = unix_time_ms();
 
+        if self.push.take_change() {
+            push::token_changed(self);
+        }
         if self.incoming_push_flag.swap(false, Ordering::AcqRel)
             && matches!(self.auth_stage, AuthStage::Authorized)
             && self.link.is_ready()
         {
-            sync::maybe_register_push(self);
             self.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
         }
 
@@ -5330,7 +5328,7 @@ impl TelegramClient {
                 invoice_photos::cancel_all(self);
                 conference::disconnected(self);
                 self.pending_rpcs.clear();
-                self.push_request = None;
+                self.push.disconnected();
                 self.history_loading = None;
                 self.peek_loading = false;
                 self.dialogs_loading = false;
@@ -6612,8 +6610,8 @@ impl TelegramClient {
             PendingRpc::GetGroupCallRtmpUrl { call_id, action } => {
                 group_call_stream::on_load_rtmp_url_result(self, call_id, action, body);
             }
-            PendingRpc::RegisterDevice { token } => {
-                sync::push_result(self, token, Some(body));
+            PendingRpc::Push(change) => {
+                push::result(self, change, Some(body));
             }
             PendingRpc::CheckChatInvite { seq, hash } => {
                 deep_link_preview::on_check_chat_invite_result(self, seq, hash, body);
@@ -7503,8 +7501,8 @@ impl TelegramClient {
                 notify_settings::on_reset_all_error(self, &error);
                 return;
             }
-            PendingRpc::RegisterDevice { token } => {
-                sync::push_result(self, token, None);
+            PendingRpc::Push(change) => {
+                push::result(self, change, None);
                 return;
             }
             PendingRpc::GetReactionsNotifySettings => {
@@ -8887,23 +8885,7 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::PROFILE) {
             self.cached_snapshot.profile = self.session.user_id.map(|uid| {
-                let push_status = match push_token() {
-                    Some(tok) if tok.platform == cranpose_services::PushPlatform::LocalOnly => {
-                        "Local only".to_owned()
-                    }
-                    Some(tok) if self.registered_push_token.as_ref() == Some(&tok) => {
-                        format!("{:?} registered", tok.platform)
-                    }
-                    Some(tok)
-                        if self.pending_rpcs.values().any(
-                            |rpc| matches!(rpc,PendingRpc::RegisterDevice{token} if token==&tok),
-                        ) =>
-                    {
-                        format!("{:?} registering", tok.platform)
-                    }
-                    Some(tok) => format!("{:?} not registered", tok.platform),
-                    None => "Local only".to_owned(),
-                };
+                let push_status = push::status(self);
                 let self_avatar = self
                     .avatar_cache
                     .get(&ChatId::User(uid).stable_key())
