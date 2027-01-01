@@ -734,7 +734,7 @@ pub(crate) fn AudioAttachment(
             Some(AudioTransport::Playing) => " · Playing",
             Some(AudioTransport::Paused) => " · Paused",
             Some(AudioTransport::Loading) => " · Loading…",
-            Some(AudioTransport::Failed) => " · Tap to retry",
+            Some(AudioTransport::Failed(_)) => " · Tap to retry",
             None => "",
         }
         .to_owned(),
@@ -745,7 +745,7 @@ pub(crate) fn AudioAttachment(
     };
     let action = match transport {
         Some(AudioTransport::Playing | AudioTransport::Loading) => "Pause",
-        Some(AudioTransport::Failed) => "Retry",
+        Some(AudioTransport::Failed(_)) => "Retry",
         Some(AudioTransport::Paused) => "Resume",
         None if busy => "Loading",
         None => "Play",

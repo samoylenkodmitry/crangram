@@ -32,10 +32,10 @@ use cranpose::{
     PlayerDisplayMode,
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Brush, Canvas, ContentFrame, Key, KeyEventType,
-        MediaPlayback, PlayMedia, PlaybackNotice, Stroke, StrokeCap, UnhandledKeyEvents,
-        VideoPlayer, VideoPlayerSpec, rememberMuteButtonState, rememberPlayPauseButtonState,
-        rememberPlaybackSpeedState, rememberPlaybackStatus, rememberPlaybackTimeline,
-        rememberPlayer, rememberPlayerWith,
+        MediaPlayback, PlayMedia, PlayMediaAt, PlaybackNotice, Stroke, StrokeCap,
+        UnhandledKeyEvents, VideoPlayer, VideoPlayerSpec, rememberMuteButtonState,
+        rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
+        rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
     },
     rememberPictureInPictureButtonState, request_player_display_mode,
 };
@@ -219,7 +219,12 @@ fn GlobalAudioBarContent(
         build_audio_metadata(&audio, crate::audio_artwork::default_audio_artwork());
     let item = rememberStreamItem(&audio.stream, &audio.mime_type).with_metadata(initial_metadata);
     ObserveAudioTransport(player.clone(), &audio, &item, media_vm);
-    PlayMedia(player.clone(), item, MediaPlayback::Once);
+    PlayMediaAt(
+        player.clone(),
+        item,
+        MediaPlayback::Once,
+        audio.start_position,
+    );
     let play_pause = rememberPlayPauseButtonState(&player);
     let playback_state = rememberPlayerState(&player).value();
     // Re-publish embedded artwork once the player opens so PlayMedia's initial fallback
@@ -246,6 +251,7 @@ fn GlobalAudioBarContent(
         audio_bar_modifier(&audio, media_vm, palette),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
+            let retry_source = audio.stream.clone();
             AudioPlayerBar(
                 player.clone(),
                 Modifier::empty(),
@@ -254,7 +260,20 @@ fn GlobalAudioBarContent(
                     artist: audio.performer.clone(),
                     stated_duration: duration,
                 },
-                move || AudioBarActions(media_vm, palette),
+                move || {
+                    if matches!(audio.transport, AudioTransport::Failed(_)) {
+                        let source = retry_source.clone();
+                        VectorIconButtonWithModifier(
+                            IconKind::Refresh,
+                            IconButtonSpec::compact(Color::TRANSPARENT, palette.accent_text, 30.0),
+                            Modifier::empty()
+                                .test_tag("audio-retry")
+                                .content_description("Retry audio"),
+                            move || media_vm.get().on_retry_audio(&source),
+                        );
+                    }
+                    AudioBarActions(media_vm, palette);
+                },
             );
         },
     );
@@ -292,7 +311,7 @@ fn ObserveAudioTransport(
             return;
         }
         let transport = if player.player_error().is_some() {
-            AudioTransport::Failed
+            AudioTransport::Failed(player.current_position())
         } else if player.is_playing() {
             AudioTransport::Playing
         } else if player.play_when_ready() {
@@ -416,7 +435,12 @@ fn rememberVideoPlayback(
     });
     let item = rememberStreamItem(&video.stream, &video.mime_type);
     if video.is_gif {
-        PlayMedia(player.clone(), item, MediaPlayback::Loop);
+        PlayMediaAt(
+            player.clone(),
+            item,
+            MediaPlayback::Loop,
+            video.cursor.position,
+        );
     } else {
         let handle = player.clone();
         let stream = video.stream.clone();
@@ -758,6 +782,33 @@ fn VideoTimeLink(
 
 #[cfg(feature = "video")]
 #[composable]
+fn RetryVideo(
+    stream: &crangram_client::MediaStream,
+    player: &Player,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let source = stream.clone();
+    let handle = player.clone();
+    PillButton(
+        "Retry video".to_owned(),
+        palette.accent,
+        palette.text_on_accent,
+        Modifier::empty().test_tag("video-retry"),
+        move || {
+            if handle.player_error().is_some() {
+                media_vm.get().on_video_quality(
+                    &source,
+                    VideoQualityChoice::Retry,
+                    video_cursor(&handle),
+                );
+            }
+        },
+    );
+}
+
+#[cfg(feature = "video")]
+#[composable]
 fn VideoQualityMenu(
     stream: crangram_client::MediaStream,
     automatic: bool,
@@ -765,13 +816,38 @@ fn VideoQualityMenu(
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let failed = rememberPlayerError(&player).read(Option::is_some);
+    if failed {
+        RetryVideo(&stream, &player, media_vm, palette);
+    }
     let choices = stream.video_qualities().collectAsStateWithLifecycle().get();
-    let Some(first) = choices.first() else { return };
-    let active = stream.video_quality().unwrap_or(*first);
+    let Some(&original) = choices.first() else {
+        return;
+    };
+    let active = stream.video_quality().unwrap_or(original);
     let expanded = rememberMutableStateOf(|| false);
     let pill = Color::from_rgba_u8(255, 255, 255, 28);
     let fg = Color::from_rgb_u8(245, 248, 252);
     if !expanded.get() {
+        if failed && active != original {
+            let source = stream.clone();
+            let handle = player.clone();
+            PillButton(
+                format!("Try original · {}p", original.pixels),
+                pill,
+                fg,
+                Modifier::empty().test_tag("video-retry-original"),
+                move || {
+                    if handle.player_error().is_some() {
+                        media_vm.get().on_video_quality(
+                            &source,
+                            VideoQualityChoice::Fixed(original),
+                            video_cursor(&handle),
+                        );
+                    }
+                },
+            );
+        }
         PillButton(
             if automatic {
                 format!("Auto · {}p", active.pixels)
@@ -908,7 +984,7 @@ fn VideoPipMiniPlayer(
     let angle = rotation.degrees();
 
     #[cfg(feature = "video")]
-    let pip_player = playback.player;
+    let (pip_player, pip_stream) = (playback.player, video.stream);
     #[cfg(not(feature = "video"))]
     let _ = playback;
 
@@ -936,7 +1012,7 @@ fn VideoPipMiniPlayer(
             let title_card = title.clone();
             let thumb_card = thumb.clone();
             #[cfg(feature = "video")]
-            let player_card = pip_player.clone();
+            let (player_card, stream_card) = (pip_player.clone(), pip_stream.clone());
             Column(
                 if is_system_pip {
                     Modifier::empty()
@@ -1008,6 +1084,10 @@ fn VideoPipMiniPlayer(
                             );
                         },
                     );
+                    #[cfg(feature = "video")]
+                    if !is_system_pip && rememberPlayerError(&player_card).read(Option::is_some) {
+                        RetryVideo(&stream_card, &player_card, media_vm, palette);
+                    }
                     let title_bar = title_card.clone();
                     Row(
                         Modifier::empty().fill_max_width(),

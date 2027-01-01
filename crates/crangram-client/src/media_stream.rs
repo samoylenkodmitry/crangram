@@ -155,7 +155,27 @@ impl MediaStream {
         if !qualities.contains(&choice) || choice == self.video_quality().unwrap_or(qualities[0]) {
             return None;
         }
-        Some(Self(Arc::new(Shared {
+        Some(self.rendition(primary, choice))
+    }
+
+    /// Creates a new reader for the same playback selection after a fatal
+    /// source or decoder error. Dispatch [`crate::ClientCommand::StreamMedia`]
+    /// to renew demand for missing parts. The client rechecks the document.
+    #[must_use]
+    pub fn reopened(&self) -> Self {
+        if let Some((primary, choice)) = self.selection() {
+            return self.rendition(primary, choice);
+        }
+        if let Some(&primary) = self.0.primary_id.get()
+            && let Some(&original) = self.0.qualities.value().first()
+        {
+            return self.rendition(primary, original);
+        }
+        Self::new(self.chat(), self.message_id(), self.size())
+    }
+
+    fn rendition(&self, primary: i64, choice: VideoQuality) -> Self {
+        Self(Arc::new(Shared {
             chat: self.chat(),
             message_id: self.message_id(),
             size: choice.size,
@@ -165,7 +185,7 @@ impl MediaStream {
             bandwidth: MutableStateFlow::new(None),
             primary_id: std::sync::OnceLock::from(primary),
             selection: Some((primary, choice)),
-        })))
+        }))
     }
 
     /// The chat of the message.

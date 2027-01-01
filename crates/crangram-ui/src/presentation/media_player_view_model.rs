@@ -59,11 +59,12 @@ pub(crate) enum AudioTransport {
     Loading,
     Playing,
     Paused,
-    Failed,
+    Failed(Duration),
 }
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ActiveAudio {
+    pub(crate) start_position: Duration,
     pub(crate) transport: AudioTransport,
     pub(crate) stream: MediaStream,
     pub(crate) title: String,
@@ -141,6 +142,7 @@ impl VideoRotation {
 #[cfg(feature = "video")]
 #[derive(Clone, Copy)]
 pub(crate) enum VideoQualityChoice {
+    Retry,
     Automatic,
     Fixed(crangram_client::VideoQuality),
     Measured(crangram_client::VideoQuality),
@@ -705,14 +707,15 @@ impl MediaPlayerViewModel {
         let Some(video) = next.active_video.as_mut().filter(|v| &v.stream == source) else {
             return;
         };
-        let quality = match choice {
+        let replacement = match choice {
+            VideoQualityChoice::Retry => Some(source.reopened()),
             VideoQualityChoice::Automatic => {
                 video.automatic_quality = true;
                 self.state.set(next);
                 return;
             }
             VideoQualityChoice::Measured(quality) if video.automatic_quality && cursor.playing => {
-                quality
+                source.with_video_quality(quality)
             }
             VideoQualityChoice::Measured(_) => return,
             VideoQualityChoice::Fixed(quality) => {
@@ -720,10 +723,10 @@ impl MediaPlayerViewModel {
                     return;
                 }
                 video.automatic_quality = false;
-                quality
+                source.with_video_quality(quality)
             }
         };
-        let Some(stream) = source.with_video_quality(quality) else {
+        let Some(stream) = replacement else {
             // Pinning the resolution that is already playing needs no new reader.
             if matches!(choice, VideoQualityChoice::Fixed(_)) {
                 self.state.set(next);
@@ -857,7 +860,8 @@ impl MediaPlayerViewModel {
         next.pending = None;
         let active = next.active_audio.as_ref();
         if active.is_some_and(|audio| {
-            audio.stream.is_of(chat, message_id) && audio.transport != AudioTransport::Failed
+            audio.stream.is_of(chat, message_id)
+                && !matches!(audio.transport, AudioTransport::Failed(_))
         }) {
             next.audio_toggle_nonce = next.audio_toggle_nonce.wrapping_add(1);
             self.state.set(next);
@@ -918,6 +922,16 @@ impl MediaPlayerViewModel {
         }
         self.telegram
             .dispatch(ClientCommand::OpenAudioSource { chat, message_id });
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_retry_audio(&self, source: &MediaStream) {
+        let failed = self.state.value().active_audio.is_some_and(|current| {
+            &current.stream == source && matches!(current.transport, AudioTransport::Failed(_))
+        });
+        if failed {
+            self.on_select_queue_track(source.chat(), source.message_id());
+        }
     }
 
     #[cfg(feature = "video")]
@@ -1064,7 +1078,21 @@ impl MediaPlayerViewModel {
             stream: stream.clone(),
             duration_secs: track.duration_secs,
         });
+        // A failed track can be restarted in the player bar, its message or
+        // the queue. A different file must never inherit its playhead.
+        let start_position = if let Some(active) = next.active_audio.as_ref()
+            && active.stream.is_of(track.chat, track.message_id)
+            && active.stream.size() == stream.size()
+            && active.duration_secs == track.duration_secs
+            && let AudioTransport::Failed(at) = active.transport
+            && u64::try_from(track.duration_secs).is_ok_and(|end| end == 0 || at.as_secs() < end)
+        {
+            at
+        } else {
+            Duration::ZERO
+        };
         next.active_audio = Some(ActiveAudio {
+            start_position,
             transport: AudioTransport::Loading,
             stream,
             title: track.title,

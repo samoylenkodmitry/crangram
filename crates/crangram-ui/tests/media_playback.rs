@@ -1133,9 +1133,23 @@ mod players {
             "PiP reopened the selected file"
         );
         robot.find_by_text("Quality: 432p").assert_exists();
-        assert!(robot.find_by_tag("video-quality-btn").click());
-        robot.wait_for_motion();
-        assert!(robot.find_by_tag("video-quality-1080").click());
+        selected
+            .screen
+            .sink
+            .report_error(PlayerError::Network("connection lost".into()));
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("video-retry").click());
+        robot.wait_for_idle();
+        let retried = take_stream(compact).expect("retry selected file");
+        assert_eq!(retried.start.as_secs(), 68);
+        assert!(take_stream(compact).is_none());
+        assert!(!robot.find_by_tag("video-retry").exists());
+        retried
+            .screen
+            .sink
+            .report_error(PlayerError::Decoder("unsupported rendition".into()));
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("video-retry-original").click());
         robot.wait_for_idle();
         let restored = take_stream(original).expect("original reader");
         restored.screen.sink.set_playback_state(PlayerState::Ready);
@@ -1542,6 +1556,29 @@ mod players {
             player_of(FILM_BYTES + 1).is_none(),
             "a redraw reopened the track"
         );
+        track.set_progress(Duration::from_secs(842), Duration::from_secs(856));
+        track.report_error(PlayerError::Network("connection lost".into()));
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("audio-retry").click());
+        robot.wait_for_idle();
+        let retry = take_stream(FILM_BYTES + 1).expect("new track reader");
+        assert_eq!(retry.start.as_secs(), 842);
+        assert!(take_stream(FILM_BYTES + 1).is_none());
+        retry.screen.sink.set_playback_state(PlayerState::Ready);
+        retry
+            .screen
+            .sink
+            .set_progress(Duration::from_secs(901), Duration::from_secs(902));
+        retry
+            .screen
+            .sink
+            .report_error(PlayerError::Source("missing range".into()));
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("audio-card-46").click());
+        robot.wait_for_idle();
+        let second = take_stream(FILM_BYTES + 1).expect("retry from the message");
+        assert_eq!(second.start.as_secs(), 901);
+        assert!(!robot.find_by_tag("audio-retry").exists());
     }
 
     fn loading_gif(size: i64) -> MessageAttachment {
