@@ -3465,6 +3465,15 @@ pub enum ClientCommand {
         /// Draft text (`empty` clears the draft).
         text: String,
     },
+    /// Changes a pin in a custom folder without affecting the main or archived list.
+    SetFolderPin {
+        /// Server filter identifier.
+        folder_id: i32,
+        /// Chat visible in that filter.
+        chat: ChatId,
+        /// Desired pinned state.
+        pinned: bool,
+    },
     /// Pins or unpins a dialog in the chat list.
     PinDialog {
         /// Target chat.
@@ -4222,9 +4231,9 @@ pub enum ClientCommand {
         /// Optional expiration timestamp in Unix seconds.
         until: Option<i32>,
     },
-    /// Reorders pinned cloud dialogs inside All Chats (`0`) or Archived Chats (`1`).
+    /// Reorders visible pins in the selected list without moving unloaded folder peers.
     ReorderPinnedDialogs {
-        /// Target folder (`0` = main, `1` = archived).
+        /// Main list, archive or custom filter ID.
         folder_id: i32,
         /// Desired top-to-bottom order of pinned chats in the folder.
         order: Vec<ChatId>,

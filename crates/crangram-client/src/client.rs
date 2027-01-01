@@ -3168,6 +3168,22 @@ impl TelegramClient {
                 }
                 .save(self, text);
             }
+            ClientCommand::SetFolderPin {
+                folder_id,
+                chat,
+                pinned,
+            } => {
+                folders::set_pin(
+                    self,
+                    folder_id,
+                    chat,
+                    if pinned {
+                        PinState::Pinned
+                    } else {
+                        PinState::Unpinned
+                    },
+                );
+            }
             ClientCommand::PinDialog { chat, pinned } => {
                 let state = if pinned {
                     PinState::Pinned
@@ -8466,19 +8482,16 @@ impl TelegramClient {
                     .filter(|dialog| sync::dialog_in_folder(client, dialog, folder_id))
                     .cloned()
                     .collect();
+                // A chat can be pinned in several filters independently of its main dialog.
+                if folder_id >= 2 {
+                    for dialog in &mut list {
+                        dialog.pinned =
+                            dialog_batch::pin_rank(client, folder_id, dialog.id) != usize::MAX;
+                    }
+                }
                 list.sort_by(|a, b| {
-                    let a_pinned = if folder_id >= 2 {
-                        dialog_batch::pin_rank(client, folder_id, a.id) != usize::MAX
-                    } else {
-                        a.pinned
-                    };
-                    let b_pinned = if folder_id >= 2 {
-                        dialog_batch::pin_rank(client, folder_id, b.id) != usize::MAX
-                    } else {
-                        b.pinned
-                    };
-                    b_pinned
-                        .cmp(&a_pinned)
+                    b.pinned
+                        .cmp(&a.pinned)
                         .then_with(|| {
                             dialog_batch::pin_rank(client, folder_id, a.id)
                                 .cmp(&dialog_batch::pin_rank(client, folder_id, b.id))

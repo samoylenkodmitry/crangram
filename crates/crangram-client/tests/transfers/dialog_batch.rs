@@ -203,6 +203,9 @@ fn pinned_reorder_limit_guard_and_batch_partial_failures() {
                 .to_bytes(),
             );
         }
+        if functions::messages::UpdateDialogFilter::from_bytes(body).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
         if let Ok(req) = functions::messages::ReorderPinnedDialogs::from_bytes(body) {
             let ids: Vec<i64> = req
                 .order
@@ -303,6 +306,16 @@ fn pinned_reorder_limit_guard_and_batch_partial_failures() {
     assert_eq!(
         initial_ids,
         vec![ChatId::User(10), ChatId::User(20), ChatId::User(30)]
+    );
+
+    check_filter_pins(&mut app);
+    assert!(
+        lock(&pin_rpcs).is_empty(),
+        "folder pins must not change the main list"
+    );
+    assert!(
+        lock(&reorders).is_empty(),
+        "folder order belongs in the dialog filter"
     );
 
     // 1. Reorder fails once -> rolls back to [10, 20], then succeeds -> [20, 10].
@@ -503,6 +516,59 @@ fn pinned_reorder_limit_guard_and_batch_partial_failures() {
         .dispatch(ClientCommand::DismissDialogBatchSummary);
     app.client.tick();
     assert!(app.client.snapshot().dialog_batch.is_none());
+}
+
+fn check_filter_pins(app: &mut SignedIn) {
+    let [alice, bob, carol] = [ChatId::User(10), ChatId::User(20), ChatId::User(30)];
+    app.client
+        .dispatch(ClientCommand::SaveFolder(crangram_client::FolderRule {
+            title: "Work".to_owned(),
+            pinned_peers: vec![bob],
+            include_peers: vec![alice, carol],
+            ..Default::default()
+        }));
+    assert!(app.tick_until(|c| c.snapshot_ref().folder_rules.len() == 1));
+    let folder_id = app.client.snapshot_ref().folder_rules[0].id;
+    app.client.dispatch(ClientCommand::SelectFolder(folder_id));
+    app.client.dispatch(ClientCommand::SetFolderPin {
+        folder_id,
+        chat: carol,
+        pinned: true,
+    });
+    assert!(app.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        snap.folder_rules[0].pinned_peers == [carol, bob]
+            && snap
+                .dialogs
+                .iter()
+                .filter(|d| d.pinned)
+                .map(|d| d.id)
+                .eq([carol, bob])
+    }));
+    app.client.dispatch(ClientCommand::ReorderPinnedDialogs {
+        folder_id,
+        order: vec![bob, carol],
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().folder_rules[0].pinned_peers == [bob, carol]));
+    app.client.dispatch(ClientCommand::SetFolderPin {
+        folder_id,
+        chat: bob,
+        pinned: false,
+    });
+    assert!(app.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        snap.folder_rules[0].pinned_peers == [carol]
+            && snap.dialogs.iter().any(|d| d.id == bob && !d.pinned)
+    }));
+    app.client.dispatch(ClientCommand::SelectFolder(0));
+    let main = app.client.snapshot();
+    assert!(
+        main.dialogs
+            .iter()
+            .filter(|d| d.pinned)
+            .map(|d| d.id)
+            .eq([alice, bob])
+    );
 }
 
 #[test]
