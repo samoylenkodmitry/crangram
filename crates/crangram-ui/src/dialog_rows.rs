@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use coroflow::{FlowExt, MainScope};
+use coroflow::FlowExt;
 use crangram_client::model::{ChatId, ConnectionStatus, DialogSummary, FolderTab, SearchPhase};
 use cranpose::{
     AsyncImage, Axis, ImageRequest, MutableState, NestedScroll, NestedScrollConnection,
@@ -29,7 +29,7 @@ use crate::{
     bubble_avatar::{ListAvatar, SavedAvatar},
     chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
     data::{ChatSwipeAction, FolderLabel, FolderTags},
-    drop_handler::{dropped_text_payload, send_dropped_items},
+    drop_handler::{dropped_text_payload, review_drop},
     header_blur::ReportCover,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     message_view::MessagePaneDrop,
@@ -178,7 +178,6 @@ pub(crate) struct DialogRowsContext {
     pub(crate) selected_chats: MutableState<BTreeSet<ChatId>>,
     pub(crate) palette: CrangramPalette,
     pub(crate) drop: MessagePaneDrop,
-    pub(crate) drop_scope: Handle<MainScope>,
     pub(crate) vm: Handle<DialogListViewModel>,
     pub(crate) swipe_right: ChatSwipeAction,
     pub(crate) swipe_left: ChatSwipeAction,
@@ -582,7 +581,6 @@ fn ChatRow(
             selection_box: multi_select.then_some(checked),
             palette: ctx.palette,
             drop: ctx.drop,
-            drop_scope: ctx.drop_scope,
             vm: ctx.vm,
             swipe_right: ctx.swipe_right,
             swipe_left: ctx.swipe_left,
@@ -819,7 +817,6 @@ struct DialogRowContext {
     selection_box: Option<bool>,
     palette: CrangramPalette,
     drop: MessagePaneDrop,
-    drop_scope: Handle<MainScope>,
     vm: Handle<DialogListViewModel>,
     swipe_right: ChatSwipeAction,
     swipe_left: ChatSwipeAction,
@@ -919,7 +916,6 @@ fn DialogRow(
     if ctx.message_id.is_none() && dialog.can_post {
         let vm = ctx.vm;
         let drop = ctx.drop;
-        let drop_scope = ctx.drop_scope;
         let target = DragAndDropTarget::new()
             .on_entered(move |payload| {
                 if payload.downcast_ref::<DragHover>().is_some() {
@@ -934,19 +930,11 @@ fn DialogRow(
                 let Some(dropped) = payload.downcast_ref::<DroppedData>() else {
                     return false;
                 };
-                drop.gate.get().mark_handled();
-                drop.gate.get().suppress_incoming(dropped.items.len());
-                vm.get().on_open_chat(chat_id);
                 if !dropped.items.is_empty() {
-                    send_dropped_items(
-                        drop_scope,
-                        chat_id,
-                        dropped.items.clone(),
-                        move |chat, name, mime, bytes| {
-                            vm.get().on_send_attachment(chat, name, mime, bytes);
-                        },
-                    );
-                } else if let Some(text) = dropped_text_payload(dropped) {
+                    return review_drop(drop.incoming, Some(chat_id), dropped);
+                }
+                if let Some(text) = dropped_text_payload(dropped) {
+                    vm.get().on_open_chat(chat_id);
                     drop.pending_text.set(Some((chat_id, text)));
                 }
                 true

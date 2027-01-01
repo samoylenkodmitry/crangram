@@ -63,8 +63,7 @@ use crate::{
     composer_assist::{ComposerAutocompleteBar, ComposerFormatStrip, try_format_shortcut},
     data::{AppServices, RecordingSlice},
     drop_handler::{
-        DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
-        send_dropped_items,
+        DropZoneOverlay, append_text_to_composer, dropped_text_payload, send_dropped_items,
     },
     effects_dice_emoji_ui::EffectPickerSource,
     expression_picker::ExpressionPickerPanel,
@@ -125,7 +124,7 @@ pub(crate) struct MessagePaneDeps {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct MessagePaneDrop {
-    pub(crate) gate: Handle<DropDispatchGate>,
+    pub(crate) incoming: Handle<crate::presentation::IncomingShareViewModel>,
     pub(crate) pending_text: MutableState<Option<(ChatId, String)>>,
 }
 
@@ -1271,7 +1270,6 @@ pub(crate) fn MessagePane(
     }
     if can_post {
         let cf_drop = composer_focus.clone();
-        let drop_gate = drop.gate;
         let target = DragAndDropTarget::new()
             .on_entered(move |payload| {
                 if let Some(hover) = payload.downcast_ref::<DragHover>() {
@@ -1289,16 +1287,11 @@ pub(crate) fn MessagePane(
                 if vm.get().chat_dialog_open() {
                     return false;
                 }
-                drop_gate.get().mark_handled();
-                drop_gate.get().suppress_incoming(dropped.items.len());
                 if !dropped.items.is_empty() {
                     send_dropped_items(
                         drop_scope,
-                        chat_id,
                         dropped.items.clone(),
-                        move |chat, name, mime, bytes| {
-                            vm.get().on_send_attachment(chat, name, mime, bytes);
-                        },
+                        vm.get().dropped_files(chat_id),
                     );
                 } else if let Some(text) = dropped_text_payload(dropped) {
                     append_text_to_composer(composer_state, &text, &cf_drop);

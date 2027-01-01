@@ -121,13 +121,26 @@ impl IncomingShareViewModel {
     }
 
     pub(crate) fn on_item(&self, item: SharedItem) {
+        self.on_drop(None, [item]);
+    }
+
+    pub(crate) fn on_drop(
+        &self,
+        chat: Option<ChatId>,
+        items: impl IntoIterator<Item = SharedItem>,
+    ) {
         let mut review = self.review.value();
+        let start = review.items.is_empty();
         if let Some(waiting) = &mut review.waiting {
-            waiting.push_back(item);
+            waiting.extend(items);
         } else {
-            review.items.push_back(item);
+            review.items.extend(items);
         }
         self.review.set(review);
+        // A targeted drop cannot redirect unrelated items already in the picker.
+        if start && let Some(chat) = chat {
+            self.on_select(chat);
+        }
     }
 
     pub(crate) fn on_select(&self, chat: ChatId) {
