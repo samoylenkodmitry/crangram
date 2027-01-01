@@ -73,6 +73,99 @@ fn quoted_reply() -> ClientCommand {
     reply
 }
 
+#[test]
+fn an_upload_masks_the_quoted_spoiler_in_the_pending_bubble() {
+    let mut app = SignedIn::new(|query| {
+        if GetHistory::from_bytes(query).is_err() {
+            return Reply::Silence;
+        }
+        let mut page =
+            types::messages::Messages::from_bytes(&page(Source::Original)).expect("page");
+        let enums::Message::Message(post) = &mut page.messages[0] else {
+            panic!("post")
+        };
+        post.entities = Some(vec![enums::MessageEntity::Spoiler(
+            types::MessageEntitySpoiler {
+                offset: 14,
+                length: 9,
+            },
+        )]);
+        Reply::Result(page.to_bytes())
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 7)));
+    let mut command = super::media::send_document();
+    let ClientCommand::SendAttachment { options, .. } = &mut command else {
+        panic!("attachment")
+    };
+    let row = &app.client.snapshot_ref().active_messages[0];
+    let start = SOURCE.rfind(SELECTED).expect("second occurrence");
+    let quote =
+        MessageQuote::selected(&row.text, &row.entities, start, row.text.len()).expect("selection");
+    let preview = quote.preview().into_owned();
+    assert!(!preview.contains(SELECTED));
+    options.reply = Some(crangram_client::AttachmentReply {
+        message_id: row.id,
+        quote: Some(quote),
+    });
+    app.client.dispatch(command);
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().active_messages.iter().any(|m| m.outgoing
+            && m.reply_to_id == Some(7)
+            && m.reply_preview.as_deref() == Some(preview.as_str()))
+    ));
+}
+
+#[test]
+fn a_changed_local_quote_keeps_the_draft_before_the_first_send() {
+    use crangram_client::{SendDeliveryMode, client::DispatchFeedback, storage::load_drafts};
+    for source in [Source::Changed, Source::Protected, Source::Unstyled] {
+        let mut app = SignedIn::new(move |query| {
+            assert!(
+                SendMessage::from_bytes(query).is_err(),
+                "stale quote submitted"
+            );
+            if GetHistory::from_bytes(query).is_ok() {
+                return Reply::Result(page(source));
+            }
+            Reply::Silence
+        });
+        assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 7)));
+        app.client.dispatch(ClientCommand::SaveDraft {
+            chat: CHAT,
+            text: "Keep my reply".into(),
+        });
+        for mode in [
+            SendDeliveryMode::Normal,
+            SendDeliveryMode::Scheduled(cranpose_services::unix_time_secs() as i32 + 3600),
+        ] {
+            let mut command = quoted_reply();
+            let ClientCommand::SendText { delivery_mode, .. } = &mut command else {
+                panic!("reply")
+            };
+            *delivery_mode = mode;
+            assert_eq!(
+                app.client.dispatch_with_feedback(command),
+                DispatchFeedback::KeepDraft
+            );
+            app.client.tick();
+            assert_eq!(
+                load_drafts()
+                    .expect("drafts")
+                    .get(&CHAT.stable_key())
+                    .map(String::as_str),
+                Some("Keep my reply")
+            );
+            assert!(
+                app.client
+                    .snapshot_ref()
+                    .active_messages
+                    .iter()
+                    .all(|m| !m.outgoing)
+            );
+        }
+    }
+}
+
 fn run(source: Source) {
     let sent = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&sent);

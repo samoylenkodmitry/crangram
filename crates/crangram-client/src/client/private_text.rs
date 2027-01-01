@@ -98,12 +98,6 @@ pub(super) fn submit(
     }
 }
 
-fn has_receipt(updates: &[enums::Update], random_id: i64) -> bool {
-    updates
-        .iter()
-        .any(|u| matches!(u,enums::Update::MessageId(id) if id.random_id == random_id && id.id > 0))
-}
-
 pub(super) fn received(c: &mut TelegramClient, submission: Submission, bytes: &[u8], now_ms: u64) {
     let Submission {
         quote,
@@ -119,9 +113,8 @@ pub(super) fn received(c: &mut TelegramClient, submission: Submission, bytes: &[
             messaging::on_sent_message(c, chat, random_id, bytes, now_ms, None);
             true
         }
-        Ok(enums::Updates::Updates(batch)) => has_receipt(&batch.updates, random_id),
-        Ok(enums::Updates::Combined(batch)) => has_receipt(&batch.updates, random_id),
-        _ => false,
+        Ok(updates) => messaging::has_receipt(updates, random_id),
+        Err(_) => false,
     };
     if let Ok(other) = result
         && !matches!(other, enums::Updates::UpdateShortSentMessage(_))

@@ -1,4 +1,4 @@
-//! Cross-chat reply validation runs before submission and again on explicit retry.
+//! A quotation must match the original range, text and formatting at submission.
 
 use std::sync::Arc;
 
@@ -13,6 +13,54 @@ pub(super) fn peer(c: &TelegramClient, chat: ChatId) -> Option<enums::InputPeer>
         return None;
     }
     Some(peer)
+}
+
+pub(super) const CHANGED: &str =
+    "The original quote changed or is unavailable. Remove the quote or select the text again.";
+
+pub(super) fn matches(
+    message: &crate::ChatMessage,
+    source: ChatId,
+    id: i64,
+    quote: &crate::MessageQuote,
+) -> bool {
+    message
+        .external_quote_id(source)
+        .is_some_and(|n| i64::from(n) == id)
+        && quote.matches(message)
+}
+
+// A restored draft or a captured upload can precede history for its topic.
+// Keep a cache miss distinct from an invalid or protected message.
+pub(super) fn checked<'a>(
+    c: &'a TelegramClient,
+    source: ChatId,
+    id: i64,
+    quote: &crate::MessageQuote,
+) -> Result<Option<&'a crate::ChatMessage>, &'static str> {
+    let server_id = i32::try_from(id).ok().filter(|n| *n > 0).ok_or(CHANGED)?;
+    if !super::sync::available(c, source, server_id)
+        || crate::updates::chat_protected(source, &c.chats)
+    {
+        return Err(CHANGED);
+    }
+    let row = super::discussion::find_message(c, source, id)
+        .or_else(|| downloads::cloud_message(c, source, id));
+    if row.is_some_and(|message| !matches(message, source, id, quote)) {
+        return Err(CHANGED);
+    }
+    Ok(row)
+}
+
+pub(super) fn validate_local(
+    c: &TelegramClient,
+    chat: ChatId,
+    parent: Option<i64>,
+    quote: &crate::MessageQuote,
+) -> Result<(), &'static str> {
+    checked(c, chat, parent.ok_or(CHANGED)?, quote)?
+        .map(|_| ())
+        .ok_or("Open the original message to check the quote or remove it before sending.")
 }
 
 pub(super) fn validate<'a>(
@@ -30,15 +78,13 @@ pub(super) fn validate<'a>(
     {
         return Err("Choose a different writable cloud chat.");
     }
-    let Some(original) = downloads::cloud_message(c, source, i64::from(selection.message_id))
-        .filter(|msg| msg.external_quote_id(source) == Some(selection.message_id))
-        .filter(|msg| selection.excerpt.matches(msg))
-    else {
-        return Err("The original changed or is unavailable. Select the text again.");
-    };
-    if crate::updates::chat_protected(source, &c.chats) {
-        return Err("This chat protects its messages.");
-    }
+    let original = checked(
+        c,
+        source,
+        i64::from(selection.message_id),
+        &selection.excerpt,
+    )?
+    .ok_or(CHANGED)?;
     if !super::quote_jump::accessible(c, source) {
         return Err("The source chat is unavailable.");
     }

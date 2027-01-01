@@ -80,14 +80,18 @@ pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend
     let effective_mode = mode.normalized_for(kind);
     let ttl_seconds = effective_mode.to_ttl_seconds();
     let target = super::DraftTarget::active(c, chat);
-    let reply = transfers::UploadReplyOptions::new(
-        c,
-        crate::AttachmentOptions {
-            reply,
-            ..crate::AttachmentOptions::default()
-        },
-        |id| target.upload_reply_ids(id),
-    );
+    let choice = transfers::UploadChoice::Local(crate::AttachmentOptions {
+        reply,
+        ..crate::AttachmentOptions::default()
+    });
+    let reply = match choice.prepare(c, target) {
+        Ok(reply) => reply,
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
+    };
     let random_id = random_i64();
     let summary = EphemeralMediaSummary {
         kind,
@@ -245,7 +249,7 @@ fn push_optimistic_ephemeral(
         forwarded_from: None,
         forwarded_from_chat: None,
         reply_to_id: reply.parent,
-        reply_preview: reply.preview().map(Into::into),
+        reply_preview: reply.excerpt.clone(),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(MessageAttachment::EphemeralMedia(summary)),
@@ -260,11 +264,7 @@ fn push_optimistic_ephemeral(
     c.messages.entry(key).or_default().push(msg);
     c.pending_random_ids.insert(
         random_id,
-        super::outgoing::PendingOutgoing::uploading(
-            super::DraftTarget::active(c, chat),
-            crate::SendDeliveryMode::Normal,
-            None,
-        ),
+        reply.pending(c, super::DraftTarget::active(c, chat), None),
     );
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DIALOGS));
 }

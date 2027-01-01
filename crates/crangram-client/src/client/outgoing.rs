@@ -38,6 +38,7 @@ enum OutgoingState {
     Uploading {
         delivery: SendDeliveryMode,
         digest: Option<[u8; 32]>,
+        cached_quote: bool,
         checkpoint: Option<storage::outbox::document::Document>,
         original: Option<Box<storage::outbox::document::Original>>,
     },
@@ -75,6 +76,7 @@ impl PendingOutgoing {
         target: DraftTarget,
         delivery: SendDeliveryMode,
         cached: Option<&[u8]>,
+        original: Option<&crate::ChatMessage>,
     ) -> Self {
         Self {
             chat: target.chat,
@@ -83,6 +85,7 @@ impl PendingOutgoing {
             state: OutgoingState::Uploading {
                 delivery,
                 digest: cached.map(crangram_crypto::sha256),
+                cached_quote: original.is_some(),
                 checkpoint: None,
                 original: None,
             },
@@ -171,6 +174,7 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
         digest,
         checkpoint,
         ref original,
+        ..
     } = pending.state
     else {
         return;

@@ -934,11 +934,9 @@ impl ChatViewModel {
                             delivery_mode,
                         }
                     };
+                    // The thread clears this exact draft only on a matching receipt.
                     self.telegram
                         .dispatch(ClientCommand::Discussion(target, action));
-                    self.on_clear_pasted_rich();
-                    self.delivery_mode.set(SendDeliveryMode::Normal);
-                    self.composer_mode.set(ComposerMode::Normal);
                     return false;
                 }
                 let command = match external {
@@ -988,6 +986,25 @@ impl ChatViewModel {
         } else {
             self.composer_mode.set(ComposerMode::Normal);
         }
+        true
+    }
+
+    pub(crate) fn on_comment_confirmed(
+        &self,
+        chat: ChatId,
+        submitted: &ComposerMode,
+        delivery: SendDeliveryMode,
+    ) -> bool {
+        if self.discussion_target.is_none()
+            || self.composer_mode.value() != *submitted
+            || self.delivery_mode.value() != delivery
+        {
+            return false;
+        }
+        self.links.clear(self.preview_target(chat));
+        self.on_clear_pasted_rich();
+        self.delivery_mode.set(SendDeliveryMode::Normal);
+        self.composer_mode.set(ComposerMode::Normal);
         true
     }
 

@@ -35,6 +35,7 @@ pub(in crate::client) fn checkpoint(c: &mut TelegramClient, job_id: u64) {
         digest: Some(digest),
         checkpoint,
         ref original,
+        ..
     } = pending.state
     else {
         return;
@@ -154,6 +155,7 @@ pub(super) fn resume(
         state: OutgoingState::Uploading {
             delivery: file.delivery,
             digest: Some(file.digest),
+            cached_quote: file.quote.is_some(),
             checkpoint: Some(*file),
             original: None,
         },

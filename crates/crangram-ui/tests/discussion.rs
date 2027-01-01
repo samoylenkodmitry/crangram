@@ -594,6 +594,40 @@ fn moving_selection_from_the_post_to_a_comment_quotes_only_that_comment() {
 }
 
 #[test]
+fn a_rejected_comment_keeps_the_quote_and_a_late_receipt_keeps_new_text() {
+    let mut snapshot = with_comments(DiscussionStatus::Ready);
+    thread(&mut snapshot).messages[0].text = "a цитата b".into();
+    let (mut robot, updates, actions) = live(&snapshot);
+    selection::hold_message(&mut robot, "a цитата b");
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("My reply"));
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    thread(&mut snapshot).status = DiscussionStatus::Failed("Please retry".into());
+    updates.set(snapshot.clone());
+    robot.wait_for_idle();
+    robot.find_by_text("Quoting").assert_exists();
+    assert_eq!(
+        robot.shell_mut().ime_editor_state().expect("draft").text,
+        "My reply"
+    );
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    assert_eq!(actions.borrow().iter().filter(|a| matches!(a,
+        DiscussionAction::SendRich { reply_to_id: Some(71), quote: Some(q), .. } if q.text() == "цитата"
+    )).count(), 2);
+    assert!(robot.shell_mut().on_paste(" updated"));
+    thread(&mut snapshot).sent += 1;
+    thread(&mut snapshot).status = DiscussionStatus::Ready;
+    updates.set(snapshot);
+    robot.wait_for_idle();
+    robot.find_by_text("Quoting").assert_exists();
+    assert_eq!(
+        robot.shell_mut().ime_editor_state().expect("draft").text,
+        "My reply updated"
+    );
+}
+
+#[test]
 fn the_comment_header_leaves_a_short_thread_sharp() {
     for insets in header_blur::insets() {
         let mut robot = support::render_with_insets(

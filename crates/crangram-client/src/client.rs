@@ -2545,7 +2545,9 @@ impl TelegramClient {
             ClientCommand::OpenInboxReply { chat, message_id } => {
                 notifications::inbox::open(self, chat, message_id)
             }
-            ClientCommand::Discussion(target, action) => discussion::dispatch(self, target, action),
+            ClientCommand::Discussion(target, action) => {
+                return discussion::dispatch(self, target, action);
+            }
             ClientCommand::OpenChat(chat) => {
                 self.pending_notification = None;
                 sync::handle_open_chat(self, chat);

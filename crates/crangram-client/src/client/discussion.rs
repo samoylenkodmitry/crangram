@@ -28,7 +28,7 @@ pub(crate) enum Request {
     Group,
     Forward(PostComments),
     Page(PageSpan),
-    Send,
+    Send(i64),
     JoinGroup,
 }
 
@@ -80,7 +80,7 @@ fn request(c: &mut TelegramClient, rpc: &impl TlFunction, kind: Request) {
         return;
     };
     let status = match kind {
-        Request::Send => DiscussionStatus::Sending,
+        Request::Send(_) => DiscussionStatus::Sending,
         _ => DiscussionStatus::Loading,
     };
     match super::tracked_rpc(
@@ -98,24 +98,58 @@ fn request(c: &mut TelegramClient, rpc: &impl TlFunction, kind: Request) {
     }
 }
 
-fn reply_parent(action: &DiscussionAction) -> Option<i64> {
-    match action {
-        DiscussionAction::SendRich { reply_to_id, .. }
-        | DiscussionAction::SendVoice { reply_to_id }
-        | DiscussionAction::SendExistingDocument { reply_to_id, .. } => *reply_to_id,
+fn selection(action: &DiscussionAction) -> (Option<i64>, Option<&crate::MessageQuote>) {
+    let reply = match action {
+        DiscussionAction::SendRich {
+            reply_to_id, quote, ..
+        } => return (*reply_to_id, quote.as_ref()),
+        DiscussionAction::SendVoice { reply_to_id }
+        | DiscussionAction::SendExistingDocument { reply_to_id, .. } => {
+            return (*reply_to_id, None);
+        }
         DiscussionAction::OpenAlbum { reply }
         | DiscussionAction::SendAttachment {
             options: crate::AttachmentOptions { reply, .. },
             ..
-        } => reply.as_ref().map(|parent| parent.message_id),
-        DiscussionAction::SendRoundVideo(video) => {
-            video.reply.as_ref().map(|parent| parent.message_id)
-        }
-        _ => None,
-    }
+        } => reply,
+        DiscussionAction::SendRoundVideo(video) => &video.reply,
+        _ => return (None, None),
+    };
+    reply
+        .as_ref()
+        .map_or((None, None), |r| (Some(r.message_id), r.quote.as_ref()))
 }
 
-pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action: DiscussionAction) {
+pub(super) fn dispatch(
+    c: &mut TelegramClient,
+    target: DiscussionTarget,
+    action: DiscussionAction,
+) -> super::DispatchFeedback {
+    use super::DispatchFeedback;
+    let text = matches!(
+        action,
+        DiscussionAction::Send(_) | DiscussionAction::SendRich { .. }
+    );
+    if text
+        && c.discussion
+            .as_ref()
+            .is_none_or(|s| s.view.target != target || s.pending.is_some())
+    {
+        return DispatchFeedback::KeepDraft;
+    }
+    handle(c, target, action);
+    if text
+        && !c
+            .discussion
+            .as_ref()
+            .is_some_and(|s| s.pending.is_some() && s.view.status == DiscussionStatus::Sending)
+    {
+        return DispatchFeedback::KeepDraft;
+    }
+    DispatchFeedback::Handled
+}
+
+fn handle(c: &mut TelegramClient, target: DiscussionTarget, action: DiscussionAction) {
     if c.active_chat != Some(ChatId::Channel(target.channel_id)) {
         return;
     }
@@ -157,7 +191,8 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         }
         return;
     };
-    if let Some(parent) = reply_parent(&action)
+    let (parent, quote) = selection(&action);
+    if let Some(parent) = parent
         && (session.removed.contains(&parent)
             || i32::try_from(parent)
                 .ok()
@@ -168,6 +203,17 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             "This comment is unavailable. Cancel the reply or choose another comment.".into(),
         );
         return;
+    }
+    if let Some(quote) = quote {
+        let group = endpoint.group_chat();
+        if parent
+            .and_then(|id| session.view.message(group, id))
+            .is_none()
+            || super::quoted_reply::validate_local(c, group, parent, quote).is_err()
+        {
+            fail(c, super::quoted_reply::CHANGED.into());
+            return;
+        }
     }
     match action {
         DiscussionAction::Refresh => refresh(c, endpoint),
@@ -206,7 +252,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 |uid| c.input_user_for(uid),
             ) {
                 rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
-                request(c, &rpc, Request::Send);
+                request(c, &rpc, Request::Send(rpc.random_id));
             }
         }
         DiscussionAction::SendRich {
@@ -231,9 +277,10 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             ) {
                 rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 use super::text_request::TextRequest;
+                let sent = Request::Send(rpc.random_id);
                 match TextRequest::new(rpc, preview) {
-                    TextRequest::Plain(rpc) => request(c, &rpc, Request::Send),
-                    TextRequest::Preview(rpc) => request(c, &rpc, Request::Send),
+                    TextRequest::Plain(rpc) => request(c, &rpc, sent),
+                    TextRequest::Preview(rpc) => request(c, &rpc, sent),
                 }
             }
         }
@@ -546,17 +593,20 @@ pub(super) fn on_result(c: &mut TelegramClient, kind: Request, body: &[u8], now_
             }
             result
         }
-        Request::Send => {
-            let Ok(updates) = enums::Updates::from_bytes(body) else {
-                fail(
-                    c,
-                    "Telegram did not confirm the message. Refresh before retrying.".into(),
-                );
-                return;
-            };
+        Request::Send(random_id) => {
             let Some(endpoint) = session.endpoint else {
                 return;
             };
+            let unconfirmed = "Telegram did not confirm the message. Refresh before retrying.";
+            let Ok(updates) = enums::Updates::from_bytes(body) else {
+                fail(c, unconfirmed.into());
+                return;
+            };
+            if !messaging::has_receipt(&updates, random_id) {
+                sync::process_updates(c, updates, now_ms);
+                fail(c, unconfirmed.into());
+                return;
+            }
             Arc::make_mut(&mut session.view).sent += 1;
             sync::process_updates(c, updates, now_ms);
             load_page(c, endpoint, PageSpan::Latest);
