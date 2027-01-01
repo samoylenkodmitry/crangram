@@ -24,7 +24,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{OutboxViewModel, Selection},
-    schedule_picker::{PickerDialog, RepeatPicker, SchedulePicker, delivery_label},
+    schedule_picker::{PickerDialog, RepeatPicker, SchedulePicker},
     theme::{CrangramPalette, text_style},
     widgets::{
         CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
@@ -95,12 +95,14 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                     ScheduleDate::At(at) => Some(at),
                     ScheduleDate::WhenOnline => None,
                 };
-                SchedulePicker(
-                    initial,
-                    palette,
-                    move || vm.get().on_select(None),
-                    move |at| vm.get().on_confirm(Some(at)),
-                );
+                key(row.id, || {
+                    SchedulePicker(
+                        initial,
+                        palette,
+                        move || vm.get().on_select(None),
+                        move |at| vm.get().on_confirm(Some(at)),
+                    )
+                });
             } else {
                 crate::list_actions::ActionDialog(
                     crate::widgets::Callback::new(move || vm.get().on_close()),
@@ -484,10 +486,7 @@ fn ScheduledRow(
 }
 
 fn schedule_label(date: ScheduleDate, repeat_period: Option<i32>) -> String {
-    let mut label = match date {
-        ScheduleDate::At(at) => delivery_label(at),
-        ScheduleDate::WhenOnline => "When online".into(),
-    };
+    let mut label = crate::schedule_picker::schedule_label(date);
     if let Some(period) = repeat_period {
         label.push_str(" · ");
         label.push_str(crate::presentation::repeat_label(period));

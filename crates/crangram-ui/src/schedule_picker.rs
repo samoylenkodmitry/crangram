@@ -8,7 +8,7 @@ use cranpose::{
     },
     prelude::{
         Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, Text,
-        VerticalAlignment, composable, remember, rememberKeyed, rememberMutableStateOf,
+        VerticalAlignment, composable, key, remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -39,7 +39,11 @@ fn parts(seconds: i64) -> (CalendarDate, u8, u8) {
 
 fn label(timestamp: i64) -> String {
     let offset = local_utc_offset_secs(timestamp);
-    let (day, hour, minute) = parts(timestamp + i64::from(offset));
+    wall_label(timestamp + i64::from(offset), offset)
+}
+
+fn wall_label(local: i64, offset: i32) -> String {
+    let (day, hour, minute) = parts(local);
     format!(
         "{:04}-{:02}-{:02} {hour:02}:{minute:02} {}",
         day.year,
@@ -51,9 +55,17 @@ fn label(timestamp: i64) -> String {
 
 pub(crate) fn schedule_label(date: crangram_client::ScheduleDate) -> String {
     match date {
-        crangram_client::ScheduleDate::At(at) => delivery_label(at),
+        crangram_client::ScheduleDate::At(at) => active_delivery_label(at),
         crangram_client::ScheduleDate::WhenOnline => "When online".to_owned(),
     }
+}
+
+// Queue rows and composer previews can stay composed during a trip to Settings.
+pub(crate) fn active_delivery_label(timestamp: i32) -> String {
+    let lifecycle = cranpose::prelude::local_lifecycle_state().current();
+    rememberKeyed((timestamp, lifecycle), |(timestamp, _)| {
+        delivery_label(*timestamp)
+    })
 }
 
 pub(crate) fn delivery_label(timestamp: i32) -> String {
@@ -62,17 +74,17 @@ pub(crate) fn delivery_label(timestamp: i32) -> String {
 
 // Resolve the selected day, not the offset at the time the picker opened.
 // During a repeated hour, keep the original occurrence until the user changes it.
-fn occurrence(resolution: LocalTimeResolution, preferred: i64) -> Option<i64> {
+fn occurrence(resolution: LocalTimeResolution, local: i64, preferred_offset: i64) -> Option<i64> {
     match resolution {
         LocalTimeResolution::Exact(at) => Some(at),
         LocalTimeResolution::Skipped { .. } => None,
-        LocalTimeResolution::Ambiguous { earlier, later } => Some(
-            if preferred.div_euclid(MINUTE) == later.div_euclid(MINUTE) {
+        LocalTimeResolution::Ambiguous { earlier, later } => {
+            Some(if local - later == preferred_offset {
                 later
             } else {
                 earlier
-            },
-        ),
+            })
+        }
     }
 }
 
@@ -217,13 +229,13 @@ fn PickerBody(
         || (now.div_euclid(MINUTE) + 2) * MINUTE,
         i64::from,
     );
-    let (day, hour, minute) = remember(|| parts(utc_to_local_secs(start))).with(|parts| *parts);
+    let original_wall = remember(|| utc_to_local_secs(start)).with(|local| *local);
+    let (day, hour, minute) = parts(original_wall);
     let calendar = rememberLiquidDatePickerState(Some(day), today);
     let time = rememberLiquidTimePickerState(hour, minute, None);
     let clock = rememberMutableStateOf(|| false);
-    let preferred = rememberMutableStateOf(|| start);
+    let preferred = rememberMutableStateOf(|| original_wall - start);
     let invalid = rememberMutableStateOf(|| None::<i64>);
-    let zone_changed = rememberMutableStateOf(|| None::<(i64, i64)>);
     Column(
         panel.padding(14.0).test_tag("schedule-picker"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -233,13 +245,20 @@ fn PickerBody(
                     + i64::from(time.hour()) * HOUR
                     + i64::from(time.minute()) * MINUTE
             });
-            let resolution =
-                rememberKeyed((wall, zone_changed.get(), lifecycle), |(wall, _, _)| {
-                    wall.map(resolve_local_time)
-                });
-            let at = resolution.and_then(|value| occurrence(value, preferred.get()));
+            // A lifecycle change refreshes the device rules without replacing the
+            // interpretation that the user saw when selecting this wall minute.
+            let displayed = key((wall, std::mem::discriminant(&lifecycle)), || {
+                rememberMutableStateOf(|| wall.map(resolve_local_time))
+            });
+            let resolution = displayed.get();
+            let first = rememberKeyed(wall, |_| resolution);
+            let choice =
+                |rules: Option<LocalTimeResolution>| occurrence(rules?, wall?, preferred.get());
+            let at = choice(resolution);
+            let previous = choice(first);
+            let changed = first != resolution;
             let skipped = matches!(resolution, Some(LocalTimeResolution::Skipped { .. }));
-            let title = at.map_or_else(
+            let title = wall.zip(at).map_or_else(
                 || {
                     if skipped {
                         "This time does not exist on this date.".into()
@@ -247,7 +266,7 @@ fn PickerBody(
                         "Choose a date".into()
                     }
                 },
-                label,
+                |(local, utc)| wall_label(local, (local - utc) as i32),
             );
             Text(
                 title,
@@ -266,21 +285,20 @@ fn PickerBody(
                     },
                 ),
             );
-            if let Some(LocalTimeResolution::Ambiguous { earlier, later }) = resolution {
+            if let (Some(local), Some(LocalTimeResolution::Ambiguous { earlier, later })) =
+                (wall, resolution)
+            {
                 let (other, tag) = if at == Some(later) {
                     (earlier, "schedule-earlier")
                 } else {
                     (later, "schedule-later")
                 };
                 PillButton(
-                    format!(
-                        "Use {} instead",
-                        format_utc_offset(local_utc_offset_secs(other))
-                    ),
+                    format!("Use {} instead", format_utc_offset((local - other) as i32)),
                     palette.surface,
                     palette.accent_text,
                     Modifier::empty().test_tag(tag),
-                    move || preferred.set(other),
+                    move || preferred.set(local - other),
                 );
             }
             if clock.get() {
@@ -295,15 +313,28 @@ fn PickerBody(
                     Modifier::empty().fill_max_width().test_tag("schedule-date"),
                 );
             }
-            if zone_changed
-                .get()
-                .is_some_and(|(local, _)| Some(local) == wall)
-            {
+            if changed {
                 Text(
                     "Time zone changed. Check the new time.",
                     Modifier::empty().test_tag("schedule-zone-change"),
                     text_style(13.0, FontWeight::MEDIUM, palette.danger_red),
                 );
+                if let Some(utc) = previous.filter(|&utc| Some(utc) != at) {
+                    PillButton(
+                        format!("Keep original · {}", label(utc)),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("schedule-keep-instant"),
+                        move || {
+                            let local = utc_to_local_secs(utc);
+                            let (day, hour, minute) = parts(local);
+                            calendar.select(Some(day));
+                            time.set_time(hour, minute);
+                            preferred.set(local - utc);
+                            invalid.set(None);
+                        },
+                    );
+                }
             }
             if at.is_some() && invalid.get() == at {
                 Text(
@@ -334,16 +365,29 @@ fn PickerBody(
                         );
                         if let (Some(local), Some(utc)) = (wall, at) {
                             PillButton(
-                                "Set time".into(),
+                                if changed {
+                                    "Use local time"
+                                } else {
+                                    "Set time"
+                                }
+                                .into(),
                                 palette.accent_soft,
                                 palette.accent_text,
                                 Modifier::empty().test_tag("schedule-apply"),
                                 move || {
-                                    if utc_to_local_secs(utc) != local {
-                                        zone_changed.set(Some((local, utc)));
-                                    } else if let Some(ts) =
-                                        scheduled_timestamp(utc, schedule_now())
+                                    let current = resolve_local_time(local);
+                                    if Some(current) != resolution {
+                                        displayed.set(Some(current));
+                                        return;
+                                    }
+                                    // Preserve seconds on an unchanged server timestamp.
+                                    let send_at = if utc == start - original_wall.rem_euclid(MINUTE)
                                     {
+                                        start
+                                    } else {
+                                        utc
+                                    };
+                                    if let Some(ts) = scheduled_timestamp(send_at, schedule_now()) {
                                         on_pick(ts);
                                     } else {
                                         invalid.set(Some(utc));

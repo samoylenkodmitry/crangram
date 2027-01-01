@@ -257,7 +257,7 @@ pub(crate) enum PendingRpc {
     Discussion(discussion::Request),
     DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
-    ScheduledChange(ChatId, crate::ScheduledId, Option<scheduled::RepeatCheck>),
+    ScheduledChange(ChatId, crate::ScheduledId, Option<scheduled::DeliveryCheck>),
     ScheduleAttachment(DraftTarget, crate::SendDeliveryMode),
     ScheduleText {
         delivery: crate::SendDeliveryMode,
