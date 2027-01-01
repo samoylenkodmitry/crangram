@@ -41,22 +41,50 @@ fn post(req: LaunchPrepaidGiveaway, wrong: bool) -> Reply {
     use enums::InputStorePaymentPurpose as Purpose;
     let peer = |p: &enums::InputPeer| matches!(p,enums::InputPeer::Channel(c) if c.channel_id==ALLOWED_CH_ID);
     assert!(peer(&req.peer));
-    let (months, stars, until) = match req.purpose {
+    let (months, stars, until, peers, countries, description) = match req.purpose {
         Purpose::InputStorePaymentPremiumGiveaway(p) => {
             assert_eq!(req.giveaway_id, 21);
             assert!(peer(&p.boost_peer) && p.only_new_subscribers && !p.winners_are_visible);
             assert!(p.currency.is_empty() && p.amount == 0);
-            (Some(3), None, p.until_date)
+            (
+                Some(3),
+                None,
+                p.until_date,
+                p.additional_peers,
+                p.countries_iso2,
+                p.prize_description,
+            )
         }
         Purpose::InputStorePaymentStarsGiveaway(p) => {
             assert_eq!(req.giveaway_id, 24);
             assert!(peer(&p.boost_peer) && p.only_new_subscribers && !p.winners_are_visible);
             assert_eq!((p.users, p.stars), (2, 600));
             assert!(p.currency.is_empty() && p.amount == 0);
-            (None, Some(600), p.until_date)
+            (
+                None,
+                Some(600),
+                p.until_date,
+                p.additional_peers,
+                p.countries_iso2,
+                p.prize_description,
+            )
         }
         _ => panic!("unexpected payment purpose"),
     };
+    let mut channels = vec![ALLOWED_CH_ID];
+    if let Some(extra) = peers {
+        assert!(
+            matches!(extra.as_slice(),[enums::InputPeer::Channel(ch)] if ch.channel_id==DENIED_CH_ID && ch.access_hash==super::DENIED_CH_HASH)
+        );
+        assert_eq!(
+            countries.as_deref(),
+            Some(["RS".to_owned(), "IT".to_owned()].as_slice())
+        );
+        assert_eq!(description.as_deref(), Some("A signed print"));
+        channels.push(DENIED_CH_ID);
+    } else {
+        assert!(description.is_none() && countries.is_none());
+    }
     let mut message = super::super::forum::message(634, until - 3600, "", None);
     if let enums::Message::Message(m) = &mut message {
         m.post = true;
@@ -66,10 +94,10 @@ fn post(req: LaunchPrepaidGiveaway, wrong: bool) -> Reply {
         m.media = Some(enums::MessageMedia::Giveaway(Box::new(
             types::MessageMediaGiveaway {
                 only_new_subscribers: true,
-                winners_are_visible: wrong,
-                channels: vec![ALLOWED_CH_ID],
-                countries_iso2: None,
-                prize_description: None,
+                winners_are_visible: wrong && description.is_none(),
+                channels,
+                countries_iso2: countries,
+                prize_description: if wrong { None } else { description },
                 quantity: 2,
                 months,
                 stars,
@@ -109,7 +137,10 @@ fn host(calls: Arc<Mutex<usize>>, changed: bool, wrong: bool) -> SignedIn {
             return prize_list(if checks > 1 && changed { 4 } else { 2 });
         }
         if GetAppConfig::from_bytes(body).is_ok() {
-            return super::super::account_limits::config(&[("giveaway_period_max", 7200.0)]);
+            return super::super::account_limits::config(&[
+                ("giveaway_period_max", 7200.0),
+                ("giveaway_countries_max", 2.0),
+            ]);
         }
         if let Ok(req) = LaunchPrepaidGiveaway::from_bytes(body) {
             *lock(&calls) += 1;
@@ -148,7 +179,7 @@ fn setup(app: &mut SignedIn, id: i64) -> i64 {
         c.snapshot_ref()
             .channel_boost
             .as_ref()
-            .is_some_and(|p| matches!(p.step, BoostStep::Giveaway(Step::Setup(_, 7200))))
+            .is_some_and(|p| matches!(&p.step, BoostStep::Giveaway(Step::Setup(_,options)) if options.period==7200))
     }));
     panel(app).revision
 }
@@ -158,6 +189,9 @@ fn terms(seconds: i64) -> GiveawayTerms {
         until: i32::try_from(schedule_now() + seconds).expect("future"),
         new_members_only: true,
         show_winners: false,
+        countries: vec![],
+        channels: vec![],
+        prize_description: None,
     }
 }
 
@@ -231,5 +265,68 @@ fn leaving_the_profile_cancels_a_giveaway_while_telegram_rechecks_the_prize() {
     send(&mut app, review, Action::Launch);
     app.client.tick();
     assert_eq!(panel(&app).revision, reopened);
+    assert_eq!(*lock(&calls), 0);
+}
+
+#[test]
+fn both_prepaid_prizes_require_the_reviewed_memberships_regions_and_description() {
+    for (id, wrong) in [(21, false), (24, false), (21, true)] {
+        let calls = Arc::new(Mutex::new(0));
+        let mut app = host(Arc::clone(&calls), false, wrong);
+        let revision = setup(&mut app, id);
+        let BoostStep::Giveaway(Step::Setup(_, options)) = &panel(&app).step else {
+            panic!("options")
+        };
+        assert_eq!(options.countries, 2);
+        assert_eq!(options.channels.len(), 1);
+        assert_eq!(options.channels[0].id, DENIED_CH_ID);
+        let mut proposal = terms(3600);
+        proposal.countries = vec!["RS".into(), "IT".into()];
+        proposal.channels = options.channels.clone();
+        proposal.prize_description = Some("A signed print".into());
+        send(&mut app, revision, Action::Review(proposal.clone()));
+        app.client.tick();
+        assert!(
+            matches!(&panel(&app).step,BoostStep::Giveaway(Step::Review(review)) if review.terms==proposal)
+        );
+        let launch = panel(&app).revision;
+        send(&mut app, launch, Action::Launch);
+        assert!(
+            app.tick_until(|c| c
+                .snapshot_ref()
+                .channel_boost
+                .as_ref()
+                .is_some_and(|p| matches!(
+                    &p.step,
+                    BoostStep::Giveaway(Step::Published) | BoostStep::Failed(_)
+                )))
+        );
+        assert_eq!(
+            matches!(&panel(&app).step, BoostStep::Giveaway(Step::Published)),
+            !wrong
+        );
+        assert_eq!(*lock(&calls), 1);
+    }
+}
+
+#[test]
+fn an_invalid_audience_never_reaches_launch() {
+    let calls = Arc::new(Mutex::new(0));
+    let mut app = host(Arc::clone(&calls), false, false);
+    for selection in [vec!["ZZ"], vec!["RS", "RS"], vec!["RS", "IT", "SE"], vec![]] {
+        let revision = setup(&mut app, 21);
+        let mut proposal = terms(3600);
+        if selection.is_empty() {
+            let BoostStep::Giveaway(Step::Setup(_, options)) = &panel(&app).step else {
+                panic!("options")
+            };
+            proposal.channels = options.channels.clone();
+            proposal.channels[0].id = ALLOWED_CH_ID;
+        }
+        proposal.countries = selection.into_iter().map(str::to_owned).collect();
+        send(&mut app, revision, Action::Review(proposal));
+        app.client.tick();
+        assert!(matches!(panel(&app).step, BoostStep::Failed(_)));
+    }
     assert_eq!(*lock(&calls), 0);
 }

@@ -2,17 +2,19 @@
 
 /// A country that a phone number can belong to.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Country {
+pub struct Country {
     /// Its two letters in ISO 3166.
-    pub(crate) iso: &'static str,
-    pub(crate) name: &'static str,
+    pub iso: &'static str,
+    /// English display name.
+    pub name: &'static str,
     /// The digits after the plus sign.
-    pub(crate) code: &'static str,
+    pub code: &'static str,
 }
 
 impl Country {
     /// The flag of the country as text.
-    pub(crate) fn flag(&self) -> String {
+    #[must_use]
+    pub fn flag(&self) -> String {
         const FIRST_LETTER: u32 = 0x1F1E6;
         self.iso
             .bytes()
@@ -21,7 +23,8 @@ impl Country {
     }
 
     /// The country whose code opens `digits`. Of the countries with one code, the largest counts.
-    pub(crate) fn of_number(digits: &str) -> Option<&'static Self> {
+    #[must_use]
+    pub fn of_number(digits: &str) -> Option<&'static Self> {
         if digits.starts_with("76") || digits.starts_with("77") {
             return COUNTRIES.iter().find(|country| country.iso == "KZ");
         }
@@ -32,10 +35,12 @@ impl Country {
     }
 
     /// Whether the name, a word of it or the code starts with `query`.
-    pub(crate) fn answers(&self, query: &str) -> bool {
+    #[must_use]
+    pub fn answers(&self, query: &str) -> bool {
         let query = query.trim().trim_start_matches('+').to_lowercase();
         let name = self.name.to_lowercase();
-        self.code.starts_with(&query)
+        self.iso.eq_ignore_ascii_case(&query)
+            || self.code.starts_with(&query)
             || name.starts_with(&query)
             || name.split(' ').any(|word| word.starts_with(&query))
     }
@@ -44,7 +49,7 @@ impl Country {
 macro_rules! countries {
     ($($iso:literal $name:literal $code:literal,)*) => {
         /// Every country, by name.
-        pub(crate) const COUNTRIES: &[Country] =
+        pub const COUNTRIES: &[Country] =
             &[$(Country { iso: $iso, name: $name, code: $code },)*];
     };
 }

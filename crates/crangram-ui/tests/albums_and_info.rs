@@ -706,8 +706,8 @@ fn channel_profile_reviews_the_source_and_target_before_moving_a_boost() {
 #[test]
 fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
     use crangram_client::{
-        BoostAction, BoostStep, ChannelBoost, GiveawayAction, GiveawayPrize, GiveawayReview,
-        GiveawayStep, PrepaidGiveaway,
+        BoostAction, BoostStep, ChannelBoost, GiveawayAction, GiveawayChannel, GiveawayOptions,
+        GiveawayPrize, GiveawayReview, GiveawayStep, PrepaidGiveaway,
     };
     let channel = ChatId::Channel(505);
     let mut snap = profile();
@@ -752,7 +752,20 @@ fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
         .assert_exists();
     assert!(robot.find_by_tag("giveaway-pick-55").click());
     robot.wait_for_motion();
-    snap.channel_boost = panel(103, BoostStep::Giveaway(GiveawayStep::Setup(prize, 86400)));
+    let required = GiveawayChannel {
+        id: 803,
+        title: "Reports".into(),
+        username: "reports".into(),
+    };
+    let options = GiveawayOptions {
+        period: 86400,
+        countries: 1,
+        channels: vec![required.clone()],
+    };
+    snap.channel_boost = panel(
+        103,
+        BoostStep::Giveaway(GiveawayStep::Setup(prize, options)),
+    );
     steps.set(snap.clone());
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("giveaway-launch").exists());
@@ -761,28 +774,53 @@ fn prepaid_giveaway_uses_the_calendar_and_requires_a_second_confirmation() {
         "schedule-next",
         "schedule-apply",
         "giveaway-new",
-        "giveaway-review",
+        "giveaway-options",
+        "giveaway-add-country",
+        "country-AF",
+        "giveaway-add-channel",
+        "giveaway-require-803",
+        "giveaway-prize",
     ] {
         assert!(robot.find_by_tag(tag).click(), "{tag}");
         robot.wait_for_motion();
     }
+    assert!(robot.shell_mut().on_paste("A signed print"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("giveaway-add-country").exists());
+    assert!(robot.find_by_tag("giveaway-options-done").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("giveaway-review").click());
+    robot.wait_for_motion();
+    let actions = commands.borrow().clone();
     let [
         BoostAction::Giveaway(101, GiveawayAction::Open),
         BoostAction::Giveaway(102, GiveawayAction::Select(55)),
         BoostAction::Giveaway(103, GiveawayAction::Review(terms)),
-    ] = *commands.borrow().as_slice()
+    ] = actions.as_slice()
     else {
         panic!("unexpected giveaway actions: {:?}", commands.borrow())
     };
     assert!(terms.new_members_only && !terms.show_winners);
+    assert_eq!(terms.countries, ["AF"]);
+    assert_eq!(terms.channels, [required]);
+    assert_eq!(terms.prize_description.as_deref(), Some("A signed print"));
     let reviewed = GiveawayStep::Review(GiveawayReview {
         prepaid: prize,
-        terms,
+        terms: terms.clone(),
     });
     snap.channel_boost = panel(104, BoostStep::Giveaway(reviewed));
     steps.set(snap);
     robot.wait_for_motion();
     robot.find_by_text("New members only").assert_exists();
+    robot
+        .find_by_text("Eligible countries · Afghanistan")
+        .assert_exists();
+    robot
+        .find_by_text("Must join Reports · @reports")
+        .assert_exists();
+    robot
+        .find_by_text("Extra prize from you · A signed print")
+        .assert_exists();
     robot
         .find_by_text("Winners will stay private")
         .assert_exists();
